@@ -1,0 +1,25 @@
+{
+  "batch": "frames",
+  "counts": {
+    "blocked": 1,
+    "chain_free": 1,
+    "chain_in_place": 0,
+    "reorder_all": 1,
+    "reorder_blocked": 0,
+    "reorder_some": 0,
+    "siblings_all": 0,
+    "siblings_no_input": 1,
+    "siblings_some": 0,
+    "unknown_extent": 0,
+    "unread": 0
+  },
+  "schema": 1,
+  "stages": 4,
+  "text": [
+    "batch \"frames\" (4 stages)",
+    "  chain     a -> b                       free + free",
+    "  reorder   a + c                        all inputs shared; needs reorder across b; shared reads: r",
+    "  note      b + c                        siblings with no shared input, never a candidate",
+    "  blocked   c + d                        `d` is a counted stage"
+  ]
+}

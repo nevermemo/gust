@@ -33,6 +33,7 @@ mod batch_ops;
 mod diagnostics;
 mod expand;
 mod forward;
+mod fusion;
 mod gpu_enum;
 mod gpu_struct;
 mod manifest;
@@ -48,6 +49,10 @@ mod uniform;
 mod validate;
 
 use diagnostics::Code;
+
+#[cfg(test)]
+#[path = "tests/fusion.rs"]
+mod fusion_report_tests;
 
 #[cfg(test)]
 #[path = "tests/regression.rs"]

@@ -197,8 +197,8 @@ of call sites, so its record is schema 2 and has no `source`: equal bodies write
 record bytes (`write_once` makes the second write a no-op). Each call site writes a
 sidecar `<key>.<site16>.site.json` (`schema` 2, `key`, `file`, `lines`), where `site16`
 is FNV-1a 64 over the relative file, a zero byte and the decimal line of the call.
-`cargo gust` reads schemas 1 to 5 (schema 3 adds a pixel shape, schema 4 a capability variant, schema 5 the split of a
-grid body: below); the
+`cargo gust` reads schemas 1 to 6 (schema 3 adds a pixel shape, schema 4 a capability variant, schema 5 the split of a
+grid body, schema 6 the `reach` of a batch stage's buffers: below); the
 record keeps every call site, sorted by file and first line, and the
 `SourceOrigin` of a schema 2 kernel is the first one's. A `.site.json` next to a schema 1 record, a schema 2
 record without one, and a sidecar of another key are errors.
@@ -367,7 +367,7 @@ in export mode). Record schema 5 is schema 4's grammar plus a required `split_of
 record always has `requires` and `variant`, empty for a plain body); manifest schema 4 is schema 3's grammar plus an
 optional `split_of` on the split's entry, written exactly when some entry has one, so a crate with no grid GPU kernel
 keeps the bytes it had. The split's entry has the body's module, name and entry point and no `variants` list, a body
-has at most one split, and the variant checks and lists ignore split entries. `cargo gust` reads record schemas 1 to 5
+has at most one split, and the variant checks and lists ignore split entries. `cargo gust` reads record schemas 1 to 6
 and manifest schemas 1 to 4; `split_of` under an older schema is refused (an unknown key in a manifest). The host runs a
 `split` only when it has the macro's shape (`split_variant_matches`: the kernel's parameters and then the hidden
 uniform, the same entry point and workgroup size, no variant of its own, no artifact or WGSL artifacts only) and the
@@ -515,7 +515,31 @@ byte for byte. A reader of schemas 1 and 2 refuses a schema 3 record, and a `sha
 capability (one `{key, requires, variant}` item per body, sorted by key); it is written exactly when some entry has
 `variants`, so a crate without variants keeps the bytes it had, and a reader of schemas 1 and 2 refuses it. The record
 of a body is schema 4 (below), the record of a split is schema 5 and its manifest entry makes the manifest schema 4
-(`split_of`: see the split variant above), and `cargo gust` reads record schemas 1 to 5 and manifest schemas 1 to 4.
+(`split_of`: see the split variant above), and `cargo gust` reads record schemas 1 to 6 and manifest schemas 1 to 4.
+
+Fusion reach and `cargo gust fusion` (m14.pfsibS). The macro has a pure, syntactic analysis of a `gpu_batch!` block
+(`gust-macros/src/fusion.rs`): per stage and per buffer it reads whether the body reaches the buffer not at all
+(`none`), only at the invocation's own index (`own`), or at an index it cannot show is the own one (`any`), for reads and
+for writes, and from those it classifies each pair of stages as a chain, siblings, a reorder or blocked, with the
+hazards (read after write, write after read, write after write), the binding cap of 8 and the same-launch-shape rule.
+The reach of a stage's storage parameter is the optional `reach` key `{"read", "write"}` of record schema 6. A reader
+refuses the key by name in a record of schema 1 to 5, on a parameter that is not a storage buffer and with a value other
+than `none`, `own` or `any`, and refuses a schema 6 record that has no `reach` at all; `split_of` is optional under
+schema 6, since the record of a batch stage is a schema 6 record whether or not it is a split. Records of one key with equal text
+may differ in `reach`. The macro never rewrites a record: the first stage of a key writes it, and a later stage whose
+`reach` is larger in some direction adds `<key>.<16 hex digits>.reach.json` (a record of the same key, the digits a hash
+of its reach), so parallel expansions cannot lose each other's update. `cargo gust` joins those files into the record when
+it reads the directory, and `dedupe` joins the records of one key, both per parameter by name and per direction to the
+more conservative reading, so the result does not depend on the order of the stages or the records. `reach` is not part of the manifest or of any file `build` writes:
+the same records with and without it give the same artifacts and manifest.
+
+`cargo gust fusion [-p <crate>] [--manifest-path <path>] [--all-targets]` runs the collect step of `build` and `check`
+once (adding `--all-targets` when asked, so tests, examples and benches count). In export mode the macro writes one
+report file per batch beside the records, `<package>.fusion/<16 hex digits>.json`; the file is internal to the macro and
+`cargo gust fusion` and has no promised schema. The directory is not under `<package>/`,
+so `build` and `check` read exactly the records they read without it. The command prints one block per batch and a
+totals table, removes the record root as the other commands do, and exits with 0: it is a report, not a gate. The
+wording of the blocks and the layout of the totals may change and are not for parsing; there is no `--json`.
 
 Textures (slices mx.t1 to mx.t3, D64, D90, D92). `gust::texture` names no wgpu type (D02). It holds the formats
 (`Format`, nine variants, tied to the Rust type of one texel by the sealed marker types `R32Uint` to `Rgba32Float`),

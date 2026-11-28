@@ -86,11 +86,17 @@ pub(crate) fn formats_with_wgsl(requested: &[Format]) -> Vec<Format> {
 ///
 /// Two kernels with one key are an error (R4.4): different clean text means the 64-bit FNV-1a keys collided, and
 /// the same text under two names means two kernels share one entry point. Both would share one artifact file.
+///
+/// Records of one key, one text, one module and one name that differ only in their `reach` (schema 6, m14.pfsibS: two
+/// batch stages of equal text whose bodies the macro read differently) are the same kernel: the one kept has, per
+/// parameter and per direction, the more conservative of the readings (`none` < `own` < `any`), a record without a
+/// `reach` for the parameter adding nothing. The join does not depend on the order the records arrive in, and it is
+/// neither an error nor a message.
 pub(crate) fn dedupe(mut records: Vec<Record>) -> Result<Vec<Record>, String> {
     records.sort_by(|a, b| a.key.cmp(&b.key));
     let mut kept: Vec<Record> = Vec::new();
     for record in records {
-        let Some(last) = kept.last() else {
+        let Some(last) = kept.last_mut() else {
             kept.push(record);
             continue;
         };
@@ -114,6 +120,24 @@ pub(crate) fn dedupe(mut records: Vec<Record>) -> Result<Vec<Record>, String> {
                 record.entry_point,
                 record.key
             ));
+        }
+        for parameter in &mut last.parameters {
+            let other = record
+                .parameters
+                .iter()
+                .find(|other| other.name == parameter.name)
+                .and_then(|other| other.reach);
+            parameter.reach = match (parameter.reach, other) {
+                (Some(kept), Some(other)) => Some(kept.join(other)),
+                // Only one record knows the reach (the other is an older schema): the unknown side may reach anything.
+                (Some(known), None) | (None, Some(known)) => {
+                    Some(known.join(crate::record::ParameterReach {
+                        read: crate::record::Reach::Any,
+                        write: crate::record::Reach::Any,
+                    }))
+                }
+                (None, None) => None,
+            };
         }
     }
     Ok(kept)
@@ -507,6 +531,7 @@ impl HelperCompiler {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::record::{ParameterReach, Reach};
     use crate::testdata::{SAMPLE_KEY, SAMPLE_RECORD_JSON, SAMPLE_SLANG};
 
     /// A compiler that returns canned, deterministic output and needs no helper.
@@ -666,6 +691,85 @@ pub(crate) mod tests {
         renamed.name = "other".to_owned();
         let error = dedupe(vec![sample(), renamed]).unwrap_err();
         assert!(error.contains("share the artifact key"), "{error}");
+    }
+
+    /// The sample with `reach` on its `pairs` parameter.
+    fn reaching(read: Reach, write: Reach) -> Record {
+        let mut record = sample();
+        let pairs = record
+            .parameters
+            .iter_mut()
+            .find(|parameter| parameter.name == "pairs")
+            .unwrap();
+        pairs.reach = Some(ParameterReach { read, write });
+        record
+    }
+
+    fn reach_of(record: &Record) -> Option<ParameterReach> {
+        record
+            .parameters
+            .iter()
+            .find(|parameter| parameter.name == "pairs")
+            .and_then(|parameter| parameter.reach)
+    }
+
+    #[test]
+    fn records_of_one_key_that_differ_in_reach_join_it_whatever_their_order() {
+        let a = reaching(Reach::Any, Reach::None);
+        let b = reaching(Reach::Own, Reach::Own);
+        let c = reaching(Reach::None, Reach::None);
+        let joined = Some(ParameterReach {
+            read: Reach::Any,
+            write: Reach::Own,
+        });
+        let orders = [
+            [a.clone(), b.clone(), c.clone()],
+            [c.clone(), b.clone(), a.clone()],
+            [b.clone(), a.clone(), c.clone()],
+            [b, c, a],
+        ];
+        for order in orders {
+            let kept = dedupe(order.to_vec()).unwrap();
+            assert_eq!(kept.len(), 1);
+            assert_eq!(reach_of(&kept[0]), joined);
+        }
+        // A record without a reach beside one with it joins to any: the unknown side may reach anything.
+        for order in [
+            vec![sample(), reaching(Reach::Own, Reach::None)],
+            vec![reaching(Reach::Own, Reach::None), sample()],
+        ] {
+            let kept = dedupe(order).unwrap();
+            assert_eq!(
+                reach_of(&kept[0]),
+                Some(ParameterReach {
+                    read: Reach::Any,
+                    write: Reach::Any
+                })
+            );
+        }
+        // Two without one stay without.
+        assert_eq!(
+            reach_of(&dedupe(vec![sample(), sample()]).unwrap()[0]),
+            None
+        );
+        // Equal text under another name is still refused, reach or not.
+        let mut renamed = reaching(Reach::Own, Reach::None);
+        renamed.name = "other".to_owned();
+        let error = dedupe(vec![reaching(Reach::Any, Reach::None), renamed]).unwrap_err();
+        assert!(error.contains("share the artifact key"), "{error}");
+    }
+
+    #[test]
+    fn the_plan_and_the_manifest_are_the_same_with_or_without_reach() {
+        let without = plan(vec![sample()], &[Format::Wgsl], &FakeCompiler::new()).unwrap();
+        for reach in [
+            reaching(Reach::Any, Reach::None),
+            reaching(Reach::Own, Reach::Own),
+        ] {
+            let with = plan(vec![reach], &[Format::Wgsl], &FakeCompiler::new()).unwrap();
+            assert_eq!(with, without);
+            assert_eq!(with.manifest.render(), without.manifest.render());
+        }
     }
 
     #[test]

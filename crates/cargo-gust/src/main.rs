@@ -58,6 +58,11 @@
 //!   the `#[gpu_module]` expansion of a routed module fails the compilation of its crate when `gust` was built for
 //!   another profile (a target from `build.target` or `CARGO_BUILD_TARGET`, or a custom profile that inherits
 //!   `release`), so a kernel is never routed for the wrong profile. A run that applies no `gust.toml` removes the variable.
+//! - `cargo gust fusion [-p <crate>] [--manifest-path <path>] [--all-targets]` runs the collect step once, adding
+//!   `--all-targets` when asked so that tests, examples and benches count, and prints what the macro's fusion analysis
+//!   found in each of the package's `gpu_batch!` blocks, then totals. It is a report: it exits with 0 whatever it
+//!   finds, and the layout and wording of what it prints may change between versions and are not for parsing (there
+//!   is no `--json`). See `fusion.rs`.
 //! - `cargo gust doctor` shows the located Slang and where its licence notices are, the helper (refused when it was
 //!   built against another Slang than the located `slangc`), `spirv-val`, the profile a build here would get and the
 //!   install command.
@@ -172,6 +177,7 @@ mod commands;
 mod doctor;
 mod export;
 mod fill;
+mod fusion;
 mod helper;
 mod json;
 mod manifest;
@@ -219,6 +225,7 @@ fn main() -> ExitCode {
         cli::Command::Init(target) => commands::init(&target),
         cli::Command::Build(options) => commands::build(&options),
         cli::Command::Check(options) => commands::check(&options),
+        cli::Command::Fusion(options) => commands::fusion(&options),
         cli::Command::Run(options) => commands::cargo_with_routes("run", &options),
         cli::Command::Test(options) => commands::cargo_with_routes("test", &options),
         cli::Command::Doctor => commands::doctor(),

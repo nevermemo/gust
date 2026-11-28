@@ -65,6 +65,7 @@ fn vector_add_record(null_layouts: &[&str]) -> Record {
         } else {
             f32_layout()
         },
+        reach: None,
     };
     Record {
         key: VECTOR_ADD_KEY.to_owned(),
@@ -81,6 +82,7 @@ fn vector_add_record(null_layouts: &[&str]) -> Record {
                 access: Access::NotApplicable,
                 binding: None,
                 layout: None,
+                reach: None,
             },
             storage("a", 0, Access::ReadOnly),
             storage("b", 1, Access::ReadOnly),

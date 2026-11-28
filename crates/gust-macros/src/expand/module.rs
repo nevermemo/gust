@@ -369,6 +369,14 @@ pub(super) fn expand_validated_with(
                         requires: &requires_names,
                         variant: body.variant,
                     });
+                // A stage of a batch carries what it does to each buffer (schema 6); the split variant copies it.
+                // Only a kernel the macro generated (a `gpu_task!` or `par_for!` site) is read: a `__gust_reach` doc on a
+                // kernel of a user's `#[gpu_module]` is ignored (and stripped like the generated ones).
+                let reach = if matches!(identity, Identity::Site { .. }) {
+                    crate::fusion::reach_of(&function.attrs)
+                } else {
+                    None
+                };
                 let record = artifact::KernelRecord {
                     key: &key,
                     module: &module_name,
@@ -381,6 +389,7 @@ pub(super) fn expand_validated_with(
                     shape: record_shape(shape),
                     variant: variant_record,
                     split_of: None,
+                    reach: reach.as_deref(),
                 };
                 let write = |record: &artifact::KernelRecord<'_>, slang: &str| match identity {
                     Identity::Module => {
@@ -750,9 +759,9 @@ pub(super) fn expand_validated_with(
 /// The kernel function as the module keeps it once it is expanded: a private type-checking shadow, so that a callable
 /// host function is never offered, and no `#[kernel]` for rustc to ask about.
 pub(super) fn retire_kernel(function: &mut syn::ItemFn, typecheck: syn::Ident) {
-    function
-        .attrs
-        .retain(|attribute| !attribute.path().is_ident("kernel"));
+    function.attrs.retain(|attribute| {
+        !attribute.path().is_ident("kernel") && !crate::fusion::is_reach_marker(attribute)
+    });
     function.sig.ident = typecheck;
     function.vis = syn::Visibility::Inherited;
 }

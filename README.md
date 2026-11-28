@@ -545,9 +545,10 @@ The promise covers:
   `#[non_exhaustive]` enum may gain variants, so match it with a wildcard arm. A minor bump may grow `Access` (a
   write-only access, say);
 - the `#[gpu_module]` language: the set of accepted constructs with their lowering contract ([SEMANTICS](docs/SEMANTICS.md));
-- the commands of `cargo-gust` and the lines they print, which scripts and CI read;
+- the commands of `cargo-gust` and the lines they print, which scripts and CI read (the output of `cargo gust fusion` is
+  excluded: it is a report for people, and its wording, layout and files may change);
 - the file formats: `gust-artifacts/manifest.json` (schema 4, with `split_of` linking a grid kernel's split artifact
-  to its body), the record files (schema 5) and the reflection records
+  to its body), the record files (schemas 5 and 6) and the reflection records
   (schemas 1 to 4); a newer release reads every older schema (D82, D89, D91, D139);
 - `gust.toml`, the `[package.metadata.gust]` table and `GUST_PROFILE`'s grammar including the `+capability` suffix;
 - the modules `gust::capability`, `gust::limits`, `gust::target`, `gust::routes` and `gust::routed` (`RoutedDevice`

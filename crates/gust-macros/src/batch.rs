@@ -21,9 +21,9 @@
 //! a stage inside a closure or a function, a host slice, a name of a type it cannot see) and GUST-E1006 (a body shape a
 //! batch stage does not take), the latter raised by [`crate::task`].
 
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::{ToTokens as _, quote, quote_spanned};
 use syn::{
     Token,
@@ -37,8 +37,10 @@ use syn::{
 use crate::{
     batch_ops,
     diagnostics::{self, Code},
+    expand::Environment,
+    fusion::{self, Access, Extent, Form, Reach},
     par_for::RawBinding,
-    task::{batch_form, type_argument},
+    task::{batch_form, is_view_type, type_argument},
 };
 
 /// The macro input as written.
@@ -310,7 +312,214 @@ struct Rewriter {
     enums: TokenStream,
     /// The enums and structs the derives handed over, to check the ones used as elements.
     defs: Vec<syn::Item>,
+    /// The stages and the library ops met so far, in source order, as the fusion analysis reads them.
+    summaries: Vec<fusion::Stage>,
+    /// The names of `tracked` whose buffer is another name's (an in-place stage's result, a `retype`d view): the index
+    /// of the name, and the index of the `let` that made the buffer.
+    aliases: HashMap<usize, usize>,
+    /// Handles made from a name the analysis could not resolve (a view or an in-place result of a name the block
+    /// mutates, or of a name that is no handle): their buffer is unknown, so a stage that captures one is unread.
+    no_buffer: HashSet<usize>,
+    /// The extent of each buffer, by the index of the `let` that made it; a buffer with none has an unknown extent.
+    extents: HashMap<usize, Extent>,
+    /// The names of `tracked` that are plain copies of a handle (`let alias = a;`): the index of the name and the index
+    /// of the `let` that made the buffer. They stay opaque to the macro but a stage that captures one reaches the buffer.
+    copies: HashMap<usize, usize>,
+    /// The names the block mutates (`let mut`, an assignment, a compound assignment or a `&mut` borrow, found once before
+    /// the walk): a shape spelled by one is an unknown extent, since two stages that name it may see two values.
+    mutated: HashSet<String>,
+    /// The `if`, `match` and plain blocks the walk is inside: a stage in one may not run, or may run in another order,
+    /// so it is a stage the analysis could not read.
+    branch: usize,
+    /// Each stage's rewritten tokens, the facts read for it and its form, for the parity test.
+    #[cfg(test)]
+    stage_log: Vec<(TokenStream, fusion::Facts, Form)>,
     error: Option<syn::Error>,
+}
+
+/// The names a block mutates, found once before the walk (conservative: every `let mut`, every name in the left side of
+/// an assignment or compound assignment, every name under a `&mut`).
+#[derive(Default)]
+struct Mutations {
+    names: HashSet<String>,
+    /// The names the block binds to `b.input(..)` or `b.param(..)`: the handles.
+    handles: HashSet<String>,
+    /// The receivers of `retype` calls, which count as mutated unless they are handles.
+    retyped: Vec<String>,
+}
+
+impl Mutations {
+    /// The names, with the receivers of `retype` that are no handle of the block (a `retype` of a handle takes the
+    /// `Copy` handle by value and mutates nothing; any other receiver may be anything).
+    fn finish(mut self) -> HashSet<String> {
+        for name in std::mem::take(&mut self.retyped) {
+            if !self.handles.contains(&name) {
+                self.names.insert(name);
+            }
+        }
+        self.names
+    }
+
+    fn paths_of(&mut self, expression: &syn::Expr) {
+        struct Paths<'a>(&'a mut HashSet<String>);
+        impl<'ast> Visit<'ast> for Paths<'_> {
+            fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+                if let Some(ident) = path.path.get_ident() {
+                    self.0.insert(ident.unraw().to_string());
+                }
+            }
+        }
+        Paths(&mut self.names).visit_expr(expression);
+    }
+}
+
+impl<'ast> Visit<'ast> for Mutations {
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        if pat.mutability.is_some() {
+            self.names.insert(pat.ident.unraw().to_string());
+        }
+        syn::visit::visit_pat_ident(self, pat);
+    }
+
+    fn visit_expr_assign(&mut self, assign: &'ast syn::ExprAssign) {
+        self.paths_of(&assign.left);
+        syn::visit::visit_expr_assign(self, assign);
+    }
+
+    fn visit_expr_binary(&mut self, binary: &'ast syn::ExprBinary) {
+        if matches!(
+            binary.op,
+            syn::BinOp::AddAssign(_)
+                | syn::BinOp::SubAssign(_)
+                | syn::BinOp::MulAssign(_)
+                | syn::BinOp::DivAssign(_)
+                | syn::BinOp::RemAssign(_)
+                | syn::BinOp::BitXorAssign(_)
+                | syn::BinOp::BitAndAssign(_)
+                | syn::BinOp::BitOrAssign(_)
+                | syn::BinOp::ShlAssign(_)
+                | syn::BinOp::ShrAssign(_)
+        ) {
+            self.paths_of(&binary.left);
+        }
+        syn::visit::visit_expr_binary(self, binary);
+    }
+
+    fn visit_expr_reference(&mut self, reference: &'ast syn::ExprReference) {
+        if reference.mutability.is_some() {
+            self.paths_of(&reference.expr);
+        }
+        syn::visit::visit_expr_reference(self, reference);
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if let syn::Pat::Ident(ident) = &local.pat
+            && let Some(init) = &local.init
+            && let syn::Expr::MethodCall(call) = &*init.expr
+            && (call.method == "input" || call.method == "param")
+        {
+            self.handles.insert(ident.ident.unraw().to_string());
+        }
+        syn::visit::visit_local(self, local);
+    }
+
+    /// A method call may take `&mut self` through an auto-borrow (`n.add_assign(1)`), so its receiver counts as mutated.
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        // `retype` takes the `Copy` handle by value and mutates nothing: its receiver stays resolvable, so the views of
+        // one buffer stay one buffer.
+        if call.method == "retype" {
+            if let syn::Expr::Path(path) = &*call.receiver
+                && let Some(ident) = path.path.get_ident()
+            {
+                self.retyped.push(ident.unraw().to_string());
+            } else {
+                self.paths_of(&call.receiver);
+            }
+        } else {
+            self.paths_of(&call.receiver);
+        }
+        syn::visit::visit_expr_method_call(self, call);
+    }
+
+    /// A macro other than a stage may mutate any name in its tokens (`std::mem::swap` through a helper macro, say).
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if is_task(&mac.path) {
+            syn::visit::visit_macro(self, mac);
+            return;
+        }
+        fn idents(stream: proc_macro2::TokenStream, names: &mut HashSet<String>) {
+            for tree in stream {
+                match tree {
+                    proc_macro2::TokenTree::Ident(ident) => {
+                        names.insert(ident.unraw().to_string());
+                    }
+                    proc_macro2::TokenTree::Group(group) => idents(group.stream(), names),
+                    _ => {}
+                }
+            }
+        }
+        idents(mac.tokens.clone(), &mut self.names);
+    }
+}
+
+/// What the last [`expand`] of this thread read from its block: the tests' view of the rewriter.
+#[cfg(test)]
+pub(crate) struct BatchRead {
+    /// The stages as the analysis saw them.
+    pub(crate) summaries: Vec<fusion::Stage>,
+    /// The rewritten tokens of each stage, and the facts and the form the batch side read for it (the form before a
+    /// stage the block does not track is made [`Form::Unknown`]).
+    pub(crate) stages: Vec<(TokenStream, fusion::Facts, Form)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by [`expand`] when the block was rewritten without an error.
+    pub(crate) static LAST_READ: std::cell::RefCell<Option<BatchRead>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Lower one `gpu_batch!` body (with `enums` as the definitions the callback chain would hand over) and give back what
+/// the rewriter read, or the error.
+#[cfg(test)]
+pub(crate) fn read_batch(input: TokenStream, enums: Vec<syn::Item>) -> Result<BatchRead, String> {
+    LAST_READ.with(|slot| slot.borrow_mut().take());
+    let (mut krate, mut device) = (None, None);
+    expand(
+        input,
+        &enums,
+        &mut krate,
+        &mut device,
+        &Environment::default(),
+        0,
+    )
+    .map_err(|error| error.to_string())?;
+    LAST_READ
+        .with(|slot| slot.borrow_mut().take())
+        .ok_or_else(|| "the block was not read".to_owned())
+}
+
+/// The handle a `&handle` operand names.
+fn handle_operand(operand: &syn::Expr) -> Option<&syn::Ident> {
+    let syn::Expr::Reference(reference) = operand else {
+        return None;
+    };
+    let syn::Expr::Path(path) = &*reference.expr else {
+        return None;
+    };
+    path.path.get_ident()
+}
+
+/// The tokens of a stage's `workgroup_size(..)` option without whitespace; `None` when it has none.
+fn workgroup_of(options: &TokenStream) -> Option<String> {
+    let mut tokens = options.clone().into_iter().peekable();
+    while let Some(token) = tokens.next() {
+        if matches!(&token, TokenTree::Ident(ident) if ident == "workgroup_size")
+            && let Some(TokenTree::Group(group)) = tokens.peek()
+        {
+            return Some(group.stream().to_string().replace(' ', ""));
+        }
+    }
+    None
 }
 
 fn is_task(path: &syn::Path) -> bool {
@@ -384,16 +593,105 @@ impl Rewriter {
 
     /// The element type of a `&handle` operand the block declares.
     fn operand_element(&self, operand: &syn::Expr) -> Option<syn::Type> {
-        let syn::Expr::Reference(reference) = operand else {
-            return None;
-        };
-        let syn::Expr::Path(path) = &*reference.expr else {
-            return None;
-        };
-        match self.lookup(path.path.get_ident()?) {
+        match self.lookup(handle_operand(operand)?) {
             Some(Kind::Handle(element)) => Some(element.clone()),
             _ => None,
         }
+    }
+
+    /// The index of the `let` that made the buffer the handle `name` is now (a name that is no handle has none). The
+    /// buffer of an alias is the one it views, so two names of one buffer are one buffer to the analysis.
+    fn buffer_named(&self, name: &str) -> Option<usize> {
+        // A name the block reassigns, borrows mutably or passes to something that may mutate it (a `let mut`, an
+        // assignment, a `&mut`, a method receiver, a macro's tokens) may be another buffer at the stage: no identity.
+        if self.mutated.contains(name) {
+            return None;
+        }
+        let at = self
+            .tracked
+            .iter()
+            .rposition(|(tracked, _)| tracked.unraw() == name)?;
+        if self.no_buffer.contains(&at) {
+            return None;
+        }
+        match self.tracked[at].1 {
+            Kind::Handle(_) => Some(self.aliases.get(&at).copied().unwrap_or(at)),
+            // A plain copy of a handle (`let alias = a;`) is the handle's buffer.
+            _ => self.copies.get(&at).copied(),
+        }
+    }
+
+    /// The identity of a plain name in a stage's shape: the buffer or parameter the block declares by it, or, for a name
+    /// the block does not declare (a variable of the code around it, a constant), the name itself, since nothing in the
+    /// block rebinds it. A name the block mutates (a `let mut`, an assignment, a `&mut` borrow) has none: two stages
+    /// that spell it may see two values.
+    fn extent_identity(&self, name: &syn::Ident) -> Option<String> {
+        if self.mutated.contains(&name.unraw().to_string()) {
+            return None;
+        }
+        Some(
+            match self
+                .tracked
+                .iter()
+                .rposition(|(tracked, _)| tracked.unraw() == name.unraw())
+            {
+                Some(at) => format!("let:{}", self.aliases.get(&at).copied().unwrap_or(at)),
+                None => format!("name:{}", name.unraw()),
+            },
+        )
+    }
+
+    /// Runs `walk` inside a scope that may not run, or may run apart from the code around it (an `if`, a `match`, a
+    /// block): a stage in it is one the analysis could not read, and the names it declares leave the block when it
+    /// ends. Their entries stay in `tracked`, under a name nothing can write, so that no later `let` takes an index
+    /// they used (the identity of a buffer is the index of its `let`).
+    fn scoped(&mut self, walk: impl FnOnce(&mut Self)) {
+        let before = self.tracked.len();
+        self.branch += 1;
+        walk(self);
+        self.branch -= 1;
+        for entry in &mut self.tracked[before..] {
+            entry.0 = syn::Ident::new("__gust_out_of_scope", Span::call_site());
+        }
+    }
+
+    /// The extent a shape expression spells in this block.
+    fn extent_of_shape(&self, shape: &syn::Expr) -> Extent {
+        fusion::extent_of(shape, &|name| self.extent_identity(name))
+    }
+
+    /// The library op as a stage of the analysis: it reads its operand and writes its outputs at places it computes, so
+    /// it is never a member and still takes part in the hazards. An operand the block does not declare makes it a stage
+    /// the macro could not read.
+    fn op_summary(
+        &self,
+        call: &syn::ExprCall,
+        names: &[syn::Ident],
+        first_output: usize,
+    ) -> fusion::Stage {
+        let label = names
+            .first()
+            .map_or_else(String::new, |name| name.unraw().to_string());
+        let operand = call
+            .args
+            .first()
+            .and_then(handle_operand)
+            .and_then(|name| Some((name, self.buffer_named(&name.unraw().to_string())?)));
+        let mut stage = match operand {
+            Some(_) => fusion::Stage::new(label, Form::Op, 0, Extent::Unknown, None),
+            None => fusion::Stage::new(label, Form::Unknown, 0, Extent::Unknown, None),
+        };
+        if let Some((name, buffer)) = operand {
+            stage.touch(buffer, &name.unraw().to_string(), Access::read(Reach::Any));
+        }
+        for (offset, name) in names.iter().enumerate() {
+            stage.touch(
+                first_output + offset,
+                &name.unraw().to_string(),
+                Access::write(Reach::Any),
+            );
+        }
+        stage
     }
 
     /// Lower the library op that is the init of `local`: the init becomes the builder call, and the names its
@@ -475,6 +773,8 @@ impl Rewriter {
                 return None;
             }
         };
+        let summary = self.op_summary(call, &lowered.names, self.tracked.len());
+        self.summaries.push(summary);
         let declared = annotation
             .and_then(|ty| type_argument(ty, "Stage"))
             .cloned();
@@ -570,6 +870,8 @@ impl Rewriter {
             .cloned();
 
         let mut entries: Vec<TokenStream> = Vec::new();
+        // The entries that are buffer views, for the analysis of the stage's accesses.
+        let mut views: Vec<syn::Ident> = Vec::new();
         let written: Vec<syn::Ident> = list.iter().map(|entry| entry.name.clone()).collect();
         for entry in &list {
             if declared_target.as_ref() == Some(&entry.name) {
@@ -577,12 +879,16 @@ impl Rewriter {
             }
             let (name, ty) = (&entry.name, &entry.ty);
             entries.push(quote!(#name: #ty));
+            if is_view_type(ty) {
+                views.push(name.clone());
+            }
         }
         if let Some(name) = &declared_target {
             let Some(Kind::Handle(element)) = self.lookup(name) else {
                 unreachable!("the target was found as a handle")
             };
             entries.push(quote!(#name: &mut Stage<#element>));
+            views.push(name.clone());
         }
         let mut failures = Vec::new();
         // The scatter targets (slice s2sc): handles of the block that the stage writes, each a `&mut` entry of its list.
@@ -611,6 +917,7 @@ impl Rewriter {
                 Some(Kind::Handle(element)) => {
                     let element = element.clone();
                     entries.push(quote!(#name: &mut Stage<#element>));
+                    views.push(name.clone());
                 }
                 _ => failures.push(diagnostics::error(
                     if atomic {
@@ -637,7 +944,10 @@ impl Rewriter {
             && declared_target.as_ref() != Some(n)
         {
             match self.lookup(n) {
-                Some(Kind::Handle(element)) => entries.push(quote!(#n: Stage<#element>)),
+                Some(Kind::Handle(element)) => {
+                    entries.push(quote!(#n: Stage<#element>));
+                    views.push(n.clone());
+                }
                 _ => failures.push(diagnostics::error(
                     Code::BatchCountHandle,
                     n,
@@ -659,7 +969,10 @@ impl Rewriter {
                 continue;
             }
             match self.lookup(&used) {
-                Some(Kind::Handle(element)) => entries.push(quote!(#used: Stage<#element>)),
+                Some(Kind::Handle(element)) => {
+                    entries.push(quote!(#used: Stage<#element>));
+                    views.push(used.clone());
+                }
                 Some(Kind::Param(element)) => entries.push(quote!(#used: Param<#element>)),
                 Some(Kind::Opaque) => failures.push(batch_form(
                     &used,
@@ -691,6 +1004,82 @@ impl Rewriter {
         mac.tokens = quote! {
             batch(#builder, #label); #enums #options #krate_option #shape, #scatter_clause #bracket #closure
         };
+
+        // The stage as the analysis of the batch sees it: its form and the facts of its body, read before the body is
+        // lowered (the task lowering reads the same facts for the stage's record).
+        let usage = fusion::StageUse {
+            views: &views,
+            // The target as the stage writes it, tracked or not, so that the form is the one the task lowering reads.
+            target: target.as_ref(),
+            scatter: &scatter_names,
+            atomic,
+            count: count.as_ref(),
+        };
+        let facts = fusion::stage_facts(&closure, &usage);
+        let form = usage.form();
+        // A stage whose buffers the block does not all track (a capture that is no handle or copy of one, an in-place
+        // shape on a name that is no handle), or that sits under an `if`, a `match` or a block, is a stage the analysis
+        // could not read: it is no member and it blocks every reorder across it.
+        let untracked = (target.is_some() && declared_target.is_none())
+            || views
+                .iter()
+                .any(|view| self.buffer_named(&view.unraw().to_string()).is_none());
+        let unread = untracked || self.branch > 0;
+        let reason = if self.branch > 0 {
+            "the stage is under an `if`, a `match` or a block"
+        } else if target.is_some()
+            && declared_target
+                .as_ref()
+                .is_none_or(|declared| self.buffer_named(&declared.unraw().to_string()).is_none())
+        {
+            "its in-place target is no handle the block tracks (or the block reassigns it)"
+        } else {
+            "a name it captures is no handle the block tracks (or the block reassigns it)"
+        };
+        let extent = match &declared_target {
+            _ if unread => Extent::Unknown,
+            Some(target) if form == Form::InPlace => self
+                .buffer_named(&target.unraw().to_string())
+                .and_then(|buffer| self.extents.get(&buffer).cloned())
+                .unwrap_or(Extent::Unknown),
+            _ => self.extent_of_shape(&shape),
+        };
+        let mut summary = fusion::Stage::new(
+            name.map_or_else(|| format!("#{}", self.summaries.len()), str::to_owned),
+            if unread { Form::Unknown } else { form },
+            u8::try_from(closure.inputs.len()).unwrap_or(0),
+            extent.clone(),
+            workgroup_of(&options),
+        );
+        if unread {
+            summary.unread = Some(reason.to_owned());
+        } else {
+            summary.absorb(&facts, &|used| self.buffer_named(used));
+        }
+        // The stage's result is a buffer of its own, written at the own index; an in-place stage's result is its target.
+        let result = self.tracked.len();
+        if let (Some(label), syn::ReturnType::Type(..)) = (name, &closure.output) {
+            if !unread {
+                summary.touch(result, label, Access::write(Reach::Own));
+            }
+            self.extents.insert(result, extent);
+        } else if name.is_some()
+            && let Some(target) = &declared_target
+        {
+            // The result of an in-place stage is its target's buffer; a target the analysis cannot resolve leaves the
+            // result with no buffer too.
+            match self.buffer_named(&target.unraw().to_string()) {
+                Some(buffer) => {
+                    self.aliases.insert(result, buffer);
+                }
+                None => {
+                    self.no_buffer.insert(result);
+                }
+            }
+        }
+        self.summaries.push(summary);
+        #[cfg(test)]
+        self.stage_log.push((mac.tokens.clone(), facts, form));
 
         match &closure.output {
             syn::ReturnType::Type(_, ty) => {
@@ -743,6 +1132,14 @@ impl VisitMut for Rewriter {
                     unreachable!("the init is a method call")
                 };
                 let is_input = call.method == "input";
+                // The buffer's extent is what its argument spells (`b.input::<T>(&size)`, `b.input::<T>(n)`).
+                if is_input
+                    && label.is_some()
+                    && let Some(shape) = call.args.first()
+                {
+                    let extent = self.extent_of_shape(shape);
+                    self.extents.insert(self.tracked.len(), extent);
+                }
                 self.complete_input(call);
                 let turbofish = call
                     .turbofish
@@ -796,6 +1193,39 @@ impl VisitMut for Rewriter {
                 {
                     self.check_element(element);
                     kind = Kind::Handle(element.clone());
+                    // A view of another handle's words is the same buffer to the analysis.
+                    // A receiver the analysis cannot resolve leaves the view with no buffer.
+                    if named.is_some() {
+                        let buffer = match local.init.as_ref().map(|init| &*init.expr) {
+                            Some(syn::Expr::MethodCall(call)) => match &*call.receiver {
+                                syn::Expr::Path(path) => {
+                                    path.path.get_ident().and_then(|receiver| {
+                                        self.buffer_named(&receiver.unraw().to_string())
+                                    })
+                                }
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        match buffer {
+                            Some(buffer) => {
+                                self.aliases.insert(self.tracked.len(), buffer);
+                            }
+                            None => {
+                                self.no_buffer.insert(self.tracked.len());
+                            }
+                        }
+                    }
+                }
+                // `let alias = a;` copies the handle (a `Stage` is `Copy`): the name stays opaque to the macro, but a
+                // stage that captures it reaches `a`'s buffer.
+                if named.is_some()
+                    && let Some(init) = &local.init
+                    && let syn::Expr::Path(path) = &*init.expr
+                    && let Some(source) = path.path.get_ident()
+                    && let Some(buffer) = self.buffer_named(&source.unraw().to_string())
+                {
+                    self.copies.insert(self.tracked.len(), buffer);
                 }
             }
             Init::None => {}
@@ -848,26 +1278,46 @@ impl VisitMut for Rewriter {
 
     fn visit_expr_async_mut(&mut self, block: &mut syn::ExprAsync) {
         self.unrecorded.push("an `async` block");
-        syn::visit_mut::visit_expr_async_mut(self, block);
+        self.scoped(|me| syn::visit_mut::visit_expr_async_mut(me, block));
         self.unrecorded.pop();
     }
 
     fn visit_expr_for_loop_mut(&mut self, expr: &mut syn::ExprForLoop) {
         self.unrecorded.push("a loop");
-        syn::visit_mut::visit_expr_for_loop_mut(self, expr);
+        self.scoped(|me| syn::visit_mut::visit_expr_for_loop_mut(me, expr));
         self.unrecorded.pop();
     }
 
     fn visit_expr_while_mut(&mut self, expr: &mut syn::ExprWhile) {
         self.unrecorded.push("a loop");
-        syn::visit_mut::visit_expr_while_mut(self, expr);
+        self.scoped(|me| syn::visit_mut::visit_expr_while_mut(me, expr));
         self.unrecorded.pop();
     }
 
     fn visit_expr_loop_mut(&mut self, expr: &mut syn::ExprLoop) {
         self.unrecorded.push("a loop");
-        syn::visit_mut::visit_expr_loop_mut(self, expr);
+        self.scoped(|me| syn::visit_mut::visit_expr_loop_mut(me, expr));
         self.unrecorded.pop();
+    }
+
+    fn visit_expr_if_mut(&mut self, expr: &mut syn::ExprIf) {
+        self.scoped(|me| syn::visit_mut::visit_expr_if_mut(me, expr));
+    }
+
+    fn visit_expr_match_mut(&mut self, expr: &mut syn::ExprMatch) {
+        self.scoped(|me| syn::visit_mut::visit_expr_match_mut(me, expr));
+    }
+
+    fn visit_expr_block_mut(&mut self, expr: &mut syn::ExprBlock) {
+        self.scoped(|me| syn::visit_mut::visit_expr_block_mut(me, expr));
+    }
+
+    fn visit_expr_unsafe_mut(&mut self, expr: &mut syn::ExprUnsafe) {
+        self.scoped(|me| syn::visit_mut::visit_expr_unsafe_mut(me, expr));
+    }
+
+    fn visit_expr_const_mut(&mut self, expr: &mut syn::ExprConst) {
+        self.scoped(|me| syn::visit_mut::visit_expr_const_mut(me, expr));
     }
 
     fn visit_impl_item_fn_mut(&mut self, function: &mut syn::ImplItemFn) {
@@ -905,22 +1355,47 @@ fn collect_bindings(pat: &syn::Pat, out: &mut Vec<syn::Ident>) {
 
 /// `gpu_batch!` for the process: the crate being compiled is the one whose manifest the ops are checked against.
 pub(crate) fn gpu_batch(input: TokenStream) -> TokenStream {
-    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR").map(std::path::PathBuf::from);
-    gpu_batch_in(input, manifest_dir.as_deref())
+    let call_line = crate::par_for::line_of(Span::call_site())
+        .or_else(|| {
+            input
+                .clone()
+                .into_iter()
+                .find_map(|token| crate::par_for::line_of(token.span()))
+        })
+        .unwrap_or(0);
+    gpu_batch_with(input, &Environment::from_process(), call_line)
+}
+
+/// [`gpu_batch`] for a crate in `manifest_dir`, outside export mode (the ops are checked against its manifest).
+#[cfg(test)]
+pub(crate) fn gpu_batch_in(
+    input: TokenStream,
+    manifest_dir: Option<&std::path::Path>,
+) -> TokenStream {
+    let environment = Environment {
+        manifest_dir: manifest_dir.map(std::path::Path::to_path_buf),
+        ..Environment::default()
+    };
+    gpu_batch_with(input, &environment, 0)
 }
 
 /// `gpu_batch!` for the crate in `manifest_dir`, when known. The call is in two steps when a parameter or an element of
 /// the block is a type of the user's (a GPU enum, D270, or a GPU struct, D279): step one collects those types and
 /// expands to the chain of their callback macros ([`crate::gpu_enum`], [`crate::gpu_struct`]), which ends in this
 /// macro's hidden `@enums` form; step two, [`lower`], reads the types' tokens beside the original ones and checks each
-/// one. A block with no such type is lowered at once, as before.
-pub(crate) fn gpu_batch_in(input: TokenStream, manifest_dir: Option<&Path>) -> TokenStream {
+/// one. A block with no such type is lowered at once, as before. In export mode step two also writes the block's fusion
+/// report (the batch's name, the line of the call and the report give the file's name).
+pub(crate) fn gpu_batch_with(
+    input: TokenStream,
+    environment: &Environment,
+    call_line: u32,
+) -> TokenStream {
     if let Ok(resolved) = diagnostics::parse2::<Resolved>(Code::BatchForm, input.clone()) {
-        return lower(resolved.rest, resolved.definitions, manifest_dir);
+        return lower(resolved.rest, resolved.definitions, environment, call_line);
     }
     match step_one(&input) {
         Some(tokens) => tokens,
-        None => lower(input, Vec::new(), manifest_dir),
+        None => lower(input, Vec::new(), environment, call_line),
     }
 }
 
@@ -1104,10 +1579,22 @@ fn step_one(input: &TokenStream) -> Option<TokenStream> {
 
 /// Step two, or the whole of a call with no enum: `gpu_batch!` lowered, `enums` being the definitions the callback
 /// chain collected (each a stage may copy into its module).
-fn lower(input: TokenStream, enums: Vec<syn::Item>, manifest_dir: Option<&Path>) -> TokenStream {
+fn lower(
+    input: TokenStream,
+    enums: Vec<syn::Item>,
+    environment: &Environment,
+    call_line: u32,
+) -> TokenStream {
     let mut krate = None;
     let mut device = None;
-    match expand(input, &enums, &mut krate, &mut device, manifest_dir) {
+    match expand(
+        input,
+        &enums,
+        &mut krate,
+        &mut device,
+        environment,
+        call_line,
+    ) {
         Ok(tokens) => match krate {
             Some(path) => crate::forward::forward_crate(tokens, &path),
             None => tokens,
@@ -1172,8 +1659,10 @@ fn expand(
     enums: &[syn::Item],
     krate: &mut Option<syn::Path>,
     device_seen: &mut Option<TokenStream>,
-    manifest_dir: Option<&Path>,
+    environment: &Environment,
+    call_line: u32,
 ) -> syn::Result<TokenStream> {
+    let manifest_dir = environment.manifest_dir.as_deref();
     let parsed = diagnostics::parse2::<Input>(Code::BatchForm, input)?;
     let enums_clause = definitions_clause_of(enums)?;
     let Input {
@@ -1221,6 +1710,13 @@ fn expand(
     };
 
     let facade_given = written.is_some();
+    let mut mutations = Mutations::default();
+    for statement in &stmts {
+        mutations.visit_stmt(statement);
+    }
+    if let Some(tail) = &tail {
+        mutations.visit_expr(tail);
+    }
     let mut rewriter = Rewriter {
         builder: builder.clone(),
         krate: written,
@@ -1230,6 +1726,15 @@ fn expand(
         first_op: None,
         enums: enums_clause,
         defs: enums.to_vec(),
+        summaries: Vec::new(),
+        aliases: HashMap::new(),
+        no_buffer: HashSet::new(),
+        extents: HashMap::new(),
+        copies: HashMap::new(),
+        mutated: mutations.finish(),
+        branch: 0,
+        #[cfg(test)]
+        stage_log: Vec::new(),
         error: None,
     };
     for statement in &mut stmts {
@@ -1240,6 +1745,25 @@ fn expand(
     }
     if let Some(error) = rewriter.error.take() {
         return Err(error);
+    }
+    #[cfg(test)]
+    LAST_READ.with(|slot| {
+        *slot.borrow_mut() = Some(BatchRead {
+            summaries: rewriter.summaries.clone(),
+            stages: std::mem::take(&mut rewriter.stage_log),
+        });
+    });
+    // Export mode: what a fused kernel could take of this block, for `cargo gust fusion`.
+    if environment.export_dir.is_some() {
+        let batch = name.value();
+        let report = fusion::diagnose(&rewriter.summaries).to_json(&batch);
+        if let Err(message) = environment.write_report(&batch, call_line, &report) {
+            return Err(diagnostics::error_at(
+                Code::ExportWriteFailed,
+                Span::call_site(),
+                message,
+            ));
+        }
     }
     // The ops are gust-algo's: with `crate(<path>)` rustc speaks, as it does for a manifest it cannot read.
     if let Some(first) = &rewriter.first_op

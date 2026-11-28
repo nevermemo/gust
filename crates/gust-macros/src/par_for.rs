@@ -821,6 +821,22 @@ impl Plan {
             .map(|marker| syn::parse_quote!(#[doc = #marker]))
             .into_iter()
             .collect();
+        // A stage of a batch also tells the record what it does to each buffer (the same kind of attribute: nothing
+        // reads it but the module expansion, which removes it from the kernel it keeps, so it is in no Slang, key or
+        // rustdoc).
+        let reach_marker: Vec<syn::Attribute> = self
+            .task
+            .as_ref()
+            .and_then(|task| {
+                let buffers: Vec<(syn::Ident, syn::Ident)> = self
+                    .buffers()
+                    .map(|(name, ..)| (name.clone(), self.kernel_name(name, names)))
+                    .collect();
+                task.reach_marker(&buffers)
+            })
+            .map(|marker| syn::parse_quote!(#[doc = #marker]))
+            .into_iter()
+            .collect();
         syn::parse_quote! {
             mod #ident {
                 #(#enum_items)*
@@ -834,6 +850,7 @@ impl Plan {
                 }
 
                 #(#scatter_marker)*
+                #(#reach_marker)*
                 #[kernel(workgroup_size(#x, #y, #z))]
                 pub fn run(#gid: SV_DispatchThreadID, #ext: Uniform<#record>, #(#parameters,)*) {
                     if #guard {

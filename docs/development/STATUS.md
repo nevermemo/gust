@@ -1550,6 +1550,12 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       (schema 6) carries per-buffer read and write facts, and `cargo gust fusion` reports the chain and sibling
       pairs that may fuse and names the stages it cannot read. Facts reach the record only; no run-time reading
       path. The registered order rule chose sibling fusion first (2 sibling pairs, 4 chains in the rule set).
+    - m14.pfsib0 and m14.pfsibM1 merged (pf.sib M slices 0 and 1): retype views of every handle keep their
+      buffer; a fused sibling pair runs as one kernel through a hidden clause, equal to its members on the CPU
+      twin and on both adapters; no batch fuses yet (slice 2 adds the grouping). Early gate (kill only) not
+      killed: on the Radeon 890M the fused pair took 0.71 to 0.78 of its members' time at 2^22 and 2^24 rows;
+      the RTX 5090 run was void by its speed-state probe. Owner, not blocking: the AC power overlay reads
+      best power efficiency and the vendor profiles were not read; timed series record it.
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

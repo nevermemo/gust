@@ -48,12 +48,19 @@ use crate::{
 /// `par_for::Names`).
 pub(crate) const OUT: &str = "__gust_task_out";
 
+/// The name of the second result buffer of a fused stage (the hidden `fused(..)` clause), under the same rule as [`OUT`].
+pub(crate) const OUT2: &str = "__gust_task_out2";
+
 fn form(tokens: impl ToTokens, message: impl std::fmt::Display) -> syn::Error {
     diagnostics::error(Code::TaskForm, tokens, message)
 }
 
 /// The hidden clause `gpu_batch!` puts in front of the stages it rewrites: `batch(<builder>, "<name of the let>");`.
+#[derive(Clone)]
 pub(crate) struct BatchClause {
+    /// The name of the second stage of a fused kernel: the hidden clause `fused("<name>");`, which only a hand-written
+    /// call has (`gpu_batch!` never writes it). The input then holds two stages, this one and that one.
+    pub(crate) second: Option<String>,
     /// The builder of the block (`b` of `|b| { .. }`).
     pub(crate) builder: syn::Ident,
     /// The name of the stage's `let`; `None` for a stage that no `let` names.
@@ -67,7 +74,10 @@ pub(crate) struct BatchClause {
 }
 
 /// The macro input as written: the options, the shape (or the in-place target), the capture list, the closure.
+#[derive(Clone)]
 pub(crate) struct Input {
+    /// The second stage of a fused kernel, as written after the first.
+    second: Option<Box<Input>>,
     batch: Option<BatchClause>,
     pub(crate) options: Options,
     pub(crate) shape: syn::Expr,
@@ -142,6 +152,20 @@ fn parse_batch_clause(input: ParseStream) -> syn::Result<Option<BatchClause>> {
     let name: syn::LitStr = content.parse()?;
     input.parse::<Token![;]>()?;
     let name = name.value();
+    // The hidden `fused("<name>");` clause: this stage and the one named so are one kernel.
+    let mut second = None;
+    if input
+        .cursor()
+        .ident()
+        .is_some_and(|(keyword, _)| keyword == "fused")
+        && is_fused_clause(input)
+    {
+        input.parse::<syn::Ident>()?;
+        let content;
+        syn::parenthesized!(content in input);
+        second = Some(content.parse::<syn::LitStr>()?.value());
+        input.parse::<Token![;]>()?;
+    }
     let mut enums = Vec::new();
     let mut structs = Vec::new();
     if input
@@ -169,6 +193,7 @@ fn parse_batch_clause(input: ParseStream) -> syn::Result<Option<BatchClause>> {
     Ok(Some(BatchClause {
         builder,
         name: (!name.is_empty()).then_some(name),
+        second,
         enums,
         structs,
     }))
@@ -177,6 +202,32 @@ fn parse_batch_clause(input: ParseStream) -> syn::Result<Option<BatchClause>> {
 impl Parse for Input {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let batch = parse_batch_clause(input)?;
+        let second_clause = batch.as_ref().and_then(|clause| {
+            clause.second.as_ref().map(|name| BatchClause {
+                builder: clause.builder.clone(),
+                name: Some(name.clone()),
+                second: None,
+                enums: clause.enums.clone(),
+                structs: clause.structs.clone(),
+            })
+        });
+        let mut first = Self::member(input, batch)?;
+        if let Some(clause) = second_clause {
+            first.second = Some(Box::new(Self::member(input, Some(clause))?));
+        }
+        if !input.is_empty() {
+            return Err(form(
+                input.cursor().token_stream(),
+                "`gpu_task!` ends with its closure",
+            ));
+        }
+        Ok(first)
+    }
+}
+
+impl Input {
+    /// One stage as written: its options, shape, list and closure, and the comma after it when there is one.
+    fn member(input: ParseStream, batch: Option<BatchClause>) -> syn::Result<Self> {
         let options = parse_options(input)?;
         let shape: syn::Expr = input.parse()?;
         input.parse::<Token![,]>()?;
@@ -202,13 +253,8 @@ impl Parse for Input {
             }
         };
         let _ = input.parse::<Option<Token![,]>>()?;
-        if !input.is_empty() {
-            return Err(form(
-                input.cursor().token_stream(),
-                "`gpu_task!` ends with its closure",
-            ));
-        }
         Ok(Self {
+            second: None,
             batch,
             options,
             shape,
@@ -246,6 +292,21 @@ pub(crate) struct TaskPlan {
     atomic: bool,
     /// A stage of a `gpu_batch!`: what its captures are and where it is recorded.
     batch: Option<BatchStage>,
+    /// The second stage of a fused kernel (see [`TaskPlan::fused`]): this plan's own body is the first stage's.
+    second: Option<Box<Second>>,
+}
+
+/// The second stage of a fused kernel: its body, which runs in a block of its own after the first stage's, and the
+/// buffers each of the two stages reads, by name (what `Batch::stages()` lists for each).
+struct Second {
+    /// The name of the stage's `let`, which names its result buffer.
+    name: String,
+    /// The loop variable of the stage, bound to the own index inside its block.
+    axis: Option<syn::Ident>,
+    stmts: Vec<syn::Stmt>,
+    tail: syn::Expr,
+    first_reads: Vec<syn::Ident>,
+    second_reads: Vec<syn::Ident>,
 }
 
 /// What a stage of a batch captures: handles of the block (flat views of its buffers), parameters, and host scalars.
@@ -397,6 +458,159 @@ fn width_name(name: &syn::Ident) -> syn::Ident {
 }
 
 impl TaskPlan {
+    /// The fused kernel of two free 1-D stages of one batch (the hidden `fused(..)` clause): the first stage's plan
+    /// carrying the second's body, and the union of what the two capture. `axis_b` is the second closure's loop
+    /// variable. Each refusal is by name.
+    pub(crate) fn fused(
+        first: Self,
+        second: Self,
+        axis_b: Option<syn::Ident>,
+    ) -> syn::Result<Self> {
+        let (Some(mut a), Some(b)) = (first.batch, second.batch) else {
+            unreachable!("a fused member is a stage of a batch")
+        };
+        let builder = a.builder.clone();
+        let refuse = |message: &str| Err(batch_form(&builder, message));
+        let free = |plan_target: &Option<(syn::Ident, syn::Expr)>,
+                    scatter: &[syn::Ident],
+                    atomic: bool,
+                    rank: usize,
+                    second: bool| {
+            plan_target.is_none() && scatter.is_empty() && !atomic && rank == 1 && !second
+        };
+        if !free(
+            &first.target,
+            &first.scatter,
+            first.atomic,
+            first.rank,
+            first.second.is_some(),
+        ) || !free(
+            &second.target,
+            &second.scatter,
+            second.atomic,
+            second.rank,
+            second.second.is_some(),
+        ) {
+            return refuse(
+                "a fused kernel is two free 1-D stages (`|i| -> T { .. }`): not an in-place, scatter, atomic or 2-D stage",
+            );
+        }
+        let (Some(tail_a), Some(tail_b)) = (first.tail, second.tail) else {
+            return refuse("a fused kernel is two free 1-D stages with a result each");
+        };
+        let (Extent::Shape(shape_a), Extent::Shape(shape_b)) = (&first.extent, &second.extent)
+        else {
+            return refuse("a fused kernel is two free 1-D stages");
+        };
+        if quote!(#shape_a).to_string() != quote!(#shape_b).to_string() {
+            return refuse("the two stages of a fused kernel have one shape");
+        }
+        if a.builder != b.builder {
+            return refuse("the two stages of a fused kernel belong to one builder");
+        }
+        if a.enum_result.is_some() || b.enum_result.is_some() {
+            return refuse("a stage whose result is an enum is not fused");
+        }
+        if a.facts.atomic || b.facts.atomic {
+            return refuse("a stage that calls an atomic is not fused");
+        }
+        if !a.enum_params.is_empty()
+            || !b.enum_params.is_empty()
+            || !a.enum_views.is_empty()
+            || !b.enum_views.is_empty()
+            || !a.enum_checks.is_empty()
+            || !b.enum_checks.is_empty()
+        {
+            return refuse("a stage with an enum parameter or element is not fused");
+        }
+        let returns = |stmts: &[syn::Stmt], tail: &syn::Expr| {
+            let mut tokens = TokenStream::new();
+            for stmt in stmts {
+                stmt.to_tokens(&mut tokens);
+            }
+            tail.to_tokens(&mut tokens);
+            mentions_return(tokens)
+        };
+        if returns(&first.stmts, &tail_a) || returns(&second.stmts, &tail_b) {
+            return refuse(
+                "a stage with a `return` is not fused: it would end the other stage's work too",
+            );
+        }
+        if a.views
+            .iter()
+            .chain(&b.views)
+            .any(|view| view.target || view.scatter)
+        {
+            return refuse("a fused kernel only reads its handles");
+        }
+        let first_reads: Vec<syn::Ident> = a.views.iter().map(|view| view.name.clone()).collect();
+        let second_reads: Vec<syn::Ident> = b.views.iter().map(|view| view.name.clone()).collect();
+        for view in b.views {
+            match a.views.iter().find(|own| own.name == view.name) {
+                Some(own) if own.rank != view.rank => {
+                    return refuse("a handle has one rank in both stages of a fused kernel");
+                }
+                Some(_) => {}
+                None => a.views.push(view),
+            }
+        }
+        for param in b.params {
+            if !a.params.contains(&param) {
+                a.params.push(param);
+            }
+        }
+        for scalar in b.scalars {
+            if !a.scalars.contains(&scalar) {
+                a.scalars.push(scalar);
+            }
+        }
+        for (definition, decoder) in b.enums {
+            if !a.enums.iter().any(|(own, _)| own.ident == definition.ident) {
+                a.enums.push((definition, decoder));
+            }
+        }
+        for definition in b.structs {
+            if !a.structs.iter().any(|own| own.ident == definition.ident) {
+                a.structs.push(definition);
+            }
+        }
+        for element in b.struct_elements {
+            if !a.struct_elements.iter().any(|own| own.name == element.name) {
+                a.struct_elements.push(element);
+            }
+        }
+        for (name, access) in b.facts.accesses {
+            match a
+                .facts
+                .accesses
+                .iter_mut()
+                .find(|(known, _)| *known == name)
+            {
+                Some((_, known)) => *known = known.join(access),
+                None => a.facts.accesses.push((name, access)),
+            }
+        }
+        a.facts.accesses.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(Self {
+            rank: 1,
+            extent: first.extent,
+            stmts: first.stmts,
+            tail: Some(tail_a),
+            target: None,
+            scatter: Vec::new(),
+            atomic: false,
+            batch: Some(a),
+            second: Some(Box::new(Second {
+                name: b.name.unwrap_or_default(),
+                axis: axis_b,
+                stmts: second.stmts,
+                tail: tail_b,
+                first_reads,
+                second_reads,
+            })),
+        })
+    }
+
     /// The statements of the kernel body: the closure's own, then (a free stage) the write of its result at the
     /// invocation's own index. `gid`, `ext`, `width` and `out` are the names the module being built gives the dispatch
     /// id, the extent record, its first extent and the result buffer.
@@ -406,8 +620,25 @@ impl TaskPlan {
         ext: &syn::Ident,
         width: &syn::Ident,
         out: &syn::Ident,
+        out2: &syn::Ident,
         linear: Option<&TokenStream>,
     ) -> Vec<syn::Stmt> {
+        if let (Some(second), Some(tail)) = (&self.second, &self.tail) {
+            // A fused kernel: each stage's statements and store in a block of its own, so that neither sees the
+            // other's locals. Both are free 1-D stages (checked by `fused`), indexed by the invocation's own id.
+            let (mut first_block, mut second_block) = (self.stmts.clone(), Vec::new());
+            first_block.push(syn::parse_quote!(#out[#gid.x] = #tail;));
+            if let Some(axis) = &second.axis {
+                second_block.push(syn::parse_quote!(let #axis = #gid.x;));
+            }
+            second_block.extend(second.stmts.iter().cloned());
+            let second_tail = &second.tail;
+            second_block.push(syn::parse_quote!(#out2[#gid.x] = #second_tail;));
+            return vec![
+                syn::parse_quote!({ #(#first_block)* }),
+                syn::parse_quote!({ #(#second_block)* }),
+            ];
+        }
         let mut statements = self.stmts.clone();
         if let Some(tail) = &self.tail {
             let index = if let Some(linear) = linear {
@@ -503,7 +734,7 @@ impl TaskPlan {
         let entries: Vec<(String, crate::fusion::Access)> = buffers
             .iter()
             .map(|(binding, kernel)| {
-                let access = if binding == OUT {
+                let access = if binding == OUT || binding == OUT2 {
                     crate::fusion::Access::write(crate::fusion::Reach::Own)
                 } else {
                     batch.facts.access_of(&binding.unraw().to_string())
@@ -1788,6 +2019,7 @@ fn plan_of(input: Input, profile: Profile) -> syn::Result<Plan> {
         scatter,
         list,
         closure,
+        second: _,
     } = input;
     let atomic = matches!(&scatter, Some((keyword, _)) if keyword == "atomic");
     let scatter: Vec<syn::Ident> = match &scatter {
@@ -2168,6 +2400,7 @@ fn plan_of(input: Input, profile: Profile) -> syn::Result<Plan> {
         scatter,
         atomic,
         batch,
+        second: None,
     });
     Ok(plan)
 }
@@ -2982,6 +3215,47 @@ impl TaskPlan {
         let output_element = self.output_element(plan);
         let output_rank = rank_type(self.rank);
         let out = format_ident!("{}", OUT);
+        let out2 = format_ident!("{}", OUT2);
+        let fused = self.second.as_deref();
+        let output2_element = fused.map(|_| match &binding_of(plan, &out2).kind {
+            Kind::Slice { element, .. } => element.host.clone(),
+            _ => unreachable!("the second output of a fused stage is a slice binding"),
+        });
+        let abandon = if fused.is_some() {
+            quote!(__gust_draft.abandon_pair())
+        } else {
+            quote!(__gust_draft.abandon())
+        };
+        let returns = match &output2_element {
+            Some(second) => quote!((
+                ::gust::batch::Stage<#output_element, #output_rank>,
+                ::gust::batch::Stage<#second, #output_rank>
+            )),
+            None => quote!(::gust::batch::Stage<#output_element, #output_rank>),
+        };
+        let finish_head = match &output2_element {
+            Some(second) => {
+                quote!(finish_pair::<#output_element, #second, #output_rank, run, _, #count>)
+            }
+            None => quote!(finish::<#output_element, #output_rank, run, _, #count>),
+        };
+        // The buffers each stage of a fused kernel reads, by their numbers (the order the stage bound them in).
+        let fused_reads = fused.map(|second| {
+            let ids = |names: &[syn::Ident]| -> Vec<TokenStream> {
+                names
+                    .iter()
+                    .map(|name| {
+                        let index = plan
+                            .buffers()
+                            .position(|(buffer, ..)| buffer == name)
+                            .expect("a read handle is a binding of the stage");
+                        quote!(__gust_ids[#index])
+                    })
+                    .collect()
+            };
+            let (first, next) = (ids(&second.first_reads), ids(&second.second_reads));
+            quote!(__gust_draft.fused_reads(&[#(#first),*], &[#(#next),*]);)
+        });
         let element_of = |name: &syn::Ident| match &binding_of(plan, name).kind {
             Kind::Slice { element, .. } => element.host.clone(),
             _ => unreachable!("a handle is a slice binding"),
@@ -3038,6 +3312,9 @@ impl TaskPlan {
                 let element = &element.host;
                 if *name == out {
                     quote!(let #local = __gust_draft.output::<#element>();)
+                } else if let (Some(second), true) = (fused, *name == out2) {
+                    let second_name = &second.name;
+                    quote!(let #local = __gust_draft.output_named::<#element>(#second_name);)
                 } else if batch
                     .views
                     .iter()
@@ -3207,7 +3484,7 @@ impl TaskPlan {
                 }
             }
             None => quote! {
-                __gust_draft.finish::<#output_element, #output_rank, run, _, #count>(
+                __gust_draft.#finish_head(
                     (__gust_uniform, __gust_extent, #(#locals,)*),
                     |__gust_keep| {
                         let (__gust_uniform, __gust_extent, #(#locals,)*) = __gust_keep;
@@ -3254,7 +3531,7 @@ impl TaskPlan {
                 #(#view_parameters,)*
                 #(#param_parameters,)*
                 #(#scalar_parameters,)*
-            ) -> ::gust::batch::Stage<#output_element, #output_rank>
+            ) -> #returns
             where
                 __GustD: ::gust::batch::BatchDevice + __GustPfHost + ::gust::Run<run, #count> #counted_bounds,
                 #(#enum_generics: ::gust::GpuEnum,)*
@@ -3266,20 +3543,21 @@ impl TaskPlan {
                 #(#param_ids)*
                 #(#width_ids)*
                 if !__gust_draft.ok() {
-                    return __gust_draft.abandon();
+                    return #abandon;
                 }
                 let (#(#some_locals)*) = (#(#locals,)*) else {
-                    return __gust_draft.abandon();
+                    return #abandon;
                 };
                 #extents_let
                 let __gust_ids = __gust_draft.bound();
+                #fused_reads
                 #require_count
                 let __gust_extent = ::gust::Extent::new(__gust_x, __gust_y, 1u32);
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     if let ::core::result::Result::Err(__gust_error) = __gust_check_cap::<__GustD>(__gust_extent) {
                         __gust_draft.fail_map(__gust_error);
-                        return __gust_draft.abandon();
+                        return #abandon;
                     }
                 }
                 // The extent record is made from the frame's extents and parameters, so a resize changes it.
@@ -3304,7 +3582,7 @@ impl TaskPlan {
                     ::core::result::Result::Ok(uniform) => ::std::sync::Arc::new(uniform),
                     ::core::result::Result::Err(__gust_error) => {
                         __gust_draft.fail_map(__gust_error);
-                        return __gust_draft.abandon();
+                        return #abandon;
                     }
                 };
                 let __gust_rewritten = ::std::sync::Arc::clone(&__gust_uniform);
@@ -3427,7 +3705,8 @@ fn expand_input(
     call_line: u32,
     shape: &mut Shape,
 ) -> syn::Result<TokenStream> {
-    let parsed = diagnostics::parse2::<Input>(Code::TaskForm, input)?;
+    let mut parsed = diagnostics::parse2::<Input>(Code::TaskForm, input)?;
+    let second = parsed.second.take();
     shape.krate.clone_from(&parsed.options.krate);
     shape.batch = parsed.batch.is_some();
     if let (syn::ReturnType::Type(_, ty), false) = (
@@ -3436,5 +3715,58 @@ fn expand_input(
     ) {
         shape.done = Some(quote!(::std::vec::Vec<#ty>));
     }
-    plan_of(parsed, profile)?.expand(environment, call_line)
+    let Some(second) = second else {
+        return plan_of(parsed, profile)?.expand(environment, call_line);
+    };
+    // A fused kernel (the hidden `fused(..)` clause): the one kernel of both stages, and the two stages as written,
+    // which are what the batch records when its device does not fuse this kernel (the limit fallback).
+    let builder = parsed
+        .batch
+        .as_ref()
+        .map(|clause| clause.builder.clone())
+        .expect("a fused clause is a clause of a batch");
+    let fused = Plan::fused(
+        plan_of(parsed.clone(), profile)?,
+        plan_of((*second).clone(), profile)?,
+    )?;
+    let (fused_items, fused_value, fused_module) = fused.expand_parts(environment, call_line)?;
+    let (first_items, first_value, _) =
+        plan_of(parsed, profile)?.expand_parts(environment, call_line)?;
+    let (second_items, second_value, _) =
+        plan_of(*second, profile)?.expand_parts(environment, call_line)?;
+    Ok(quote! {
+        {
+            #fused_items
+            #first_items
+            #second_items
+            if #builder.fuses(&<#fused_module::run as ::gust::Kernel>::DESCRIPTOR) {
+                #fused_value
+            } else {
+                (#first_value, #second_value)
+            }
+        }
+    })
+}
+
+/// Whether the tokens mention the keyword `return`, at any depth of grouping.
+fn mentions_return(tokens: TokenStream) -> bool {
+    tokens.into_iter().any(|tree| match tree {
+        proc_macro2::TokenTree::Ident(ident) => ident == "return",
+        proc_macro2::TokenTree::Group(group) => mentions_return(group.stream()),
+        _ => false,
+    })
+}
+
+/// Whether the input continues with `fused ( "<name>" ) ;`, so that a shape expression that calls a function of that
+/// name is not taken for the clause.
+fn is_fused_clause(input: ParseStream) -> bool {
+    let fork = input.fork();
+    let parsed = (|| -> syn::Result<bool> {
+        fork.parse::<syn::Ident>()?;
+        let content;
+        syn::parenthesized!(content in fork);
+        content.parse::<syn::LitStr>()?;
+        Ok(content.is_empty())
+    })();
+    parsed.unwrap_or(false) && fork.peek(Token![;])
 }

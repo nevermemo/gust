@@ -75,6 +75,9 @@ impl BatchDevice for CpuDevice {
     type Read<T: GpuPod> = CpuRead<T>;
     type Submission = CpuJob;
 
+    fn fuses(&self, _kernel: &crate::KernelDescriptor) -> bool {
+        self.fuses
+    }
     fn prepare<K, R, const N: usize>(
         &self,
         keep: R,

@@ -65,6 +65,10 @@ impl BatchDevice for HeadlessDevice {
         self.prepare_stage(keep, build)
     }
 
+    fn fuses(&self, kernel: &gust::KernelDescriptor) -> bool {
+        self.fused_kernel_fits(kernel)
+    }
+
     fn begin_frame(&self) -> Result<GpuFrame, Error> {
         Ok(Self::new_frame())
     }

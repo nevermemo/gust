@@ -652,6 +652,10 @@ pub(crate) const CPU_REQUIRED_TESTS: &[(&str, &[&str])] = &[
             "cpu_the_ops_follow_every_resize",
             // `tests/frame_time.rs`: the frame timing hook on the twin (m14.pfft).
             "twin_frame_time_is_none_and_the_frames_are_unchanged",
+            // `tests/fused.rs`: a fused pair of stages written by hand (pf.sib M, slice 1).
+            "twin_a_fused_pair_runs_as_its_members_and_equals_the_unfused_batch",
+            "twin_the_fused_kernel_on_the_cpu_equals_its_members_over_whole_buffers",
+            "twin_a_pair_over_a_shared_row_input_runs_the_fused_kernel_and_equals_its_members",
         ],
     ),
 ];

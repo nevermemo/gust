@@ -389,6 +389,14 @@ pub trait BatchDevice: MapHost + Sized + 'static {
         K: Kernel,
         R: 'static;
 
+    /// Whether a stage that fuses two siblings into the kernel `kernel` runs on this device: the device fuses at all
+    /// (the GPU does, the CPU twin keeps every stage as written) and the fused kernel passes the launch limits of the
+    /// device as it was opened. A pair for which this is false is built as its two members, so fusion never turns a
+    /// batch that builds into one that is refused.
+    fn fuses(&self, _kernel: &crate::KernelDescriptor) -> bool {
+        false
+    }
+
     /// Start a frame.
     ///
     /// # Errors
@@ -851,6 +859,12 @@ type Update<D> = Box<
 pub(crate) type Remake<D> =
     Box<dyn Fn(&D, &Layout<'_>) -> Result<<D as BatchDevice>::Prepared, Error>>;
 
+/// One stage as written, inside a fused stage.
+pub(crate) struct Member {
+    pub(crate) name: String,
+    pub(crate) reads: Vec<usize>,
+}
+
 pub(crate) struct StageRec<D: BatchDevice> {
     pub(crate) name: String,
     /// What the stage dispatches as it was sealed: `None` for an op sealed over zero elements, where nothing is
@@ -866,6 +880,10 @@ pub(crate) struct StageRec<D: BatchDevice> {
     pub(crate) write: usize,
     /// The other buffers an op writes, in order.
     pub(crate) also: Vec<usize>,
+    /// The stages a fused kernel stands for, as written: one per buffer in `written()`, in the same order, each with its
+    /// own name and reads. Empty for every other stage. `stages()` and `report()` read it, so a fusing device and one
+    /// that does not describe the same stages; the stage's own `name` ("a+b") is what frame timing shows.
+    pub(crate) members: Vec<Member>,
     /// Where a scatter stage's extents come from: its rows', which are not those of the buffers it writes. `None` for
     /// every other stage, whose extents are the written buffer's (a kernel stage) or the first operand's (an op).
     pub(crate) extent: Option<Rule>,
@@ -897,6 +915,7 @@ impl<D: BatchDevice> StageRec<D> {
             reads,
             write,
             also: Vec::new(),
+            members: Vec::new(),
             extent: None,
             remake: None,
             plan: None,
@@ -909,6 +928,13 @@ impl<D: BatchDevice> StageRec<D> {
     fn with_scatter(mut self, also: Vec<usize>, extent: Rule) -> Self {
         self.also = also;
         self.extent = Some(extent);
+        self
+    }
+
+    /// A fused stage: the second output and the two stages as written. Both outputs have the extents of the first.
+    fn with_fused(mut self, also: Vec<usize>, members: Vec<Member>) -> Self {
+        self.also = also;
+        self.members = members;
         self
     }
 
@@ -936,6 +962,7 @@ impl<D: BatchDevice> StageRec<D> {
             reads,
             write: written[0].0,
             also: written[1..].iter().map(|(id, _)| *id).collect(),
+            members: Vec::new(),
             extent: None,
             remake: None,
             plan: Some(plan),
@@ -1091,6 +1118,18 @@ impl<D: BatchDevice> Batch<D> {
         &self.core.name
     }
 
+    /// The names of the batch's passes as frame timing names them: a fused pair is one entry, `"a+b"`, and every other
+    /// stage its own name. Not the description (`stages()` lists the stages as written). Test support.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn pass_names(&self) -> Vec<String> {
+        self.core
+            .stages
+            .iter()
+            .map(|stage| stage.name.clone())
+            .collect()
+    }
+
     /// The stages in the order they run, by the name of their `let`: one entry per buffer a stage writes (an op with
     /// several outputs, such as `compact`, lists each by its own name, every one with the op's reads). The extents are
     /// the ones the last frame submitted or encoded left (a resize changes them). A scatter stage lists each of its
@@ -1110,21 +1149,45 @@ impl<D: BatchDevice> Batch<D> {
             .stages
             .iter()
             .flat_map(|stage| {
+                let named = |reads: &[usize]| -> Vec<String> {
+                    reads
+                        .iter()
+                        .map(|&id| buffers[id].name.to_string())
+                        .collect()
+                };
+                if !stage.members.is_empty() {
+                    // A fused stage lists the stages as written, each by its own name and reads.
+                    let dims = &dims;
+                    return stage
+                        .members
+                        .iter()
+                        .zip(stage.written())
+                        .map(|(member, id)| StageInfo {
+                            name: member.name.clone(),
+                            dims: dims[id],
+                            reads: named(&member.reads),
+                        })
+                        .collect::<Vec<_>>();
+                }
                 let reads: Vec<String> = stage
                     .reads
                     .iter()
                     .map(|&id| buffers[id].name.to_string())
                     .collect();
                 let dims = &dims;
-                stage.written().enumerate().map(move |(k, id)| StageInfo {
-                    name: if k == 0 {
-                        stage.name.clone()
-                    } else {
-                        buffers[id].name.to_string()
-                    },
-                    dims: dims[id],
-                    reads: reads.clone(),
-                })
+                stage
+                    .written()
+                    .enumerate()
+                    .map(|(k, id)| StageInfo {
+                        name: if k == 0 {
+                            stage.name.clone()
+                        } else {
+                            buffers[id].name.to_string()
+                        },
+                        dims: dims[id],
+                        reads: reads.clone(),
+                    })
+                    .collect::<Vec<_>>()
             })
             .collect()
     }
@@ -1168,7 +1231,13 @@ impl<D: BatchDevice> Batch<D> {
             .collect();
         drop(run);
         Report {
-            stages: self.core.stages.len(),
+            // A fused stage counts the stages it stands for.
+            stages: self
+                .core
+                .stages
+                .iter()
+                .map(|stage| stage.members.len().max(1))
+                .sum(),
             buffers: per_buffer.len(),
             bytes: per_buffer.iter().map(|(_, bytes)| bytes).sum(),
             per_buffer,
@@ -1445,6 +1514,14 @@ impl<D: BatchDevice> Builder<D> {
         }
     }
 
+    /// Whether the batch's device runs the fused kernel `kernel` in place of the two stages it stands for (see
+    /// [`BatchDevice::fuses`]). Macro support.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn fuses(&self, kernel: &crate::KernelDescriptor) -> bool {
+        self.state.borrow().device.fuses(kernel)
+    }
+
     /// Begin recording a stage of this shape. Macro support.
     #[doc(hidden)]
     pub fn draft<S: IntoShape<Rank = R>, R: Rank>(&self, shape: &S) -> StageDraft<'_, D> {
@@ -1469,6 +1546,8 @@ impl<D: BatchDevice> Builder<D> {
             write: None,
             also: Vec::new(),
             scatter: false,
+            second: None,
+            members: Vec::new(),
             ok: true,
         }
     }
@@ -1604,6 +1683,10 @@ pub struct StageDraft<'b, D: BatchDevice> {
     also: Vec<usize>,
     /// The stage is a scatter stage: its extents are its rows', not those of the buffers it writes.
     scatter: bool,
+    /// The name of the second output of a fused stage (it is in `also`).
+    second: Option<String>,
+    /// The two stages of a fused stage as written (see `StageRec::members`).
+    members: Vec<Member>,
     ok: bool,
 }
 
@@ -1640,6 +1723,8 @@ impl<'b, D: BatchDevice> StageDraft<'b, D> {
             write: None,
             also: Vec::new(),
             scatter: false,
+            second: None,
+            members: Vec::new(),
             ok: false,
         }
     }
@@ -1791,11 +1876,56 @@ impl<'b, D: BatchDevice> StageDraft<'b, D> {
         Some(buffer)
     }
 
+    /// The second result buffer of a fused stage, named `name`: new, zeroed, of the stage's extents, written beside the
+    /// first (`output`) by the same kernel. Macro support.
+    pub fn output_named<T: GpuPod>(&mut self, name: &str) -> Option<Arc<D::Buffer<T>>>
+    where
+        D::Buffer<T>: 'static,
+    {
+        let mut state = self.builder.state.borrow_mut();
+        let Some((id, buffer)) =
+            state.add_buffer_ruled::<T>(name.to_owned(), false, self.dims, self.rule)
+        else {
+            self.ok = false;
+            return None;
+        };
+        self.also.push(id);
+        self.bound.push(id);
+        self.second = Some(name.to_owned());
+        Some(buffer)
+    }
+
+    /// Say which of the bound buffers (by their numbers) each of the two stages of a fused stage reads, as written.
+    /// Call it after both outputs are taken. Macro support.
+    pub fn fused_reads(&mut self, first: &[usize], second: &[usize]) {
+        let second_name = self.second.clone().unwrap_or_default();
+        self.members = vec![
+            Member {
+                name: self.name.clone(),
+                reads: first.to_vec(),
+            },
+            Member {
+                name: second_name,
+                reads: second.to_vec(),
+            },
+        ];
+    }
+
     /// The stage's handle when it could not be recorded (an error is in the builder): a handle no frame accepts.
     #[must_use]
     pub fn abandon<T, Rk>(self) -> Stage<T, Rk> {
         let state = self.builder.state.borrow();
         Stage::new(state.id, usize::MAX, self.dims)
+    }
+
+    /// [`abandon`](Self::abandon) for a fused stage: the two handles no frame accepts. Macro support.
+    #[must_use]
+    pub fn abandon_pair<T, U, Rk>(self) -> (Stage<T, Rk>, Stage<U, Rk>) {
+        let state = self.builder.state.borrow();
+        (
+            Stage::new(state.id, usize::MAX, self.dims),
+            Stage::new(state.id, usize::MAX, self.dims),
+        )
     }
 
     /// Record an error of the map layer (a limit of the device, a uniform that would not be made).
@@ -1837,24 +1967,76 @@ impl<'b, D: BatchDevice> StageDraft<'b, D> {
         K: Kernel,
         R: 'static,
     {
+        let (batch, dims) = (self.builder.state.borrow().id, self.dims);
+        match self.seal(keep, build, update, keep_with) {
+            Some(ids) => Stage::new(batch, ids[0], dims),
+            None => Stage::new(batch, usize::MAX, dims),
+        }
+    }
+
+    /// [`finish`](Self::finish) for a fused stage (two outputs, `output` then `output_named`): the handles of both
+    /// results, in that order. The stage is one kernel call; it is named "a+b" for frame timing, and `stages()` and
+    /// `report()` still describe the two stages as written (`fused_reads`).
+    pub fn finish_pair<T, U, Rk, K, R, const N: usize>(
+        self,
+        keep: R,
+        build: impl for<'o> Fn(&'o R) -> Call<'o, D, K, N> + Copy + 'static,
+        update: impl Fn(&D, &mut D::Frame, &Values) -> Result<(), D::Error> + 'static,
+        keep_with: impl Fn(&Layout<'_>) -> Result<R, Error> + 'static,
+    ) -> (Stage<T, Rk>, Stage<U, Rk>)
+    where
+        D: Run<K, N>,
+        K: Kernel,
+        R: 'static,
+    {
+        let (batch, dims) = (self.builder.state.borrow().id, self.dims);
+        match self.seal(keep, build, update, keep_with) {
+            Some(ids) if ids.len() == 2 => (
+                Stage::new(batch, ids[0], dims),
+                Stage::new(batch, ids[1], dims),
+            ),
+            _ => (
+                Stage::new(batch, usize::MAX, dims),
+                Stage::new(batch, usize::MAX, dims),
+            ),
+        }
+    }
+
+    /// Record the stage in the batch: the numbers of the buffers it writes, or `None` when it could not be recorded
+    /// (the error is in the builder).
+    fn seal<K, R, const N: usize>(
+        self,
+        keep: R,
+        build: impl for<'o> Fn(&'o R) -> Call<'o, D, K, N> + Copy + 'static,
+        update: impl Fn(&D, &mut D::Frame, &Values) -> Result<(), D::Error> + 'static,
+        keep_with: impl Fn(&Layout<'_>) -> Result<R, Error> + 'static,
+    ) -> Option<Vec<usize>>
+    where
+        D: Run<K, N>,
+        K: Kernel,
+        R: 'static,
+    {
         let Self {
             builder,
-            name,
-            dims,
+            mut name,
             reads,
             params,
             write,
             also,
             scatter,
             rule,
+            second,
+            members,
             ok,
             ..
         } = self;
         let mut state = builder.state.borrow_mut();
-        let dud = Stage::new(state.id, usize::MAX, dims);
         let (true, Some(write)) = (ok, write) else {
-            return dud;
+            return None;
         };
+        if let (false, Some(second)) = (members.is_empty(), &second) {
+            name = format!("{name}+{second}");
+        }
         match state.device.prepare(keep, build) {
             Ok(prepared) => {
                 let remake: Remake<D> = Box::new(move |device, layout| {
@@ -1865,11 +2047,16 @@ impl<'b, D: BatchDevice> StageDraft<'b, D> {
                 let mut rec =
                     StageRec::kernel(name, prepared, Box::new(update), params, reads, write)
                         .with_remake(remake);
+                let mut written = vec![write];
                 if scatter {
+                    written.extend(&also);
                     rec = rec.with_scatter(also, rule);
+                } else if !members.is_empty() {
+                    written.extend(&also);
+                    rec = rec.with_fused(also, members);
                 }
                 state.stages.push(rec);
-                Stage::new(state.id, write, dims)
+                Some(written)
             }
             Err(error) => {
                 let batch = state.name.clone();
@@ -1878,7 +2065,7 @@ impl<'b, D: BatchDevice> StageDraft<'b, D> {
                     stage: name,
                     source: D::map_error(error),
                 });
-                dud
+                None
             }
         }
     }

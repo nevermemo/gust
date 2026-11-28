@@ -2,7 +2,7 @@
 
 use core::any::Any;
 
-use gust::{Call, Kernel, Run};
+use gust::{Call, Kernel, KernelDescriptor, ParameterDescriptor, ParameterKind, Run};
 
 use crate::{BufferDispatch, Error, HeadlessDevice, PreparedDispatch};
 
@@ -43,6 +43,32 @@ impl HeadlessDevice {
 }
 
 impl HeadlessDevice {
+    /// Whether a fused kernel passes the launch checks that depend on the kernel alone, against the limits this device
+    /// was opened with or lowered to (the workgroup size, the buffer counts and the binding indices): the checks a
+    /// launch of it would make, minus the ones that depend on the extent, which the members share.
+    pub(super) fn fused_kernel_fits(&self, kernel: &KernelDescriptor) -> bool {
+        let resources: Vec<&ParameterDescriptor> = kernel
+            .parameters
+            .iter()
+            .filter(|parameter| parameter.binding.is_some())
+            .collect();
+        let count = |kind: ParameterKind| {
+            resources
+                .iter()
+                .filter(|parameter| parameter.kind == kind)
+                .count()
+        };
+        crate::check_kernel_limits(
+            &self.limits,
+            kernel,
+            count(ParameterKind::Storage),
+            count(ParameterKind::Uniform),
+            crate::texture::TextureCounts::NONE,
+        )
+        .is_ok()
+            && crate::check_binding_indices(&self.limits, kernel, &resources).is_ok()
+    }
+
     /// Validate and prepare a list of dispatches as one stage, as `prepare_stage` does for one call:
     /// the library ops of a batch (gust-algo's reductions, scans and compaction) are several dispatches in order.
     ///

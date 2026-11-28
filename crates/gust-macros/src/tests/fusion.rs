@@ -795,3 +795,40 @@ fn a_retype_of_a_name_that_is_no_handle_of_the_block_has_no_buffer() {
     );
     assert_eq!(summaries[0].form, Form::Unknown);
 }
+
+#[test]
+fn a_retype_of_a_stage_result_in_a_plain_block_leaves_the_stages_read() {
+    // The D275 idiom: `raw` is a stage result, `bad` its view; a stage on either is a stage the analysis reads.
+    let (summaries, report) = block(
+        "let raw = gpu_task!(N, |i| -> u32 { 9u32 + i * 0u32 });
+         let bad: Stage<u32> = raw.retype::<u32>();
+         let seen = gpu_task!(N, |i| -> u32 { bad[i] + 1u32 });
+         let again = gpu_task!(N, |i| -> u32 { raw[i] + 2u32 });",
+    );
+    assert!(summaries.iter().all(|stage| stage.form != Form::Unknown));
+    assert!(report.unread.is_empty(), "{:?}", report.unread);
+}
+
+#[test]
+fn a_retype_of_an_annotated_input_or_of_a_view_leaves_the_stages_read() {
+    let (summaries, report) = block(
+        "let raw: Stage<u32> = b.input(N);
+         let v: Stage<u32> = raw.retype::<u32>();
+         let w: Stage<u32> = v.retype::<u32>();
+         let x = gpu_task!(N, |i| -> u32 { v[i] });
+         let y = gpu_task!(N, |i| -> u32 { w[i] + 1u32 });",
+    );
+    assert!(summaries.iter().all(|stage| stage.form != Form::Unknown));
+    assert!(report.unread.is_empty(), "{:?}", report.unread);
+}
+
+#[test]
+fn a_retype_of_a_reassigned_stage_result_still_counts_as_mutated() {
+    let (summaries, _) = block(
+        "let a = gpu_task!(N, |i| -> u32 { i });
+         let mut raw = gpu_task!(N, |i| -> u32 { i + 1u32 }); raw = a;
+         let v: Stage<u32> = raw.retype::<u32>();
+         gpu_task!(&mut v, |i| { v[i] = 0u32; });",
+    );
+    assert_eq!(summaries[2].form, Form::Unknown);
+}

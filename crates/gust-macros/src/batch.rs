@@ -328,6 +328,9 @@ struct Rewriter {
     /// The names the block mutates (`let mut`, an assignment, a compound assignment or a `&mut` borrow, found once before
     /// the walk): a shape spelled by one is an unknown extent, since two stages that name it may see two values.
     mutated: HashSet<String>,
+    /// The receivers of `retype` calls: `retype` takes the `Copy` handle by value and mutates nothing, so a receiver
+    /// that is a handle at the point of use (the Rewriter's own `Kind::Handle`) is not mutated; any other may be anything.
+    retyped: HashSet<String>,
     /// The `if`, `match` and plain blocks the walk is inside: a stage in one may not run, or may run in another order,
     /// so it is a stage the analysis could not read.
     branch: usize,
@@ -342,24 +345,11 @@ struct Rewriter {
 #[derive(Default)]
 struct Mutations {
     names: HashSet<String>,
-    /// The names the block binds to `b.input(..)` or `b.param(..)`: the handles.
-    handles: HashSet<String>,
-    /// The receivers of `retype` calls, which count as mutated unless they are handles.
-    retyped: Vec<String>,
+    /// The receivers of `retype` calls, which count as mutated unless the Rewriter knows them as handles.
+    retyped: HashSet<String>,
 }
 
 impl Mutations {
-    /// The names, with the receivers of `retype` that are no handle of the block (a `retype` of a handle takes the
-    /// `Copy` handle by value and mutates nothing; any other receiver may be anything).
-    fn finish(mut self) -> HashSet<String> {
-        for name in std::mem::take(&mut self.retyped) {
-            if !self.handles.contains(&name) {
-                self.names.insert(name);
-            }
-        }
-        self.names
-    }
-
     fn paths_of(&mut self, expression: &syn::Expr) {
         struct Paths<'a>(&'a mut HashSet<String>);
         impl<'ast> Visit<'ast> for Paths<'_> {
@@ -412,17 +402,6 @@ impl<'ast> Visit<'ast> for Mutations {
         syn::visit::visit_expr_reference(self, reference);
     }
 
-    fn visit_local(&mut self, local: &'ast syn::Local) {
-        if let syn::Pat::Ident(ident) = &local.pat
-            && let Some(init) = &local.init
-            && let syn::Expr::MethodCall(call) = &*init.expr
-            && (call.method == "input" || call.method == "param")
-        {
-            self.handles.insert(ident.ident.unraw().to_string());
-        }
-        syn::visit::visit_local(self, local);
-    }
-
     /// A method call may take `&mut self` through an auto-borrow (`n.add_assign(1)`), so its receiver counts as mutated.
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         // `retype` takes the `Copy` handle by value and mutates nothing: its receiver stays resolvable, so the views of
@@ -431,7 +410,7 @@ impl<'ast> Visit<'ast> for Mutations {
             if let syn::Expr::Path(path) = &*call.receiver
                 && let Some(ident) = path.path.get_ident()
             {
-                self.retyped.push(ident.unraw().to_string());
+                self.retyped.insert(ident.unraw().to_string());
             } else {
                 self.paths_of(&call.receiver);
             }
@@ -599,12 +578,25 @@ impl Rewriter {
         }
     }
 
+    /// Whether the block may mutate `name`: it is in the set found before the walk, or it is the receiver of a `retype`
+    /// and no handle of the block as the walk now stands.
+    fn is_mutated(&self, name: &str) -> bool {
+        self.mutated.contains(name)
+            || (self.retyped.contains(name)
+                && !self
+                    .tracked
+                    .iter()
+                    .rev()
+                    .find(|(tracked, _)| tracked.unraw() == name)
+                    .is_some_and(|(_, kind)| matches!(kind, Kind::Handle(_))))
+    }
+
     /// The index of the `let` that made the buffer the handle `name` is now (a name that is no handle has none). The
     /// buffer of an alias is the one it views, so two names of one buffer are one buffer to the analysis.
     fn buffer_named(&self, name: &str) -> Option<usize> {
         // A name the block reassigns, borrows mutably or passes to something that may mutate it (a `let mut`, an
         // assignment, a `&mut`, a method receiver, a macro's tokens) may be another buffer at the stage: no identity.
-        if self.mutated.contains(name) {
+        if self.is_mutated(name) {
             return None;
         }
         let at = self
@@ -626,7 +618,7 @@ impl Rewriter {
     /// block rebinds it. A name the block mutates (a `let mut`, an assignment, a `&mut` borrow) has none: two stages
     /// that spell it may see two values.
     fn extent_identity(&self, name: &syn::Ident) -> Option<String> {
-        if self.mutated.contains(&name.unraw().to_string()) {
+        if self.is_mutated(&name.unraw().to_string()) {
             return None;
         }
         Some(
@@ -1731,7 +1723,8 @@ fn expand(
         no_buffer: HashSet::new(),
         extents: HashMap::new(),
         copies: HashMap::new(),
-        mutated: mutations.finish(),
+        mutated: mutations.names,
+        retyped: mutations.retyped,
         branch: 0,
         #[cfg(test)]
         stage_log: Vec::new(),

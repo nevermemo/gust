@@ -1885,3 +1885,46 @@ fn a_batch_stage_record_without_a_source_joins_its_reach_files_beside_its_sites(
         })
     );
 }
+
+#[test]
+fn a_reach_file_that_differs_from_its_record_outside_reach_is_refused() {
+    let other_size = |json: String| {
+        assert!(json.contains("\"workgroup_size\": [64, 1, 1]"));
+        json.replace(
+            "\"workgroup_size\": [64, 1, 1]",
+            "\"workgroup_size\": [32, 1, 1]",
+        )
+    };
+    let sited = |json: String| {
+        let source = "  \"source\": {\n    \"file\": \"src/lib.rs\",\n    \"lines\": [\n      [3, 9, 12],\n      [5, 5, 14]\n    ]\n  },\n";
+        assert!(json.contains(source));
+        json.replace(source, "")
+    };
+    for is_sited in [false, true] {
+        let shape = |json: String| if is_sited { sited(json) } else { json };
+        let scratch = Scratch::new("reach file of another kernel");
+        let directory = scratch.0.join("records");
+        fs::create_dir_all(&directory).unwrap();
+        let write = |name: &str, text: &str| fs::write(directory.join(name), text).unwrap();
+        write(
+            &format!("{SAMPLE_KEY}.kernel.json"),
+            &shape(reach_record_json(Some(WRITES_OWN), Some(WRITES_OWN))),
+        );
+        write(&format!("{SAMPLE_KEY}.slang"), SAMPLE_SLANG);
+        if is_sited {
+            write(SITE_LIB_NAME, SITE_LIB_JSON);
+        }
+        write(
+            &format!("{SAMPLE_KEY}.ffffffffffffffff.reach.json"),
+            &shape(other_size(reach_record_json(
+                Some(READS_ANY),
+                Some(WRITES_OWN),
+            ))),
+        );
+        let error = read_records(&directory).unwrap_err();
+        assert!(
+            error.contains("it is not a record of the same kernel"),
+            "sited {is_sited}: {error}"
+        );
+    }
+}

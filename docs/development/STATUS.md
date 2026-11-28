@@ -1546,6 +1546,10 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
     - m14.s2sa merged (D296): a batch stage can count at a computed index with `atomic(&mut counts, ..)` and
       `atomic_add`, `atomic_min` or `atomic_max`; later stages read the counts as plain words. Tests pass on the
       CPU twin and on both adapters, including a split launch of 65539 workgroups.
+    - m14.pfsibS merged (legality facts for batch-stage fusion, ROADMAP item 3): each stage kernel's record
+      (schema 6) carries per-buffer read and write facts, and `cargo gust fusion` reports the chain and sibling
+      pairs that may fuse and names the stages it cannot read. Facts reach the record only; no run-time reading
+      path. The registered order rule chose sibling fusion first (2 sibling pairs, 4 chains in the rule set).
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

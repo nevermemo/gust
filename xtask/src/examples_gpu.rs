@@ -311,6 +311,14 @@ const EXAMPLE_GPU_TESTS: &[(&str, &[&str])] = &[
             "gpu_two_targets_and_the_old_value_give_the_host_totals",
             "gpu_the_atomic_extent_follows_the_rows_not_the_target",
             "gpu_atomic_over_more_rows_than_the_workgroup_limit",
+            // `tests/fused.rs`: a fused pair of stages written by hand (pf.sib M, slice 1).
+            "gpu_a_fused_pair_equals_the_unfused_batch_and_the_twin_over_every_frame",
+            "gpu_frame_timing_names_the_pair_and_the_description_does_not",
+            "gpu_a_device_limited_below_the_fused_count_runs_the_members",
+            "gpu_in_flight_two_frames_of_a_fused_pair_keep_their_own_results",
+            "gpu_an_f32_pair_with_arithmetic_equals_the_unfused_batch_bit_for_bit",
+            "gpu_a_fused_pair_past_the_dispatch_limit_equals_the_unfused_batch",
+            "gpu_a_pair_over_a_shared_row_input_equals_the_unfused_batch_and_the_twin",
         ],
     ),
     (

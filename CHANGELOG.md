@@ -7,6 +7,11 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Internal plumbing for fused pairs of stages (m14.pfsibM1): two free 1-D stages that share their inputs can be one kernel with two
+  results, and the batch device says whether it runs the pair as
+  one kernel (the GPU, within its launch limits) or as the two stages (the CPU twin, or a device whose limits the fused
+  kernel exceeds). `Batch::stages()` and `Batch::report()` list the stages as written on every device, and only frame
+  timing names a fused pair (`a+b`). `gpu_batch!` groups nothing yet, so no existing batch, kernel or artifact changes.
 - Fusion legality facts for the stages of a batch (m14.pfsibS): in export mode the kernel record of a `gpu_batch!` stage
   is schema 6 and says, for each storage parameter, how the stage reaches that buffer (`reach`: `read` and `write`, each
   `none`, `own` or `any`), and `gpu_batch!` writes a report of the pairs of its stages that a fused kernel could take,

@@ -75,6 +75,10 @@ static NEXT_DEVICE: AtomicU32 = AtomicU32::new(1);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CpuDevice {
     id: u32,
+    /// Whether batches built on this device take the fused kernel of a fused pair (tests only; see `fusing`). It is part
+    /// of the derived equality: a `fusing()` copy of a device is not equal to the device it came from, and no code
+    /// compares devices for identity except the buffers' owner check, which reads `id`.
+    fuses: bool,
 }
 
 impl CpuDevice {
@@ -82,7 +86,18 @@ impl CpuDevice {
     pub fn new() -> Self {
         Self {
             id: NEXT_DEVICE.fetch_add(1, Ordering::Relaxed),
+            fuses: false,
         }
+    }
+
+    /// The same device, but a batch built on it runs the fused kernel of a fused pair on the CPU twin instead of
+    /// the two stages as written, so that a test can compare the fused kernel's twin with its members. Not a
+    /// user option: the twin otherwise keeps every stage as written. Macro and test support.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn fusing(mut self) -> Self {
+        self.fuses = true;
+        self
     }
 
     /// A buffer of this device holding a copy of `values`.

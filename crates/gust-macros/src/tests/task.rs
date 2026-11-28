@@ -586,3 +586,250 @@ fn the_documented_fix_and_a_bool_parameter_or_scalar_of_a_batch_stage_are_accept
         assert!(!failed(&text), "{input}\n{text}");
     }
 }
+
+// ---- a fused pair (pf.sib M, slice 1) ----
+
+const FUSED: &str = "batch(b, \"a\"); fused(\"c\"); n, [x: Stage<u32>, y: Stage<u32>], |i| -> u32 { x[i] + y[i] * 2u32 }, \
+                     n, [x: Stage<u32>, y: Stage<u32>], |j| -> u32 { x[j] * y[j] }";
+
+/// The Slang of the kernel of `expansion` that has the second result buffer, among the kernels the call exported.
+fn fused_slang(scratch: &Scratch) -> String {
+    let slangs: Vec<String> = scratch
+        .files(".slang")
+        .iter()
+        .map(|name| scratch.read(name))
+        .filter(|slang| slang.contains("__gust_task_out2"))
+        .collect();
+    assert_eq!(slangs.len(), 1, "{slangs:?}");
+    slangs[0].clone()
+}
+
+#[test]
+fn a_fused_pair_exports_the_fused_kernel_and_both_members() {
+    let scratch = Scratch::new("fused");
+    let text = expand(FUSED, &scratch, 1, Profile::Other);
+    assert!(!failed(&text), "{text}");
+    // Three kernels, each of its own key: the fused one and the two stages as written (the fallback of a device that
+    // does not fuse, or that cannot take the fused kernel's bindings).
+    assert_eq!(scratch.files(".kernel.json").len(), 3, "{text}");
+    assert_eq!(text.matches("mod __gust_pf_").count(), 3, "{text}");
+    // The decision is the builder's, per pair, at build: the fused kernel's descriptor.
+    assert!(text.contains("b . fuses (& < __gust_pf_"), "{text}");
+    assert!(text.contains("finish_pair"), "{text}");
+    assert!(text.contains("output_named"), "{text}");
+    assert!(text.contains("fused_reads"), "{text}");
+}
+
+#[test]
+fn the_fused_kernel_has_two_results_each_written_in_a_block_of_its_own() {
+    let scratch = Scratch::new("fused-slang");
+    let text = expand(FUSED, &scratch, 1, Profile::Other);
+    assert!(!failed(&text), "{text}");
+    let slang = fused_slang(&scratch);
+    for buffer in ["__gust_task_out", "__gust_task_out2"] {
+        assert!(
+            slang.contains(&format!("RWStructuredBuffer<uint> {buffer}")),
+            "{buffer}: {slang}"
+        );
+    }
+    // Each stage's body and store in a block, so that neither sees the other's locals; the second's loop variable is
+    // its own.
+    assert!(
+        slang.contains("__gust_task_out[__gust_gid.x] = (x[i] + (y[i] * uint(2)));"),
+        "{slang}"
+    );
+    assert!(slang.contains("var j = __gust_gid.x;"), "{slang}");
+    assert!(
+        slang.contains("__gust_task_out2[__gust_gid.x] = (x[j] * y[j]);"),
+        "{slang}"
+    );
+    // The inputs both read are bound once.
+    assert_eq!(
+        slang.matches("StructuredBuffer<uint> x").count(),
+        1,
+        "{slang}"
+    );
+}
+
+#[test]
+fn the_fused_kernel_record_is_the_golden() {
+    let scratch = Scratch::new("fused-record");
+    let text = expand(FUSED, &scratch, 1, Profile::Other);
+    assert!(!failed(&text), "{text}");
+    let records: Vec<String> = scratch
+        .files(".kernel.json")
+        .iter()
+        .map(|name| scratch.read(name))
+        .filter(|record| record.contains("__gust_task_out2"))
+        .collect();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(
+        records[0],
+        include_str!("../../tests/golden/fused.kernel.json").replace("\r\n", "\n")
+    );
+}
+
+#[test]
+fn a_fused_pair_that_is_not_two_free_one_dimensional_stages_of_one_shape_is_refused() {
+    let free = "[x: Stage<u32>, y: Stage<u32>], |i| -> u32 { x[i] + y[i] }";
+    for (what, input) in [
+        (
+            "a different shape",
+            format!("batch(b, \"a\"); fused(\"c\"); n, {free}, m, {free}"),
+        ),
+        (
+            "a 2-D stage",
+            format!(
+                "batch(b, \"a\"); fused(\"c\"); n, {free}, n, [x: Stage<u32>], |p, q| -> u32 {{ x[p] + q }}"
+            ),
+        ),
+        (
+            "an in-place stage",
+            format!(
+                "batch(b, \"a\"); fused(\"c\"); n, {free}, &mut x, [x: &mut Stage<u32>], |i| {{ x[i] = 1u32; }}"
+            ),
+        ),
+        (
+            "a handle of two element types",
+            format!(
+                "batch(b, \"a\"); fused(\"c\"); n, {free}, n, [x: Stage<f32>, y: Stage<u32>], |i| -> u32 {{ y[i] }}"
+            ),
+        ),
+    ] {
+        let scratch = Scratch::new("fused-refused");
+        let text = expand(&input, &scratch, 1, Profile::Other);
+        assert!(failed(&text), "{what}: {input}\n{text}");
+        assert_rendered_code(&text, Code::BatchForm);
+        assert_eq!(text.matches("compile_error").count(), 1, "{what}: {text}");
+        assert!(scratch.files(".slang").is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn a_stage_that_is_not_fused_expands_as_it_did() {
+    // No `fused(..)` clause: one kernel, no builder decision, the handle of one result.
+    let scratch = Scratch::new("unfused");
+    let text = expand(
+        "batch(b, \"a\"); n, [x: Stage<u32>, y: Stage<u32>], |i| -> u32 { x[i] + y[i] * 2u32 }",
+        &scratch,
+        1,
+        Profile::Other,
+    );
+    assert!(!failed(&text), "{text}");
+    assert_eq!(scratch.files(".kernel.json").len(), 1);
+    for part in [
+        "fuses",
+        "finish_pair",
+        "output_named",
+        "fused_reads",
+        "abandon_pair",
+    ] {
+        assert!(!text.contains(part), "{part}: {text}");
+    }
+}
+
+#[test]
+fn a_loop_variable_that_is_the_other_stages_handle_is_refused() {
+    let scratch = Scratch::new("fused-clash");
+    let text = expand(
+        "batch(b, \"a\"); fused(\"c\"); n, [x: Stage<u32>, y: Stage<u32>], |i| -> u32 { x[i] + y[i] }, \
+         n, [x: Stage<u32>, y: Stage<u32>], |x| -> u32 { y[x] }",
+        &scratch,
+        1,
+        Profile::Other,
+    );
+    assert!(failed(&text), "{text}");
+    assert_rendered_code(&text, Code::ParForBinding);
+    assert!(scratch.files(".slang").is_empty());
+}
+
+/// The `key` of each exported kernel record of an expansion.
+fn keys_of(scratch: &Scratch) -> Vec<String> {
+    scratch
+        .files(".kernel.json")
+        .iter()
+        .map(|name| {
+            let record = scratch.read(name);
+            let start = record.find("\"key\": \"").expect(&record) + 8;
+            record[start..start + 16].to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn the_members_of_a_fused_pair_keep_the_keys_they_have_alone() {
+    let scratch = Scratch::new("fused-members");
+    let text = expand(FUSED, &scratch, 1, Profile::Other);
+    assert!(!failed(&text), "{text}");
+    let fused = keys_of(&scratch);
+    assert_eq!(fused.len(), 3, "{fused:?}");
+    for alone in [
+        "batch(b, \"a\"); n, [x: Stage<u32>, y: Stage<u32>], |i| -> u32 { x[i] + y[i] * 2u32 }",
+        "batch(b, \"c\"); n, [x: Stage<u32>, y: Stage<u32>], |j| -> u32 { x[j] * y[j] }",
+    ] {
+        let solo = Scratch::new("fused-solo");
+        let text = expand(alone, &solo, 1, Profile::Other);
+        assert!(!failed(&text), "{text}");
+        let keys = keys_of(&solo);
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        assert!(
+            fused.contains(&keys[0]),
+            "the stage alone ({alone}) is not among the fused expansion's kernels: {fused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_pair_with_an_enum_parameter_or_a_return_is_refused() {
+    let free = "[x: Stage<u32>], |i| -> u32 { x[i] }";
+    let mode = "# [repr (u32)] enum Mode { Square = 5u32 , Linear = 0u32 }";
+    for (what, input) in [
+        (
+            "an enum parameter",
+            format!(
+                "batch(b, \"a\"); fused(\"c\"); enums {{ {mode} }} n, [x: Stage<u32>, mode: Param<Mode>], |i| -> u32 {{ \
+                 let v: u32 = match mode.get() {{ Mode::Linear => x[i], Mode::Square => x[i] * x[i] }}; v }}, n, {free}"
+            ),
+        ),
+        (
+            "an enum element",
+            format!(
+                "batch(b, \"a\"); fused(\"c\"); enums {{ {mode} }} n, [x: Stage<Mode>], |i| -> u32 {{ \
+                 match x[i] {{ Mode::Linear => 1u32, Mode::Square => 2u32 }} }}, n, {free}"
+            ),
+        ),
+        (
+            "a return in the first stage",
+            format!(
+                "batch(b, \"a\"); fused(\"c\"); n, [x: Stage<u32>], |i| -> u32 {{ if x[i] > 3u32 {{ return 1u32; }} x[i] }}, n, {free}"
+            ),
+        ),
+        (
+            "a return in the second stage",
+            format!(
+                "batch(b, \"a\"); fused(\"c\"); n, {free}, n, [x: Stage<u32>], |i| -> u32 {{ if x[i] > 3u32 {{ return 1u32; }} x[i] }}"
+            ),
+        ),
+    ] {
+        let scratch = Scratch::new("fused-refused2");
+        let text = expand(&input, &scratch, 1, Profile::Other);
+        assert!(failed(&text), "{what}: {input}\n{text}");
+        assert_rendered_code(&text, Code::BatchForm);
+        assert!(text.contains("is not fused"), "{what}: {text}");
+        assert!(scratch.files(".slang").is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn a_shape_that_calls_a_function_named_fused_is_not_the_clause() {
+    let scratch = Scratch::new("fused-shape");
+    let text = expand(
+        "batch(b, \"a\"); fused(2u32), [x: Stage<u32>], |i| -> u32 { x[i] }",
+        &scratch,
+        1,
+        Profile::Other,
+    );
+    assert!(!failed(&text), "{text}");
+    assert!(text.contains("fused (2u32)"), "{text}");
+    assert_eq!(scratch.files(".kernel.json").len(), 1);
+}

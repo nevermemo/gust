@@ -857,6 +857,14 @@ A kernel is inside the contract only if both of these hold. A sequential CPU twi
   rule is met by the atomic functions (the exception the first paragraph of this section already makes). The stage never
   reads a target (GUST-E1008): a read would see a cell other rows are updating. Its extent is its rows', as for a scatter
   stage. Section 6 has what the twin and the GPU share.
+- **Fused pairs (slice m14.pfsibM1).** Two free 1-D stages of one batch that share their inputs can be one kernel with
+  two results, through plumbing that only hand-written tests and benches use (`gpu_batch!` groups nothing yet). The
+  batch's device decides: the GPU runs the pair as one kernel and one dispatch, the CPU twin runs the two stages as
+  written, and a device whose launch limits (as opened or lowered with `with_limits`) the fused kernel exceeds while
+  the members pass runs the members, so fusion never makes a batch that builds refused. Each stage keeps its own body
+  and locals; the results are element for element those of the two separate stages. `Batch::stages()` and
+  `Batch::report()` describe the stages as written on every device (a pair is two entries, each with its own reads);
+  only frame timing names a fused pair, as one pass called `a+b`, which covers stages `a` and `b`.
 - **Views (slice m14.bzview, D294).** `view_as::<U>()` on a `GpuBuffer<T>` or a `GpuVec<T>` is a second element type
   over the same bytes, GPU-only (the CPU twin has no views). Both rules above apply to the bytes, not to the element
   type: a location is a byte range, so a store through a `UVec4` view writes four `u32` elements of the source, and

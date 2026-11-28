@@ -14,6 +14,7 @@
 //!                                 # host-side counts per call (allocations, wgpu API calls); needs --features profile-counts
 //! gust-bench trace --out DIR [--workloads W1] [--sizes N,N] [--backends wgsl-prebuilt,wgsl-percall,gust-gpu] [--label batch16|end_to_end]
 //!                                 # wgpu API traces of the hand-WGSL backends (and, with the gust-wgpu probe-trace hook, GUST); needs --features wgpu-trace
+//! gust-bench fusion run|probe --out FILE [...]   # the rows of the fused pair (slang-runtime builds), see `fusion.rs`
 //! gust-bench probe-adapters       # DXGI adapters, the LUID mapping, and which LUID this process's GPU work shows on
 //! gust-bench list                 # backends, workloads, sizes, groups
 //! ```
@@ -28,6 +29,8 @@ mod adapter;
 mod backend;
 #[cfg(feature = "cubecl")]
 mod cubecl_backend;
+#[cfg(feature = "slang-runtime")]
+mod fusion;
 mod group;
 #[cfg(any(gust_dual, not(feature = "gpu")))]
 mod gust_cpu;
@@ -1625,11 +1628,24 @@ fn adapter_only_for_run(command: &str, options: &Options) -> BenchResult<()> {
     Ok(())
 }
 
+#[cfg(feature = "slang-runtime")]
+fn fusion_command(args: &[String]) -> BenchResult<bool> {
+    fusion::main(args)
+}
+
+#[cfg(not(feature = "slang-runtime"))]
+fn fusion_command(_args: &[String]) -> BenchResult<bool> {
+    Err("fusion needs a build with the slang-runtime feature".into())
+}
+
 fn real_main() -> BenchResult<bool> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let Some((command, rest)) = args.split_first() else {
         return Err(USAGE.into());
     };
+    if command == "fusion" {
+        return fusion_command(rest);
+    }
     let options = parse(rest)?;
     adapter_only_for_run(command, &options)?;
     match command.as_str() {

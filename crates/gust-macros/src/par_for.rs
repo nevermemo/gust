@@ -67,6 +67,8 @@ struct Names {
     pad: &'static str,
     /// The result buffer of a `gpu_task!` stage with a result type.
     out: &'static str,
+    /// The second result buffer of a fused stage.
+    out2: &'static str,
     /// The three-word grid buffer the args kernel of a counted stage writes (D278).
     args: &'static str,
 }
@@ -78,6 +80,7 @@ const FINAL: Names = Names {
     axes: ["__gust_ex", "__gust_ey", "__gust_ez"],
     pad: "__gust_pad",
     out: crate::task::OUT,
+    out2: crate::task::OUT2,
     args: "__gust_args",
 };
 
@@ -88,6 +91,7 @@ const VIEW: Names = Names {
     axes: ["par_for_ex", "par_for_ey", "par_for_ez"],
     pad: "par_for_pad",
     out: "par_for_task_out",
+    out2: "par_for_task_out2",
     args: "par_for_args",
 };
 
@@ -98,7 +102,7 @@ const FIELDS: [&str; 3] = ["x", "y", "z"];
 const PLACEHOLDER: &str = "__gust_pf";
 
 /// What the keyword options in front of the loop say.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Options {
     pub(crate) workgroup: Option<[u32; 3]>,
     pub(crate) on: Option<syn::Expr>,
@@ -122,6 +126,7 @@ pub(crate) struct Form {
     pub(crate) krate: Option<syn::Path>,
 }
 
+#[derive(Clone)]
 pub(crate) struct RawBinding {
     pub(crate) name: syn::Ident,
     pub(crate) ty: syn::Type,
@@ -678,6 +683,8 @@ impl Plan {
     fn kernel_name(&self, name: &syn::Ident, names: &Names) -> syn::Ident {
         if self.task.is_some() && name == crate::task::OUT {
             format_ident!("{}", names.out)
+        } else if self.task.is_some() && name == crate::task::OUT2 {
+            format_ident!("{}", names.out2)
         } else {
             name.clone()
         }
@@ -771,6 +778,7 @@ impl Plan {
                 &ext,
                 &axis_fields[0],
                 &format_ident!("{}", names.out),
+                &format_ident!("{}", names.out2),
                 linear.as_ref(),
             ),
             None => self.body.stmts.clone(),
@@ -1208,6 +1216,102 @@ impl Plan {
         environment: &Environment,
         call_line: u32,
     ) -> syn::Result<TokenStream> {
+        let (expanded, value, _) = self.expand_parts(environment, call_line)?;
+        Ok(quote! {
+            {
+                #expanded
+                #value
+            }
+        })
+    }
+
+    /// The fused kernel of two stages of a batch (the hidden `fused(..)` clause of `gpu_task!`): one kernel with the
+    /// bindings of both united by name and two result buffers. Each member keeps its own body, in a block of its own.
+    /// Both must be free 1-D stages of the same builder with the same shape and workgroup size, and each name must
+    /// mean one thing in both: the checks are the refusals, by name.
+    pub(crate) fn fused(mut first: Self, mut second: Self) -> syn::Result<Self> {
+        let (Some(task_a), Some(task_b)) = (first.task.take(), second.task.take()) else {
+            unreachable!("a fused member is a `gpu_task!`")
+        };
+        let refuse = |message: String| {
+            Err(crate::task::batch_form(
+                first.axes.first().cloned().flatten(),
+                message,
+            ))
+        };
+        if first.workgroup != second.workgroup {
+            return refuse("the two stages of a fused kernel have one workgroup size".to_owned());
+        }
+        if first.options.count.is_some() || second.options.count.is_some() {
+            return refuse("a counted stage is not fused".to_owned());
+        }
+        let task =
+            crate::task::TaskPlan::fused(task_a, task_b, second.axes.first().cloned().flatten())?;
+        // A loop variable of one member may not be a binding of the other: its block would shadow the buffer.
+        let axis_names = |plan: &Self| -> Vec<String> {
+            plan.axes
+                .iter()
+                .flatten()
+                .map(|axis| axis.unraw().to_string())
+                .collect()
+        };
+        for (axes, other) in [(axis_names(&first), &second), (axis_names(&second), &first)] {
+            if let Some(clash) = other
+                .bindings
+                .iter()
+                .find(|binding| axes.contains(&binding.name.unraw().to_string()))
+            {
+                return refuse(format!(
+                    "`{}` is a loop variable of one stage of a fused kernel and a binding of the other",
+                    clash.name.unraw()
+                ));
+            }
+        }
+        let mut bindings = first.bindings;
+        let own = bindings.len();
+        for binding in second.bindings {
+            let name = if binding.name == crate::task::OUT {
+                format_ident!("{}", crate::task::OUT2)
+            } else {
+                binding.name.clone()
+            };
+            match bindings[..own].iter().find(|other| other.name == name) {
+                Some(other) => {
+                    if !same_kind(&other.kind, &binding.kind) {
+                        return Err(crate::task::batch_form(
+                            &name,
+                            format!(
+                                "`{}` is bound with two different types in the two stages of a fused kernel",
+                                name.unraw()
+                            ),
+                        ));
+                    }
+                }
+                None => bindings.push(Binding {
+                    name,
+                    kind: binding.kind,
+                }),
+            }
+        }
+        Ok(Self {
+            options: first.options,
+            axes: first.axes,
+            extents: first.extents,
+            workgroup: first.workgroup,
+            bindings,
+            body: first.body,
+            profile: first.profile,
+            task: Some(task),
+        })
+    }
+
+    /// [`expand`](Self::expand) in two parts: the items of the expansion (the kernel module and its host side), the
+    /// value that records or runs the stage, and the name of the module.
+    pub(crate) fn expand_parts(
+        &self,
+        environment: &Environment,
+        call_line: u32,
+    ) -> syn::Result<(TokenStream, TokenStream, syn::Ident)> {
         if let (Some(count), None) = (&self.options.count, &self.task) {
             return Err(diagnostics::error(
                 Code::BatchCount,
@@ -1266,12 +1370,39 @@ impl Plan {
                 None => quote!(#name::launch_default(#(#extents,)* #(#arguments),*)),
             }
         };
-        Ok(quote! {
-            {
-                #expanded
-                #value
-            }
-        })
+        Ok((expanded, value, name))
+    }
+}
+
+/// Whether two bindings of one name are the same: the same kind, mutability and element (as the kernel and the host
+/// spell it).
+fn same_kind(first: &Kind, second: &Kind) -> bool {
+    let same_element = |a: &Element, b: &Element| {
+        a.kernel.to_string() == b.kernel.to_string() && a.host.to_string() == b.host.to_string()
+    };
+    match (first, second) {
+        (
+            Kind::Slice {
+                mutable: ma,
+                element: ea,
+            },
+            Kind::Slice {
+                mutable: mb,
+                element: eb,
+            },
+        )
+        | (
+            Kind::Resident {
+                mutable: ma,
+                element: ea,
+            },
+            Kind::Resident {
+                mutable: mb,
+                element: eb,
+            },
+        ) => ma == mb && same_element(ea, eb),
+        (Kind::Scalar(a), Kind::Scalar(b)) => a == b,
+        _ => false,
     }
 }
 

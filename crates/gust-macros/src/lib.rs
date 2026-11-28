@@ -33,6 +33,7 @@ mod batch_ops;
 mod diagnostics;
 mod expand;
 mod forward;
+mod fusion;
 mod gpu_enum;
 mod gpu_struct;
 mod manifest;

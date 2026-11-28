@@ -1,4 +1,4 @@
-//! The commands: `init`, `build`, `check`, `run`, `test` and `doctor`, and the pure core of `build`.
+//! The commands: `init`, `build`, `check`, `fusion`, `run`, `test` and `doctor`, and the pure core of `build`.
 
 use std::{
     ffi::OsString,
@@ -11,11 +11,11 @@ use gust::Format;
 
 use crate::{
     check::{self, Report},
-    cli::{BuildOptions, CargoOptions, CheckOptions, SlangCommand, Target},
+    cli::{BuildOptions, CargoOptions, CheckOptions, FusionOptions, SlangCommand, Target},
     collect::{self, CollectPlan, Package, clean_command, collect, fresh_nonce, metadata_command},
     doctor::{self, Facts},
     export::{self, Compiler, HelperCompiler, formats_with_wgsl, verify_stored},
-    helper,
+    fusion, helper,
     manifest::{MANIFEST_FILE, Manifest, format_name},
     record::Record,
     routes::{self, RoutePlan},
@@ -413,6 +413,33 @@ pub(crate) fn check(options: &CheckOptions) -> Result<i32, String> {
         println!("{line}");
     }
     Ok(i32::from(!report.problems.is_empty()))
+}
+
+/// `cargo gust fusion`: collect the package's batch reports (m14.pfsibS) and print them. A report, not a gate: the exit
+/// status is 0 whatever the reports say. It reads like `check`: the routing is resolved (so a bad `gust.toml` fails
+/// here too) and nothing is written.
+pub(crate) fn fusion(options: &FusionOptions) -> Result<i32, String> {
+    let ctx = resolve(&options.target)?;
+    let routes = collect_routes(&ctx)?;
+    let lines = fusion_lines(
+        &ctx,
+        options.all_targets,
+        &routed_runner(routes.as_ref(), &run_status),
+    )?;
+    for line in lines {
+        println!("{line}");
+    }
+    Ok(0)
+}
+
+/// The lines `cargo gust fusion` prints for `ctx`'s package, from one run of the collect step through `run`.
+fn fusion_lines(
+    ctx: &Context,
+    all_targets: bool,
+    run: &dyn Fn(&mut Command) -> Result<bool, String>,
+) -> Result<Vec<String>, String> {
+    let reports = fusion::collect_reports(&collect_plan(ctx), all_targets, run)?;
+    Ok(fusion::render(&ctx.package.name, &reports))
 }
 
 /// Add what the manifest's `variants` lists get wrong against the collected records (M8, D139) to the report. A
@@ -913,6 +940,105 @@ mod tests {
             assert_eq!(runs.get(), 1, "`{command_name}` ran cargo more than once");
             assert_eq!(collected.len(), 4, "{command_name}");
         }
+    }
+
+    /// The runner that stands for cargo: it writes the records of every body of `testdata::variant` for the package
+    /// `probe`, and, when `reports` is set, the report files of the fusion fixtures beside them, as the macro's export
+    /// mode does. It gives back the arguments of the command it was asked to run.
+    fn writing_runner<'a>(
+        reports: bool,
+        seen: &'a std::cell::RefCell<Vec<Vec<String>>>,
+    ) -> impl Fn(&mut Command) -> Result<bool, String> + 'a {
+        move |command: &mut Command| {
+            seen.borrow_mut().push(
+                command
+                    .get_args()
+                    .map(|argument| argument.to_string_lossy().into_owned())
+                    .collect(),
+            );
+            let root = command
+                .get_envs()
+                .find(|(key, _)| key.to_string_lossy() == "GUST_EXPORT_DIR")
+                .and_then(|(_, value)| value)
+                .map(PathBuf::from)
+                .expect("the collect command sets GUST_EXPORT_DIR");
+            let dir = root.join("probe");
+            fs::create_dir_all(&dir).unwrap();
+            for body in crate::testdata::variant::BODIES {
+                fs::write(
+                    dir.join(format!("{}.kernel.json", body.key)),
+                    body.record_json,
+                )
+                .unwrap();
+                fs::write(dir.join(format!("{}.slang", body.key)), body.slang).unwrap();
+            }
+            if reports {
+                let fusion = root.join("probe.fusion");
+                fs::create_dir_all(&fusion).unwrap();
+                fs::write(
+                    fusion.join("0123456789abcdef.json"),
+                    include_str!("testdata/reach/frames.json"),
+                )
+                .unwrap();
+            }
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn fusion_collects_once_reads_the_reports_and_adds_all_targets_only_when_asked() {
+        let scratch = Scratch::new("fusion-run");
+        let ctx = context_in(&scratch);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let run = writing_runner(true, &seen);
+        let lines = fusion_lines(&ctx, false, &run).unwrap();
+        assert_eq!(lines[0], "batch \"frames\" (4 stages)");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("totals: 1 batch, 4 stages"))
+        );
+        let lines = fusion_lines(&ctx, true, &run).unwrap();
+        assert_eq!(lines[0], "batch \"frames\" (4 stages)");
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 2, "one cargo run per call");
+        assert!(
+            !seen[0].contains(&"--all-targets".to_owned()),
+            "{:?}",
+            seen[0]
+        );
+        assert_eq!(seen[1].last().map(String::as_str), Some("--all-targets"));
+        assert_eq!(seen[1][..seen[0].len()], seen[0][..]);
+    }
+
+    #[test]
+    fn a_package_without_a_batch_prints_one_line_and_a_failed_run_is_an_error() {
+        let scratch = Scratch::new("fusion-none");
+        let ctx = context_in(&scratch);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let lines = fusion_lines(&ctx, false, &writing_runner(false, &seen)).unwrap();
+        assert_eq!(
+            lines,
+            ["gust: no `gpu_batch!` block was reported for `probe`"]
+        );
+        let failed = |_: &mut Command| -> Result<bool, String> { Ok(false) };
+        let error = fusion_lines(&ctx, false, &failed).unwrap_err();
+        assert!(error.contains("failed in the collect step"), "{error}");
+    }
+
+    #[test]
+    fn build_and_check_read_the_same_records_with_or_without_a_report_directory() {
+        let scratch = Scratch::new("fusion-beside");
+        let ctx = context_in(&scratch);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let without = collect_records(&ctx, &writing_runner(false, &seen)).unwrap();
+        let with = collect_records(&ctx, &writing_runner(true, &seen)).unwrap();
+        assert_eq!(without.len(), 4);
+        assert_eq!(with, without);
+        assert_eq!(
+            export::dedupe(with.clone()).unwrap(),
+            export::dedupe(without).unwrap()
+        );
     }
 
     #[test]

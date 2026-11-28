@@ -164,3 +164,7 @@ fn usage() {
         suite::Suite::names().join("|")
     );
 }
+
+#[cfg(test)]
+#[path = "tests/fixture_copies.rs"]
+mod fixture_copies_tests;

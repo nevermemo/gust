@@ -9,7 +9,7 @@
 //! per batch and the totals, and exits with 0: it is a report, not a gate.
 //!
 //! The report files are internal to this command. A file is schema 1: `batch` (the block's name), `stages`, `counts`
-//! (the pairs of each kind, see [`Counts::NAMES`]) and `text` (the lines of the batch's block, heading first, which
+//! (the pairs of each kind and the number of unread stages, see [`Counts::NAMES`]) and `text` (the lines of the batch's block, heading first, which
 //! the macro's analysis words). Unknown keys are ignored. The wording of `text` and the layout of the totals may change
 //! between versions and are not for parsing; there is no `--json`.
 
@@ -29,13 +29,13 @@ pub(crate) const DIRECTORY_SUFFIX: &str = ".fusion";
 /// The suffix of a report file: `<16 hex digits>.json`.
 const FILE_SUFFIX: &str = ".json";
 
-/// The pairs of each kind in one batch.
+/// The pairs of each kind in one batch, and the stages the macro could not read (the last count).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Counts([usize; 10]);
+pub(crate) struct Counts([usize; 11]);
 
 impl Counts {
     /// The names of the counts in a report file, with what each one is called in the totals.
-    pub(crate) const NAMES: [(&'static str, &'static str); 10] = [
+    pub(crate) const NAMES: [(&'static str, &'static str); 11] = [
         ("chain_free", "chain, free + free"),
         ("chain_in_place", "chain, with an in-place member"),
         ("siblings_all", "siblings, all inputs shared"),
@@ -46,11 +46,12 @@ impl Counts {
         ("reorder_blocked", "reorder blocked"),
         ("blocked", "blocked"),
         ("unknown_extent", "unknown extent"),
+        ("unread", "unread stages (listed in their block)"),
     ];
 
     fn read(root: &Json, context: &str) -> Result<Self, String> {
         let counts = root.field("counts", context)?;
-        let mut values = [0; 10];
+        let mut values = [0; 11];
         for (slot, (name, _)) in values.iter_mut().zip(Self::NAMES) {
             *slot = counts
                 .field(name, &format!("{context}.counts"))?

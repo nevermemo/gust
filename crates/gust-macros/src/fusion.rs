@@ -19,6 +19,11 @@
 //! - an assignment, a compound assignment and `&mut` are writes (the last two also read), every other use is a read;
 //! - a call of one of the dialect's atomic operations marks the stage [`Stage::atomic`].
 //!
+//! [`stage_facts`] adds what the stage's form says: an in-place stage writes its target at least at the own index, a
+//! scatter or atomic stage writes its targets at `Any`, and a counted stage reads its count buffer at `Any`. The task
+//! lowering (`task.rs`) calls it for the facts of a stage kernel's record, and the batch rewriter (`batch.rs`) for the
+//! stages of the batch's report; one function is how the two cannot drift apart (a test compares them).
+//!
 //! Only atomics are scanned for the constructs that need a barrier: no `gpu_task!` body can name a barrier or a
 //! workgroup variable, so no scan for them is added, and one more test would need the `tests/ui` harness.
 //!
@@ -27,11 +32,13 @@
 //! [`diagnose`] classifies the pairs of stages of one batch (`Si` before `Sj`), with these rules:
 //!
 //! - **Members.** Only a free stage and an in-place stage can be fused, and not one that uses atomics. A counted
-//!   stage (its extent is a run-time count), a library op, a scatter stage and a stage the rewriter could not type
-//!   are never members, in any pair; they still take part in hazards, so they can block a reorder.
+//!   stage (its extent is a run-time count), a library op, a scatter stage, an atomic stage (`atomic(..)`: its targets
+//!   are written at `Any` and its other reads are plain reads) and a stage the rewriter could not type are never
+//!   members, in any pair; they still take part in hazards, so they can block a reorder.
 //! - **Same launch shape.** Equal rank, equal [`Extent`] and equal `workgroup_size` tokens. An extent is the identity
-//!   of the handle or the literal that spells it; two names are never equal even when their values are, and an
-//!   expression is an unknown extent, which equals nothing.
+//!   of the name or the literal that spells it (a name the block declares by its `let`, any other plain name by the
+//!   name itself, since nothing in the block rebinds it); two names are never equal even when their values are, and
+//!   an expression is an unknown extent, which equals nothing.
 //! - **Binding cap.** At most [`MAX_BUFFERS`] distinct buffers in the union of the two stages.
 //! - **Hazards.** A read after a write (RAW), a write after a read (WAR) and two writes (WAW) of one buffer. A pair is
 //!   blocked when either side of a hazard is `Any`. Pairs whose hazards are all `Own` and that have a RAW are a
@@ -51,14 +58,14 @@
 //! split breaks the sharing of bind groups); device storage-buffer limits above [`MAX_BUFFERS`]; float contraction
 //! across the old stage boundary; run-time sizes (a resize changes the count of groups, not the legality).
 //!
-//! # Not wired yet
+//! # Where the facts go
 //!
-//! The batch rewriter and the task lowering call [`facts_of`] and [`diagnose`] in a later part of the slice, after the
-//! scatter stage form has merged. Until then the items are unused outside the tests.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired in by the batch and task hooks of part 2")
-)]
+//! The batch rewriter calls [`diagnose`] on the stages of a batch and, in export mode, writes [`Report::to_json`] to
+//! the batch's report file. The task lowering puts the facts of a stage's buffers on its kernel as a hidden doc
+//! attribute ([`reach_marker`]), which the module expansion reads back ([`reach_of`]) into the `reach` of each storage
+//! parameter in the kernel's record (record schema 6). The attribute is a doc attribute that no pass reads and that the
+//! expansion removes from the kernel it keeps ([`is_reach_marker`]), so it is no part of the Slang, of a key or of the
+//! documentation.
 
 use std::{collections::HashSet, fmt::Write as _};
 
@@ -88,6 +95,13 @@ impl Reach {
             Self::Own => "own",
             Self::Any => "any",
         }
+    }
+
+    /// The reach a name stands for, the inverse of [`Reach::name`].
+    fn named(name: &str) -> Option<Self> {
+        [Self::None, Self::Own, Self::Any]
+            .into_iter()
+            .find(|reach| reach.name() == name)
     }
 
     /// The more conservative of two reaches: `none` < `own` < `any`.
@@ -411,17 +425,173 @@ pub(crate) fn facts_of_closure(
     }
 }
 
+impl Facts {
+    /// What the body does to the buffer `name`: nothing when it names none.
+    pub(crate) fn access_of(&self, name: &str) -> Access {
+        self.accesses
+            .iter()
+            .find(|(known, _)| known == name)
+            .map_or_else(Access::default, |(_, access)| *access)
+    }
+
+    /// Raise what the stage does to `name` by `access` (joined with what is there).
+    fn raise(&mut self, name: &syn::Ident, access: Access) {
+        let name = name.unraw().to_string();
+        match self.accesses.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, known)) => *known = known.join(access),
+            None => self.accesses.push((name, access)),
+        }
+    }
+}
+
+/// What a stage's form and its list say about the buffers its body names, for [`stage_facts`].
+pub(crate) struct StageUse<'a> {
+    /// The buffer views of the stage's list: the handles the body may index, the targets and the count included.
+    pub(crate) views: &'a [syn::Ident],
+    /// The in-place target (`&mut target` as the shape).
+    pub(crate) target: Option<&'a syn::Ident>,
+    /// The targets of a `scatter(..)` or an `atomic(..)` clause.
+    pub(crate) scatter: &'a [syn::Ident],
+    /// The clause is `atomic(..)`, not `scatter(..)`.
+    pub(crate) atomic: bool,
+    /// The buffer of a `count(n);` option.
+    pub(crate) count: Option<&'a syn::Ident>,
+}
+
+impl StageUse<'_> {
+    /// How the stage was written.
+    pub(crate) fn form(&self) -> Form {
+        if !self.scatter.is_empty() {
+            if self.atomic {
+                Form::Atomic
+            } else {
+                Form::Scatter
+            }
+        } else if self.count.is_some() {
+            Form::Counted
+        } else if self.target.is_some() {
+            Form::InPlace
+        } else {
+            Form::Free
+        }
+    }
+}
+
+/// What a stage does to the buffers it names: the body's own facts ([`facts_of_closure`]) with what the stage's form
+/// adds. An in-place stage writes its target at the own index at least, a scatter or an atomic stage writes each target
+/// at `Any` (a place its rows compute), and a counted stage reads its count buffer, which its body need not name, at
+/// `Any`. The result buffer of a free stage is not a name of the body and is the caller's to add.
+pub(crate) fn stage_facts(closure: &syn::ExprClosure, usage: &StageUse<'_>) -> Facts {
+    let targets: Vec<syn::Ident> = usage
+        .target
+        .into_iter()
+        .chain(usage.scatter)
+        .cloned()
+        .collect();
+    let mut facts = facts_of_closure(closure, usage.views, &targets);
+    if let Some(target) = usage.target {
+        facts.raise(target, Access::write(Reach::Own));
+    }
+    for target in usage.scatter {
+        // An atomic target accumulates, so it is read as well as written, at places the rows compute.
+        let access = if usage.atomic {
+            Access {
+                read: Reach::Any,
+                write: Reach::Any,
+            }
+        } else {
+            Access::write(Reach::Any)
+        };
+        facts.raise(target, access);
+    }
+    if let Some(count) = usage.count {
+        facts.raise(count, Access::read(Reach::Any));
+    }
+    facts.accesses.sort_by(|a, b| a.0.cmp(&b.0));
+    facts
+}
+
+/// The prefix of the hidden doc attribute that carries a stage kernel's facts from the task lowering to the record:
+/// `__gust_reach:<buffer>=<read>/<write>;..`.
+const REACH_MARKER: &str = "__gust_reach:";
+
+/// The text of the carrier attribute for the buffers `entries` (the kernel's parameter names and what the stage does
+/// to each).
+pub(crate) fn reach_marker(entries: &[(String, Access)]) -> String {
+    let mut text = String::from(REACH_MARKER);
+    for (index, (name, access)) in entries.iter().enumerate() {
+        if index > 0 {
+            text.push(';');
+        }
+        let _ = write!(
+            text,
+            "{name}={}/{}",
+            access.read.name(),
+            access.write.name()
+        );
+    }
+    text
+}
+
+/// The text of a `#[doc = ".."]` attribute, if `attribute` is one.
+fn doc_text(attribute: &syn::Attribute) -> Option<String> {
+    let syn::Meta::NameValue(pair) = &attribute.meta else {
+        return None;
+    };
+    let syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(text),
+        ..
+    }) = &pair.value
+    else {
+        return None;
+    };
+    pair.path.is_ident("doc").then(|| text.value())
+}
+
+/// Whether `attribute` is the carrier of [`reach_marker`].
+pub(crate) fn is_reach_marker(attribute: &syn::Attribute) -> bool {
+    doc_text(attribute).is_some_and(|text| text.starts_with(REACH_MARKER))
+}
+
+/// The facts the kernel's carrier attribute holds, or `None` for a kernel with none (every kernel but a batch stage's).
+/// A malformed carrier reads as none: the macro writes it, so there is no user input to refuse.
+pub(crate) fn reach_of(attributes: &[syn::Attribute]) -> Option<Vec<(String, Access)>> {
+    let text = attributes
+        .iter()
+        .filter_map(doc_text)
+        .find(|text| text.starts_with(REACH_MARKER))?;
+    let list = text.strip_prefix(REACH_MARKER)?;
+    list.split(';')
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let (name, reach) = entry.split_once('=')?;
+            let (read, write) = reach.split_once('/')?;
+            Some((
+                name.to_owned(),
+                Access {
+                    read: Reach::named(read)?,
+                    write: Reach::named(write)?,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// The suffix of the directory (`<package>.fusion`) that holds the report files of a package, beside its records.
+pub(crate) const REPORT_DIRECTORY_SUFFIX: &str = ".fusion";
+
 /// The extent of a stage's launch, as far as the macro can compare it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Extent {
     /// The identities of the components that spell the extent (a handle's `let`, or a literal).
     Known(Vec<String>),
-    /// An expression, a call or a name the block does not declare: equal to nothing, itself included.
+    /// An expression, a call or a name the caller has no identity for: equal to nothing, itself included.
     Unknown,
 }
 
-/// The extent a stage's shape expression spells. `identity` gives the identity of a plain name (the index of the
-/// `let` that declares it), or `None` for a name the block does not know. A `&` in front of a name is not part of the
+/// The extent a stage's shape expression spells. `identity` gives the identity of a plain name (the batch rewriter
+/// gives the index of the `let` that declares it, or the name itself when the block does not declare it), or `None` for
+/// a name the caller cannot compare. A `&` in front of a name is not part of the
 /// extent; a tuple has one component per element.
 pub(crate) fn extent_of(
     shape: &syn::Expr,
@@ -469,6 +639,8 @@ pub(crate) enum Form {
     Op,
     /// A scatter stage: writes at computed places.
     Scatter,
+    /// An atomic stage (`atomic(..)`): accumulates at computed places, repeats allowed.
+    Atomic,
     /// A stage the rewriter could not type.
     Unknown,
 }
@@ -494,6 +666,8 @@ pub(crate) struct Stage {
     pub(crate) atomic: bool,
     /// The buffers the stage touches: the identity of the handle's `let`, its name, what the stage does to it.
     pub(crate) touches: Vec<Touch>,
+    /// Why the batch side could not read the stage (its form is then [`Form::Unknown`]); `None` for a stage it read.
+    pub(crate) unread: Option<String>,
 }
 
 /// What a stage does to one handle of the block.
@@ -522,6 +696,7 @@ impl Stage {
             workgroup,
             atomic: false,
             touches: Vec::new(),
+            unread: None,
         }
     }
 
@@ -562,6 +737,7 @@ impl Stage {
                 Form::Counted => "a counted stage",
                 Form::Op => "a library op",
                 Form::Scatter => "a scatter stage",
+                Form::Atomic => "an atomic stage",
                 _ => "a stage the macro could not read",
             });
         }
@@ -683,11 +859,13 @@ pub(crate) struct Counts {
     pub(crate) blocked: usize,
     /// Pairs that fail on an unknown extent alone.
     pub(crate) unknown_extent: usize,
+    /// Stages the batch side could not read (not pairs): each is listed with its reason.
+    pub(crate) unread_stages: usize,
 }
 
 impl Counts {
     /// The names of the counts, in the order of the report file.
-    pub(crate) const NAMES: [&'static str; 10] = [
+    pub(crate) const NAMES: [&'static str; 11] = [
         "chain_free",
         "chain_in_place",
         "siblings_all",
@@ -698,10 +876,11 @@ impl Counts {
         "reorder_blocked",
         "blocked",
         "unknown_extent",
+        "unread",
     ];
 
     /// The counts, in the order of [`Counts::NAMES`].
-    pub(crate) fn values(&self) -> [usize; 10] {
+    pub(crate) fn values(&self) -> [usize; 11] {
         [
             self.chain_free,
             self.chain_in_place,
@@ -713,6 +892,7 @@ impl Counts {
             self.reorder_blocked,
             self.blocked,
             self.unknown_extent,
+            self.unread_stages,
         ]
     }
 }
@@ -723,6 +903,8 @@ pub(crate) struct Report {
     /// The number of stages.
     pub(crate) stages: usize,
     pub(crate) findings: Vec<Finding>,
+    /// The stages the batch side could not read, as `(name, reason)`, in order.
+    pub(crate) unread: Vec<(String, String)>,
 }
 
 /// The first dependency of the pair `(first, second)` in the order of the handles, as `(hazard, handle name, both
@@ -853,6 +1035,10 @@ pub(crate) fn diagnose(stages: &[Stage]) -> Report {
     Report {
         stages: stages.len(),
         findings,
+        unread: stages
+            .iter()
+            .filter_map(|stage| Some((stage.name.clone(), stage.unread.clone()?)))
+            .collect(),
     }
 }
 
@@ -887,14 +1073,21 @@ fn pair(stages: &[Stage], i: usize, first: &Stage, j: usize, second: &Stage) -> 
             });
         }
     }
-    if let Err(block) = launch {
-        return blocked(block);
-    }
     let count = buffers_of(first, second);
+    // An unknown extent is reported only for a pair that nothing else blocks ("fails on an unknown extent alone"): the
+    // cap and the hazards come first for it. Any other difference of launch shape is a block of its own.
+    if let Err(block) = &launch
+        && *block != Block::UnknownExtent
+    {
+        return blocked(block.clone());
+    }
     if count > MAX_BUFFERS {
         return blocked(Block::Buffers(count));
     }
     if let Some(block) = hazard_block(first, second) {
+        return blocked(block);
+    }
+    if let Err(block) = launch {
         return blocked(block);
     }
     if !dependent.is_empty() {
@@ -929,7 +1122,10 @@ fn pair(stages: &[Stage], i: usize, first: &Stage, j: usize, second: &Stage) -> 
 impl Report {
     /// The counts of the batch.
     pub(crate) fn counts(&self) -> Counts {
-        let mut counts = Counts::default();
+        let mut counts = Counts {
+            unread_stages: self.unread.len(),
+            ..Counts::default()
+        };
         for finding in &self.findings {
             match &finding.outcome {
                 Outcome::Chain { in_place: false } => counts.chain_free += 1,
@@ -955,6 +1151,12 @@ impl Report {
             self.stages,
             if self.stages == 1 { "" } else { "s" }
         )];
+        for (name, reason) in &self.unread {
+            lines.push(format!(
+                "  {:<9} {name:<28} {reason}; no pair is reported with it and it blocks every reorder across it",
+                "unread"
+            ));
+        }
         for finding in &self.findings {
             let (kind, joiner, detail) = match &finding.outcome {
                 Outcome::Chain { in_place } => (

@@ -129,7 +129,14 @@ pub(crate) fn dedupe(mut records: Vec<Record>) -> Result<Vec<Record>, String> {
                 .and_then(|other| other.reach);
             parameter.reach = match (parameter.reach, other) {
                 (Some(kept), Some(other)) => Some(kept.join(other)),
-                (kept, other) => kept.or(other),
+                // Only one record knows the reach (the other is an older schema): the unknown side may reach anything.
+                (Some(known), None) | (None, Some(known)) => {
+                    Some(known.join(crate::record::ParameterReach {
+                        read: crate::record::Reach::Any,
+                        write: crate::record::Reach::Any,
+                    }))
+                }
+                (None, None) => None,
             };
         }
     }
@@ -726,7 +733,7 @@ pub(crate) mod tests {
             assert_eq!(kept.len(), 1);
             assert_eq!(reach_of(&kept[0]), joined);
         }
-        // A record without a reach beside one with it keeps the reach, in either order.
+        // A record without a reach beside one with it joins to any: the unknown side may reach anything.
         for order in [
             vec![sample(), reaching(Reach::Own, Reach::None)],
             vec![reaching(Reach::Own, Reach::None), sample()],
@@ -735,8 +742,8 @@ pub(crate) mod tests {
             assert_eq!(
                 reach_of(&kept[0]),
                 Some(ParameterReach {
-                    read: Reach::Own,
-                    write: Reach::None
+                    read: Reach::Any,
+                    write: Reach::Any
                 })
             );
         }

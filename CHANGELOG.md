@@ -7,6 +7,10 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Fusion legality facts for the stages of a batch (m14.pfsibS): in export mode the kernel record of a `gpu_batch!` stage
+  is schema 6 and says, for each storage parameter, how the stage reaches that buffer (`reach`: `read` and `write`, each
+  `none`, `own` or `any`), and `gpu_batch!` writes a report of the pairs of its stages that a fused kernel could take,
+  which `cargo gust fusion` prints. Nothing is fused yet; the generated Slang, the keys and the manifests are unchanged.
 - An atomic stage in a batch (m14.s2sa): `gpu_task!(count(n); CAP, atomic(&mut counts, &mut sums), |i| {
   atomic_add(&mut counts[key[i]], 1u32); })` accumulates into one or several `u32` or `i32` handles of the block at any
   `u32` index. A target is touched only by `atomic_add` (`u32` or `i32`), `atomic_min` and `atomic_max` (`u32`) at

@@ -524,16 +524,19 @@ for writes, and from those it classifies each pair of stages as a chain, sibling
 hazards (read after write, write after read, write after write), the binding cap of 8 and the same-launch-shape rule.
 The reach of a stage's storage parameter is the optional `reach` key `{"read", "write"}` of record schema 6. A reader
 refuses the key by name in a record of schema 1 to 5, on a parameter that is not a storage buffer and with a value other
-than `none`, `own` or `any`, and refuses a schema 6 record that has no `reach` at all; the split of a body under schema 6
-may have no `split_of`, since a body that carries `reach` is itself a schema 6 record. Records of one key with equal text
-may differ in `reach`; `dedupe` joins them, per parameter by name and per direction, to the more conservative reading, so
-the result does not depend on the order of the records. `reach` is not part of the manifest or of any file `build` writes:
+than `none`, `own` or `any`, and refuses a schema 6 record that has no `reach` at all; `split_of` is optional under
+schema 6, since the record of a batch stage is a schema 6 record whether or not it is a split. Records of one key with equal text
+may differ in `reach`. The macro never rewrites a record: the first stage of a key writes it, and a later stage whose
+`reach` is larger in some direction adds `<key>.<16 hex digits>.reach.json` (a record of the same key, the digits a hash
+of its reach), so parallel expansions cannot lose each other's update. `cargo gust` joins those files into the record when
+it reads the directory, and `dedupe` joins the records of one key, both per parameter by name and per direction to the
+more conservative reading, so the result does not depend on the order of the stages or the records. `reach` is not part of the manifest or of any file `build` writes:
 the same records with and without it give the same artifacts and manifest.
 
 `cargo gust fusion [-p <crate>] [--manifest-path <path>] [--all-targets]` runs the collect step of `build` and `check`
 once (adding `--all-targets` when asked, so tests, examples and benches count). In export mode the macro writes one
-report file per batch beside the records, `<package>.fusion/<16 hex digits>.json` (schema 1: `batch`, `stages`, `counts`
-of each pair kind and the batch's lines of `text`; unknown keys are ignored). The directory is not under `<package>/`,
+report file per batch beside the records, `<package>.fusion/<16 hex digits>.json`; the file is internal to the macro and
+`cargo gust fusion` and has no promised schema. The directory is not under `<package>/`,
 so `build` and `check` read exactly the records they read without it. The command prints one block per batch and a
 totals table, removes the record root as the other commands do, and exits with 0: it is a report, not a gate. The
 wording of the blocks and the layout of the totals may change and are not for parsing; there is no `--json`.

@@ -51,6 +51,10 @@ mod validate;
 use diagnostics::Code;
 
 #[cfg(test)]
+#[path = "tests/fusion.rs"]
+mod fusion_report_tests;
+
+#[cfg(test)]
 #[path = "tests/regression.rs"]
 mod regression_tests;
 

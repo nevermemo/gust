@@ -276,6 +276,9 @@ struct BatchStage {
     structs: Vec<syn::ItemStruct>,
     /// The same structs as element types: the name in the kernel and the path to the user's type on the host.
     struct_elements: Vec<StructElement>,
+    /// What the body and the form of the stage do to each buffer, read before the body is lowered (the same analysis
+    /// the batch rewriter runs for its report, [`crate::fusion::stage_facts`]).
+    facts: crate::fusion::Facts,
 }
 
 impl BatchStage {
@@ -488,6 +491,27 @@ impl TaskPlan {
             .and_then(|batch| batch.name.as_deref())
             .unwrap_or("");
         Some(format!("{}{name}", crate::expand::SCATTER_STAGE_MARKER))
+    }
+
+    /// The text of the carrier attribute that tells the record what the stage does to each buffer it binds (a doc
+    /// attribute, which no pass reads, which is no part of the Slang and which the module expansion removes from the
+    /// kernel it keeps); `None` for a stage that is not a stage of a batch. `buffers` are the stage's bindings with the
+    /// name the kernel gives each: the result buffer is written at the own index, and any other buffer is what the
+    /// stage's facts say.
+    pub(crate) fn reach_marker(&self, buffers: &[(syn::Ident, syn::Ident)]) -> Option<String> {
+        let batch = self.batch.as_ref()?;
+        let entries: Vec<(String, crate::fusion::Access)> = buffers
+            .iter()
+            .map(|(binding, kernel)| {
+                let access = if binding == OUT {
+                    crate::fusion::Access::write(crate::fusion::Reach::Own)
+                } else {
+                    batch.facts.access_of(&binding.unraw().to_string())
+                };
+                (kernel.unraw().to_string(), access)
+            })
+            .collect();
+        Some(crate::fusion::reach_marker(&entries))
     }
 
     fn output<'a>(&self, plan: &'a Plan) -> &'a Binding {
@@ -1910,6 +1934,23 @@ fn plan_of(input: Input, profile: Profile) -> syn::Result<Plan> {
     let mut result = result;
     let (list, batch) = match batch {
         Some(clause) => {
+            // What the stage does to its buffers, read from the body as written: the lowering below turns a 2-D index
+            // into a flat one, which hides the own index.
+            let views: Vec<syn::Ident> = list
+                .iter()
+                .filter(|entry| is_view_type(&entry.ty))
+                .map(|entry| entry.name.clone())
+                .collect();
+            let facts = crate::fusion::stage_facts(
+                &closure,
+                &crate::fusion::StageUse {
+                    views: &views,
+                    target: target.as_ref().map(|(name, _)| name),
+                    scatter: &scatter,
+                    atomic,
+                    count: options.count.as_ref(),
+                },
+            );
             let lowered = lower_batch(
                 clause,
                 list,
@@ -1917,6 +1958,7 @@ fn plan_of(input: Input, profile: Profile) -> syn::Result<Plan> {
                 &scatter,
                 &mut stmts,
                 &mut tail,
+                facts,
             )?;
             if let Some(word) = lowered.result {
                 result = Some(word);
@@ -2235,6 +2277,7 @@ fn lower_batch(
     scatter: &[syn::Ident],
     stmts: &mut [syn::Stmt],
     tail: &mut Option<syn::Expr>,
+    facts: crate::fusion::Facts,
 ) -> syn::Result<Lowered> {
     let mut entries = Vec::new();
     let mut views = Vec::new();
@@ -2460,8 +2503,45 @@ fn lower_batch(
             enum_result,
             structs: struct_book.structs,
             struct_elements: struct_book.elements,
+            facts,
         },
     })
+}
+
+/// Whether a capture-list entry of a batch stage is a buffer view: `h: Stage<T>`, or the in-place or scatter target
+/// `t: &mut Stage<T>` (what `gpu_batch!` writes for a handle of the block).
+pub(crate) fn is_view_type(ty: &syn::Type) -> bool {
+    match ty {
+        syn::Type::Reference(reference) => {
+            reference.mutability.is_some() && type_argument(&reference.elem, "Stage").is_some()
+        }
+        _ => type_argument(ty, "Stage").is_some(),
+    }
+}
+
+/// The facts of a stage of a batch (`gpu_task!` with the hidden clause `gpu_batch!` writes), as the task lowering reads
+/// them: the other half of the parity test with the batch rewriter's.
+#[cfg(test)]
+pub(crate) fn stage_facts_of(
+    input: TokenStream,
+) -> syn::Result<(crate::fusion::Facts, crate::fusion::Form)> {
+    let parsed = diagnostics::parse2::<Input>(Code::TaskForm, input)?;
+    let count = parsed.options.count.clone();
+    let plan = plan_of(parsed, Profile::Other)?;
+    let task = plan.task.expect("a task");
+    let form = crate::fusion::StageUse {
+        views: &[],
+        target: task.target.as_ref().map(|(name, _)| name),
+        scatter: &task.scatter,
+        atomic: task.atomic,
+        count: count.as_ref(),
+    }
+    .form();
+    let facts = task
+        .batch
+        .map(|batch| batch.facts)
+        .expect("a stage of a batch");
+    Ok((facts, form))
 }
 
 /// The enums a stage declares a private copy of, and the checks of each copy against the user's enum: once per enum

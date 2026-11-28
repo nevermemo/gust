@@ -117,6 +117,10 @@ pub(crate) const SLANG_SUFFIX: &str = ".slang";
 /// The suffix of a call site's sidecar: `<key>.<16 hex digits>.site.json`.
 pub(crate) const SITE_SUFFIX: &str = ".site.json";
 
+/// The suffix of the file a further stage of one key adds beside its record: `<key>.<16 hex digits>.reach.json`, a
+/// record of the same key that differs from it only in `reach` (m14.pfsibS). The reader joins it with the record.
+pub(crate) const REACH_SUFFIX: &str = ".reach.json";
+
 /// One collected kernel: its record plus the clean Slang text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Record {
@@ -232,6 +236,35 @@ impl Reach {
 pub(crate) struct ParameterReach {
     pub(crate) read: Reach,
     pub(crate) write: Reach,
+}
+
+impl Record {
+    /// Join the `reach` of `other`, another stage of the same key, into this record's: per parameter by name and per
+    /// direction the more conservative reading. A record that differs in anything but its `reach` is an error.
+    pub(crate) fn join_reach_of(&mut self, other: &Record) -> Result<(), String> {
+        // The two records must be the same but for their `reach`, so a corrupt or hand-made reach file is an error.
+        let cleared = |record: &Record| {
+            let mut record = record.clone();
+            for parameter in &mut record.parameters {
+                parameter.reach = None;
+            }
+            record
+        };
+        if cleared(self) != cleared(other) {
+            return Err("it is not a record of the same kernel".to_owned());
+        }
+        for (mine, theirs) in self.parameters.iter_mut().zip(&other.parameters) {
+            mine.reach = match (mine.reach, theirs.reach) {
+                (Some(kept), Some(other)) => Some(kept.join(other)),
+                (None, None) => None,
+                (Some(known), None) | (None, Some(known)) => Some(known.join(ParameterReach {
+                    read: Reach::Any,
+                    write: Reach::Any,
+                })),
+            };
+        }
+        Ok(())
+    }
 }
 
 impl ParameterReach {
@@ -1132,7 +1165,26 @@ pub(crate) fn read_records(directory: &Path) -> Result<Vec<Record>, String> {
     names.sort();
     let mut stems: Vec<&str> = Vec::new();
     let mut site_files: Vec<(&str, &str)> = Vec::new();
+    let mut reach_files: Vec<(&str, &str)> = Vec::new();
     for name in &names {
+        if let Some(stem) = name.strip_suffix(REACH_SUFFIX) {
+            // `<key>.<16 hex digits>.reach.json`, like a site file.
+            let Some((key, hash)) = stem.split_once('.') else {
+                return Err(format!(
+                    "record directory holds an unexpected file `{name}`"
+                ));
+            };
+            if !is_hex16(key) || !is_hex16(hash) {
+                return Err(format!(
+                    "record directory holds an unexpected file `{name}`"
+                ));
+            }
+            reach_files.push((key, name));
+            if !stems.contains(&key) {
+                stems.push(key);
+            }
+            continue;
+        }
         if let Some(stem) = name.strip_suffix(SITE_SUFFIX) {
             // `<key>.<16 hex digits>.site.json`; the key is 16 hex digits too.
             let Some((key, site)) = stem.split_once('.') else {
@@ -1184,6 +1236,17 @@ pub(crate) fn read_records(directory: &Path) -> Result<Vec<Record>, String> {
         for (_, site_name) in site_files.iter().filter(|(key, _)| *key == stem) {
             let text = read_text(&directory.join(site_name), site_name)?;
             sites.push(Site::parse(&text, stem).map_err(|error| format!("{site_name}: {error}"))?);
+        }
+        // The reach files are joined before the sites are attached: a reach file is parsed alone, so it has no sites, and
+        // the two records are compared as they were read.
+        let mut record = record;
+        for (_, reach_name) in reach_files.iter().filter(|(key, _)| *key == stem) {
+            let text = read_text(&directory.join(reach_name), reach_name)?;
+            let (extra, _, _) = Record::parse_any(&text, &slang)
+                .map_err(|error| format!("{reach_name}: {error}"))?;
+            record
+                .join_reach_of(&extra)
+                .map_err(|error| format!("{reach_name}: {error}"))?;
         }
         let record = record
             .with_sites(schema, sited, sites)

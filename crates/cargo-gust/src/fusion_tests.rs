@@ -44,6 +44,7 @@ fn a_report_file_is_read_into_its_batch_stages_counts_and_text() {
             ("reorder_blocked", 0),
             ("blocked", 1),
             ("unknown_extent", 0),
+            ("unread", 0),
         ]
     );
 }
@@ -127,6 +128,7 @@ fn the_totals_add_the_pairs_and_count_the_batches_that_have_each_kind() {
             "      0        0  reorder blocked",
             "      1        1  blocked",
             "      0        0  unknown extent",
+            "      0        0  unread stages (listed in their block)",
         ]
     );
     let mut second = frames();

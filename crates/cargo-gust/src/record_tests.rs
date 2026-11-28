@@ -1761,3 +1761,127 @@ fn a_split_under_schema_6_copies_its_bodys_reach() {
         Some(Reach::Any)
     );
 }
+
+/// The stage record the macro writes (the fixture its own test compares byte for byte), with the key of this crate's
+/// sample text, parses with the reach on both storage parameters.
+#[test]
+fn the_stage_record_the_macro_writes_parses_with_its_reach() {
+    let written = include_str!("testdata/reach/stage.kernel.json").replace("\r\n", "\n");
+    let json = written.replacen("0123456789abcdef", SAMPLE_KEY, 1);
+    let (record, schema, _) = Record::parse_any(&json, SAMPLE_SLANG).unwrap();
+    assert_eq!(schema, 6);
+    let reaches: Vec<Option<ParameterReach>> = record
+        .parameters
+        .iter()
+        .map(|parameter| parameter.reach)
+        .collect();
+    assert_eq!(
+        reaches,
+        [
+            None,
+            Some(ParameterReach {
+                read: Reach::Own,
+                write: Reach::None
+            }),
+            Some(ParameterReach {
+                read: Reach::None,
+                write: Reach::Own
+            }),
+        ]
+    );
+}
+
+#[test]
+fn reach_files_beside_a_record_are_joined_into_it_whatever_their_names_sort_to() {
+    let scratch = Scratch::new("reach files");
+    let directory = scratch.0.join("records");
+    fs::create_dir_all(&directory).unwrap();
+    let write = |name: &str, text: &str| fs::write(directory.join(name), text).unwrap();
+    write(
+        &format!("{SAMPLE_KEY}.kernel.json"),
+        &reach_record_json(Some(WRITES_OWN), Some(WRITES_OWN)),
+    );
+    write(&format!("{SAMPLE_KEY}.slang"), SAMPLE_SLANG);
+    // Two more stages: one reads `pairs` anywhere, the other writes `out` anywhere.
+    write(
+        &format!("{SAMPLE_KEY}.ffffffffffffffff.reach.json"),
+        &reach_record_json(Some(READS_ANY), Some(WRITES_OWN)),
+    );
+    write(
+        &format!("{SAMPLE_KEY}.0000000000000001.reach.json"),
+        &reach_record_json(
+            Some(WRITES_OWN),
+            Some("{\"read\": \"none\", \"write\": \"any\"}"),
+        ),
+    );
+    let records = read_records(&directory).unwrap();
+    let [record] = &records[..] else {
+        panic!("{records:?}");
+    };
+    let reaches: Vec<Option<ParameterReach>> = record
+        .parameters
+        .iter()
+        .map(|parameter| parameter.reach)
+        .collect();
+    assert_eq!(
+        reaches,
+        [
+            None,
+            Some(ParameterReach {
+                read: Reach::Any,
+                write: Reach::Own
+            }),
+            Some(ParameterReach {
+                read: Reach::None,
+                write: Reach::Any
+            }),
+        ]
+    );
+    // A reach file of another key, or with a name that is not a hash, is a mixed-up directory.
+    write(
+        &format!("{SAMPLE_KEY}.zz.reach.json"),
+        &reach_record_json(Some(READS_ANY), Some(WRITES_OWN)),
+    );
+    assert!(
+        read_records(&directory)
+            .unwrap_err()
+            .contains("unexpected file")
+    );
+}
+
+#[test]
+fn a_batch_stage_record_without_a_source_joins_its_reach_files_beside_its_sites() {
+    // A stage's record is a call-site record (no `source`, its sites in a sidecar) of schema 6, as the macro writes it.
+    let sited = |pairs: &str, out: &str| {
+        let json = reach_record_json(Some(pairs), Some(out));
+        let source = "  \"source\": {\n    \"file\": \"src/lib.rs\",\n    \"lines\": [\n      [3, 9, 12],\n      [5, 5, 14]\n    ]\n  },\n";
+        assert!(json.contains(source));
+        json.replace(source, "")
+    };
+    let scratch = Scratch::new("sited reach");
+    let directory = scratch.0.join("records");
+    fs::create_dir_all(&directory).unwrap();
+    let write = |name: &str, text: &str| fs::write(directory.join(name), text).unwrap();
+    write(
+        &format!("{SAMPLE_KEY}.kernel.json"),
+        &sited(WRITES_OWN, WRITES_OWN),
+    );
+    write(&format!("{SAMPLE_KEY}.slang"), SAMPLE_SLANG);
+    write(SITE_LIB_NAME, SITE_LIB_JSON);
+    write(
+        &format!("{SAMPLE_KEY}.ffffffffffffffff.reach.json"),
+        &sited(READS_ANY, WRITES_OWN),
+    );
+    let records = read_records(&directory).unwrap();
+    let [record] = &records[..] else {
+        panic!("{records:?}");
+    };
+    assert_eq!(record.sites.len(), 1);
+    assert_eq!(
+        record.parameters[1].reach,
+        Some(ParameterReach {
+            read: Reach::Any,
+            write: Reach::Own
+        })
+    );
+}

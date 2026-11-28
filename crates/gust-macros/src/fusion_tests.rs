@@ -564,6 +564,66 @@ fn a_stage_that_uses_atomics_is_never_a_member() {
 }
 
 #[test]
+fn an_atomic_stage_is_never_a_member_and_blocks_only_through_its_targets() {
+    let atomic = || {
+        stage(
+            "s2",
+            Form::Atomic,
+            &[("t", NONE, ANY), ("p", OWN, NONE), ("q", NONE, NONE)],
+        )
+    };
+    // As the second stage of an adjacent pair it is not a member.
+    let report = diagnose(&[free("s1", &["x"], "p"), atomic()]);
+    assert_eq!(
+        only(&report).outcome,
+        Outcome::Blocked(Block::NotMember {
+            stage: "s2".to_owned(),
+            why: "an atomic stage"
+        })
+    );
+    // A chain through its target is no chain: the writer of `t` before it and the reader of `t` after it are each
+    // paired with a stage that is not a member.
+    let chain = diagnose(&[free("s1", &["x"], "t"), atomic(), free("s3", &["t"], "z")]);
+    for (first, second) in [("s1", "s2"), ("s2", "s3")] {
+        let blocked = chain
+            .findings
+            .iter()
+            .find(|finding| finding.first == first && finding.second == second)
+            .unwrap();
+        assert!(
+            matches!(&blocked.outcome, Outcome::Blocked(Block::NotMember { stage, .. }) if stage == "s2"),
+            "{first} + {second}: {blocked:?}"
+        );
+    }
+    assert_eq!(chain.counts().chain_free + chain.counts().chain_in_place, 0);
+    // Two readers of `t` with the atomic stage between them cannot be brought together: it writes `t` at any place.
+    let through = diagnose(&[free("s1", &["t"], "y"), atomic(), free("s3", &["t"], "z")]);
+    let blocked = through
+        .findings
+        .iter()
+        .find(|finding| finding.first == "s1" && finding.second == "s3")
+        .unwrap();
+    assert!(matches!(
+        &blocked.outcome,
+        Outcome::Blocked(Block::Reorder { by, hazard: Hazard::Raw, handle }) if by == "s2" && handle == "t"
+    ));
+    // Between two readers of one input that shares none of its targets it does not.
+    let siblings = diagnose(&[free("s1", &["x"], "y"), atomic(), free("s3", &["x"], "z")]);
+    let legal = siblings
+        .findings
+        .iter()
+        .find(|finding| finding.first == "s1" && finding.second == "s3")
+        .unwrap();
+    assert_eq!(
+        legal.outcome,
+        Outcome::Reorder {
+            tag: Tag::All,
+            across: vec!["s2".to_owned()]
+        }
+    );
+}
+
+#[test]
 fn a_non_member_still_blocks_a_reorder_through_what_it_touches() {
     let counted = stage("s2", Form::Counted, &[("x", NONE, OWN)]);
     let stages = [free("s1", &["x"], "y"), counted, free("s3", &["x"], "z")];
@@ -762,7 +822,7 @@ fn the_counts_of_the_fixture_batch_are_the_sum_of_its_lines() {
 #[test]
 fn the_report_file_is_the_fixture_that_cargo_gust_reads() {
     let json = diagnose(&frames()).to_json("frames");
-    let fixture = include_str!("../../cargo-gust/src/testdata/reach/frames.json");
+    let fixture = include_str!("../tests/golden/frames.fusion.json");
     assert_eq!(json, fixture.replace("\r\n", "\n"));
 }
 
@@ -799,6 +859,14 @@ impl Drop for Scratch {
 
 /// The Slang of the one kernel a `gpu_task!` call exports, or `None` when the call is an error.
 fn slang_of(input: &str) -> Option<String> {
+    let (_, mut bodies) = export_of(input)?;
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    bodies.pop().map(|(slang, _)| slang)
+}
+
+/// The expansion of a `gpu_task!` call and, of the kernels it exports, the `(Slang, record)` of each body that is not a
+/// split; `None` when the call is an error.
+fn export_of(input: &str) -> Option<(String, Vec<(String, String)>)> {
     let scratch = Scratch::new();
     let environment = Environment {
         manifest_dir: None,
@@ -820,12 +888,91 @@ fn slang_of(input: &str) -> Option<String> {
                 fs::read_to_string(scratch.0.join("demo").join(format!("{key}.kernel.json")))
                     .unwrap();
             if !record.contains("\"split_of\"") {
-                bodies.push(fs::read_to_string(&path).unwrap().replace("\r\n", "\n"));
+                bodies.push((
+                    fs::read_to_string(&path).unwrap().replace("\r\n", "\n"),
+                    record,
+                ));
             }
         }
     }
-    assert_eq!(bodies.len(), 1, "{bodies:?}");
-    bodies.pop()
+    Some((expansion, bodies))
+}
+
+/// A stage of a batch, as the batch macro hands it to `gpu_task!`.
+fn stage_call(label: &str, rest: &str) -> String {
+    format!("batch(b, \"{label}\"); {rest}")
+}
+
+#[test]
+fn a_stage_of_a_batch_exports_a_schema_6_record_with_the_reach_of_each_buffer() {
+    let (_, bodies) = export_of(&stage_call(
+        "s",
+        "n, [a: Stage<f32>, c: Stage<f32>], |i| -> f32 { a[i] + c[0] }",
+    ))
+    .expect("a stage is a kernel");
+    assert_eq!(bodies.len(), 1);
+    let record = &bodies[0].1;
+    assert!(record.contains("\"schema\": 6"), "{record}");
+    // `a` is read at the own index, `c` at a computed one, and the result is written at the own index.
+    for expected in [
+        "\"reach\": {\n        \"read\": \"own\",\n        \"write\": \"none\"\n      }",
+        "\"reach\": {\n        \"read\": \"any\",\n        \"write\": \"none\"\n      }",
+        "\"reach\": {\n        \"read\": \"none\",\n        \"write\": \"own\"\n      }",
+    ] {
+        assert!(record.contains(expected), "missing {expected} in\n{record}");
+    }
+    assert_eq!(record.matches("\"reach\"").count(), 3, "{record}");
+}
+
+#[test]
+fn a_plain_task_keeps_its_record_and_has_no_reach() {
+    let (_, bodies) = export_of("n, [a: &[f32]], |i| -> f32 { a[i] }").unwrap();
+    let record = &bodies[0].1;
+    assert!(!record.contains("reach") && !record.contains("\"schema\": 6"));
+}
+
+#[test]
+fn the_carrier_is_in_no_expansion_no_slang_no_record_and_no_key() {
+    let body = "n, [a: Stage<f32>], |i| -> f32 { a[i] * 2.0 }";
+    let (expansion, bodies) = export_of(&stage_call("first", body)).unwrap();
+    assert!(
+        !expansion.contains("__gust_reach"),
+        "the carrier stayed on the kept kernel"
+    );
+    let (slang, record) = &bodies[0];
+    assert!(!slang.contains("__gust_reach") && !record.contains("__gust_reach"));
+    // The label and the facts are not in the key: the same stage under another label is the same kernel.
+    let (_, again) = export_of(&stage_call("second", body)).unwrap();
+    assert_eq!(&again[0].0, slang);
+    assert_eq!(&again[0].1, record);
+}
+
+#[test]
+fn a_scatter_stage_writes_its_targets_anywhere_and_an_atomic_stage_does_too() {
+    let scatter = export_of(&stage_call(
+        "s",
+        "n, scatter(&mut t), [t: &mut Stage<u32>, a: Stage<u32>], |i| { t[a[i]] = 1u32; }",
+    ));
+    let atomic = export_of(&stage_call(
+        "s",
+        "n, atomic(&mut t), [t: &mut Stage<u32>, a: Stage<u32>], |i| { atomic_add(&mut t[a[i]], 1u32); }",
+    ));
+    for (name, read, exported) in [("scatter", "none", scatter), ("atomic", "any", atomic)] {
+        let (_, bodies) = exported.unwrap_or_else(|| panic!("the {name} stage is refused"));
+        let record = &bodies[0].1;
+        // The target is written at `any` (an atomic one is read at `any` as well: it accumulates); `a` is read at the
+        // own index.
+        assert!(
+            record.contains(&format!(
+                "\"read\": \"{read}\",\n        \"write\": \"any\""
+            )),
+            "{name}: {record}"
+        );
+        assert!(
+            record.contains("\"read\": \"own\",\n        \"write\": \"none\""),
+            "{name}: {record}"
+        );
+    }
 }
 
 #[test]
@@ -861,4 +1008,118 @@ fn an_alias_of_a_buffer_is_any_whatever_the_text_it_lowers_to() {
 #[test]
 fn the_reach_names_are_the_vocabulary_of_the_record() {
     assert_eq!([NONE, OWN, ANY].map(Reach::name), ["none", "own", "any"]);
+}
+
+// ---- the facts of a stage, from its form and its list ----
+
+fn stage_use<'a>(
+    views: &'a [syn::Ident],
+    target: Option<&'a syn::Ident>,
+    scatter: &'a [syn::Ident],
+    atomic: bool,
+    count: Option<&'a syn::Ident>,
+) -> StageUse<'a> {
+    StageUse {
+        views,
+        target,
+        scatter,
+        atomic,
+        count,
+    }
+}
+
+#[test]
+fn the_form_of_a_stage_is_read_from_its_clauses() {
+    let (t, n) = (idents(&["t"]), idents(&["n"]));
+    let none: &[syn::Ident] = &[];
+    assert_eq!(stage_use(none, None, none, false, None).form(), Form::Free);
+    assert_eq!(
+        stage_use(none, Some(&t[0]), none, false, None).form(),
+        Form::InPlace
+    );
+    assert_eq!(
+        stage_use(none, None, none, false, Some(&n[0])).form(),
+        Form::Counted
+    );
+    assert_eq!(stage_use(none, None, &t, false, None).form(), Form::Scatter);
+    assert_eq!(stage_use(none, None, &t, true, None).form(), Form::Atomic);
+}
+
+#[test]
+fn a_stage_raises_its_targets_and_its_count_to_what_its_form_does() {
+    let views = idents(&["a", "t", "n"]);
+    let body = closure("|i| { let _ = a[i]; }");
+    // An in-place target is written at the own index even when the body never names it.
+    let found = stage_facts(&body, &stage_use(&views, Some(&views[1]), &[], false, None));
+    assert_eq!(access(&found, "t"), WRITE_OWN);
+    // A scatter or an atomic target is written anywhere, and the other buffers stay what the body does.
+    let target = idents(&["t"]);
+    for atomic in [false, true] {
+        let found = stage_facts(&body, &stage_use(&views, None, &target, atomic, None));
+        assert_eq!(access(&found, "t").write, Reach::Any);
+        assert_eq!(access(&found, "a"), READ_OWN);
+    }
+    // A counted stage reads its count anywhere, whether the body names it or not.
+    let found = stage_facts(&body, &stage_use(&views, None, &[], false, Some(&views[2])));
+    assert_eq!(access(&found, "n"), READ_ANY);
+    // The facts are sorted by name.
+    let names: Vec<&str> = found
+        .accesses
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    assert_eq!(names, sorted);
+}
+
+#[test]
+fn the_carrier_attribute_round_trips_and_is_found_among_other_docs() {
+    let entries = vec![
+        ("a".to_owned(), READ_OWN),
+        ("t".to_owned(), WRITE_OWN),
+        ("u".to_owned(), BOTH_OWN),
+        ("w".to_owned(), READ_ANY),
+    ];
+    let marker = reach_marker(&entries);
+    let attributes: Vec<syn::Attribute> = vec![
+        syn::parse_quote!(#[doc = "some other doc"]),
+        syn::parse_quote!(#[doc = #marker]),
+        syn::parse_quote!(#[inline]),
+    ];
+    assert!(!is_reach_marker(&attributes[0]));
+    assert!(is_reach_marker(&attributes[1]));
+    assert!(!is_reach_marker(&attributes[2]));
+    assert_eq!(reach_of(&attributes), Some(entries));
+    // No carrier is none, and a carrier that does not read is none as well.
+    assert_eq!(reach_of(&attributes[..1]), None);
+    let broken: Vec<syn::Attribute> = vec![syn::parse_quote!(#[doc = "__gust_reach:a=read/write"])];
+    assert_eq!(reach_of(&broken), None);
+}
+
+#[test]
+fn an_unknown_extent_is_counted_only_for_a_pair_that_nothing_else_blocks() {
+    // A hazard at an index that is not the own one comes first.
+    let mut second = stage("s2", Form::Free, &[("y", ANY, NONE), ("z", NONE, OWN)]);
+    second.extent = Extent::Unknown;
+    let report = diagnose(&[free("s1", &["x"], "y"), second]);
+    assert!(matches!(
+        &only(&report).outcome,
+        Outcome::Blocked(Block::Hazard { .. })
+    ));
+    assert_eq!(report.counts().unknown_extent, 0);
+    // So does the cap on the buffers.
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "y"];
+    let mut wide = free("s2", &names, "z");
+    wide.extent = Extent::Unknown;
+    let report = diagnose(&[free("s1", &["x"], "y"), wide]);
+    assert!(matches!(
+        &only(&report).outcome,
+        Outcome::Blocked(Block::Buffers(_))
+    ));
+    // A pair with nothing else against it is the one counted.
+    let mut clean = free("s2", &["y"], "z");
+    clean.extent = Extent::Unknown;
+    let report = diagnose(&[free("s1", &["x"], "y"), clean]);
+    assert_eq!(report.counts().unknown_extent, 1);
 }

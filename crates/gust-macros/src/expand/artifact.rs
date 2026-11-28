@@ -37,6 +37,7 @@ use syn::ext::IdentExt as _;
 
 use crate::{
     diagnostics::{self, Code},
+    fusion::{Access, REPORT_DIRECTORY_SUFFIX},
     slang::LineRecord,
 };
 
@@ -69,6 +70,12 @@ const VARIANT_SCHEMA: u64 = 4;
 /// `split_of`, the key of the body the record is the split of. A reader of schema 1 to 4 refuses it instead of reading
 /// the split as a kernel of its own. Written only for the split of a `grid` body; every other record keeps its bytes.
 const SPLIT_SCHEMA: u64 = 5;
+
+/// The version of the `kernel.json` layout of the kernel of a `gpu_batch!` stage (m14.pfsibS): schema 5's grammar (with
+/// `split_of` only for the stage's split) plus a `reach` on each storage parameter, what the stage does to that buffer.
+/// A reader of schema 1 to 5 refuses it instead of reading a stage's kernel as a plain one. Written only for a kernel
+/// whose parameters carry a `reach`, so every other record keeps its bytes.
+const REACH_SCHEMA: u64 = 6;
 
 /// What the expansion reads from the process environment.
 #[derive(Clone, Debug, Default)]
@@ -115,6 +122,52 @@ impl Environment {
                 "gust: GUST_EXPORT_DIR is set but CARGO_PKG_NAME is missing or is not a plain package name, so the record directory cannot be named"
                     .to_owned(),
             ),
+        }
+    }
+
+    /// Writes the report file of one `gpu_batch!` block (`cargo gust fusion` reads it) into `<export>/<package>.fusion/`,
+    /// a sibling of the record directory, so that the readers of the records never see it. Nothing happens outside
+    /// export mode and for a package name that cannot be one (every kernel of the package reports that). The file is
+    /// named by the batch, the line of the call and the report itself: the same block expanded again (a library and a
+    /// test target) writes the same file, and a block that differs writes another.
+    pub(crate) fn write_report(
+        &self,
+        batch: &str,
+        call_line: u32,
+        json: &str,
+    ) -> Result<(), String> {
+        let Ok(Some(records)) = self.record_directory() else {
+            return Ok(());
+        };
+        let mut name = records.file_name().unwrap_or_default().to_os_string();
+        name.push(REPORT_DIRECTORY_SUFFIX);
+        let directory = records.with_file_name(name);
+        fs::create_dir_all(&directory).map_err(|error| {
+            format!(
+                "gust: export mode could not create `{}`: {error}",
+                directory.display()
+            )
+        })?;
+        let path = directory.join(format!(
+            "{}.json",
+            content_key(
+                &format!(
+                    "{batch}:{}:{call_line}",
+                    self.reported_file.as_deref().unwrap_or_default()
+                ),
+                json
+            )
+        ));
+        match write_once(&path, json.as_bytes()) {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(format!(
+                "gust: two reports of one batch share the file `{}` (a hash collision); this is a bug in gust-macros",
+                path.display()
+            )),
+            Err(error) => Err(format!(
+                "gust: export mode could not write `{}`: {error}",
+                path.display()
+            )),
         }
     }
 }
@@ -718,6 +771,9 @@ pub(super) struct KernelRecord<'a> {
     /// The key of the body this record is the split variant of (m11.psplit-a, D209); `None` for every body. A record
     /// with one is schema 5; its `requires` and `variant` are the body's own.
     pub split_of: Option<&'a str>,
+    /// What the kernel of a stage of a `gpu_batch!` does to each of its buffers, by the parameter's name (m14.pfsibS);
+    /// `None` for every other kernel. A record with one is schema 6 and has a `reach` on each storage parameter.
+    pub reach: Option<&'a [(String, Access)]>,
 }
 
 /// The two keys of a schema 4 record (M8, D139).
@@ -757,7 +813,10 @@ impl KernelRecord<'_> {
     }
 
     fn write_json(&self, schema: u64, with_source: bool) -> String {
-        let schema = if self.split_of.is_some() {
+        let reaches = self.reach.is_some();
+        let schema = if reaches {
+            REACH_SCHEMA
+        } else if self.split_of.is_some() {
             SPLIT_SCHEMA
         } else if self.variant.is_some() {
             VARIANT_SCHEMA
@@ -795,14 +854,35 @@ impl KernelRecord<'_> {
                         ("binding", Json::Number(binding.into())),
                     ])
                 });
-                Json::object(vec![
+                let mut members = vec![
                     ("name", Json::string(&parameter.name)),
                     ("rust_type", Json::string(&parameter.rust_type)),
                     ("kind", Json::string(parameter.kind)),
                     ("access", Json::string(parameter.access)),
                     ("binding", binding),
                     ("layout", layout),
-                ])
+                ];
+                // Every storage parameter of a stage's kernel has a `reach`; a buffer the stage's facts do not name is
+                // one it does not touch.
+                let reach = self
+                    .reach
+                    .filter(|_| parameter.kind == "storage")
+                    .map(|facts| {
+                        facts
+                            .iter()
+                            .find(|(name, _)| *name == parameter.name)
+                            .map_or_else(Access::default, |(_, access)| *access)
+                    });
+                if let Some(reach) = reach {
+                    members.push((
+                        "reach",
+                        Json::object(vec![
+                            ("read", Json::string(reach.read.name())),
+                            ("write", Json::string(reach.write.name())),
+                        ]),
+                    ));
+                }
+                Json::object(members)
             })
             .collect();
         let [x, y, z] = self.workgroup_size;
@@ -837,6 +917,10 @@ impl KernelRecord<'_> {
                 ),
             ));
             members.push(("variant", Json::string(variant.variant)));
+        } else if reaches {
+            // Schema 6 has both keys, empty for a plain body (as schema 5 does for a split).
+            members.push(("requires", Json::Array(Vec::new())));
+            members.push(("variant", Json::string("")));
         }
         if let Some(owner) = self.split_of {
             members.push(("split_of", Json::string(owner)));
@@ -1012,6 +1096,7 @@ fn write_files(
         (format!("{key}.slang"), slang),
         (format!("{key}.kernel.json"), json),
     ] {
+        let is_record = name.ends_with(".kernel.json");
         let path = directory.join(name);
         let existing = write_once(&path, text.as_bytes()).map_err(|error| {
             format!(
@@ -1020,6 +1105,12 @@ fn write_files(
             )
         })?;
         if existing.is_some() {
+            // Two stages of one key whose records differ only in what they do to a buffer (`reach`) are one record
+            // with the more conservative fact (m14.pfsibS, ruling 3): never refused. The first record stays as written;
+            // a stage with a larger reach adds its own file beside it, and `cargo gust` joins them when it reads.
+            if is_record && add_reach(directory, key, &path, text)? {
+                continue;
+            }
             let old = fs::read_to_string(directory.join(format!("{key}.kernel.json"))).ok();
             return Err(collision_message(
                 key,
@@ -1045,6 +1136,131 @@ fn write_files(
         }
     }
     Ok(())
+}
+
+/// The start of each `reach` block of a record, up to the read word.
+const REACH_BLOCK: &str = "\"reach\": {\n        \"read\": \"";
+/// What stands between the read word and the write word.
+const REACH_BETWEEN: &str = "\",\n        \"write\": \"";
+
+/// Walks the `reach` blocks of a record's text: the text with each block's words replaced by `replace(index, read,
+/// write)`, and the words found, in order.
+fn reach_blocks(
+    json: &str,
+    replace: &dyn Fn(usize, &str, &str) -> (String, String),
+) -> (String, Vec<(String, String)>) {
+    let mut text = String::new();
+    let mut found = Vec::new();
+    let mut rest = json;
+    while let Some(at) = rest.find(REACH_BLOCK) {
+        let start = at + REACH_BLOCK.len();
+        text.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let words = rest.find('"').and_then(|read_end| {
+            let after = rest[read_end..].strip_prefix(REACH_BETWEEN)?;
+            let write_end = after.find('"')?;
+            Some((read_end, write_end, after))
+        });
+        let Some((read_end, write_end, after)) = words else {
+            break;
+        };
+        let (read, write) = (&rest[..read_end], &after[..write_end]);
+        let (new_read, new_write) = replace(found.len(), read, write);
+        found.push((read.to_owned(), write.to_owned()));
+        text.push_str(&new_read);
+        text.push_str(REACH_BETWEEN);
+        text.push_str(&new_write);
+        rest = &after[write_end..];
+    }
+    text.push_str(rest);
+    (text, found)
+}
+
+/// The order of the reach words: `none` < `own` < `any`; a word that is none of them is read as `any`.
+fn reach_rank(word: &str) -> u8 {
+    match word {
+        "none" => 0,
+        "own" => 1,
+        _ => 2,
+    }
+}
+
+/// Whether every direction of `new` is no larger than the same direction of `old`.
+fn reach_within(new: &[(String, String)], old: &[(String, String)]) -> bool {
+    new.iter()
+        .zip(old)
+        .all(|((new_read, new_write), (read, write))| {
+            reach_rank(new_read) <= reach_rank(read) && reach_rank(new_write) <= reach_rank(write)
+        })
+}
+
+/// The name of the file that holds the reach of one more stage of the key: `<key>.<16 hex digits>.reach.json`, the
+/// digits a hash of the words of that reach.
+fn reach_file_name(key: &str, words: &[(String, String)]) -> String {
+    let text: Vec<String> = words
+        .iter()
+        .map(|(read, write)| format!("{read}/{write}"))
+        .collect();
+    format!("{key}.{}.reach.json", content_key("reach", &text.join(";")))
+}
+
+/// The record `path` already holds and `new` is the record of another stage of the same key. When the two differ only
+/// in their `reach`, `Ok(true)`: nothing is rewritten (a file that two processes rewrite can lose one update), the first
+/// record stays as it is, and a `new` that reaches further in some direction is written once to a file of its own,
+/// named by the hash of its reach, which `cargo gust` joins with the record when it reads the directory. When they
+/// differ in anything else `Ok(false)`. Only the join of the record and the files is the same whatever the order of the
+/// stages (the set of files depends on which stage linked the record first), and parallel expansions never write one
+/// name with two contents.
+fn add_reach(directory: &Path, key: &str, path: &Path, new: &str) -> Result<bool, String> {
+    let neutral = |_: usize, _: &str, _: &str| ("none".to_owned(), "none".to_owned());
+    let (neutral_new, new_words) = reach_blocks(new, &neutral);
+    if new_words.is_empty() {
+        return Ok(false);
+    }
+    let current = fs::read_to_string(path).map_err(|error| {
+        format!(
+            "gust: export mode could not read `{}`: {error}",
+            path.display()
+        )
+    })?;
+    let (neutral_current, words) = reach_blocks(&current, &neutral);
+    if neutral_current != neutral_new || words.len() != new_words.len() {
+        return Ok(false);
+    }
+    if reach_within(&new_words, &words) {
+        return Ok(true);
+    }
+    let extra = directory.join(reach_file_name(key, &new_words));
+    let existing = retrying(|| write_once(&extra, new.as_bytes())).map_err(|error| {
+        format!(
+            "gust: export mode could not write `{}`: {error}",
+            extra.display()
+        )
+    })?;
+    match existing {
+        None => Ok(true),
+        Some(_) => Err(format!(
+            "gust: `{}` holds another record than the stage that names it (the hash of its reach collided)",
+            extra.display()
+        )),
+    }
+}
+
+/// Runs `action` up to four times while it fails with an I/O error (a scanner or an indexer that holds the file for a
+/// moment makes a create or a rename fail on Windows), pausing a little between tries.
+fn retrying<T>(mut action: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match action() {
+            Ok(value) => return Ok(value),
+            Err(error) if tries < 3 => {
+                let _ = error;
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25 * tries));
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Creates `path` with `bytes` unless it exists. `Ok(None)` when the file was created or already holds exactly
@@ -1218,6 +1434,7 @@ fn write_string(out: &mut String, text: &str) {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::fusion::Reach;
 
     /// A scratch directory under the system temp directory whose name contains a space (the case that broke path
     /// handling before), removed on drop.
@@ -2088,6 +2305,7 @@ pub(super) mod tests {
             shape: None,
             variant: None,
             split_of: None,
+            reach: None,
         }
         .json()
     }
@@ -2165,6 +2383,7 @@ pub(super) mod tests {
             shape: None,
             variant: None,
             split_of: None,
+            reach: None,
         }
         .json()
     }
@@ -2235,6 +2454,7 @@ pub(super) mod tests {
             shape: None,
             variant: None,
             split_of: None,
+            reach: None,
         };
         write(&record)
     }
@@ -2415,6 +2635,206 @@ pub(super) mod tests {
             .json_without_source()
         });
         assert!(site.contains("\"schema\": 5,\n") && !site.contains("\"source\""));
+    }
+
+    /// Schema 6 (m14.pfsibS) is written only for the kernel of a batch stage: schema 5's grammar (`requires` and
+    /// `variant` always) plus a `reach` on each storage parameter, and no other parameter has one.
+    #[test]
+    fn a_stage_record_is_schema_6_with_a_reach_on_each_storage_parameter() {
+        let schema_1 = sample_json();
+        assert!(!schema_1.contains("reach"));
+        let reach = [
+            (
+                "pairs".to_owned(),
+                Access {
+                    read: Reach::Own,
+                    write: Reach::None,
+                },
+            ),
+            (
+                "out".to_owned(),
+                Access {
+                    read: Reach::None,
+                    write: Reach::Own,
+                },
+            ),
+        ];
+        let stage = sample_written_by(|record| {
+            KernelRecord {
+                reach: Some(&reach),
+                ..*record
+            }
+            .json()
+        });
+        assert!(stage.contains("\"schema\": 6,\n"), "{stage}");
+        assert!(stage.contains("\"requires\": [],\n") && stage.contains("\"variant\": \"\",\n"));
+        assert_eq!(stage.matches("\"reach\"").count(), 2, "{stage}");
+        assert!(stage.contains(
+            "\"name\": \"pairs\",\n      \"reach\": {\n        \"read\": \"own\",\n        \"write\": \"none\"\n      },"
+        ));
+        assert!(stage.contains(
+            "\"name\": \"out\",\n      \"reach\": {\n        \"read\": \"none\",\n        \"write\": \"own\"\n      },"
+        ));
+        // The same record twice is the same bytes.
+        let again = sample_written_by(|record| {
+            KernelRecord {
+                reach: Some(&reach),
+                ..*record
+            }
+            .json()
+        });
+        assert_eq!(stage, again);
+        // The record is also the fixture of `cargo-gust` (its own copy, kept equal by an xtask test; no crate reads another's tree).
+        let fixture = include_str!("../../tests/golden/stage.kernel.json");
+        assert_eq!(stage, fixture.replace("\r\n", "\n"));
+    }
+
+    /// Stages of one key whose records differ only in `reach` leave the first record as it was written and one file of
+    /// each larger reach beside it, whatever the order; the files hold the join. A record that differs in anything else
+    /// is still refused (ruling 3: merged, never refused).
+    #[test]
+    fn three_stage_records_of_one_key_keep_the_first_and_add_files_that_hold_the_join_in_any_order()
+    {
+        let reach = |pairs: [(Reach, Reach); 2]| {
+            [
+                (
+                    "pairs".to_owned(),
+                    Access {
+                        read: pairs[0].0,
+                        write: pairs[0].1,
+                    },
+                ),
+                (
+                    "out".to_owned(),
+                    Access {
+                        read: pairs[1].0,
+                        write: pairs[1].1,
+                    },
+                ),
+            ]
+        };
+        let record = |reach: &[(String, Access)]| {
+            sample_written_by(|record| {
+                KernelRecord {
+                    reach: Some(reach),
+                    ..*record
+                }
+                .json()
+            })
+        };
+        let first = record(&reach([
+            (Reach::Own, Reach::None),
+            (Reach::None, Reach::Own),
+        ]));
+        let second = record(&reach([
+            (Reach::Any, Reach::None),
+            (Reach::None, Reach::Own),
+        ]));
+        let third = record(&reach([
+            (Reach::Own, Reach::Own),
+            (Reach::None, Reach::None),
+        ]));
+        let words = |text: &str| {
+            reach_blocks(text, &|_, read, write| (read.to_owned(), write.to_owned())).1
+        };
+        // The join of the three, per parameter and direction.
+        let expected = vec![
+            ("any".to_owned(), "own".to_owned()),
+            ("none".to_owned(), "own".to_owned()),
+        ];
+        let stages = [&first, &second, &third];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let scratch = Scratch::new("join");
+            for index in order.into_iter().chain([order[0]]) {
+                write_records(
+                    &scratch.0,
+                    "0123456789abcdef",
+                    "slang text\n",
+                    stages[index],
+                )
+                .unwrap();
+            }
+            // The first record stays as written, whatever comes after it.
+            let kept = fs::read_to_string(scratch.0.join("0123456789abcdef.kernel.json")).unwrap();
+            assert_eq!(&kept, stages[order[0]], "{order:?}");
+            // The files together hold the join; none is rewritten and none is a half of another.
+            let mut joined = words(&kept);
+            let mut extras = 0;
+            for entry in fs::read_dir(&scratch.0).unwrap() {
+                let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+                if name.ends_with(".reach.json") {
+                    extras += 1;
+                    let text = fs::read_to_string(scratch.0.join(&name)).unwrap();
+                    assert_eq!(name, reach_file_name("0123456789abcdef", &words(&text)));
+                    for (slot, (read, write)) in joined.iter_mut().zip(words(&text)) {
+                        if reach_rank(&read) > reach_rank(&slot.0) {
+                            slot.0 = read;
+                        }
+                        if reach_rank(&write) > reach_rank(&slot.1) {
+                            slot.1 = write;
+                        }
+                    }
+                } else {
+                    assert!(
+                        name == "0123456789abcdef.kernel.json" || name == "0123456789abcdef.slang",
+                        "{name}"
+                    );
+                }
+            }
+            assert_eq!(joined, expected, "{order:?}");
+            assert!(extras <= 2, "{order:?}: {extras}");
+        }
+        // Another difference is the collision it always was.
+        let scratch = Scratch::new("join other");
+        write_records(&scratch.0, "0123456789abcdef", "slang text\n", &first).unwrap();
+        let other = first.replace("\"name\": \"run\"", "\"name\": \"walk\"");
+        assert!(write_records(&scratch.0, "0123456789abcdef", "slang text\n", &other).is_err());
+    }
+
+    /// The report of a batch goes beside the records, never among them, and only in export mode.
+    #[test]
+    fn a_report_file_goes_beside_the_records_and_is_written_once() {
+        let directory = std::env::temp_dir().join(format!("gust report {}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        let environment = Environment {
+            manifest_dir: None,
+            export_dir: Some(directory.clone()),
+            package: Some("demo".to_owned()),
+            reported_file: None,
+        };
+        environment.write_report("frames", 7, "{}\n").unwrap();
+        // The same block again writes the same file with the same bytes; another line is another file.
+        environment.write_report("frames", 7, "{}\n").unwrap();
+        environment.write_report("frames", 8, "{}\n").unwrap();
+        let written: Vec<_> = fs::read_dir(directory.join("demo.fusion"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(written.len(), 2, "{written:?}");
+        assert!(
+            !directory.join("demo").exists(),
+            "the record directory is not made by a report"
+        );
+        // Outside export mode, and for a package name that is not one, nothing happens.
+        let none = Environment {
+            export_dir: None,
+            ..environment.clone()
+        };
+        none.write_report("frames", 7, "{}\n").unwrap();
+        let bad = Environment {
+            package: Some("a/b".to_owned()),
+            ..environment.clone()
+        };
+        bad.write_report("frames", 7, "{}\n").unwrap();
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&directory);
     }
 
     /// The hidden uniform's record is the descriptor's `__gust_launch_base_parameter` (cargo-gust's reader checks the

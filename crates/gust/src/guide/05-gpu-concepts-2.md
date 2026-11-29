@@ -97,6 +97,28 @@ direct launch) over more than 65535 workgroups on an axis is cut into pieces lik
 one target. A counted stage under the indirect launch is neither split nor refused for its workgroup count (section 5a
 of SEMANTICS), and no test launches one above the limit. `examples/batch-basics/tests/atomic.rs` has the checks.
 
+A write at a place the stage computes, where several rows may store one place and the last row should win, is a deferred
+write. Declare the handle with `b.deferred::<T, LastWriter>(n)` (`T` is `u32`, `i32`, `f32` or a struct of the batch) and
+write it with `deferred(&mut owner)` after the extent:
+
+```text
+let cell = b.input::<u32>(ROWS);
+let owner = b.deferred::<u32, LastWriter>(CELLS);
+let _w: () = gpu_task!(ROWS, deferred(&mut owner), |i| { owner[cell[i]] = i * 3u32 + 7u32; });
+let seen = gpu_task!(CELLS, |k| -> u32 { owner[k] });
+```
+
+The stores take effect in the order frame, stage, row, so `seen` holds, at each place, the value of the highest row that
+stored there. GUST places a sync before `seen`; had no stage read `owner` after the writer, the sync would run before the
+first stage that touches it in the next frame, and a ticket of `owner` or `dispatch()` would merge it in their frame
+(`b.flush(&owner);` places one at a chosen point, and a view of a target that can be pending is `Error::Pending`). The body
+stores the whole element once on every path and never reads the target (`GUST-E1029`); `scatter(..)` and `atomic(..)`
+on a deferred handle are `GUST-E1028`. A writer binds one storage buffer more than the scatter stage it replaces.
+`Batch::deferred()` says, per target, whether writes can be pending when a frame ends, where each sync stands and how many
+bytes the hidden bins take. At timing level `Passes` a frame that reads a carried target shows a second entry named like the
+placed sync: the spare one that a ticket or `dispatch()` asked for.
+`examples/batch-basics/tests/deferred.rs` has the checks, whole buffers against a host loop.
+
 A stage binds one storage buffer for each handle it reads or writes, and a device allows a fixed number of them per
 shader stage (8 unless the device was opened with more). A stage over that number is refused when the batch is built, not
 at the first frame: the build returns `Error::StageDevice`, which names the batch and the stage and wraps the device's

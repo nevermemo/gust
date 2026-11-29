@@ -621,3 +621,91 @@ fn the_decision_lines_reach_the_text_of_the_report_after_its_pairs() {
     assert!(text.len() >= 2, "{text:?}");
     assert!(report.to_json("t").contains("fused: a+c"));
 }
+
+// ---- deferred writes (m14.defer1a): a writer and a flush are barriers for the stages around them ----
+
+const DEFERRED: &str = "let t = b.deferred::<u32, LastWriter>(N);";
+
+fn writer(name: &str) -> String {
+    format!("let {name} = gpu_task!(N, deferred(&mut t), |i| {{ t[src[i]] = i + 1u32; }});")
+}
+
+#[test]
+fn a_deferred_writer_between_two_siblings_is_never_grouped() {
+    let body = format!(
+        "{SRC} {DEFERRED} {} {} {}",
+        stage("a"),
+        writer("w"),
+        stage("c")
+    );
+    // Opted in and out: the three stages run as written, and the report has no pair.
+    let on = read(&body);
+    assert_eq!(lets(&on), ["a", "w", "c"]);
+    assert!(lines(&on).iter().all(|line| !line.contains("fused: ")));
+    let off = read_with(&body, "", Vec::new()).expect("a block");
+    assert_eq!(lets(&off), ["a", "w", "c"]);
+    // A writer beside a free stage is no pair either: the writer's form is not a member form.
+    let body = format!("{SRC} {DEFERRED} {} {}", writer("w"), stage("c"));
+    assert_eq!(lets(&read(&body)), ["w", "c"]);
+}
+
+#[test]
+fn two_stages_around_a_flush_are_not_adjacent() {
+    let body = format!(
+        "{SRC} {DEFERRED} {} {} b.flush(&t); {}",
+        writer("w"),
+        stage("a"),
+        stage("c")
+    );
+    let read = read(&body);
+    assert_eq!(lets(&read), ["w", "a", "c"]);
+    // `a` and `c` have a flush of the target between them: they are not offered as a pair.
+    assert!(lines(&read).iter().all(|line| !line.contains("a+c")));
+    // The flush is a stage of the analysis: a write of the target, never a member.
+    assert_eq!(read.summaries.len(), 4, "{:?}", read.summaries);
+    assert_eq!(read.summaries[2].form, crate::fusion::Form::Deferred);
+}
+
+#[test]
+fn a_deferred_writer_is_read_alike_by_the_batch_and_by_the_stage() {
+    let read = read(&format!("{SRC} {DEFERRED} {}", writer("w")));
+    let (tokens, facts, form) = &read.stages[0];
+    let (own, own_form) =
+        crate::task::stage_facts_of(tokens.clone()).expect("the stage reads on its own");
+    assert_eq!(&own, facts);
+    assert_eq!(own_form, *form);
+    assert_eq!(*form, crate::fusion::Form::Deferred);
+    // The target is written at a place its rows compute.
+    assert_eq!(
+        facts.access_of("t"),
+        crate::fusion::Access::write(crate::fusion::Reach::Any)
+    );
+}
+
+#[test]
+fn a_deferred_target_is_written_by_a_deferred_writer_only() {
+    let blocked = |stage_text: &str| {
+        let body = format!("{SRC} {DEFERRED} {stage_text}");
+        read_with(&body, "fuse(on);", Vec::new())
+            .err()
+            .unwrap_or_else(|| panic!("read: {body}"))
+    };
+    for text in [
+        "let s = gpu_task!(N, scatter(&mut t), |i| { t[src[i]] = i; });",
+        "let s = gpu_task!(N, atomic(&mut t), |i| { atomic_add(&mut t[src[i]], 1u32); });",
+        "let s = gpu_task!(&mut t, |i| { t[i] = 0u32; });",
+    ] {
+        let message = blocked(text);
+        assert!(message.contains("deferred"), "{text}: {message}");
+    }
+}
+
+#[test]
+fn an_author_cannot_write_the_hidden_sync_clause() {
+    // `defer("sync");` is the macro's own clause (the writer's expansion writes it, like `fused(..)` by `gpu_batch!`): at the
+    // head of an author's stage it is no clause the rewriter takes, and the block does not read.
+    let body = format!(
+        "{SRC} {DEFERRED} let s = gpu_task!(defer(\"sync\"); N, deferred(&mut t), [t: &mut Stage<u32>, src: Stage<u32>], |i| {{ }});"
+    );
+    assert!(read_with(&body, "", Vec::new()).is_err(), "{body}");
+}

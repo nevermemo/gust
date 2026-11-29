@@ -2218,3 +2218,21 @@ Rejected: `counts[key[i]] = 1u32;`, `counts[key[i]] += 1u32;`, `atomic_exchange(
 Fixtures: `tests/ui/batch-atomic-store`, `tests/ui/batch-atomic-compound`, `tests/ui/batch-atomic-exchange` (and `tests/ui/batch-atomic-read` for GUST-E1008).
 Write instead: accumulate with `atomic_add`, `atomic_min` or `atomic_max`; read the counts in a later stage; do an exchange or a compare-exchange in a `#[gpu_module]` kernel.
 Decision: slice m14.s2sa.
+
+### GUST-E1028 a deferred target or its writer clause that is not one of its forms
+
+A deferred target is declared with `b.deferred::<T, LastWriter>(n)` and written by a stage with the clause `deferred(&mut name)`: `gpu_task!(count(n); ROWS, deferred(&mut owner), |i| { owner[place] = value; })` inside a `gpu_batch!`, one dimension over the source rows, no result type (the value is `()`), and one target per writer. `T` is `u32`, `i32`, `f32` or a struct of the batch. The code is raised for a `deferred(..)` clause outside a batch, on a 2-D stage, an in-place stage or a stage with `-> T`, with an empty list, an entry that is not `&mut name` of a handle, more than one target, a name that is no handle declared with `b.deferred`, an enum element (not in this release), any other element type, and for a 2-D `b.deferred`. It is also raised for `scatter(..)`, `atomic(..)` or an in-place stage on a handle declared with `b.deferred`: a deferred target is written by a deferred writer only, because the stage that merges its places is the one GUST places for that writer.
+Reached through `#[gpu_module]`, raised by `gpu_task!` and `gpu_batch!` inside a `gpu_batch!`.
+Rejected: `deferred(&mut a, &mut b)`, `scatter(&mut owner)` or `atomic(&mut owner)` on a handle made by `b.deferred`, `deferred(&mut plain)` on a `b.input`, a deferred target of `Mode` (an enum), `b.deferred::<u32, LastWriter>((w, h))`.
+Fixtures: `tests/ui/batch-defer-form` (two targets in one clause), `tests/ui/batch-scatter-on-deferred` and `tests/ui/batch-atomic-on-deferred`, with `tests/ui/batch-defer-ok` as the control that compiles.
+Write instead: one writer stage per deferred target, and `b.input` for a handle that is written by `scatter`, `atomic` or in place. Under `limits = "portable"` a writer binds one storage buffer more than the scatter stage it replaces (its row values and its bins), so a writer that reads many handles is the first to meet the floor of 8.
+Decision: D298, slice m14.defer1a.
+
+### GUST-E1029 a use of a deferred target in its writer that the writer does not allow
+
+The body of a deferred writer stores into its target as `target[place] = value;`, a whole element, `place` any `u32` expression, at most once on every path, and never reads the target (a read could see a place another row has stored on the GPU, and the merge has not run yet). A read of the target, a field store (`owner[p].kind = ..`), a compound store (`owner[p] += ..`), a tuple index, `&mut owner`, a second store on one path and a store inside a loop, a closure or a nested expression are refused at the use. A path may store or not.
+Reached through `#[gpu_module]`, raised by `gpu_task!` inside a `gpu_batch!`.
+Rejected: `let x = owner[i]; owner[cell[i]] = x;`, `owner[cell[i]] = a; owner[cell[i]] = b;`, `owner[cell[i]].life = 1.0;`, `for k in 0..2u32 { owner[k] = v; }`.
+Fixtures: `tests/ui/batch-defer-use` (a read of the target) and `tests/ui/batch-defer-store-twice`.
+Write instead: build the whole value first (`let mut row = rows[i]; row.life = ..;`), store it once, and read the target in another stage, which sees it merged.
+Decision: D298, slice m14.defer1a.

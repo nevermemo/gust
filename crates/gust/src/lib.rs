@@ -97,6 +97,11 @@
 //! the same impl in every build and that build is the `cpu` target (see "Build profiles"). Nothing of it is re-exported
 //! at the crate root, except the hidden macro behind `cpu::overflow_checks!`.
 //!
+//! # Deferred writes
+//!
+//! A handle declared with `b.deferred::<T, LastWriter>(n)` takes writes at places several rows compute, the last row
+//! winning (chapter 5 of the guide).
+//!
 //! # Build profiles
 //!
 //! The environment variable `GUST_PROFILE` chooses the profile of a build (D44): `dev`, `native`, `web` or `cpu`.
@@ -236,7 +241,7 @@ pub use abi::{
     pod_slice_as_bytes,
 };
 pub use artifact::{Artifact, Format};
-pub use batch::{Batch, FrameRun, Submitted, Ticket};
+pub use batch::{Batch, FrameRun, LastWriter, Submitted, Ticket};
 pub use descriptor::{
     Access, Kernel, KernelDescriptor, LineSpan, ModuleDescriptor, PIXEL_MAX_ELEMENTS,
     PIXEL_ROW_WIDTH, ParameterDescriptor, ParameterKind, ResourceBinding, Shape, SourceOrigin,

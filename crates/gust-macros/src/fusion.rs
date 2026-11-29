@@ -463,6 +463,8 @@ pub(crate) struct StageUse<'a> {
     pub(crate) scatter: &'a [syn::Ident],
     /// The clause is `atomic(..)`, not `scatter(..)`.
     pub(crate) atomic: bool,
+    /// The clause is `deferred(..)`: the target is a deferred target.
+    pub(crate) deferred: bool,
     /// The buffer of a `count(n);` option.
     pub(crate) count: Option<&'a syn::Ident>,
 }
@@ -471,7 +473,9 @@ impl StageUse<'_> {
     /// How the stage was written.
     pub(crate) fn form(&self) -> Form {
         if !self.scatter.is_empty() {
-            if self.atomic {
+            if self.deferred {
+                Form::Deferred
+            } else if self.atomic {
                 Form::Atomic
             } else {
                 Form::Scatter
@@ -650,6 +654,9 @@ pub(crate) enum Form {
     Scatter,
     /// An atomic stage (`atomic(..)`): accumulates at computed places, repeats allowed.
     Atomic,
+    /// A deferred writer (`deferred(..)`): stores at computed places of a deferred target, repeats allowed, and the
+    /// writes wait for a sync. It is never a member and no stage that touches its target moves across it.
+    Deferred,
     /// A stage the rewriter could not type.
     Unknown,
 }
@@ -747,6 +754,7 @@ impl Stage {
                 Form::Op => "a library op",
                 Form::Scatter => "a scatter stage",
                 Form::Atomic => "an atomic stage",
+                Form::Deferred => "a deferred writer",
                 _ => "a stage the macro could not read",
             });
         }

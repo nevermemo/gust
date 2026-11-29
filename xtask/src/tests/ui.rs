@@ -1799,6 +1799,7 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
             "batch-atomic-element",
             "batch-atomic-exchange",
             "batch-atomic-ok",
+            "batch-atomic-on-deferred",
             "batch-atomic-outside",
             "batch-atomic-read",
             "batch-atomic-store",
@@ -1811,6 +1812,10 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
             "batch-count-foreign",
             "batch-count-handle",
             "batch-count-outside",
+            "batch-defer-form",
+            "batch-defer-ok",
+            "batch-defer-store-twice",
+            "batch-defer-use",
             "batch-enum-copy-mismatch",
             "batch-enum-element-ok",
             "batch-enum-in-place",
@@ -1829,6 +1834,7 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
             "batch-scatter-loop",
             "batch-scatter-module",
             "batch-scatter-ok",
+            "batch-scatter-on-deferred",
             "batch-scatter-outside",
             "batch-scatter-read",
             "batch-scatter-two-d",
@@ -1890,7 +1896,7 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
 /// The fixture crates under tests/ui, by name. `discover_cases` takes whatever directories exist, so
 /// deleting a fixture (with its `members` entry) would leave `check-ui` green; this list is the pin.
 /// Adding or removing a fixture changes it deliberately, in the same change as the fixture.
-const PINNED_FIXTURES: [&str; 346] = [
+const PINNED_FIXTURES: [&str; 352] = [
     "array-barrier",
     "array-buffer-len",
     "array-const-len",
@@ -1925,6 +1931,7 @@ const PINNED_FIXTURES: [&str; 346] = [
     "batch-atomic-element",
     "batch-atomic-exchange",
     "batch-atomic-ok",
+    "batch-atomic-on-deferred",
     "batch-atomic-outside",
     "batch-atomic-read",
     "batch-atomic-store",
@@ -1937,6 +1944,10 @@ const PINNED_FIXTURES: [&str; 346] = [
     "batch-count-foreign",
     "batch-count-handle",
     "batch-count-outside",
+    "batch-defer-form",
+    "batch-defer-ok",
+    "batch-defer-store-twice",
+    "batch-defer-use",
     "batch-enum-copy-mismatch",
     "batch-enum-element-ok",
     "batch-enum-in-place",
@@ -1955,6 +1966,7 @@ const PINNED_FIXTURES: [&str; 346] = [
     "batch-scatter-loop",
     "batch-scatter-module",
     "batch-scatter-ok",
+    "batch-scatter-on-deferred",
     "batch-scatter-outside",
     "batch-scatter-read",
     "batch-scatter-two-d",

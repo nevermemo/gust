@@ -285,6 +285,18 @@ pub fn par_for(input: TokenStream) -> TokenStream {
 /// `u32` or `i32` handles, touched only by `atomic_add`, `atomic_min` and `atomic_max` (GUST-E1027 otherwise), never read
 /// (GUST-E1008); any other form of the clause is GUST-E1026. Chapter 5 of the guide has the stage and what the CPU twin
 /// promises for it.
+///
+/// A stage that writes one place from several rows, the last row winning, takes `deferred(&mut owner)` after the extent,
+/// with `owner` declared by `b.deferred::<T, LastWriter>(n)` (`T` is `u32`, `i32`, `f32` or a struct of the batch):
+/// `let _w: () = gust::gpu_task!(count(live); ROWS, deferred(&mut owner), |i| { owner[cell[i]] = value; });`. The stage is
+/// 1-D with no result type, names one target, and stores it only as `owner[place] = value;` (a whole element, at most once
+/// on every path) without ever reading it. The stores take effect in the order frame, stage, row: GUST generates the
+/// writer, which keeps each row's value and the highest row number per place, and a sync that it places when the block is
+/// sealed, before the first stage that touches `owner` after a writer (in the same frame, or in the next when no stage
+/// follows); `b.flush(&owner);` is a sync at its place in the block. A ticket of a target that can be pending, and
+/// `dispatch()`, merge it in their frame; a view of one is `Error::Pending`. The clause is GUST-E1028 outside the forms
+/// above, on a handle that `scatter(..)`, `atomic(..)` or an in-place stage also writes included; a read of the target, a
+/// field or compound store and a second store on one path are GUST-E1029.
 #[proc_macro]
 pub fn gpu_task(input: TokenStream) -> TokenStream {
     // The one place that reads the build profile, as for `par_for!`.

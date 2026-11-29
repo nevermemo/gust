@@ -365,6 +365,9 @@ struct Rewriter {
     /// Handles made from a name the analysis could not resolve (a view or an in-place result of a name the block
     /// mutates, or of a name that is no handle): their buffer is unknown, so a stage that captures one is unread.
     no_buffer: HashSet<usize>,
+    /// The buffers declared with `b.deferred`, by the index of the `let` that made them: only a `deferred(..)` writer
+    /// stores into one.
+    deferred_buffers: HashSet<usize>,
     /// The extent of each buffer, by the index of the `let` that made it; a buffer with none has an unknown extent.
     extents: HashMap<usize, Extent>,
     /// The names of `tracked` that are plain copies of a handle (`let alias = a;`): the index of the name and the index
@@ -856,16 +859,41 @@ impl Rewriter {
 
     /// `b.input::<T>(shape)` is `b.input::<T, _>(shape)`: the shape's type is the rest of the call's generics.
     fn complete_input(&self, call: &mut syn::ExprMethodCall) {
-        if !self.is_builder_call(call, "input") {
+        // `b.deferred::<T, LastWriter>(n)` completes the same way, with the rule as the second argument.
+        let given = if self.is_builder_call(call, "input") {
+            1
+        } else if self.is_builder_call(call, "deferred") {
+            2
+        } else {
             return;
-        }
+        };
         if let Some(turbofish) = &mut call.turbofish
-            && turbofish.args.len() == 1
+            && turbofish.args.len() == given
         {
             turbofish
                 .args
                 .push(syn::GenericArgument::Type(syn::parse_quote!(_)));
         }
+    }
+
+    /// `b.flush(&t);` as a stage of the analysis: a write of the deferred target at a place the macro cannot name
+    /// (`Any`), so it is never a member and nothing that touches the target is moved across it. A target the block
+    /// does not track, or a flush under an `if` or a block, is a stage the analysis could not read.
+    fn flush_summary(&mut self, call: &syn::ExprMethodCall) {
+        let name = call.args.first().and_then(handle_operand);
+        let buffer = name.and_then(|name| self.buffer_named(&name.unraw().to_string()));
+        let label = name.map_or_else(String::new, |name| format!("flush({})", name.unraw()));
+        let readable = buffer.is_some() && self.branch == 0 && self.depth == 0;
+        let form = if readable {
+            Form::Deferred
+        } else {
+            Form::Unknown
+        };
+        let mut stage = fusion::Stage::new(label, form, 0, Extent::Unknown, None);
+        if let (Some(buffer), Some(name), true) = (buffer, name, readable) {
+            stage.touch(buffer, &name.unraw().to_string(), Access::write(Reach::Any));
+        }
+        self.summaries.push(stage);
     }
 
     /// Rewrite an inner `gpu_task!`; the element type of its result when known.
@@ -969,6 +997,9 @@ impl Rewriter {
         let atomic = scatter
             .as_ref()
             .is_some_and(|(keyword, _)| keyword == "atomic");
+        let deferred = scatter
+            .as_ref()
+            .is_some_and(|(keyword, _)| keyword == "deferred");
         for name in &scatter_names {
             match self.lookup(name) {
                 Some(Kind::Handle(element)) => {
@@ -990,6 +1021,41 @@ impl Rewriter {
                         if atomic { "an atomic" } else { "a scatter" }
                     ),
                 )),
+            }
+        }
+        // A deferred target is written by a `deferred(..)` writer only: `scatter`, `atomic` and an in-place stage on it
+        // would store at places that may repeat with no sync of its own.
+        for name in scatter_names.iter().chain(&declared_target) {
+            let deferred_target = self
+                .buffer_named(&name.unraw().to_string())
+                .is_some_and(|buffer| self.deferred_buffers.contains(&buffer));
+            if deferred_target && !deferred {
+                failures.push(diagnostics::error(
+                    Code::BatchDeferForm,
+                    name,
+                    format!(
+                        "`{}` is a deferred target (`b.deferred`): it is written by a stage with the clause \
+                         `deferred(&mut {0})`, not by `scatter`, `atomic` or an in-place stage",
+                        name.unraw()
+                    ),
+                ));
+            }
+        }
+        // The clause names a handle declared with `b.deferred`, not an input or a stage's result.
+        if deferred {
+            for name in &scatter_names {
+                let tracked = self.buffer_named(&name.unraw().to_string());
+                if tracked.is_some_and(|buffer| !self.deferred_buffers.contains(&buffer)) {
+                    failures.push(diagnostics::error(
+                        Code::BatchDeferForm,
+                        name,
+                        format!(
+                            "`{}` is not a deferred target: `deferred(..)` names a handle declared with \
+                             `b.deferred::<T, LastWriter>(n)`",
+                            name.unraw()
+                        ),
+                    ));
+                }
             }
         }
         let scatter_clause = scatter
@@ -1073,6 +1139,7 @@ impl Rewriter {
             target: target.as_ref(),
             scatter: &scatter_names,
             atomic,
+            deferred,
             count: count.as_ref(),
         };
         let facts = fusion::stage_facts(&closure, &usage);
@@ -1178,7 +1245,9 @@ impl VisitMut for Rewriter {
         let mode = match local.init.as_ref().map(|init| &*init.expr) {
             Some(syn::Expr::Macro(mac)) if is_task(&mac.mac.path) => Init::Task,
             Some(syn::Expr::MethodCall(call))
-                if self.is_builder_call(call, "input") || self.is_builder_call(call, "param") =>
+                if self.is_builder_call(call, "input")
+                    || self.is_builder_call(call, "deferred")
+                    || self.is_builder_call(call, "param") =>
             {
                 Init::Builder
             }
@@ -1205,7 +1274,19 @@ impl VisitMut for Rewriter {
                 else {
                     unreachable!("the init is a method call")
                 };
-                let is_input = call.method == "input";
+                let is_input = call.method == "input" || call.method == "deferred";
+                if call.method == "deferred" && label.is_some() {
+                    self.deferred_buffers.insert(self.tracked.len());
+                }
+                if call.method == "deferred"
+                    && matches!(call.args.first(), Some(syn::Expr::Tuple(_)))
+                {
+                    self.fail(diagnostics::error(
+                        Code::BatchDeferForm,
+                        &call.args[0],
+                        "a deferred target is 1-D in this release: `b.deferred::<T, LastWriter>(n)` takes one extent",
+                    ));
+                }
                 // The buffer's extent is what its argument spells (`b.input::<T>(&size)`, `b.input::<T>(n)`).
                 if is_input
                     && label.is_some()
@@ -1335,6 +1416,9 @@ impl VisitMut for Rewriter {
 
     fn visit_expr_method_call_mut(&mut self, call: &mut syn::ExprMethodCall) {
         self.complete_input(call);
+        if self.is_builder_call(call, "flush") {
+            self.flush_summary(call);
+        }
         syn::visit_mut::visit_expr_method_call_mut(self, call);
     }
 
@@ -1804,6 +1888,7 @@ fn expand(
         summaries: Vec::new(),
         aliases: HashMap::new(),
         no_buffer: HashSet::new(),
+        deferred_buffers: HashSet::new(),
         extents: HashMap::new(),
         copies: HashMap::new(),
         mutated: mutations.names,

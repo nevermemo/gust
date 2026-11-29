@@ -1651,3 +1651,263 @@ fn a_body_local_function_named_like_an_atomic_is_not_an_atomic_call() {
     assert_rendered_code(&text, Code::NestedItem);
     assert_eq!(text.matches("compile_error").count(), 1, "{text}");
 }
+
+// ---- the deferred writer and its sync (m14.defer1a) ----
+
+/// A deferred writer over `body`, with the target `owner` and the handle `cell`.
+fn writer_stage(body: &str) -> String {
+    format!(
+        "batch(b, \"w\"); 8u32, deferred(&mut owner), [owner: &mut Stage<u32>, cell: Stage<u32>], |i| {{ {body} }}"
+    )
+}
+
+/// The sync `gpu_task!` generates after a writer: the hidden clause, the target and the writer's row values.
+const SYNC_STAGE: &str = "batch(b, \"\"); defer(\"sync\"); &owner, deferred(&mut owner), \
+     [owner: &mut Stage<u32>, par_for_val: Stage<u32>], |par_for_k| {}";
+
+#[test]
+fn a_deferred_writer_and_its_sync_have_reviewed_slang() {
+    for (input, fixture, golden) in [
+        (
+            writer_stage("owner[cell[i]] = i + 1u32;"),
+            "batch_deferred_writer.golden",
+            include_str!("batch_deferred_writer.golden"),
+        ),
+        (
+            SYNC_STAGE.to_owned(),
+            "batch_deferred_sync.golden",
+            include_str!("batch_deferred_sync.golden"),
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let text = stage(&input, &scratch);
+        assert!(!failed(&text), "{input}\n{text}");
+        // No scatter marks: both kernels are plain buffers on the CPU twin, like an atomic stage's.
+        assert!(!text.contains("ScatterMut"), "{text}");
+        assert!(!text.contains("__gust_scatter_stage"), "{text}");
+        assert_eq!(scratch.slang(), golden.replace("\r\n", "\n"), "{fixture}");
+    }
+}
+
+#[test]
+fn a_deferred_writer_stores_its_row_values_and_marks_the_row() {
+    let scratch = Scratch::new();
+    let text = stage(&writer_stage("owner[cell[i]] = i + 1u32;"), &scratch);
+    assert!(!failed(&text), "{text}");
+    let slang = scratch.slang();
+    // The bins' `win` is the atomic buffer, the row values are the stage's result.
+    assert!(
+        slang.contains("RWStructuredBuffer<Atomic<uint>> owner"),
+        "{slang}"
+    );
+    assert!(slang.contains(".max("), "{slang}");
+}
+
+#[test]
+fn a_deferred_writer_keeps_the_forms_of_a_scatter_stage() {
+    // The author's body is checked as a scatter stage's before it is rewritten: no result type, one store per path, no
+    // read of the target, a handle of the block, a number element.
+    for (input, code) in [
+        (
+            "batch(b, \"w\"); 8u32, deferred(&mut owner), [owner: &mut Stage<u32>, cell: Stage<u32>], |i| -> u32 { owner[cell[i]] = i; 0u32 }",
+            Code::BatchDeferForm,
+        ),
+        (
+            "batch(b, \"w\"); 8u32, deferred(&mut owner), [owner: &mut Stage<u32>, cell: Stage<u32>], |i| { owner[cell[i]] = i; owner[cell[i]] = i; }",
+            Code::BatchDeferUse,
+        ),
+        (
+            "batch(b, \"w\"); 8u32, deferred(&mut owner), [owner: &mut Stage<u32>, cell: Stage<u32>], |i| { let x = owner[i]; owner[cell[i]] = x; }",
+            Code::BatchDeferUse,
+        ),
+        (
+            "batch(b, \"w\"); 8u32, deferred(&mut owner), [owner: &mut Stage<u32>, cell: Stage<u32>], |i| { if i > 3u32 { owner[cell[i]] = i; } else { owner[0u32] = i; } owner[1u32] = i; }",
+            Code::BatchDeferUse,
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let text = stage(input, &scratch);
+        assert!(
+            failed(&text),
+            "{input}
+{text}"
+        );
+        assert_rendered_code(&text, code);
+    }
+    // Outside a batch the clause has nothing to name.
+    let scratch = Scratch::new();
+    let text = stage(
+        "8u32, deferred(&mut owner), [owner: &mut [u32]], |i| { owner[i] = i; }",
+        &scratch,
+    );
+    assert!(failed(&text), "{text}");
+}
+
+#[test]
+fn a_deferred_target_holds_a_number_or_a_struct_of_the_batch() {
+    let scratch = Scratch::new();
+    let text = stage(
+        "batch(b, \"w\"); 8u32, deferred(&mut owner), [owner: &mut Stage<Row>, cell: Stage<u32>], |i| { owner[cell[i]] = cell[i]; }",
+        &scratch,
+    );
+    assert!(failed(&text), "{text}");
+}
+
+#[test]
+fn a_deferred_clause_names_one_target() {
+    // Q13: one target per writer in this release. The second target would be written as a plain racy buffer otherwise.
+    let scratch = Scratch::new();
+    let text = stage(
+        "batch(b, \"w\"); 8u32, deferred(&mut owner, &mut other), [owner: &mut Stage<u32>, other: &mut Stage<u32>, \
+         cell: Stage<u32>], |i| { owner[cell[i]] = i; other[cell[i]] = i; }",
+        &scratch,
+    );
+    assert!(failed(&text), "{text}");
+    assert_rendered_code(&text, Code::BatchDeferForm);
+    assert!(text.contains("one target per writer"), "{text}");
+}
+
+#[test]
+fn a_deferred_writers_value_is_unit_and_the_row_values_stay_hidden() {
+    let scratch = Scratch::new();
+    let text = stage(&writer_stage("owner[cell[i]] = i + 1u32;"), &scratch);
+    assert!(!failed(&text), "{text}");
+    // The expansion ends with the nested sync stage and returns nothing: no handle names the row values, so no block can
+    // return, ticket, view or read them.
+    let tail = text.trim_end();
+    // Nothing follows the nested sync stage: the last use of the row values is its list entry.
+    let last = tail
+        .rfind("par_for_val")
+        .expect("the sync captures the row values");
+    let sync = tail.rfind("gpu_task !").expect("the nested sync");
+    assert!(last > sync, "{tail}");
+    assert!(
+        tail[last..].matches("par_for_val").count() == 1 && !tail[last..].contains("par_for_val }"),
+        "{tail}"
+    );
+}
+
+// ---- a struct element of a deferred target (m14.defer1a) ----
+
+const CELL_DEFINITION: &str = "struct Cell { life : f32 , kind : u32 , delta : i32 , stamp : u32 }";
+
+fn struct_writer(body: &str) -> String {
+    format!(
+        "batch(b, \"w\"); enums {{ {CELL_DEFINITION} }} 8u32, deferred(&mut owner), \
+         [owner: &mut Stage<Cell>, cell: Stage<u32>], |i| {{ {body} }}"
+    )
+}
+
+const CELL_STORE: &str =
+    "owner[cell[i]] = Cell { life: 1.0, kind: i * 7u32, delta: 0i32 - 3i32, stamp: i };";
+
+#[test]
+fn a_deferred_struct_writer_and_its_sync_have_reviewed_slang() {
+    let sync = format!(
+        "batch(b, \"\"); defer(\"sync\"); enums {{ {CELL_DEFINITION} }} &owner, deferred(&mut owner), \
+         [owner: &mut Stage<Cell>, par_for_val: Stage<Cell>], |par_for_k| {{}}"
+    );
+    for (input, fixture, golden) in [
+        (
+            struct_writer(CELL_STORE),
+            "batch_deferred_struct_writer.golden",
+            include_str!("batch_deferred_struct_writer.golden"),
+        ),
+        (
+            sync,
+            "batch_deferred_struct_sync.golden",
+            include_str!("batch_deferred_struct_sync.golden"),
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let text = stage(&input, &scratch);
+        assert!(!failed(&text), "{input}\n{text}");
+        let slang = scratch.slang();
+        if std::env::var_os("BLESS_GOLDEN").is_some_and(|value| value == "1") {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src/tests")
+                .join(fixture);
+            fs::write(path, &slang).unwrap();
+        }
+        // The whole element is stored and copied: the sync is a struct copy, not a field copy or a word copy.
+        assert!(slang.contains("struct Cell"), "{slang}");
+        assert_eq!(slang, golden.replace("\r\n", "\n"), "{fixture}");
+    }
+}
+
+#[test]
+fn a_deferred_struct_target_is_stored_whole_and_never_by_field() {
+    for body in ["owner[cell[i]].kind = i;", "owner[cell[i]].life += 1.0;"] {
+        let scratch = Scratch::new();
+        let text = stage(&struct_writer(body), &scratch);
+        assert!(failed(&text), "{body}\n{text}");
+        assert_rendered_code(&text, Code::BatchDeferUse);
+    }
+}
+
+#[test]
+fn an_enum_element_of_a_deferred_target_is_not_in_this_release() {
+    let scratch = Scratch::new();
+    let text = stage(
+        &format!(
+            "batch(b, \"w\"); enums {{ {MODE_DEFINITION} }} 8u32, deferred(&mut owner), \
+             [owner: &mut Stage<Mode>, cell: Stage<u32>], |i| {{ owner[cell[i]] = Mode::Linear; }}"
+        ),
+        &Scratch::new(),
+    );
+    assert!(failed(&text), "{text}");
+    assert_rendered_code(&text, Code::BatchDeferForm);
+    assert!(text.contains("not in this release"), "{text}");
+    drop(scratch);
+}
+
+#[test]
+fn a_deferred_writer_over_the_portable_floor_names_its_bins() {
+    // Eight reads and the two bins make ten storage buffers: in a crate with `limits = "portable"` the writer's own check
+    // speaks, naming the bins; in any other crate the macro does not refuse.
+    let reads: Vec<String> = (0..8).map(|k| format!("r{k}")).collect();
+    let list: Vec<String> = reads
+        .iter()
+        .map(|name| format!("{name}: Stage<u32>"))
+        .collect();
+    let sum: Vec<String> = reads.iter().map(|name| format!("{name}[i]")).collect();
+    let input = format!(
+        "batch(b, \"w\"); 8u32, deferred(&mut owner), [owner: &mut Stage<u32>, {}], |i| {{ owner[r0[i]] = {}; }}",
+        list.join(", "),
+        sum.join(" + ")
+    );
+    let scratch = Scratch::new();
+    std::fs::write(
+        scratch.0.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.0.0\"\n\n[package.metadata.gust]\nlimits = \"portable\"\n",
+    )
+    .unwrap();
+    let environment = Environment {
+        manifest_dir: Some(scratch.0.clone()),
+        export_dir: Some(scratch.0.clone()),
+        package: Some("demo".to_owned()),
+        reported_file: Some("src/demo.rs".to_owned()),
+    };
+    let tokens: TokenStream = input.parse().unwrap();
+    let text = gpu_task_in(tokens, &environment, Profile::Other, 1).to_string();
+    assert!(failed(&text), "{text}");
+    assert_rendered_code(&text, Code::BatchDeferForm);
+    assert!(text.contains("the two bins"), "{text}");
+    // Not portable: the same writer is accepted by the macro.
+    let open = Scratch::new();
+    assert!(!failed(&stage(&input, &open)));
+}
+
+#[test]
+fn a_deferred_writer_is_one_dimensional_counted_or_not() {
+    // A 2-D writer (counted or not) is not in this release: its rows are numbered by one index.
+    for input in [
+        "batch(b, \"w\"); (4u32, 4u32), deferred(&mut owner), [owner: &mut Stage<u32>, cell: Stage<u32>], |x, y| { owner[cell[x]] = y; }",
+        "batch(b, \"w\"); count(live); (4u32, 4u32), deferred(&mut owner), [live: Stage<u32>, owner: &mut Stage<u32>, cell: Stage<u32>], |x, y| { owner[cell[x]] = y; }",
+    ] {
+        let scratch = Scratch::new();
+        let text = stage(input, &scratch);
+        assert!(failed(&text), "{input}\n{text}");
+        assert_rendered_code(&text, Code::BatchDeferForm);
+    }
+}

@@ -277,6 +277,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "batch-atomic-on-deferred"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
 name = "batch-atomic-outside"
 version = "0.0.0"
 dependencies = [
@@ -355,6 +362,34 @@ dependencies = [
 
 [[package]]
 name = "batch-count-outside"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
+name = "batch-defer-form"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
+name = "batch-defer-ok"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
+name = "batch-defer-store-twice"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
+name = "batch-defer-use"
 version = "0.0.0"
 dependencies = [
  "gust-compute",
@@ -481,6 +516,13 @@ dependencies = [
 
 [[package]]
 name = "batch-scatter-ok"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
+name = "batch-scatter-on-deferred"
 version = "0.0.0"
 dependencies = [
  "gust-compute",

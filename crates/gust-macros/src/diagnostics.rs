@@ -608,6 +608,15 @@ codes! {
     /// s2sa): a plain or compound store, a field store, a borrow outside an atomic call, `atomic_exchange`,
     /// `atomic_compare_exchange`, or `atomic_min` or `atomic_max` on an `i32` target.
     BatchAtomicUse = 1027 => "GUST-E1027";
+    /// A deferred target or its writer clause that is not one of its forms (slice defer1a): a `deferred(..)` clause
+    /// outside a stage of a `gpu_batch!`, on an in-place or 2-D stage or one with a result type, with an empty list, an
+    /// entry that is not `&mut name`, more than one target, a name that is no handle declared with `b.deferred`, an
+    /// element that is not a number or a struct of the batch (an enum is not in this release); `scatter(..)`,
+    /// `atomic(..)` or an in-place stage on a deferred handle; a 2-D `b.deferred`.
+    BatchDeferForm = 1028 => "GUST-E1028";
+    /// A use of a deferred target in its writer other than `target[place] = value;` at most once on every path
+    /// (slice defer1a): a read of the target, a field or compound store, a second store on one path, a store in a loop.
+    BatchDeferUse = 1029 => "GUST-E1029";
 }
 
 /// The error for `code` at `span`: the message prefixed with `[GUST-E....]`.

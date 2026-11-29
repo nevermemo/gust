@@ -5,10 +5,16 @@
 //! second result is a struct row: `u32` + `Row` and `f32` + `Row`).
 //!
 //! ```text
-//! gust-bench fusion run   --out FILE [--adapter NAME] [--cells early|full|w|s|d] [--sizes N,N] [--rounds N] [--seed N]
-//!                         [--frames N] [--warmup N]
+//! gust-bench fusion run   --out FILE [--adapter NAME] [--cells early|full|w|s|d|p2|p2b] [--order O1|O2|O3|O4|O5]
+//!                         [--sizes N,N] [--rounds N] [--seed N] [--frames N] [--warmup N]
 //! gust-bench fusion probe --out FILE [--adapter NAME]
+//! gust-bench fusion cells --cells SET [--sizes N,N]      (the ids of a set's cells, no GPU)
 //! ```
+//!
+//! P2 stage A (`plans/perf/prereg-p2.md`): `--cells p2` is the three cells B-f32, B-u32 and A-light at 2^20 rows (`p2b` the two B
+//! cells), and `--order` fixes the creation order of the cell's devices (no rotation) among the five registered orders and adds
+//! a second fused arm F2, created and timed like F. The JSON then records, per instance, its arm, kind, position in the creation
+//! order and whether it was created directly after the scrub's device. Without `--order` nothing of this applies.
 //!
 //! Form W (slice 2) is the whole `frames` batch of `examples/web-batch-frames` and the whole `rows` batch of
 //! `tests/precompiled/app`, written as a user writes them with `gpu_batch!`, at 1000 rows: arm F is the
@@ -97,7 +103,7 @@ fn row_value(i: u32) -> Row {
 /// The structural forms, in the order of the cells.
 const STRUCTURAL: [Form; 3] = [Form::SDisjoint, Form::SPartly, Form::SOther];
 
-const USAGE: &str = "usage: gust-bench fusion run --out FILE [--adapter NAME] [--cells early|full|w|s|d] [--sizes N,N] [--rounds N] [--seed N] [--frames N] [--warmup N]\n       gust-bench fusion probe --out FILE [--adapter NAME]";
+const USAGE: &str = "usage: gust-bench fusion run --out FILE [--adapter NAME] [--cells early|full|w|s|d|p2|p2b] [--order O1|O2|O3|O4|O5] [--sizes N,N] [--rounds N] [--seed N] [--frames N] [--warmup N]\n       gust-bench fusion probe --out FILE [--adapter NAME]\n       gust-bench fusion cells --cells SET [--sizes N,N]";
 
 /// The rounds of a cell (the spike's), and the frames of a small-size visit.
 const ROUNDS: usize = 30;
@@ -1287,8 +1293,22 @@ fn cells(set: &str, sizes: Option<&[u32]>) -> BenchResult<Vec<Cell>> {
                 all.push(Cell { form, n: 1000 });
             }
         }
+        "p2" | "p2b" => {
+            // P2 stage A (`plans/perf/prereg-p2.md`): the two Form B cells and, in `p2`, A-light, all at 2^20 rows.
+            for form in [Form::BF32, Form::BU32] {
+                all.push(Cell { form, n: power(20) });
+            }
+            if set == "p2" {
+                all.push(Cell {
+                    form: Form::ALight,
+                    n: power(20),
+                });
+            }
+        }
         other => {
-            return Err(format!("--cells is early, full, w, s or d, not `{other}`").into());
+            return Err(
+                format!("--cells is early, full, w, s, d, p2 or p2b, not `{other}`").into(),
+            );
         }
     }
     if let Some(sizes) = sizes {
@@ -1401,6 +1421,8 @@ struct Options {
     out: String,
     adapter: Option<String>,
     cells: String,
+    /// P2 stage A: a fixed creation order (no rotation) and the second fused arm F2; `None` is every other run.
+    order: Option<&'static Order>,
     sizes: Option<Vec<u32>>,
     rounds: usize,
     seed: u64,
@@ -1408,11 +1430,12 @@ struct Options {
     warmup: usize,
 }
 
-fn parse(args: &[String]) -> BenchResult<Options> {
+fn parse(args: &[String], needs_out: bool) -> BenchResult<Options> {
     let mut options = Options {
         out: String::new(),
         adapter: None,
         cells: "early".to_owned(),
+        order: None,
         sizes: None,
         rounds: ROUNDS,
         seed: 1,
@@ -1429,6 +1452,15 @@ fn parse(args: &[String]) -> BenchResult<Options> {
             "--out" => options.out = value()?.clone(),
             "--adapter" => options.adapter = Some(value()?.clone()),
             "--cells" => options.cells = value()?.clone(),
+            "--order" => {
+                let name = value()?;
+                options.order = Some(
+                    ORDERS
+                        .iter()
+                        .find(|order| order.name == name.as_str())
+                        .ok_or_else(|| format!("--order is O1, O2, O3, O4 or O5, not `{name}`"))?,
+                );
+            }
             "--sizes" => {
                 let mut sizes = Vec::new();
                 for part in value()?.split(',') {
@@ -1444,7 +1476,7 @@ fn parse(args: &[String]) -> BenchResult<Options> {
             other => return Err(format!("unknown option `{other}`\n{USAGE}").into()),
         }
     }
-    if options.out.is_empty() {
+    if needs_out && options.out.is_empty() {
         return Err(format!("--out is required\n{USAGE}").into());
     }
     if options.rounds == 0 || options.frames == 0 {
@@ -1498,8 +1530,8 @@ fn visit(
 }
 
 /// The per-round ratio of `numerator` to `denominator` over the rounds, and its median.
-fn ratio(
-    rounds: &[[Option<f64>; 3]],
+fn ratio<const N: usize>(
+    rounds: &[[Option<f64>; N]],
     numerator: usize,
     denominator: usize,
 ) -> (Vec<f64>, Option<f64>) {
@@ -1594,6 +1626,244 @@ fn run_cell(cell: Cell, index: usize, rounds: usize, options: &Options) -> Bench
     devices.push(scrub_device);
     release(devices)?;
     value
+}
+
+// ---- P2 stage A: a fixed creation order and a second fused arm (`plans/perf/prereg-p2.md`) ----
+
+/// A creation order: the device slots in the order the devices are created. Slots 0 to 3 are the timed arms F, U, U2 and
+/// F2 (F and F2 fused), slot 4 is the scrub's device.
+struct Order {
+    name: &'static str,
+    slots: [usize; 5],
+}
+
+/// The slot of the scrub's device.
+const SCRUB_SLOT: usize = 4;
+/// The names of the slots, and which timed arms are fused.
+const SLOT_NAMES: [&str; 5] = ["F", "U", "U2", "F2", "S"];
+const SLOT_FUSED: [bool; 4] = [true, false, false, true];
+/// The five registered orders (F U U2 S F2, U U2 S F F2, F F2 S U U2, S U2 F U F2, F2 U F U2 S).
+const ORDERS: [Order; 5] = [
+    Order {
+        name: "O1",
+        slots: [0, 1, 2, 4, 3],
+    },
+    Order {
+        name: "O2",
+        slots: [1, 2, 4, 0, 3],
+    },
+    Order {
+        name: "O3",
+        slots: [0, 3, 4, 1, 2],
+    },
+    Order {
+        name: "O4",
+        slots: [4, 2, 0, 1, 3],
+    },
+    Order {
+        name: "O5",
+        slots: [3, 1, 0, 2, 4],
+    },
+];
+
+/// The passes of one frame of each timed arm, each built again at level `Passes` on the arm's own device.
+fn passes_of_all(
+    cell: Cell,
+    devices: &[Arc<HeadlessDevice>],
+) -> BenchResult<Vec<Option<Vec<String>>>> {
+    (0..SLOT_FUSED.len())
+        .map(|arm| -> BenchResult<Option<Vec<String>>> {
+            cell.form
+                .gpu(&devices[arm], cell.n, SLOT_FUSED[arm], FrameTiming::Passes)?
+                .passes()
+        })
+        .collect()
+}
+
+/// F and F2 one dispatch, U and U2 two.
+fn dispatches_ok(passes: &[Option<Vec<String>>]) -> bool {
+    let counts: Vec<Option<usize>> = passes.iter().map(|p| p.as_ref().map(Vec::len)).collect();
+    counts == [Some(1), Some(2), Some(2), Some(1)]
+}
+
+/// One cell of stage A: five devices (F, U, U2, F2 and the scrub's) created in the order given, not rotated.
+fn run_order_cell(
+    cell: Cell,
+    index: usize,
+    options: &Options,
+    order: &Order,
+) -> BenchResult<Value> {
+    eprintln!("cell {} order {}", cell.id(), order.name);
+    let mut created: Vec<(usize, Arc<HeadlessDevice>, Box<dyn Arm>)> = Vec::new();
+    let mut scrub: Option<(Scrub, Arc<HeadlessDevice>)> = None;
+    let mut build_ms = [0.0f64; 4];
+    for slot in order.slots {
+        let (device, _) = device_for(options)?;
+        if slot == SCRUB_SLOT {
+            scrub = Some((Scrub::new(&device)?, device));
+            continue;
+        }
+        let started = Instant::now();
+        let built = cell
+            .form
+            .gpu(&device, cell.n, SLOT_FUSED[slot], FrameTiming::Frame)?;
+        build_ms[slot] = started.elapsed().as_secs_f64() * 1e3;
+        created.push((slot, device, built));
+    }
+    created.sort_by_key(|(slot, _, _)| *slot);
+    let mut devices: Vec<Arc<HeadlessDevice>> = created
+        .iter()
+        .map(|(_, device, _)| device.clone())
+        .collect();
+    let mut arms: Vec<Box<dyn Arm>> = created.into_iter().map(|(_, _, built)| built).collect();
+    let (mut scrub, scrub_device) = scrub.ok_or("the scrub device was not opened")?;
+    let value = measure_order(
+        cell, index, options, order, &mut arms, &mut scrub, &devices, build_ms,
+    );
+    drop(arms);
+    drop(scrub);
+    devices.push(scrub_device);
+    release(devices)?;
+    value
+}
+
+/// One round of the four arms in a seeded order: the GPU and the host value of each.
+type Round4 = ([Option<f64>; 4], [Option<f64>; 4]);
+
+fn round4(
+    arms: &mut [Box<dyn Arm>],
+    scrub: &mut Scrub,
+    large: bool,
+    options: &Options,
+    random: &mut Seeded,
+) -> BenchResult<Round4> {
+    let mut visits = [0usize, 1, 2, 3];
+    random.shuffle(&mut visits);
+    let (mut gpu, mut host) = ([None; 4], [None; 4]);
+    for arm in visits {
+        let seen = visit(arms[arm].as_mut(), scrub, large, options)?;
+        gpu[arm] = seen.gpu;
+        host[arm] = Some(seen.host);
+    }
+    Ok((gpu, host))
+}
+
+/// The four arms' rounds as a quantity: the median of each, F/U, U2/U and F2/F per round and their medians.
+fn quantity4(rounds: &[[Option<f64>; 4]]) -> Value {
+    let (r_rounds, r) = ratio(rounds, 0, 1);
+    let (_, aa) = ratio(rounds, 2, 1);
+    let (_, f2_over_f) = ratio(rounds, 3, 0);
+    let valid = aa.is_some_and(|aa| (aa - 1.0).abs() <= BAND);
+    let medians: Vec<Option<f64>> = (0..4)
+        .map(|arm| {
+            let values: Vec<f64> = rounds.iter().filter_map(|round| round[arm]).collect();
+            (!values.is_empty()).then(|| median(&values))
+        })
+        .collect();
+    json!({
+        "median_ns": { "F": medians[0], "U": medians[1], "U2": medians[2], "F2": medians[3] },
+        "R": r, "R_rounds": r_rounds, "U2_over_U": aa, "F2_over_F": f2_over_f, "valid": valid,
+        "rounds": rounds.iter().map(|round| json!({"F": round[0], "U": round[1], "U2": round[2], "F2": round[3]})).collect::<Vec<_>>(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn measure_order(
+    cell: Cell,
+    index: usize,
+    options: &Options,
+    order: &Order,
+    arms: &mut [Box<dyn Arm>],
+    scrub: &mut Scrub,
+    devices: &[Arc<HeadlessDevice>],
+    build_ms: [f64; 4],
+) -> BenchResult<Value> {
+    let id = cell.id();
+    let creation_order: Vec<&str> = order.slots.iter().map(|&slot| SLOT_NAMES[slot]).collect();
+    let position = |slot: usize| order.slots.iter().position(|&s| s == slot).unwrap_or(0);
+    let scrub_at = position(SCRUB_SLOT);
+    let instances: Vec<Value> = (0..4)
+        .map(|arm| {
+            json!({
+                "arm": SLOT_NAMES[arm],
+                "kind": if SLOT_FUSED[arm] { "F" } else { "U" },
+                "position": position(arm),
+                "after_scrub": position(arm) == scrub_at + 1,
+                "build_ms": build_ms[arm],
+            })
+        })
+        .collect();
+    // The whole buffers before any timing: F, U2 and F2 against U, and F against the CPU twin's batch and fused kernel.
+    let first = read_all(arms)?;
+    let (f_vs_u, u2_vs_u, f2_vs_u) = (
+        first[0] == first[1],
+        first[2] == first[1],
+        first[3] == first[1],
+    );
+    let (f_vs_cpu, f_vs_cpu_fused) = against_twin(cell, &first[0])?;
+    let passes_before = passes_of_all(cell, devices)?;
+    let correct = json!({
+        "f_vs_u": f_vs_u, "u2_vs_u": u2_vs_u, "f2_vs_u": f2_vs_u,
+        "f_vs_cpu": f_vs_cpu, "f_vs_cpu_fused": f_vs_cpu_fused,
+    });
+    let void_cell = |why: &str| {
+        Ok(json!({
+            "id": id, "form": cell.form.name(), "n": cell.n, "order": order.name,
+            "creation_order": creation_order, "correct": correct, "passes": passes_before, "void": why,
+        }))
+    };
+    if !(f_vs_u && u2_vs_u && f2_vs_u && f_vs_cpu != Some(false) && f_vs_cpu_fused != Some(false)) {
+        return void_cell(
+            "the whole buffers of F or F2 differ from U's or the CPU twin's, or U2's from U's",
+        );
+    }
+    if !dispatches_ok(&passes_before) {
+        return void_cell("the dispatches of a frame are not one (F, F2) and two (U, U2)");
+    }
+    let large = cell.n >= LARGE;
+    let mut random = Seeded(options.seed ^ (u64::from(cell.n) << 8) ^ index as u64);
+    for _ in 0..WARM_ROUNDS {
+        round4(arms, scrub, large, options, &mut random)?;
+    }
+    let mut gpu_rounds: Vec<[Option<f64>; 4]> = Vec::new();
+    let mut host_rounds: Vec<[Option<f64>; 4]> = Vec::new();
+    for _ in 0..options.rounds {
+        let (gpu, host) = round4(arms, scrub, large, options, &mut random)?;
+        gpu_rounds.push(gpu);
+        host_rounds.push(host);
+    }
+    // Once more after the last visit: the whole buffers and the dispatch counts are still the ones before the timing.
+    let still_correct = read_all(arms)? == first;
+    let passes_after = passes_of_all(cell, devices)?;
+    let dispatch_stable = dispatches_ok(&passes_after) && passes_after == passes_before;
+    let (gpu, host) = (quantity4(&gpu_rounds), quantity4(&host_rounds));
+    let counts = |passes: &[Option<Vec<String>>]| {
+        json!({ "F": passes[0].as_ref().map(Vec::len), "U": passes[1].as_ref().map(Vec::len),
+                "U2": passes[2].as_ref().map(Vec::len), "F2": passes[3].as_ref().map(Vec::len) })
+    };
+    let mut cell_json = json!({
+        "id": id, "form": cell.form.name(), "n": cell.n,
+        "protocol": if large { "scrub, one frame per visit" } else { "steady state, median frame of a visit" },
+        "order": order.name, "creation_order": creation_order, "instances": instances,
+        "correct": {
+            "f_vs_u": f_vs_u, "u2_vs_u": u2_vs_u, "f2_vs_u": f2_vs_u,
+            "f_vs_cpu": f_vs_cpu, "f_vs_cpu_fused": f_vs_cpu_fused, "after_last_round": still_correct,
+        },
+        "dispatches_per_frame": counts(&passes_before),
+        "dispatches_after_last_visit": counts(&passes_after),
+        "passes": { "F": passes_before[0], "U": passes_before[1], "U2": passes_before[2], "F2": passes_before[3] },
+        "build_ms": { "F": build_ms[0], "U": build_ms[1], "U2": build_ms[2], "F2": build_ms[3] },
+        "gpu_R": gpu["R"], "gpu_valid": gpu["valid"], "gpu_U_ns": gpu["median_ns"]["U"],
+        "gpu": gpu, "host": host,
+    });
+    if !still_correct {
+        cell_json["void"] = json!(
+            "the whole buffers changed between the check before the timing and the one after the last round"
+        );
+    } else if !dispatch_stable {
+        cell_json["void"] = json!("the dispatch counts changed or are wrong after the last visit");
+    }
+    Ok(cell_json)
 }
 
 // ---- the pfdflt spike's cells: timing arms at level `Frame`, record arms at level `Passes` ----
@@ -1994,14 +2264,24 @@ fn run(options: &Options) -> BenchResult<bool> {
     };
     run_cell(warm, 0, 0, options)?;
     let mut results = Vec::new();
-    for (index, cell) in cells(&options.cells, options.sizes.as_deref())?
-        .into_iter()
-        .enumerate()
+    let list = cells(&options.cells, options.sizes.as_deref())?;
+    if options.order.is_some()
+        && list
+            .iter()
+            .any(|cell| cell.form.pair().is_some() || matches!(cell.form, Form::HeavyS(_)))
     {
-        let outcome = match cell.form.pair() {
-            Some(pair) => run_structural(cell, pair, options),
-            None if matches!(cell.form, Form::HeavyS(_)) => run_record_cell(cell, index, options),
-            None => run_cell(cell, index, options.rounds, options),
+        return Err(
+            "--order is for timed cells only (not the structural or the pfdflt `d` cells)".into(),
+        );
+    }
+    for (index, cell) in list.into_iter().enumerate() {
+        let outcome = match (cell.form.pair(), options.order) {
+            (Some(pair), _) => run_structural(cell, pair, options),
+            (None, _) if matches!(cell.form, Form::HeavyS(_)) => {
+                run_record_cell(cell, index, options)
+            }
+            (None, Some(order)) => run_order_cell(cell, index, options, order),
+            (None, None) => run_cell(cell, index, options.rounds, options),
         };
         match outcome {
             Ok(value) => results.push(value),
@@ -2019,7 +2299,7 @@ fn run(options: &Options) -> BenchResult<bool> {
     }
     // A cell whose buffers differ is a correctness failure: the run exits non-zero (after writing what it has).
     let ok = results.iter().all(|cell| cell.get("void").is_none());
-    let document = json!({
+    let mut document = json!({
         "schema": 1,
         "kind": "pfsibM-fusion",
         "adapter": record,
@@ -2031,6 +2311,17 @@ fn run(options: &Options) -> BenchResult<bool> {
         "rule": "R = F / U per round, median over rounds; a quantity is void when |U2/U - 1| > 0.03",
         "cells": results,
     });
+    if let Some(order) = options.order {
+        // Only a run with `--order` carries these; every other run's document is unchanged.
+        document["order"] = json!(order.name);
+        document["creation_order"] = json!(
+            order
+                .slots
+                .iter()
+                .map(|&slot| SLOT_NAMES[slot])
+                .collect::<Vec<_>>()
+        );
+    }
     std::fs::write(
         &options.out,
         serde_json::to_string_pretty(&document)? + "\n",
@@ -2092,15 +2383,27 @@ fn probe(options: &Options) -> BenchResult<bool> {
     Ok(true)
 }
 
+/// `gust-bench fusion cells --cells SET [--sizes N,N]`: the index and id of each cell of a set in run order (no GPU).
+fn list_cells(options: &Options) -> BenchResult<bool> {
+    for (index, cell) in cells(&options.cells, options.sizes.as_deref())?
+        .into_iter()
+        .enumerate()
+    {
+        println!("{index} {}", cell.id());
+    }
+    Ok(true)
+}
+
 /// `gust-bench fusion ...`: the rows of the fused pair.
 pub fn main(args: &[String]) -> BenchResult<bool> {
     let Some((command, rest)) = args.split_first() else {
         return Err(USAGE.into());
     };
-    let options = parse(rest)?;
+    let options = parse(rest, command != "cells")?;
     match command.as_str() {
         "run" => run(&options),
         "probe" => probe(&options),
+        "cells" => list_cells(&options),
         _ => Err(USAGE.into()),
     }
 }

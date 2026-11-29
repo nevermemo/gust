@@ -1589,6 +1589,13 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       the fusion report's sync lines come with defer1b. Whole buffers match a host loop on the twin, the Radeon
       890M and the RTX 5090. The fold of the sync into a reader is held, not built (D298): hand-written kernels
       read about even with a separate sync where its kill rule asks for a gain.
+    - m14.p2a merged (the 5090 2^20 question, first spike, bench only, D301): `fusion run --order O1..O5` fixes
+      the device creation order and adds a second fused arm (F2); `fusion cells` lists a set's ids without a GPU.
+      The spike read NOT REPRODUCED by its registered rule, which read only one order; in the other four the loss
+      was there. Instance levels moved in steps with the place in the creation order, for both kinds and between
+      two copies of one kernel, so whether the loss is the fused kernel's or the creation order's is not
+      established. The guide's sentence stays, the cell is no input to a size guard and the second stage is not
+      opened; a repeat with the time order reversed is to be registered first.
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

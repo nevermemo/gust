@@ -1587,7 +1587,8 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       `dispatch()` syncs a carried target, a view of one is `Error::Pending`, and a host write or resize replaces
       what was pending. Elements are `u32`, `i32`, `f32` or a batch struct stored whole; enums (GUST-E1028) and
       the fusion report's sync lines come with defer1b. Whole buffers match a host loop on the twin, the Radeon
-      890M and the RTX 5090.
+      890M and the RTX 5090. The fold of the sync into a reader is held, not built (D298): hand-written kernels
+      read about even with a separate sync where its kill rule asks for a gain.
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

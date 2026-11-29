@@ -425,10 +425,14 @@ impl<'ast> Visit<'ast> for RestrictedVisitor {
                     &if matches!(op, "atomic_add" | "atomic_exchange") {
                         format!(
                             "`{op}` gives its old value only as the whole initializer of a `let` (`let old = \
-                             {op}(&mut c[i], 1u32);`); anywhere else it is supported only as a statement"
+                             {op}(&mut c[i], 1u32);`); anywhere else it is supported only as a statement (as a \
+                             block's last expression, end the call with `;`)"
                         )
                     } else {
-                        format!("`{op}` is supported only as a statement, not as a value")
+                        format!(
+                            "`{op}` is supported only as a statement, not as a value (as a block's last \
+                             expression, end the call with `;`)"
+                        )
                     },
                 );
                 return;
@@ -1606,7 +1610,10 @@ impl<'ast> Visit<'ast> for RestrictedVisitor {
                     );
                 }
             }
-            syn::Stmt::Expr(syn::Expr::Call(call), _) => {
+            // The statement form ends in `;`. An unterminated call is a block's value (a branch, an arm, a block
+            // initializer) and falls through to the generic visitor, which refuses an atomic call there with
+            // `GUST-E0606` (m14.iftail).
+            syn::Stmt::Expr(syn::Expr::Call(call), Some(_)) => {
                 if let syn::Expr::Path(path) = call.func.as_ref()
                     && let Some(op) = atomic_operation_name(path)
                 {

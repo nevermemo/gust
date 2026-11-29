@@ -1305,7 +1305,7 @@ Decision: T10.
 
 Atomics are statements; the old value is not returned. The exceptions are `atomic_add` and `atomic_exchange` as the whole initializer of a `let`.
 Reached through `#[gpu_module]`.
-Rejected: `let old = atomic_min(&mut c[0], 1u32);`, `if atomic_compare_exchange(..) { .. }`, `out[atomic_add(&mut c[0], 1u32) as usize] = 1u32;`, `let old = atomic_add(&mut c[0], 1u32) + 1u32;`, `out[0] = atomic_exchange(&mut c[0], 1u32);`.
+Rejected: `let old = atomic_min(&mut c[0], 1u32);`, `if atomic_compare_exchange(..) { .. }`, `out[atomic_add(&mut c[0], 1u32) as usize] = 1u32;`, `let old = atomic_add(&mut c[0], 1u32) + 1u32;`, `out[0] = atomic_exchange(&mut c[0], 1u32);`, `let old = if c { atomic_exchange(&mut c[0], 1u32) } else { 0u32 };` (a branch tail is not the whole initializer).
 Write instead: call it as a statement on its own line; for the old value of `atomic_add` or `atomic_exchange`, `let old = atomic_exchange(&mut c[0], 1u32);` and use `old` afterwards.
 Decision: T10.
 

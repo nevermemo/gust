@@ -1817,6 +1817,88 @@ fn the_old_value_of_atomic_exchange_is_the_whole_initializer_of_a_let() {
 }
 
 #[test]
+fn an_atomic_call_that_is_a_block_tail_never_gives_its_value() {
+    // m14.iftail (review finding S-1 of m14.xchg): the unterminated tail of a value `if` branch, a value `match` arm
+    // or a block initializer is a value, not a statement, and stays `GUST-E0606`. `let old = if c { atomic_exchange(..) }
+    // else { 0u32 };` is not the whole-initializer form D302 accepts.
+    let calls = [
+        "atomic_min(&mut c[0u32], 1u32)",
+        "atomic_max(&mut c[0u32], 1u32)",
+        "atomic_compare_exchange(&mut c[0u32], 0u32, 1u32)",
+        "atomic_add(&mut c[0u32], 1u32)",
+        "atomic_exchange(&mut c[0u32], 1u32)",
+    ];
+    let mut wrong = Vec::new();
+    for call in calls {
+        for (body, expected) in [
+            (
+                format!(
+                    "let old: u32 = if id.x == 0u32 {{ {call} }} else {{ 0u32 }}; out[0u32] = old;"
+                ),
+                Code::AtomicAsValue,
+            ),
+            (
+                format!(
+                    "let old: u32 = if id.x == 0u32 {{ 0u32 }} else {{ {call} }}; out[0u32] = old;"
+                ),
+                Code::AtomicAsValue,
+            ),
+            (
+                format!(
+                    "let old: u32 = match id.x {{ 0u32 => {{ {call} }}, _ => {{ 0u32 }} }}; out[0u32] = old;"
+                ),
+                Code::AtomicAsValue,
+            ),
+            (
+                format!("let old: u32 = {{ {call} }}; out[0u32] = old;"),
+                Code::AtomicAsValue,
+            ),
+            (
+                format!("let old = {{ {call} }}; out[0u32] = old;"),
+                Code::AtomicAsValue,
+            ),
+        ] {
+            let source = format!(
+                "mod m {{ #[kernel] fn run(id: SV_DispatchThreadID, mut c: RWStructuredBuffer<uint>, mut out: RWStructuredBuffer<uint>) {{ {body} }} }}"
+            );
+            match translate(&source) {
+                Ok(emitted) => wrong.push(format!("ACCEPTED {body}\n{emitted}")),
+                Err(error) => {
+                    if crate::diagnostics::testing::codes_of(&error).first() != Some(&expected) {
+                        wrong.push(format!("OTHER CODE {body}: {error}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn an_atomic_statement_ending_in_a_semicolon_stays_accepted_in_every_block() {
+    // m14.iftail: the neighbours of the refused tails. Each call ends in `;`, so it is a statement wherever it stands.
+    let kernel = |body: &str| {
+        translate(&format!(
+            "mod m {{ #[kernel] fn run(id: SV_DispatchThreadID, mut c: RWStructuredBuffer<uint>) {{ {body} }} }}"
+        ))
+        .unwrap_or_else(|error| panic!("{body}: {error}"))
+    };
+    let branch = kernel("if id.x == 0u32 { atomic_add(&mut c[0u32], 1u32); }");
+    assert!(branch.contains("c[uint(0)].add(uint(1));"), "{branch}");
+    let block = kernel("{ atomic_min(&mut c[0u32], 1u32); }");
+    assert!(block.contains("c[uint(0)].min(uint(1));"), "{block}");
+    let arm = kernel("match id.x { 0u32 => { atomic_max(&mut c[0u32], 1u32); }, _ => {} }");
+    assert!(arm.contains("c[uint(0)].max(uint(1));"), "{arm}");
+    let both = kernel(
+        "if id.x == 0u32 { atomic_add(&mut c[0u32], 1u32); } else { atomic_add(&mut c[1u32], 2u32); }",
+    );
+    assert!(
+        both.contains("c[uint(0)].add(uint(1));") && both.contains("c[uint(1)].add(uint(2));"),
+        "{both}"
+    );
+}
+
+#[test]
 fn atomic_buffers_reject_ordinary_index_access() {
     for source in [
         "mod bad {

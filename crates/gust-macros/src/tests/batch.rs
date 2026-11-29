@@ -1846,19 +1846,87 @@ fn a_deferred_struct_target_is_stored_whole_and_never_by_field() {
 }
 
 #[test]
-fn an_enum_element_of_a_deferred_target_is_not_in_this_release() {
-    let scratch = Scratch::new();
+fn an_enum_element_of_a_deferred_target_is_accepted_as_its_words() {
+    // Replaces `an_enum_element_of_a_deferred_target_is_not_in_this_release`: the refusal is gone (m14.d1enum).
+    let writer = format!(
+        "batch(b, \"w\"); enums {{ {MODE_DEFINITION} }} 8u32, deferred(&mut owner), \
+         [owner: &mut Stage<Mode>, cell: Stage<u32>], |i| {{ owner[cell[i]] = Mode::Square; }}"
+    );
+    let sync = format!(
+        "batch(b, \"\"); defer(\"sync\"); enums {{ {MODE_DEFINITION} }} &owner, deferred(&mut owner), \
+         [owner: &mut Stage<Mode>, par_for_val: Stage<Mode>], |par_for_k| {{}}"
+    );
+    for input in [&writer, &sync] {
+        let scratch = Scratch::new();
+        let text = stage(input, &scratch);
+        assert!(!failed(&text), "{input}\n{text}");
+        // The kernels bind words: the sync is a word copy, the writer stores the encoded word.
+        let slang = scratch.slang();
+        assert!(!slang.contains("RWStructuredBuffer<Mode>"), "{slang}");
+        if std::ptr::eq(input, &writer) {
+            assert!(slang.contains("uint(par_for_enum_store)"), "{slang}");
+        }
+    }
+    // The nested sync of the writer is handed the enum's definition: the writer's own module declares `enum Mode` too, so
+    // the check is on the tokens of the nested call, after its `defer ("sync")`.
+    let text = stage(&writer, &Scratch::new());
+    let nested = text
+        .rfind("\"sync\"")
+        .map(|at| &text[at..])
+        .expect("the nested sync call");
+    let handed = nested.find("enums").map(|at| &nested[at..]);
+    assert!(
+        handed.is_some_and(|clause| clause.contains("enum Mode")),
+        "{nested}"
+    );
+}
+
+#[test]
+fn a_compound_store_on_a_deferred_enum_target_is_refused_as_an_enum_shape() {
+    // The D275 lowering of an enum target speaks first: `+=` on a word is not an enum value (GUST-E0122, `EnumShape`),
+    // before the deferred rules (E1029) see the store.
     let text = stage(
         &format!(
             "batch(b, \"w\"); enums {{ {MODE_DEFINITION} }} 8u32, deferred(&mut owner), \
-             [owner: &mut Stage<Mode>, cell: Stage<u32>], |i| {{ owner[cell[i]] = Mode::Linear; }}"
+             [owner: &mut Stage<Mode>, cell: Stage<u32>], |i| {{ owner[cell[i]] += Mode::Square; }}"
         ),
         &Scratch::new(),
     );
     assert!(failed(&text), "{text}");
-    assert_rendered_code(&text, Code::BatchDeferForm);
-    assert!(text.contains("not in this release"), "{text}");
-    drop(scratch);
+    assert_rendered_code(&text, Code::EnumShape);
+}
+
+#[test]
+fn an_enum_named_only_by_a_deferred_declaration_is_asked_for() {
+    // The deferred target is the one place the block names `Mode`: the callback of the enum must still be called.
+    let text = batch(
+        "\"d\", on(&device); |b| { let owner = b.deferred::<Mode, LastWriter>(8u32); owner }",
+    );
+    assert!(!failed(&text), "{text}");
+    assert!(text.contains("Mode ! (acc = [] ;"), "{text}");
+}
+
+#[test]
+fn a_two_dimensional_deferred_enum_declaration_stays_refused() {
+    batch_rejected(
+        &format!(
+            "@ enums [ {{ {MODE_DEFINITION} }} ] ; \"d\", on(&device); |b| {{ \
+             let owner = b.deferred::<Mode, LastWriter>((4u32, 4u32)); owner }}"
+        ),
+        Code::BatchDeferForm,
+    );
+}
+
+#[test]
+fn a_deferred_enum_target_needs_a_word_zero() {
+    // No variant of word 0: GUST-E1012, as for every enum element.
+    let text = stage(
+        "batch(b, \"w\"); enums { # [repr (u32)] enum Mode { Square = 5u32 , Linear = 7u32 } } 8u32, \
+         deferred(&mut owner), [owner: &mut Stage<Mode>, cell: Stage<u32>], |i| { owner[cell[i]] = Mode::Square; }",
+        &Scratch::new(),
+    );
+    assert!(failed(&text), "{text}");
+    assert_rendered_code(&text, Code::BatchEnumNoZero);
 }
 
 #[test]

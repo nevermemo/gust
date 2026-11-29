@@ -331,10 +331,10 @@ struct Deferred {
     sync: bool,
     /// The deferred target, as the block names it.
     target: syn::Ident,
-    /// Its element type as written: `u32`, `i32`, `f32` or a struct of the batch.
+    /// Its element type as written: `u32`, `i32`, `f32`, an enum or a struct of the batch.
     element: syn::Type,
-    /// The struct the element names, as the block's derive handed it over: the nested sync declares it too.
-    structs: Vec<syn::ItemStruct>,
+    /// The struct or enum the element names, as the block's derive handed it over: the nested sync declares it too.
+    structs: Vec<syn::Item>,
 }
 
 /// The stores of a deferred writer's body, rewritten: `target[e] = v;` becomes the store of `v` at the row and the
@@ -2313,7 +2313,7 @@ fn plan_of(input: Input, profile: Profile) -> syn::Result<Plan> {
         None
     };
 
-    // A deferred target holds a number or a struct of the batch: the element as the block spells it.
+    // A deferred target holds a number, an enum or a struct of the batch: the element as the block spells it.
     let deferred_element: Option<syn::Type> = deferred_clause
         .then(|| {
             scatter
@@ -2327,7 +2327,7 @@ fn plan_of(input: Input, profile: Profile) -> syn::Result<Plan> {
                 })
         })
         .flatten();
-    let mut deferred_structs: Vec<syn::ItemStruct> = Vec::new();
+    let mut deferred_structs: Vec<syn::Item> = Vec::new();
     if deferred_clause {
         let element = deferred_element.as_ref();
         let number = element.is_some_and(|ty| {
@@ -2337,26 +2337,21 @@ fn plan_of(input: Input, profile: Profile) -> syn::Result<Plan> {
         let definition = element.zip(batch.as_ref()).and_then(|(ty, clause)| {
             struct_named(&clause.structs, ty).map(|(_, definition)| definition.clone())
         });
-        let is_enum = element
+        // An enum element travels as its word (the word views and the word-0 rule of `lower_batch`); the hidden sync
+        // clause is handed the enum's definition like a struct's.
+        let enumeration = element
             .zip(batch.as_ref())
-            .is_some_and(|(ty, clause)| enum_named(&clause.enums, ty).is_some());
-        if is_enum {
+            .and_then(|(ty, clause)| enum_named(&clause.enums, ty).map(|(_, found)| found.clone()));
+        if !number && definition.is_none() && enumeration.is_none() {
             return Err(diagnostics::error(
                 Code::BatchDeferForm,
                 &shape,
-                "an enum element of a deferred target is not in this release: a deferred target holds `u32`, `i32`, `f32` \
-                 or a struct of the batch",
+                "a deferred target holds `u32`, `i32`, `f32`, an enum or a struct of the batch in this release, and the \
+                 clause names a handle of the block that was declared with `b.deferred::<T, LastWriter>(n)`",
             ));
         }
-        if !number && definition.is_none() {
-            return Err(diagnostics::error(
-                Code::BatchDeferForm,
-                &shape,
-                "a deferred target holds `u32`, `i32`, `f32` or a struct of the batch in this release, and the clause \
-                 names a handle of the block that was declared with `b.deferred::<T, LastWriter>(n)`",
-            ));
-        }
-        deferred_structs.extend(definition);
+        deferred_structs.extend(definition.map(syn::Item::Struct));
+        deferred_structs.extend(enumeration.map(syn::Item::Enum));
     }
     // A stage of a batch: its handles, parameters and the body lowered to what the kernel sees.
     let mut result = result;

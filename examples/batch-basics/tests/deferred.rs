@@ -1756,3 +1756,481 @@ fn twin_a_bad_build_raises_not_deferred_and_deferred_writer() {
     });
     assert!(matches!(unmarked, Err(Error::DeferredWriter { .. })));
 }
+
+// ---- an enum element of a deferred target (m14.d1enum) ----
+
+mod phases {
+    /// Words with gaps and a zero: the zero is also what an unwritten cell holds, so a writer that stores `Idle` must win
+    /// over an earlier writer of the same cell.
+    #[derive(Clone, Copy, Debug, PartialEq, gust::GpuEnum)]
+    #[repr(u32)]
+    pub enum Phase {
+        Idle = 0,
+        Run = 3,
+        Done = 7,
+    }
+}
+
+use phases::Phase;
+
+/// The first writer's value of row `i`, and the second's: different orders of the three variants.
+fn phase_one(i: u32) -> Phase {
+    [Phase::Run, Phase::Done, Phase::Idle][(i % 3) as usize]
+}
+
+fn phase_two(i: u32) -> Phase {
+    [Phase::Done, Phase::Idle, Phase::Run, Phase::Run][(i % 4) as usize]
+}
+
+fn phase_loop(target: &mut [Phase], place: &[u32], value: fn(u32) -> Phase) {
+    for (i, &at) in place.iter().enumerate() {
+        target[at as usize] = value(u32::try_from(i).unwrap());
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PhaseHandles {
+    cell: Stage<u32, D1>,
+    cell2: Stage<u32, D1>,
+    owner: Stage<Phase, D1>,
+    seen: Stage<Phase, D1>,
+}
+
+/// Writer, then a reader (same frame).
+macro_rules! define_phase_same {
+    ($build:ident, $device:ty) => {
+        fn $build(
+            device: &Arc<$device>,
+            rows: u32,
+            cells: u32,
+        ) -> Result<(Batch<$device>, PhaseHandles), Error> {
+            gpu_batch!("deferred_enum_same", on(device); in_flight(1); |b| {
+                let cell = b.input::<u32>(rows);
+                let cell2 = b.input::<u32>(rows);
+                let owner = b.deferred::<Phase, LastWriter>(cells);
+                let _w = gpu_task!(rows, deferred(&mut owner), |i| {
+                    owner[cell[i]] = match i % 3u32 {
+                        0u32 => Phase::Run,
+                        1u32 => Phase::Done,
+                        _ => Phase::Idle,
+                    };
+                });
+                let seen = gpu_task!(cells, |k| -> Phase { owner[k] });
+                PhaseHandles { cell, cell2, owner, seen }
+            })
+        }
+    };
+}
+
+/// Two writers of one target, then a reader: the last writer's value wins.
+macro_rules! define_phase_two {
+    ($build:ident, $device:ty) => {
+        fn $build(
+            device: &Arc<$device>,
+            rows: u32,
+            cells: u32,
+        ) -> Result<(Batch<$device>, PhaseHandles), Error> {
+            gpu_batch!("deferred_enum_two", on(device); in_flight(1); |b| {
+                let cell = b.input::<u32>(rows);
+                let cell2 = b.input::<u32>(rows);
+                let owner = b.deferred::<Phase, LastWriter>(cells);
+                let _w = gpu_task!(rows, deferred(&mut owner), |i| {
+                    owner[cell[i]] = match i % 3u32 {
+                        0u32 => Phase::Run,
+                        1u32 => Phase::Done,
+                        _ => Phase::Idle,
+                    };
+                });
+                let _w2 = gpu_task!(rows, deferred(&mut owner), |i| {
+                    owner[cell2[i]] = match i % 4u32 {
+                        0u32 => Phase::Done,
+                        1u32 => Phase::Idle,
+                        _ => Phase::Run,
+                    };
+                });
+                let seen = gpu_task!(cells, |k| -> Phase { owner[k] });
+                PhaseHandles { cell, cell2, owner, seen }
+            })
+        }
+    };
+}
+
+/// A reader before the writer: carried into the next frame.
+macro_rules! define_phase_carried {
+    ($build:ident, $device:ty) => {
+        fn $build(
+            device: &Arc<$device>,
+            rows: u32,
+            cells: u32,
+        ) -> Result<(Batch<$device>, PhaseHandles), Error> {
+            gpu_batch!("deferred_enum_carried", on(device); in_flight(1); |b| {
+                let cell = b.input::<u32>(rows);
+                let cell2 = b.input::<u32>(1u32);
+                let owner = b.deferred::<Phase, LastWriter>(cells);
+                let seen = gpu_task!(cells, |k| -> Phase { owner[k] });
+                let _w = gpu_task!(rows, deferred(&mut owner), |i| {
+                    owner[cell[i]] = match i % 3u32 {
+                        0u32 => Phase::Run,
+                        1u32 => Phase::Done,
+                        _ => Phase::Idle,
+                    };
+                });
+                PhaseHandles { cell, cell2, owner, seen }
+            })
+        }
+    };
+}
+
+/// A writer and `b.flush`, with nothing that reads.
+macro_rules! define_phase_flush {
+    ($build:ident, $device:ty) => {
+        fn $build(
+            device: &Arc<$device>,
+            rows: u32,
+            cells: u32,
+        ) -> Result<(Batch<$device>, PhaseHandles), Error> {
+            gpu_batch!("deferred_enum_flush", on(device); in_flight(1); |b| {
+                let cell = b.input::<u32>(rows);
+                let cell2 = b.input::<u32>(1u32);
+                let owner = b.deferred::<Phase, LastWriter>(cells);
+                let seen = b.input::<Phase>(1u32);
+                let _w = gpu_task!(rows, deferred(&mut owner), |i| {
+                    owner[cell[i]] = match i % 3u32 {
+                        0u32 => Phase::Run,
+                        1u32 => Phase::Done,
+                        _ => Phase::Idle,
+                    };
+                });
+                b.flush(&owner);
+                PhaseHandles { cell, cell2, owner, seen }
+            })
+        }
+    };
+}
+
+define_phase_same!(phase_same_cpu, CpuDevice);
+define_phase_same!(phase_same_gpu, HeadlessDevice);
+define_phase_two!(phase_two_cpu, CpuDevice);
+define_phase_two!(phase_two_gpu, HeadlessDevice);
+define_phase_carried!(phase_carried_cpu, CpuDevice);
+define_phase_carried!(phase_carried_gpu, HeadlessDevice);
+define_phase_flush!(phase_flush_cpu, CpuDevice);
+define_phase_flush!(phase_flush_gpu, HeadlessDevice);
+
+#[derive(Clone, Copy, PartialEq)]
+enum PhaseCase {
+    Same,
+    Two,
+    Carried,
+    Flush,
+}
+
+/// Four frames of one case, the whole reader result and the whole target against a host loop.
+fn check_phase<D: BatchDevice>(
+    mut batch: Batch<D>,
+    h: &PhaseHandles,
+    rows: u32,
+    cells: u32,
+    case: PhaseCase,
+) {
+    let mut model = vec![Phase::Idle; cells as usize];
+    for seed in 0..4 {
+        let (p1, p2) = (places(rows, cells, seed), places(rows, cells, seed + 20));
+        let before = model.clone();
+        phase_loop(&mut model, &p1, phase_one);
+        if case == PhaseCase::Two {
+            phase_loop(&mut model, &p2, phase_two);
+        }
+        let (seen, owner) = block_on(async {
+            let mut frame = batch.begin().await?;
+            frame.write(&h.cell, &p1)?;
+            if case == PhaseCase::Two {
+                frame.write(&h.cell2, &p2)?;
+            }
+            let seen = if matches!(case, PhaseCase::Same | PhaseCase::Two | PhaseCase::Carried) {
+                Some(frame.ticket(&h.seen)?)
+            } else {
+                None
+            };
+            let owner = if case == PhaseCase::Carried {
+                None
+            } else {
+                Some(frame.ticket(&h.owner)?)
+            };
+            let _submitted = frame.submit()?;
+            let seen = match seen {
+                Some(ticket) => ticket.await?,
+                None => Vec::new(),
+            };
+            let owner = match owner {
+                Some(ticket) => ticket.await?,
+                None => Vec::new(),
+            };
+            Ok::<_, Error>((seen, owner))
+        })
+        .unwrap();
+        let what = format!("frame {seed}, {rows} rows over {cells} cells");
+        match case {
+            PhaseCase::Carried => assert_eq!(seen, before, "carried reader, {what}"),
+            PhaseCase::Flush => assert_eq!(owner, model, "flushed target, {what}"),
+            PhaseCase::Same | PhaseCase::Two => {
+                assert_eq!(seen, model, "reader, {what}");
+                assert_eq!(owner, model, "target, {what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn twin_enum_target_same_frame_reader() {
+    let device = Arc::new(CpuDevice::new());
+    for (rows, cells) in CASES {
+        let (batch, h) = phase_same_cpu(&device, rows, cells).unwrap();
+        check_phase(batch, &h, rows, cells, PhaseCase::Same);
+    }
+}
+
+#[test]
+fn twin_enum_target_carried_into_the_next_frame() {
+    let device = Arc::new(CpuDevice::new());
+    for (rows, cells) in CASES {
+        let (batch, h) = phase_carried_cpu(&device, rows, cells).unwrap();
+        check_phase(batch, &h, rows, cells, PhaseCase::Carried);
+    }
+}
+
+#[test]
+fn twin_enum_target_after_a_flush() {
+    let device = Arc::new(CpuDevice::new());
+    for (rows, cells) in CASES {
+        let (batch, h) = phase_flush_cpu(&device, rows, cells).unwrap();
+        check_phase(batch, &h, rows, cells, PhaseCase::Flush);
+    }
+}
+
+#[test]
+fn twin_enum_target_two_writers_the_last_wins() {
+    let device = Arc::new(CpuDevice::new());
+    for (rows, cells) in CASES {
+        let (batch, h) = phase_two_cpu(&device, rows, cells).unwrap();
+        check_phase(batch, &h, rows, cells, PhaseCase::Two);
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn gpu_enum_target_same_frame_reader() {
+    let device = private_device();
+    for (rows, cells) in CASES {
+        let (batch, h) = phase_same_gpu(&device, rows, cells).unwrap();
+        check_phase(batch, &h, rows, cells, PhaseCase::Same);
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn gpu_enum_target_carried_into_the_next_frame() {
+    let device = private_device();
+    for (rows, cells) in CASES {
+        let (batch, h) = phase_carried_gpu(&device, rows, cells).unwrap();
+        check_phase(batch, &h, rows, cells, PhaseCase::Carried);
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn gpu_enum_target_after_a_flush() {
+    let device = private_device();
+    for (rows, cells) in CASES {
+        let (batch, h) = phase_flush_gpu(&device, rows, cells).unwrap();
+        check_phase(batch, &h, rows, cells, PhaseCase::Flush);
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn gpu_enum_target_two_writers_the_last_wins() {
+    let device = private_device();
+    for (rows, cells) in CASES {
+        let (batch, h) = phase_two_gpu(&device, rows, cells).unwrap();
+        check_phase(batch, &h, rows, cells, PhaseCase::Two);
+    }
+}
+
+// ---- a carried enum target: a ticket, a host write, a dispatch and a resize (m14.d1enum, fix round 1) ----
+
+#[derive(Clone, Copy)]
+struct PhaseSized {
+    k: Param<u32>,
+    cell: Stage<u32, D1>,
+    owner: Stage<Phase, D1>,
+}
+
+/// The writer alone: the target is carried (no stage reads it), and its cells follow `k`.
+macro_rules! define_phase_sized {
+    ($build:ident, $device:ty) => {
+        fn $build(
+            device: &Arc<$device>,
+            rows: u32,
+            cells: u32,
+        ) -> Result<(Batch<$device>, PhaseSized), Error> {
+            gpu_batch!("deferred_enum_sized", on(device); in_flight(1); |b| {
+                let k = b.param::<u32>(cells);
+                let cell = b.input::<u32>(rows);
+                let owner = b.deferred::<Phase, LastWriter>(&k);
+                let _w = gpu_task!(rows, deferred(&mut owner), |i| {
+                    owner[cell[i]] = match i % 3u32 {
+                        0u32 => Phase::Run,
+                        1u32 => Phase::Done,
+                        _ => Phase::Idle,
+                    };
+                });
+                PhaseSized { k, cell, owner }
+            })
+        }
+    };
+}
+
+define_phase_sized!(phase_sized_cpu, CpuDevice);
+define_phase_sized!(phase_sized_gpu, HeadlessDevice);
+
+/// One frame of `phase_sized`: `set` the cells when given, `write` the host data when given, write the places and read the
+/// target through a ticket when `read`.
+fn phase_sized_frame<D: BatchDevice>(
+    batch: &mut Batch<D>,
+    h: &PhaseSized,
+    cells: Option<u32>,
+    host: Option<&[Phase]>,
+    place: &[u32],
+    read: bool,
+) -> Option<Vec<Phase>> {
+    block_on(async {
+        let mut frame = batch.begin().await?;
+        if let Some(cells) = cells {
+            frame.set(&h.k, cells)?;
+        }
+        if let Some(host) = host {
+            frame.write(&h.owner, host)?;
+        }
+        frame.write(&h.cell, place)?;
+        let ticket = if read {
+            Some(frame.ticket(&h.owner)?)
+        } else {
+            None
+        };
+        let _submitted = frame.submit()?;
+        match ticket {
+            Some(ticket) => Ok::<_, Error>(Some(ticket.await?)),
+            None => Ok(None),
+        }
+    })
+    .unwrap()
+}
+
+fn check_phase_sized<D: BatchDevice>(mut batch: Batch<D>, h: &PhaseSized, rows: u32) {
+    let cells = 40_u32;
+    let mut model = vec![Phase::Idle; cells as usize];
+    // A ticket of a carried target: the spare sync merges frame 1's pending writes and this frame's.
+    let p1 = places(rows, cells, 1);
+    phase_loop(&mut model, &p1, phase_one);
+    assert_eq!(
+        phase_sized_frame(&mut batch, h, None, None, &p1, false),
+        None
+    );
+    let p2 = places(rows, cells, 2);
+    phase_loop(&mut model, &p2, phase_one);
+    assert_eq!(
+        phase_sized_frame(&mut batch, h, None, None, &p2, true).unwrap(),
+        model,
+        "ticket of a carried target"
+    );
+    // Frame 3 leaves writes pending; frame 4 writes the whole target from the host: nothing of frame 3 comes back.
+    phase_sized_frame(&mut batch, h, None, None, &places(rows, cells, 3), false);
+    let host: Vec<Phase> = (0..cells)
+        .map(|k| [Phase::Done, Phase::Run, Phase::Idle][(k % 3) as usize])
+        .collect();
+    let p4 = places(rows, cells, 4);
+    let mut model = host.clone();
+    phase_loop(&mut model, &p4, phase_one);
+    assert_eq!(
+        phase_sized_frame(&mut batch, h, None, Some(&host), &p4, true).unwrap(),
+        model,
+        "host write over what was pending"
+    );
+    // `dispatch()` runs the frame of the data as it stands, and `read` returns the target merged: two loops over p5.
+    let p5 = places(rows, cells, 5);
+    phase_sized_frame(&mut batch, h, None, None, &p5, false);
+    phase_loop(&mut model, &p5, phase_one);
+    phase_loop(&mut model, &p5, phase_one);
+    let blocking = batch.dispatch().unwrap();
+    assert_eq!(blocking.read(&h.owner).unwrap(), model, "dispatch");
+    // A target resize under pending writes: the new cells read as the variant of word 0, and nothing pending appears.
+    phase_sized_frame(&mut batch, h, None, None, &places(rows, cells, 6), false);
+    let p7 = places(rows, 25, 7);
+    let mut small = vec![Phase::Idle; 25];
+    phase_loop(&mut small, &p7, phase_one);
+    assert_eq!(
+        phase_sized_frame(&mut batch, h, Some(25), None, &p7, true).unwrap(),
+        small,
+        "40 cells to 25"
+    );
+    let p8 = places(rows, 60, 8);
+    let mut big = vec![Phase::Idle; 60];
+    phase_loop(&mut big, &p8, phase_one);
+    assert_eq!(
+        phase_sized_frame(&mut batch, h, Some(60), None, &p8, true).unwrap(),
+        big,
+        "25 cells to 60"
+    );
+}
+
+#[test]
+fn twin_enum_target_carried_ticket_host_write_dispatch_and_resize() {
+    let device = Arc::new(CpuDevice::new());
+    let (batch, h) = phase_sized_cpu(&device, 500, 40).unwrap();
+    check_phase_sized(batch, &h, 500);
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn gpu_enum_target_carried_ticket_host_write_dispatch_and_resize() {
+    let device = private_device();
+    let (batch, h) = phase_sized_gpu(&device, 500, 40).unwrap();
+    check_phase_sized(batch, &h, 500);
+}
+
+/// A fixed small case: six rows to one cell store Run, Done, Idle, Run, Done, Idle, so the last row stores the variant of
+/// word 0 after non-zero stores. The cell must read Idle, not the earlier Done.
+fn check_phase_word_zero_last<D: BatchDevice>(mut batch: Batch<D>, h: &PhaseHandles) {
+    // Six rows at cell 0: rows 0..6 store Run, Done, Idle, Run, Done, Idle: the last row is Idle.
+    let place = [0_u32; 6];
+    let mut model = vec![Phase::Idle; 3];
+    phase_loop(&mut model, &place, phase_one);
+    let (seen, owner) = block_on(async {
+        let mut frame = batch.begin().await?;
+        frame.write(&h.cell, &place)?;
+        let seen = frame.ticket(&h.seen)?;
+        let owner = frame.ticket(&h.owner)?;
+        let _submitted = frame.submit()?;
+        Ok::<_, Error>((seen.await?, owner.await?))
+    })
+    .unwrap();
+    assert_eq!(model[0], Phase::Idle);
+    assert_eq!(seen, model);
+    assert_eq!(owner, model);
+}
+
+#[test]
+fn twin_enum_target_last_row_stores_word_zero_after_nonzero_stores() {
+    let device = Arc::new(CpuDevice::new());
+    let (batch, h) = phase_same_cpu(&device, 6, 3).unwrap();
+    check_phase_word_zero_last(batch, &h);
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn gpu_enum_target_last_row_stores_word_zero_after_nonzero_stores() {
+    let device = private_device();
+    let (batch, h) = phase_same_gpu(&device, 6, 3).unwrap();
+    check_phase_word_zero_last(batch, &h);
+}

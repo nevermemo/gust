@@ -1596,6 +1596,12 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       two copies of one kernel, so whether the loss is the fused kernel's or the creation order's is not
       established. The guide's sentence stays, the cell is no input to a size guard and the second stage is not
       opened; a repeat with the time order reversed is to be registered first.
+    - m14.xchg merged (D302, extending D203): `let old = atomic_exchange(&mut c[i], v);` binds the old value in
+      module kernels, for `u32` and `i32` cells, only as the whole initializer of a `let`; min, max and
+      compare-exchange values stay GUST-E0606 and a batch stage keeps GUST-E1027. GPU tests on the Radeon 890M and
+      the RTX 5090 check that old values with the final value permute the initial value and the stores, and that a
+      keyed list push reaches every writer once; the twin's order is tested on its own. Breeze's linked-list form
+      of its ALL rule can now be written.
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

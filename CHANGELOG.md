@@ -7,6 +7,14 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- The old value of `atomic_exchange` in kernels (m14.xchg, D302): `let old = atomic_exchange(&mut c[i], v);` binds
+  the value the cell held before this invocation's store (`u32`, `i32`; only as the whole initializer of a `let`).
+  Which invocation gets which old value is unspecified on the GPU, so compare sets or walk a list, never a
+  per-invocation value. The values of `atomic_min`, `atomic_max` and `atomic_compare_exchange` stay refused.
+- An atomic call written as the last expression of a block without `;` (the tail of a value `if` branch, a block
+  initializer, or a statement `if`/`else` branch) is now `GUST-E0606` (m14.iftail). Before, a value `if` branch could
+  give away the old value of any atomic, including `atomic_min` and `atomic_compare_exchange`. The statement form
+  with `;` is unchanged; if a kernel stops compiling, end the call with `;`.
 - Deferred writes in a batch (m14.defer1a): `b.deferred::<T, LastWriter>(n)` declares a handle and `gpu_task!(.., deferred(&mut
   owner), |i| { owner[place] = value; })` writes it at places its rows compute, several rows to one place, the last row
   winning (`T` is `u32`, `i32`, `f32` or a struct of the batch). GUST places the merging sync before the first stage that

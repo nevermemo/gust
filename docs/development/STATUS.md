@@ -1609,7 +1609,11 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
     - m14.d1sync merged (defer1b part 1, report only): `cargo gust fusion` prints a `scatter` line per scatter
       target and a `deferred` line per deferred target (its rule, each sync with the stage it precedes and the
       frame, separate while the fold is held (D298), the dispatches added). The macro replays the builder's
-      placement on its summaries; a writer counts only for its own target. Part 2, enum elements, is next.
+      placement on its summaries; a writer counts only for its own target.
+    - m14.d1enum merged (defer1b part 2, D303): a deferred target holds an enum of the batch as its word; whole
+      targets match a host loop on the twin, the Radeon 890M and the RTX 5090 (same frame, carried, flush, two
+      writers, a carried ticket with a host write, dispatch and resizes). A type named only by `b.deferred` is now
+      collected for the block. The fold stays held (D298).
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

@@ -7,6 +7,9 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- A deferred target can hold an enum of the batch (m14.d1enum, D303): `b.deferred::<E, LastWriter>(n)` stores and
+  merges the enum's word and reads decode it; the enum needs a variant of word 0 (GUST-E1012). Before, an enum
+  element was GUST-E1028.
 - `cargo gust fusion` gains lines for scatter and deferred targets (m14.d1sync): per scatter target "distinct by
   declaration; checked on the twin only"; per deferred target its rule, each sync with the stage it precedes (same
   frame or next), "separate" (the fold is held, D298) and the dispatches added. A report only; a batch with neither

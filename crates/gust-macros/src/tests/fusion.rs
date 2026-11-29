@@ -361,7 +361,7 @@ fn first_milestone(sb: usize, cb: usize) -> &'static str {
 /// The blocks of the rule set that sit inside a `macro_rules!` body or inside another batch, where the parse sees only
 /// tokens: the file, what the block is, and what its desk reading adds to Sb (adjacent shared-input sibling candidates)
 /// and Cb (adjacent free + free chains), in batches.
-const DESK_READINGS: [(&str, &str, usize, usize); 3] = [
+const DESK_READINGS: [(&str, &str, usize, usize); 4] = [
     (
         "examples/batch-basics/src/app.rs",
         "\"basics\" in `define_batch!`: a free stage, a free stage of another rank, an in-place stage on the first; the \
@@ -381,6 +381,13 @@ const DESK_READINGS: [(&str, &str, usize, usize); 3] = [
          five adjacent free + free chains and no shared input",
         0,
         1,
+    ),
+    (
+        "bench/gust-bench/src/fusion.rs",
+        "\"heavy\" in `heavy_batch!`: two free stages over one extent that both read `x` and `y` at their own index and \
+         nothing else, so one adjacent shared-input sibling pair and no chain",
+        1,
+        0,
     ),
 ];
 

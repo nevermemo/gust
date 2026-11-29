@@ -621,12 +621,12 @@ impl<D: BatchDevice> FrameRun<D> {
                     stage: index,
                     prepared: Some(Arc::new(
                         remake(&*core.device, &layout)
-                            .map_err(|error| named_stage(&core.name, &stage.name, error))?,
+                            .map_err(|error| named_stage(&core.name, &stage.described(), error))?,
                     )),
                     plan: None,
                 },
                 (None, Some(plan)) => Self::replan(&core, index, plan, &layout)
-                    .map_err(|error| named_stage(&core.name, &stage.name, error))?,
+                    .map_err(|error| named_stage(&core.name, &stage.described(), error))?,
                 (None, None) => {
                     unreachable!("a stage is a kernel with a remake or an op with a plan")
                 }

@@ -49,6 +49,9 @@ struct Input {
     device: Option<syn::Expr>,
     krate: Option<syn::Path>,
     in_flight: u32,
+    /// `fuse(on);` groups sibling stage pairs into fused kernels; `fuse(off);` (the default, written out) and no option
+    /// both run the block's stages as written. `None` when the block says nothing.
+    fuse: Option<bool>,
     builder: syn::Ident,
     stmts: Vec<syn::Stmt>,
 }
@@ -61,6 +64,7 @@ impl Parse for Input {
         let name: syn::LitStr = input.parse()?;
         input.parse::<Token![,]>()?;
         let (mut device, mut krate, mut in_flight) = (None, None, None);
+        let mut fuse = None;
         while let Some((keyword, _)) = input.cursor().ident() {
             if !input.peek2(syn::token::Paren) {
                 break;
@@ -101,6 +105,41 @@ impl Parse for Input {
                             ));
                         }
                     }
+                }
+                "fuse" => {
+                    input.call(syn::Ident::parse_any)?;
+                    let content;
+                    syn::parenthesized!(content in input);
+                    let word = content
+                        .parse::<syn::Ident>()
+                        .ok()
+                        .filter(|_| content.is_empty())
+                        .map(|word| word.to_string());
+                    let chosen = match word.as_deref() {
+                        Some("on") => true,
+                        Some("off") => false,
+                        _ => {
+                            return Err(batch_form(
+                                &keyword,
+                                "`fuse(..)` takes `on` or `off`: `fuse(on);` groups sibling stage pairs into fused \
+                                 kernels, `fuse(off);` (the default) runs every stage of the block as written",
+                            ));
+                        }
+                    };
+                    input.parse::<Token![;]>()?;
+                    if let Some(first) = fuse {
+                        let (now, before) = (fuse_word(chosen), fuse_word(first));
+                        let message = if first == chosen {
+                            format!("`fuse({now})` given twice: a block says it once")
+                        } else {
+                            format!(
+                                "`fuse({before})` and `fuse({now})` in one block: a block takes one `fuse(..)` \
+                                 option; keep the one you mean"
+                            )
+                        };
+                        return Err(batch_form(&keyword, message));
+                    }
+                    fuse = Some(chosen);
                 }
                 "crate" => {
                     input.call(syn::Ident::parse_any)?;
@@ -163,10 +202,16 @@ impl Parse for Input {
             device,
             krate,
             in_flight: in_flight.unwrap_or(1),
+            fuse,
             builder,
             stmts,
         })
     }
+}
+
+/// The word of a `fuse(..)` option, for the error that names both.
+fn fuse_word(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
 }
 
 /// What a name of the block is, as far as the macro can tell.
@@ -334,10 +379,24 @@ struct Rewriter {
     /// The `if`, `match` and plain blocks the walk is inside: a stage in one may not run, or may run in another order,
     /// so it is a stage the analysis could not read.
     branch: usize,
+    /// The index of the statement of the build block the walk is in, while it is in one (not in the block's value).
+    top: Option<usize>,
+    /// The stages written straight in a statement of the build block, by the index of the statement.
+    sites: HashMap<usize, Site>,
     /// Each stage's rewritten tokens, the facts read for it and its form, for the parity test.
     #[cfg(test)]
     stage_log: Vec<(TokenStream, fusion::Facts, Form)>,
     error: Option<syn::Error>,
+}
+
+/// A stage the walk met directly in a statement of the build block (outside any `if`, `match`, block, loop or closure),
+/// as the grouping of fused pairs needs it.
+struct Site {
+    /// The stage's position in `Rewriter::summaries`.
+    summary: usize,
+    /// The stage as a `gpu_task!` takes it after the hidden clauses: its options, shape, capture list and closure. A fused
+    /// pair is the clause that names both stages and then these tokens, one after the other.
+    body: TokenStream,
 }
 
 /// The names a block mutates, found once before the walk (conservative: every `let mut`, every name in the left side of
@@ -449,6 +508,10 @@ pub(crate) struct BatchRead {
     /// The rewritten tokens of each stage, and the facts and the form the batch side read for it (the form before a
     /// stage the block does not track is made [`Form::Unknown`]).
     pub(crate) stages: Vec<(TokenStream, fusion::Facts, Form)>,
+    /// What the grouping did with each pair it offered to a fused kernel.
+    pub(crate) decisions: Vec<fusion::Decision>,
+    /// The expansion of the block: what the macro returns.
+    pub(crate) expansion: TokenStream,
 }
 
 #[cfg(test)]
@@ -463,7 +526,7 @@ thread_local! {
 pub(crate) fn read_batch(input: TokenStream, enums: Vec<syn::Item>) -> Result<BatchRead, String> {
     LAST_READ.with(|slot| slot.borrow_mut().take());
     let (mut krate, mut device) = (None, None);
-    expand(
+    let expansion = expand(
         input,
         &enums,
         &mut krate,
@@ -472,9 +535,11 @@ pub(crate) fn read_batch(input: TokenStream, enums: Vec<syn::Item>) -> Result<Ba
         0,
     )
     .map_err(|error| error.to_string())?;
-    LAST_READ
+    let mut read = LAST_READ
         .with(|slot| slot.borrow_mut().take())
-        .ok_or_else(|| "the block was not read".to_owned())
+        .ok_or_else(|| "the block was not read".to_owned())?;
+    read.expansion = expansion;
+    Ok(read)
 }
 
 /// The handle a `&handle` operand names.
@@ -993,8 +1058,11 @@ impl Rewriter {
         } else {
             quote!([#(#entries),*],)
         };
+        let body = quote! {
+            #options #krate_option #shape, #scatter_clause #bracket #closure
+        };
         mac.tokens = quote! {
-            batch(#builder, #label); #enums #options #krate_option #shape, #scatter_clause #bracket #closure
+            batch(#builder, #label); #enums #body
         };
 
         // The stage as the analysis of the batch sees it: its form and the facts of its body, read before the body is
@@ -1068,6 +1136,20 @@ impl Rewriter {
                     self.no_buffer.insert(result);
                 }
             }
+        }
+        if let (Some(top), 0, 0, true) = (
+            self.top,
+            self.branch,
+            self.depth,
+            self.unrecorded.is_empty(),
+        ) {
+            self.sites.insert(
+                top,
+                Site {
+                    summary: self.summaries.len(),
+                    body,
+                },
+            );
         }
         self.summaries.push(summary);
         #[cfg(test)]
@@ -1662,6 +1744,7 @@ fn expand(
         device,
         krate: written,
         in_flight,
+        fuse,
         builder,
         mut stmts,
     } = parsed;
@@ -1726,30 +1809,43 @@ fn expand(
         mutated: mutations.names,
         retyped: mutations.retyped,
         branch: 0,
+        top: None,
+        sites: HashMap::new(),
         #[cfg(test)]
         stage_log: Vec::new(),
         error: None,
     };
-    for statement in &mut stmts {
+    for (index, statement) in stmts.iter_mut().enumerate() {
+        rewriter.top = Some(index);
         rewriter.visit_stmt_mut(statement);
     }
+    rewriter.top = None;
     if let Some(tail) = &mut tail {
         rewriter.visit_expr_mut(tail);
     }
     if let Some(error) = rewriter.error.take() {
         return Err(error);
     }
+    let decisions = if fuse == Some(true) {
+        group_siblings(&mut stmts, &rewriter, environment)
+    } else {
+        Vec::new()
+    };
     #[cfg(test)]
     LAST_READ.with(|slot| {
         *slot.borrow_mut() = Some(BatchRead {
             summaries: rewriter.summaries.clone(),
             stages: std::mem::take(&mut rewriter.stage_log),
+            decisions: decisions.clone(),
+            expansion: TokenStream::new(),
         });
     });
     // Export mode: what a fused kernel could take of this block, for `cargo gust fusion`.
     if environment.export_dir.is_some() {
         let batch = name.value();
-        let report = fusion::diagnose(&rewriter.summaries).to_json(&batch);
+        let report = fusion::diagnose(&rewriter.summaries)
+            .with_decisions(&decisions)
+            .to_json(&batch);
         if let Err(message) = environment.write_report(&batch, call_line, &report) {
             return Err(diagnostics::error_at(
                 Code::ExportWriteFailed,
@@ -1792,6 +1888,144 @@ fn expand(
     } else {
         quote!({ #(#checks)* #built })
     })
+}
+
+/// The name a statement of the build block gives to a stage, when it is exactly `let <name> = gpu_task!(..);`: no
+/// attribute, no type, no `mut` or `ref`, no `else`.
+fn plain_stage_let(statement: &syn::Stmt) -> Option<&syn::Ident> {
+    let syn::Stmt::Local(local) = statement else {
+        return None;
+    };
+    let syn::Pat::Ident(pat) = &local.pat else {
+        return None;
+    };
+    let init = local.init.as_ref()?;
+    let syn::Expr::Macro(mac) = &*init.expr else {
+        return None;
+    };
+    (local.attrs.is_empty()
+        && pat.attrs.is_empty()
+        && pat.by_ref.is_none()
+        && pat.mutability.is_none()
+        && pat.subpat.is_none()
+        && init.diverge.is_none()
+        && mac.attrs.is_empty()
+        && is_task(&mac.mac.path))
+    .then_some(&pat.ident)
+}
+
+/// The grouping of fused pairs (pf.sib M). Over the statements of the build block, a run is directly consecutive
+/// `let <name> = gpu_task!(..);` statements that are free 1-D stages the analysis read, written outside any `if`, `match`
+/// or block. A run is taken left to right in pairs that do not overlap (a, b, c, d is (a+b), (c+d); a, b, c is (a+b),
+/// c), and a pair is one fused kernel when the analysis calls it siblings that read all the same buffers, none of them at
+/// an index that is not its own, and the kernel the pair makes passes every check its expansion would make and binds
+/// at most [`fusion::MAX_BUFFERS`] storage buffers, outputs included. The pair then is one `let (a, b) = gpu_task!(..)`
+/// of the hidden fused clause, which keeps both stages' kernels for a device that does not fuse and for the limit
+/// fallback. A pair is offered when it has no dependency and reads exactly the same buffers ([`fusion::offered`]); an
+/// offered pair that is not fused says why ([`fusion::Decision`]: another index, the cap, the launch shape, the
+/// kernel's own checks). A disjoint pair, a partly shared pair and a chain are not offered and have no decision.
+fn group_siblings(
+    stmts: &mut Vec<syn::Stmt>,
+    rewriter: &Rewriter,
+    environment: &Environment,
+) -> Vec<fusion::Decision> {
+    let stages = &rewriter.summaries;
+    let member = |index: usize| -> Option<(&syn::Ident, &Site)> {
+        let name = plain_stage_let(&stmts[index])?;
+        let site = rewriter.sites.get(&index)?;
+        let stage = &stages[site.summary];
+        (stage.form == Form::Free && stage.rank == 1 && stage.unread.is_none() && !stage.atomic)
+            .then_some((name, site))
+    };
+    let mut decisions = Vec::new();
+    let mut fused: Vec<(usize, syn::Pat, TokenStream)> = Vec::new();
+    let mut index = 0;
+    while index < stmts.len() {
+        let mut run = Vec::new();
+        while index < stmts.len() && member(index).is_some() {
+            run.push(index);
+            index += 1;
+        }
+        if run.is_empty() {
+            index += 1;
+            continue;
+        }
+        for pair in run.as_chunks::<2>().0 {
+            let (Some((first, first_site)), Some((second, second_site))) =
+                (member(pair[0]), member(pair[1]))
+            else {
+                continue;
+            };
+            if second_site.summary != first_site.summary + 1 {
+                continue;
+            }
+            let (one, two) = (&stages[first_site.summary], &stages[second_site.summary]);
+            if !fusion::offered(one, two) {
+                continue;
+            }
+            let refusal = match fusion::adjacent_finding(stages, first_site.summary)
+                .map(|finding| finding.outcome)
+            {
+                Some(fusion::Outcome::Siblings {
+                    tag: fusion::Tag::All,
+                }) => {
+                    let (a, b) = (first.unraw().to_string(), second.unraw().to_string());
+                    let tokens = {
+                        let (builder, enums) = (&rewriter.builder, &rewriter.enums);
+                        let (body_a, body_b) = (&first_site.body, &second_site.body);
+                        quote!(batch(#builder, #a); fused(#b); #enums #body_a, #body_b)
+                    };
+                    let refusal = if one.reads_elsewhere() || two.reads_elsewhere() {
+                        Some("a shared input is read at another index".to_owned())
+                    } else if a == b {
+                        Some("the two stages have one name".to_owned())
+                    } else {
+                        fusion_check(tokens.clone(), environment).err()
+                    };
+                    if refusal.is_none() {
+                        fused.push((pair[0], syn::parse_quote!((#first, #second)), tokens));
+                    }
+                    refusal
+                }
+                Some(fusion::Outcome::Blocked(block)) => match block.grouping_reason() {
+                    Some(reason) => Some(reason.to_owned()),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            decisions.push(fusion::Decision {
+                first: one.name.clone(),
+                second: two.name.clone(),
+                refusal,
+            });
+        }
+    }
+    let mut removed = Vec::new();
+    for (position, pattern, tokens) in fused {
+        if let syn::Stmt::Local(local) = &mut stmts[position] {
+            local.pat = pattern;
+            if let Some(syn::Expr::Macro(mac)) = local.init.as_mut().map(|init| &mut *init.expr) {
+                mac.mac.tokens = tokens;
+            }
+        }
+        removed.push(position + 1);
+    }
+    let mut position = 0;
+    stmts.retain(|_| {
+        position += 1;
+        !removed.contains(&(position - 1))
+    });
+    decisions
+}
+
+/// Whether the pair the hidden fused clause spells in `tokens` is one kernel: the grouping's own check of the cap on top of
+/// the checks the pair's expansion makes ([`crate::task::check_fused`]), as the reason it is not.
+fn fusion_check(tokens: TokenStream, environment: &Environment) -> Result<(), String> {
+    let count = crate::task::check_fused(tokens, environment)?;
+    if count > fusion::MAX_BUFFERS {
+        return Err("binding cap".to_owned());
+    }
+    Ok(())
 }
 
 /// The name of an enum or a struct a derive handed over.

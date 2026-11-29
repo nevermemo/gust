@@ -589,3 +589,7 @@ fn without_nested_gpu(mut module: syn::ItemMod) -> syn::ItemMod {
     // back as written and `recover.rs` drops the attribute.
     expand::pad::recover(expand::variant::recoverable(module), &profile::GRID)
 }
+
+#[cfg(test)]
+#[path = "tests/grouping.rs"]
+mod grouping_tests;

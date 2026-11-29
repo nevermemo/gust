@@ -107,6 +107,38 @@ as the rows of one struct (`#[derive(GpuStruct)]`, one buffer), or to open the d
 it: 16 in Chrome 158 on the two adapters measured, other browsers unmeasured; without the option a browser device has
 8). `examples/batch-basics/tests/limits.rs` has the checks.
 
+Two stages that follow each other directly in the block and read exactly the same inputs, each at its own index, can
+run as one kernel with two results. This is opt-in: a block groups them only when it says `fuse(on);` among its
+options, written like `on(..)` and `in_flight(..)`. A block without it runs every stage as written, on every device,
+and `fuse(off);` says the same thing out loud; a block takes one `fuse(..)` option, and two of them are a compile
+error. With `fuse(on);`, over a run of plain `let name = gpu_task!(..)` statements, the macro takes the stages left to
+right in pairs that do not overlap (a run of three groups the first two and leaves the third alone; a run of four
+groups two pairs). Only a plain statement at the top of the block counts: a free, one-dimensional stage with no
+attribute or type on its `let`, which is not counted, in place, a scatter or an atomic stage. Stages that share only
+some of their inputs, or none, are never offered, and a stage that reads the first one's result is a chain, not a
+pair. The pair is still two stages to everything you read: `stages()`, `report()` and the errors name `a` and `c` as
+written, the CPU twin runs them one by one, and only a frame's timing calls the pass `a+c`. A pair that is offered
+and cannot be one kernel stays two stages, and `cargo gust fusion` prints a line for it, `fused: a+c` or
+`not fused: <reason> (a+c)`: the reasons are a shared input read at an index other than the stage's own, the fused
+kernel's storage buffers (every input and both results) over the 8 of a default device, a scalar of one name bound
+with two types, an enum parameter or element, a different workgroup size, a different extent or one the macro cannot
+compare, an extent written two ways, and two stages of one name. A device opened with fewer storage buffers than the
+fused kernel needs runs the two stages instead. A crate whose `fuse(on);` block holds a fused pair needs
+`cargo gust build` again, because the fused kernel has an artifact of its own (both stages' artifacts stay); under
+the strict profile a missing one is a build error that names `cargo gust build`, or removing `fuse(on);`, as the two
+cures. `examples/batch-basics/tests/grouped.rs` has the checks.
+
+`fuse(on);` is opt-in because it does not always pay. It was measured to cost in these cases, so a block that groups
+a pair of heavy stages, or any pair at a small size, should be timed both ways first. On the Radeon 890M, a heavy
+pair (64 loop steps in each stage, `u32`) at 1024 rows ran about 1.5 times slower fused, with equal host frame time,
+and not at 16 384 rows or above. On the RTX 5090, heavy pairs at 1024 and 16 384 rows ran about 4 percent slower
+fused. The cause of the 1024-row loss is not established. On the RTX 5090, a pair that reads one struct input, an
+`f32` stage and a stage that returns a whole row, ran about 13 percent slower fused at 1 048 576 rows in GPU time
+(about 2 µs on a 15 µs pass, host frame time equal); the same pair at 65 536 and 4 194 304 rows, and on the Radeon
+890M, did not. That cause is not established either.
+The two batches in the repository (`web-batch-frames`, `tests/precompiled/app`) gain nothing at 1000 rows, so they
+stay as written, without `fuse(on);`.
+
 A batch can report the GPU time of its frames. It is opt-in at the build: `b.frame_timing(FrameTiming::Frame)` (or
 `FrameTiming::Passes`) in the block makes the timestamp objects once, when the batch is sealed, and only on a device
 with timestamp queries; a batch built without it (the default, `Off`) makes none, and `batch.frame_timing()` says up

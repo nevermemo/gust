@@ -656,6 +656,12 @@ pub(crate) const CPU_REQUIRED_TESTS: &[(&str, &[&str])] = &[
             "twin_a_fused_pair_runs_as_its_members_and_equals_the_unfused_batch",
             "twin_the_fused_kernel_on_the_cpu_equals_its_members_over_whole_buffers",
             "twin_a_pair_over_a_shared_row_input_runs_the_fused_kernel_and_equals_its_members",
+            // `tests/grouped.rs`: pairs the block fuses by itself (pf.sib M, slice 2).
+            "twin_a_grouped_pair_equals_the_block_with_fuse_off_and_describes_the_stages_as_written",
+            "twin_a_grouped_pair_is_one_fused_kernel_on_a_twin_that_fuses_and_equals_its_members",
+            "twin_an_f32_and_a_row_pair_is_one_fused_kernel_on_a_twin_that_fuses_and_equals_its_members",
+            "twin_a_pair_over_a_shared_row_input_is_one_fused_kernel_and_equals_its_members",
+            "twin_a_block_without_fuse_on_is_not_grouped_on_a_twin_that_fuses",
         ],
     ),
 ];

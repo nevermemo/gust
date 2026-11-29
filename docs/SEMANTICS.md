@@ -94,6 +94,19 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   - *Evidence.* `cargo xtask check-cpu-target` builds a fixture in release under `cpu`, runs three kernels against
     independent host references, scans the binary for the compiler, the helper and the GPU runtime, and checks the
     refusals. That is `Cpu` evidence, never GPU evidence (D42).
+- **A fused pair is two stages to the twin and to every description (pf.sib M).** In a block that says `fuse(on);`,
+  `gpu_batch!` groups two directly consecutive plain `let x = gpu_task!(..)` stages (free, one-dimensional, not
+  counted, in place, scatter or atomic, not under a block, an `if` or a `match`) into one kernel with two results when
+  the analysis of `cargo gust fusion` calls them siblings over the same inputs: both read every input of the other,
+  none at an index that is not its own, with one launch shape, and the fused kernel binds at most the 8 storage
+  buffers of a default device (every input and both results). A run is taken left to right in pairs that do not
+  overlap, so the third stage of a run of three stays alone and a refused pair does not move the pairs after it.
+  Nothing a pair reads or writes differs from the two stages: the twin runs each stage as written (the twin that fuses
+  is a hidden test helper), so a fused pair is compared with the twin over whole buffers like any two stages, the
+  floats under the rule of section 4, and `Batch::stages()`, `Batch::report()` and every error name the stages as
+  written (only frame timing calls the pass `a+c`). A device whose storage-buffer limit is below the fused kernel's
+  count runs the two stages. Grouping is opt-in: a block without `fuse(on);`, or with `fuse(off);` (the default
+  written out), keeps every stage separate.
 - **Counted batch stages are twin-run (D278).** A stage of a `gpu_batch!` that names a count (`count(n);`) runs over
   the rows `0 .. min(n, capacity)` on the GPU, launched indirectly or over the grid of the capacity (both mean the
   same), and on the twin, which reads `n` from its own buffer when the stage runs and loops over the same rows. A count

@@ -7,6 +7,15 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- `gpu_batch!` takes a block option `fuse(on);` (m14.pfsibM2): it runs two directly consecutive free stages that read
+  the same inputs, each at its own index, as one kernel with two results. The grouping is opt-in: a block without the
+  option (or with `fuse(off);`, the default written out) runs every stage as written, as before, and there is nothing
+  to do on upgrade unless a block says `fuse(on);`. The pair is still two stages in `Batch::stages()`,
+  `Batch::report()` and the errors, and the CPU twin runs them one by one. A pair that is offered and not fused says
+  why in `cargo gust fusion`. A crate with a `fuse(on);` block that fuses a pair must run `cargo gust build` again
+  (the fused kernel has its own artifact; under the strict profile a missing one is a build error that names
+  `cargo gust build`, or removing `fuse(on);`). The guide names the cases where `fuse(on);` was
+  measured to lose.
 - Internal plumbing for fused pairs of stages (m14.pfsibM1): two free 1-D stages that share their inputs can be one kernel with two
   results, and the batch device says whether it runs the pair as
   one kernel (the GPU, within its launch limits) or as the two stages (the CPU twin, or a device whose limits the fused

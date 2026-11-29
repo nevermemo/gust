@@ -898,6 +898,19 @@ pub(crate) struct StageRec<D: BatchDevice> {
 }
 
 impl<D: BatchDevice> StageRec<D> {
+    /// The stage as the user wrote it, for an error: a fused stage is its two members ("a and b"), the name it carries
+    /// (`a+b`) being the one timing shows.
+    pub(crate) fn described(&self) -> String {
+        if self.members.is_empty() {
+            return self.name.clone();
+        }
+        self.members
+            .iter()
+            .map(|member| member.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" and ")
+    }
+
     /// A kernel stage.
     fn kernel(
         name: String,
@@ -2034,7 +2047,9 @@ impl<'b, D: BatchDevice> StageDraft<'b, D> {
         let (true, Some(write)) = (ok, write) else {
             return None;
         };
+        let mut described = name.clone();
         if let (false, Some(second)) = (members.is_empty(), &second) {
+            described = format!("{name} and {second}");
             name = format!("{name}+{second}");
         }
         match state.device.prepare(keep, build) {
@@ -2062,7 +2077,7 @@ impl<'b, D: BatchDevice> StageDraft<'b, D> {
                 let batch = state.name.clone();
                 state.fail(Error::StageDevice {
                     batch,
-                    stage: name,
+                    stage: described,
                     source: D::map_error(error),
                 });
                 None
@@ -2133,15 +2148,15 @@ pub fn build<D: BatchDevice, H: DeviceRef<Device = D>, O>(
             if stage.reads.contains(&id) {
                 return Err(Error::Hazard {
                     batch: state.name.clone(),
-                    stage: stage.name.clone(),
+                    stage: stage.described(),
                     buffer: state.buffers[id].name.clone(),
                 });
             }
             if let Some(op) = made_by[id] {
                 return Err(Error::Overwrite {
                     batch: state.name.clone(),
-                    stage: stage.name.clone(),
-                    op: state.stages[op].name.clone(),
+                    stage: stage.described(),
+                    op: state.stages[op].described(),
                     buffer: state.buffers[id].name.clone(),
                 });
             }

@@ -1,15 +1,27 @@
 //! `gust-bench fusion`: the rows of the fused pair (pf.sib M, slice 1). Arms: F (the pair as one fused kernel, written by
-//! hand through the hidden `fused(..)` clause), U (the same stages unfused, what `fuse(off)` will run) and U2 (a second
-//! copy of U, the A/A control). Forms: A (two `u32` siblings that share both inputs, light or heavy), A4 (four siblings,
-//! fused as two pairs, light) and B (a pair whose second result is a struct row: `u32` + `Row` and `f32` + `Row`).
+//! hand through the hidden `fused(..)` clause), U (the same stages unfused, as a block without
+//! `fuse(on);` runs them) and U2 (a second copy of U, the A/A control). Forms: A (two `u32` siblings that share
+//! both inputs, light or heavy), A4 (four siblings, fused as two pairs, light) and B (a pair whose
+//! second result is a struct row: `u32` + `Row` and `f32` + `Row`).
 //!
 //! ```text
-//! gust-bench fusion run   --out FILE [--adapter NAME] [--cells early|full] [--sizes N,N] [--rounds N] [--seed N]
+//! gust-bench fusion run   --out FILE [--adapter NAME] [--cells early|full|w|s] [--sizes N,N] [--rounds N] [--seed N]
 //!                         [--frames N] [--warmup N]
 //! gust-bench fusion probe --out FILE [--adapter NAME]
 //! ```
 //!
-//! `--sizes` replaces the sizes of every cell (counts of rows; a number below 64 is a power of two: `22` is 2^22).
+//! Form W (slice 2) is the whole `frames` batch of `examples/web-batch-frames` and the whole `rows` batch of
+//! `tests/precompiled/app`, written as a user writes them with `gpu_batch!`, at 1000 rows: arm F is the
+//! batch with `fuse(on);` (the grouping on), arm U the batch as written, U2 a second copy of U. `--cells w` runs those two
+//! cells alone.
+//!
+//! Three structural cells (`--cells s`, also in `full`; untimed) are the pairs the rule never fuses: no read in common, some
+//! reads in common, and a shared input read at another index. Each is written as plain `let`s with `fuse(on);`
+//! (the grouping on) and records the dispatches of one frame
+//! (two, as written) and its whole buffers against the CPU twin's.
+//!
+//! `--sizes` replaces the sizes of every cell but those of Form W and the structural pairs, which are written for 1000 rows and
+//! keep their one cell (counts of rows; a number below 64 is a power of two: `22` is 2^22).
 //! Protocols (the closing series' rule, section 1.7 of the ruling): at N >= 2^20 a visit is one frame behind a scrub of
 //! 256 MB (a read-modify-write of four 64 MB buffers in its own submission), timed at level `Frame` (the first pass's
 //! begin to the last pass's end); at N < 2^20 a visit is `--frames` consecutive frames (default 200) after `--warmup`
@@ -46,9 +58,27 @@ mod row_type {
         pub flags: u32,
         pub tag: u32,
     }
+
+    /// The row of the `frames` batch of `examples/web-batch-frames`: three words, so no padding.
+    #[derive(Clone, Copy, Debug, PartialEq, gust::GpuStruct)]
+    #[repr(C)]
+    pub struct FramesRow {
+        pub a: u32,
+        pub b: u32,
+        pub c: u32,
+    }
 }
 
-use row_type::Row;
+use row_type::{FramesRow, Row};
+
+/// The `frames` batch's row at index `i`.
+fn frames_row(i: u32) -> FramesRow {
+    FramesRow {
+        a: (i * 7 + 1) % 1000,
+        b: (i * 7 + 14) % 1000,
+        c: (i * 3 + 5) % 1000,
+    }
+}
 
 /// The struct input of Form B at row `i`: exact in `f32` and in words.
 fn row_value(i: u32) -> Row {
@@ -59,7 +89,10 @@ fn row_value(i: u32) -> Row {
     }
 }
 
-const USAGE: &str = "usage: gust-bench fusion run --out FILE [--adapter NAME] [--cells early|full] [--sizes N,N] [--rounds N] [--seed N] [--frames N] [--warmup N]\n       gust-bench fusion probe --out FILE [--adapter NAME]";
+/// The structural forms, in the order of the cells.
+const STRUCTURAL: [Form; 3] = [Form::SDisjoint, Form::SPartly, Form::SOther];
+
+const USAGE: &str = "usage: gust-bench fusion run --out FILE [--adapter NAME] [--cells early|full|w|s] [--sizes N,N] [--rounds N] [--seed N] [--frames N] [--warmup N]\n       gust-bench fusion probe --out FILE [--adapter NAME]";
 
 /// The rounds of a cell (the spike's), and the frames of a small-size visit.
 const ROUNDS: usize = 30;
@@ -219,6 +252,574 @@ where
                 .collect()
         }))
     }
+}
+
+// ---- Form W: whole batches ----
+
+/// An input of a whole batch and the column its first frame writes.
+enum Input {
+    Words(Stage<u32, D1>, Vec<u32>),
+    Rows(Stage<Row, D1>, Vec<Row>),
+    Frames(Stage<FramesRow, D1>, Vec<FramesRow>),
+}
+
+/// A result of a whole batch, which every read frame takes a ticket on.
+enum Output {
+    Words(Stage<u32, D1>),
+    Floats(Stage<f32, D1>),
+    Rows(Stage<Row, D1>),
+    Frames(Stage<FramesRow, D1>),
+}
+
+/// A ticket of an [`Output`].
+enum Pending {
+    Words(gust::batch::Ticket<u32>),
+    Floats(gust::batch::Ticket<f32>),
+    Rows(gust::batch::Ticket<Row>),
+    Frames(gust::batch::Ticket<FramesRow>),
+}
+
+/// A whole batch as a user writes it (`gpu_batch!`, tickets on every result), on one device. Form W is the closing series'
+/// check that the grouping pays in the batches the repository carries, not in a pair built by hand: arm F is the batch
+/// with `fuse(on);` (the grouping on), arm U the batch as written.
+struct Whole<D: BatchDevice> {
+    batch: Batch<D>,
+    inputs: Vec<Input>,
+    outputs: Vec<Output>,
+    written: bool,
+}
+
+impl<D: BatchDevice> Arm for Whole<D>
+where
+    D::Buffer<u32>: 'static,
+    D::Buffer<f32>: 'static,
+    D::Buffer<Row>: 'static,
+    D::Buffer<FramesRow>: 'static,
+{
+    fn frame(&mut self, read: bool) -> BenchResult<Frame> {
+        let start = Instant::now();
+        let mut run = pollster::block_on(self.batch.begin()).map_err(text)?;
+        if !self.written {
+            for input in &self.inputs {
+                match input {
+                    Input::Words(stage, column) => run.write(stage, column).map_err(text)?,
+                    Input::Rows(stage, column) => run.write(stage, column).map_err(text)?,
+                    Input::Frames(stage, column) => run.write(stage, column).map_err(text)?,
+                }
+            }
+            self.written = true;
+        }
+        let mut tickets = Vec::new();
+        if read {
+            for output in &self.outputs {
+                tickets.push(match output {
+                    Output::Words(stage) => Pending::Words(run.ticket(stage).map_err(text)?),
+                    Output::Floats(stage) => Pending::Floats(run.ticket(stage).map_err(text)?),
+                    Output::Rows(stage) => Pending::Rows(run.ticket(stage).map_err(text)?),
+                    Output::Frames(stage) => Pending::Frames(run.ticket(stage).map_err(text)?),
+                });
+            }
+        }
+        let time = run.time();
+        let submitted = run.submit().map_err(text)?;
+        submitted.wait().map_err(text)?;
+        // The clock stops when the last ticket has resolved, before anything is converted.
+        let mut raw = Vec::new();
+        for ticket in tickets {
+            raw.push(match ticket {
+                Pending::Words(ticket) => {
+                    Pending2::Words(pollster::block_on(ticket).map_err(text)?)
+                }
+                Pending::Floats(ticket) => {
+                    Pending2::Floats(pollster::block_on(ticket).map_err(text)?)
+                }
+                Pending::Rows(ticket) => Pending2::Rows(pollster::block_on(ticket).map_err(text)?),
+                Pending::Frames(ticket) => {
+                    Pending2::Frames(pollster::block_on(ticket).map_err(text)?)
+                }
+            });
+        }
+        let host = start.elapsed();
+        let outputs = raw
+            .into_iter()
+            .map(|values| match values {
+                Pending2::Words(values) => values,
+                Pending2::Floats(values) => values.into_iter().map(f32::to_bits).collect(),
+                Pending2::Rows(values) => values
+                    .into_iter()
+                    .flat_map(|row| [row.life.to_bits(), row.flags, row.tag])
+                    .collect(),
+                Pending2::Frames(values) => values
+                    .into_iter()
+                    .flat_map(|row| [row.a, row.b, row.c])
+                    .collect(),
+            })
+            .collect();
+        let span = pollster::block_on(time)
+            .map_err(text)?
+            .map(|times| times.span);
+        Ok(Frame {
+            span,
+            host,
+            outputs,
+        })
+    }
+
+    #[cfg(gust_dual)]
+    fn pass_names(&self) -> Vec<String> {
+        self.batch.pass_names()
+    }
+
+    fn passes(&mut self) -> BenchResult<Option<Vec<String>>> {
+        let mut run = pollster::block_on(self.batch.begin()).map_err(text)?;
+        let time = run.time();
+        let submitted = run.submit().map_err(text)?;
+        submitted.wait().map_err(text)?;
+        Ok(pollster::block_on(time).map_err(text)?.map(|times| {
+            times
+                .passes
+                .iter()
+                .map(|pass| pass.stages.join(","))
+                .collect()
+        }))
+    }
+}
+
+/// The resolved results of an [`Output`].
+enum Pending2 {
+    Words(Vec<u32>),
+    Floats(Vec<f32>),
+    Rows(Vec<Row>),
+    Frames(Vec<FramesRow>),
+}
+
+/// The whole `frames` batch of `examples/web-batch-frames` (the stages, their order, the row and its arithmetic), on
+/// any device: `fused` is the batch with `fuse(on);` (the grouping on), otherwise the batch as written. Its extent is
+/// 1000 rows: the reversal stage writes `999 - i`.
+fn whole_frames_gpu(
+    device: &Arc<HeadlessDevice>,
+    n: u32,
+    fused: bool,
+    level: FrameTiming,
+) -> Result<Whole<HeadlessDevice>, Error> {
+    assert_eq!(n, 1000, "the whole `frames` batch is written for 1000 rows");
+    let (batch, (x, count, rows, y, z, mixed, rotated, gathered, scattered)) = if fused {
+        gpu_batch!("frames", on(device); in_flight(2); fuse(on); |b| {
+            b.frame_timing(level);
+            let gain = b.param::<u32>(1);
+            let x = b.input::<u32>(n);
+            let y = gpu_task!(n, |i| -> u32 { x[i] * 3u32 + gain.get() });
+            let _double = gpu_task!(&mut y, |i| { y[i] = y[i] * 2u32 + 1u32; });
+            let count = b.input::<u32>(1u32);
+            let z = gpu_task!(count(count); n, |i| -> u32 { x[i] + 1u32 });
+            let rows = b.input::<FramesRow>(n);
+            let mixed = gpu_task!(n, |i| -> u32 { rows[i].a + rows[i].b * 2u32 });
+            let rotated = gpu_task!(n, |i| -> FramesRow {
+                FramesRow { a: rows[i].c, b: rows[i].a, c: rows[i].b }
+            });
+            let rev = gpu_task!(n, |i| -> u32 { 999u32 - i });
+            let gathered = gpu_task!(count(count); n, |i| -> FramesRow { rows[rev[i]] });
+            let scattered = b.input::<FramesRow>(n);
+            #[allow(clippy::let_unit_value)]
+            let _scatter = gpu_task!(n, scatter(&mut scattered), |i| { scattered[rev[i]] = rows[i]; });
+            (x, count, rows, y, z, mixed, rotated, gathered, scattered)
+        })
+    } else {
+        gpu_batch!("frames", on(device); in_flight(2); |b| {
+            b.frame_timing(level);
+            let gain = b.param::<u32>(1);
+            let x = b.input::<u32>(n);
+            let y = gpu_task!(n, |i| -> u32 { x[i] * 3u32 + gain.get() });
+            let _double = gpu_task!(&mut y, |i| { y[i] = y[i] * 2u32 + 1u32; });
+            let count = b.input::<u32>(1u32);
+            let z = gpu_task!(count(count); n, |i| -> u32 { x[i] + 1u32 });
+            let rows = b.input::<FramesRow>(n);
+            let mixed = gpu_task!(n, |i| -> u32 { rows[i].a + rows[i].b * 2u32 });
+            let rotated = gpu_task!(n, |i| -> FramesRow {
+                FramesRow { a: rows[i].c, b: rows[i].a, c: rows[i].b }
+            });
+            let rev = gpu_task!(n, |i| -> u32 { 999u32 - i });
+            let gathered = gpu_task!(count(count); n, |i| -> FramesRow { rows[rev[i]] });
+            let scattered = b.input::<FramesRow>(n);
+            #[allow(clippy::let_unit_value)]
+            let _scatter = gpu_task!(n, scatter(&mut scattered), |i| { scattered[rev[i]] = rows[i]; });
+            (x, count, rows, y, z, mixed, rotated, gathered, scattered)
+        })
+    }?;
+    Ok(Whole {
+        batch,
+        inputs: vec![
+            Input::Words(x, (0..n).map(|i| (i * 7 + 1) % 1000).collect()),
+            Input::Words(count, vec![n * 7 / 10]),
+            Input::Frames(rows, (0..n).map(frames_row).collect()),
+        ],
+        outputs: vec![
+            Output::Words(y),
+            Output::Words(z),
+            Output::Words(mixed),
+            Output::Frames(rotated),
+            Output::Frames(gathered),
+            Output::Frames(scattered),
+        ],
+        written: false,
+    })
+}
+
+/// The whole `rows` batch of `tests/precompiled/app` (`life` + `next`, then the reversal, the gather and the scatter), on
+/// any device, with the same two arms.
+fn whole_rows_gpu(
+    device: &Arc<HeadlessDevice>,
+    n: u32,
+    fused: bool,
+    level: FrameTiming,
+) -> Result<Whole<HeadlessDevice>, Error> {
+    let (batch, (rows, life, next, gathered, scattered)) = if fused {
+        gpu_batch!("rows", on(device); in_flight(1); fuse(on); |b| {
+            b.frame_timing(level);
+            let rows = b.input::<Row>(n);
+            let life = gpu_task!(n, |i| -> f32 { rows[i].life });
+            let next = gpu_task!(n, |i| -> Row {
+                Row { life: rows[i].life * 0.5f32, flags: rows[i].flags + 1u32, tag: rows[i].tag }
+            });
+            let last = b.param::<u32>(n - 1);
+            let rev = gpu_task!(n, |i| -> u32 { last.get() - i });
+            let gathered = gpu_task!(n, |i| -> Row { rows[rev[i]] });
+            let scattered = b.input::<Row>(n);
+            #[allow(clippy::let_unit_value)]
+            let _scatter = gpu_task!(n, scatter(&mut scattered), |i| { scattered[rev[i]] = rows[i]; });
+            (rows, life, next, gathered, scattered)
+        })
+    } else {
+        gpu_batch!("rows", on(device); in_flight(1); |b| {
+            b.frame_timing(level);
+            let rows = b.input::<Row>(n);
+            let life = gpu_task!(n, |i| -> f32 { rows[i].life });
+            let next = gpu_task!(n, |i| -> Row {
+                Row { life: rows[i].life * 0.5f32, flags: rows[i].flags + 1u32, tag: rows[i].tag }
+            });
+            let last = b.param::<u32>(n - 1);
+            let rev = gpu_task!(n, |i| -> u32 { last.get() - i });
+            let gathered = gpu_task!(n, |i| -> Row { rows[rev[i]] });
+            let scattered = b.input::<Row>(n);
+            #[allow(clippy::let_unit_value)]
+            let _scatter = gpu_task!(n, scatter(&mut scattered), |i| { scattered[rev[i]] = rows[i]; });
+            (rows, life, next, gathered, scattered)
+        })
+    }?;
+    Ok(Whole {
+        batch,
+        inputs: vec![Input::Rows(rows, (0..n).map(row_value).collect())],
+        outputs: vec![
+            Output::Floats(life),
+            Output::Rows(next),
+            Output::Rows(gathered),
+            Output::Rows(scattered),
+        ],
+        written: false,
+    })
+}
+
+#[cfg(gust_dual)]
+/// The whole `frames` batch of `examples/web-batch-frames` (the stages, their order, the row and its arithmetic), on
+/// any device: `fused` is the batch with `fuse(on);` (the grouping on), otherwise the batch as written. Its extent is
+/// 1000 rows: the reversal stage writes `999 - i`.
+fn whole_frames_cpu(
+    device: &Arc<CpuDevice>,
+    n: u32,
+    fused: bool,
+    level: FrameTiming,
+) -> Result<Whole<CpuDevice>, Error> {
+    assert_eq!(n, 1000, "the whole `frames` batch is written for 1000 rows");
+    let (batch, (x, count, rows, y, z, mixed, rotated, gathered, scattered)) = if fused {
+        gpu_batch!("frames", on(device); in_flight(2); fuse(on); |b| {
+            b.frame_timing(level);
+            let gain = b.param::<u32>(1);
+            let x = b.input::<u32>(n);
+            let y = gpu_task!(n, |i| -> u32 { x[i] * 3u32 + gain.get() });
+            let _double = gpu_task!(&mut y, |i| { y[i] = y[i] * 2u32 + 1u32; });
+            let count = b.input::<u32>(1u32);
+            let z = gpu_task!(count(count); n, |i| -> u32 { x[i] + 1u32 });
+            let rows = b.input::<FramesRow>(n);
+            let mixed = gpu_task!(n, |i| -> u32 { rows[i].a + rows[i].b * 2u32 });
+            let rotated = gpu_task!(n, |i| -> FramesRow {
+                FramesRow { a: rows[i].c, b: rows[i].a, c: rows[i].b }
+            });
+            let rev = gpu_task!(n, |i| -> u32 { 999u32 - i });
+            let gathered = gpu_task!(count(count); n, |i| -> FramesRow { rows[rev[i]] });
+            let scattered = b.input::<FramesRow>(n);
+            #[allow(clippy::let_unit_value)]
+            let _scatter = gpu_task!(n, scatter(&mut scattered), |i| { scattered[rev[i]] = rows[i]; });
+            (x, count, rows, y, z, mixed, rotated, gathered, scattered)
+        })
+    } else {
+        gpu_batch!("frames", on(device); in_flight(2); |b| {
+            b.frame_timing(level);
+            let gain = b.param::<u32>(1);
+            let x = b.input::<u32>(n);
+            let y = gpu_task!(n, |i| -> u32 { x[i] * 3u32 + gain.get() });
+            let _double = gpu_task!(&mut y, |i| { y[i] = y[i] * 2u32 + 1u32; });
+            let count = b.input::<u32>(1u32);
+            let z = gpu_task!(count(count); n, |i| -> u32 { x[i] + 1u32 });
+            let rows = b.input::<FramesRow>(n);
+            let mixed = gpu_task!(n, |i| -> u32 { rows[i].a + rows[i].b * 2u32 });
+            let rotated = gpu_task!(n, |i| -> FramesRow {
+                FramesRow { a: rows[i].c, b: rows[i].a, c: rows[i].b }
+            });
+            let rev = gpu_task!(n, |i| -> u32 { 999u32 - i });
+            let gathered = gpu_task!(count(count); n, |i| -> FramesRow { rows[rev[i]] });
+            let scattered = b.input::<FramesRow>(n);
+            #[allow(clippy::let_unit_value)]
+            let _scatter = gpu_task!(n, scatter(&mut scattered), |i| { scattered[rev[i]] = rows[i]; });
+            (x, count, rows, y, z, mixed, rotated, gathered, scattered)
+        })
+    }?;
+    Ok(Whole {
+        batch,
+        inputs: vec![
+            Input::Words(x, (0..n).map(|i| (i * 7 + 1) % 1000).collect()),
+            Input::Words(count, vec![n * 7 / 10]),
+            Input::Frames(rows, (0..n).map(frames_row).collect()),
+        ],
+        outputs: vec![
+            Output::Words(y),
+            Output::Words(z),
+            Output::Words(mixed),
+            Output::Frames(rotated),
+            Output::Frames(gathered),
+            Output::Frames(scattered),
+        ],
+        written: false,
+    })
+}
+
+#[cfg(gust_dual)]
+/// The whole `rows` batch of `tests/precompiled/app` (`life` + `next`, then the reversal, the gather and the scatter), on
+/// any device, with the same two arms.
+fn whole_rows_cpu(
+    device: &Arc<CpuDevice>,
+    n: u32,
+    fused: bool,
+    level: FrameTiming,
+) -> Result<Whole<CpuDevice>, Error> {
+    let (batch, (rows, life, next, gathered, scattered)) = if fused {
+        gpu_batch!("rows", on(device); in_flight(1); fuse(on); |b| {
+            b.frame_timing(level);
+            let rows = b.input::<Row>(n);
+            let life = gpu_task!(n, |i| -> f32 { rows[i].life });
+            let next = gpu_task!(n, |i| -> Row {
+                Row { life: rows[i].life * 0.5f32, flags: rows[i].flags + 1u32, tag: rows[i].tag }
+            });
+            let last = b.param::<u32>(n - 1);
+            let rev = gpu_task!(n, |i| -> u32 { last.get() - i });
+            let gathered = gpu_task!(n, |i| -> Row { rows[rev[i]] });
+            let scattered = b.input::<Row>(n);
+            #[allow(clippy::let_unit_value)]
+            let _scatter = gpu_task!(n, scatter(&mut scattered), |i| { scattered[rev[i]] = rows[i]; });
+            (rows, life, next, gathered, scattered)
+        })
+    } else {
+        gpu_batch!("rows", on(device); in_flight(1); |b| {
+            b.frame_timing(level);
+            let rows = b.input::<Row>(n);
+            let life = gpu_task!(n, |i| -> f32 { rows[i].life });
+            let next = gpu_task!(n, |i| -> Row {
+                Row { life: rows[i].life * 0.5f32, flags: rows[i].flags + 1u32, tag: rows[i].tag }
+            });
+            let last = b.param::<u32>(n - 1);
+            let rev = gpu_task!(n, |i| -> u32 { last.get() - i });
+            let gathered = gpu_task!(n, |i| -> Row { rows[rev[i]] });
+            let scattered = b.input::<Row>(n);
+            #[allow(clippy::let_unit_value)]
+            let _scatter = gpu_task!(n, scatter(&mut scattered), |i| { scattered[rev[i]] = rows[i]; });
+            (rows, life, next, gathered, scattered)
+        })
+    }?;
+    Ok(Whole {
+        batch,
+        inputs: vec![Input::Rows(rows, (0..n).map(row_value).collect())],
+        outputs: vec![
+            Output::Floats(life),
+            Output::Rows(next),
+            Output::Rows(gathered),
+            Output::Rows(scattered),
+        ],
+        written: false,
+    })
+}
+
+// ---- the structural cells: pairs the rule never fuses ----
+
+/// A pair of stages that the grouping must leave as two dispatches: no read in common, some reads in common, and the
+/// same reads of which one is at another index. Untimed: the cell records the dispatches of a frame and the whole
+/// buffers (ruling 1.7, the structural rows).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pair {
+    Disjoint,
+    Partly,
+    OtherIndex,
+}
+
+/// The inputs and the two results of a structural pair, written by the first frame.
+fn structural_arm<D: BatchDevice>(
+    batch: Batch<D>,
+    x: Stage<u32, D1>,
+    y: Stage<u32, D1>,
+    a: Stage<u32, D1>,
+    c: Stage<u32, D1>,
+    n: u32,
+) -> Whole<D> {
+    Whole {
+        batch,
+        inputs: vec![
+            Input::Words(x, (0..n).map(|i| (i * 7 + 1) % 1000).collect()),
+            Input::Words(y, (0..n).map(|i| (i * 3 + 5) % 1000).collect()),
+        ],
+        outputs: vec![Output::Words(a), Output::Words(c)],
+        written: false,
+    }
+}
+
+/// One structural pair on the GPU, as plain `let`s with the grouping on.
+fn structural_gpu(
+    device: &Arc<HeadlessDevice>,
+    pair: Pair,
+    n: u32,
+    level: FrameTiming,
+) -> Result<Whole<HeadlessDevice>, Error> {
+    assert_eq!(n, 1000, "the structural pairs are written for 1000 rows");
+    let (batch, (x, y, a, c)) = match pair {
+        Pair::Disjoint => gpu_batch!("disjoint", on(device); in_flight(1); fuse(on); |b| {
+            b.frame_timing(level);
+            let x = b.input::<u32>(1000u32);
+            let y = b.input::<u32>(1000u32);
+            let a = gpu_task!(1000u32, |i| -> u32 { x[i] + 1u32 });
+            let c = gpu_task!(1000u32, |i| -> u32 { y[i] * 2u32 });
+            (x, y, a, c)
+        })?,
+        Pair::Partly => gpu_batch!("partly", on(device); in_flight(1); fuse(on); |b| {
+            b.frame_timing(level);
+            let x = b.input::<u32>(1000u32);
+            let y = b.input::<u32>(1000u32);
+            let a = gpu_task!(1000u32, |i| -> u32 { x[i] + y[i] });
+            let c = gpu_task!(1000u32, |i| -> u32 { x[i] * 3u32 });
+            (x, y, a, c)
+        })?,
+        Pair::OtherIndex => gpu_batch!("elsewhere", on(device); in_flight(1); fuse(on); |b| {
+            b.frame_timing(level);
+            let x = b.input::<u32>(1000u32);
+            let y = b.input::<u32>(1000u32);
+            let a = gpu_task!(1000u32, |i| -> u32 { x[i] + y[i] });
+            let c = gpu_task!(1000u32, |i| -> u32 { x[(i + 1u32) % 1000u32] + y[i] });
+            (x, y, a, c)
+        })?,
+    };
+    Ok(structural_arm(batch, x, y, a, c, n))
+}
+
+/// The same pairs on a CPU twin.
+#[cfg(gust_dual)]
+fn structural_cpu(
+    device: &Arc<CpuDevice>,
+    pair: Pair,
+    n: u32,
+    level: FrameTiming,
+) -> Result<Whole<CpuDevice>, Error> {
+    assert_eq!(n, 1000, "the structural pairs are written for 1000 rows");
+    let (batch, (x, y, a, c)) = match pair {
+        Pair::Disjoint => gpu_batch!("disjoint", on(device); in_flight(1); fuse(on); |b| {
+            b.frame_timing(level);
+            let x = b.input::<u32>(1000u32);
+            let y = b.input::<u32>(1000u32);
+            let a = gpu_task!(1000u32, |i| -> u32 { x[i] + 1u32 });
+            let c = gpu_task!(1000u32, |i| -> u32 { y[i] * 2u32 });
+            (x, y, a, c)
+        })?,
+        Pair::Partly => gpu_batch!("partly", on(device); in_flight(1); fuse(on); |b| {
+            b.frame_timing(level);
+            let x = b.input::<u32>(1000u32);
+            let y = b.input::<u32>(1000u32);
+            let a = gpu_task!(1000u32, |i| -> u32 { x[i] + y[i] });
+            let c = gpu_task!(1000u32, |i| -> u32 { x[i] * 3u32 });
+            (x, y, a, c)
+        })?,
+        Pair::OtherIndex => gpu_batch!("elsewhere", on(device); in_flight(1); fuse(on); |b| {
+            b.frame_timing(level);
+            let x = b.input::<u32>(1000u32);
+            let y = b.input::<u32>(1000u32);
+            let a = gpu_task!(1000u32, |i| -> u32 { x[i] + y[i] });
+            let c = gpu_task!(1000u32, |i| -> u32 { x[(i + 1u32) % 1000u32] + y[i] });
+            (x, y, a, c)
+        })?,
+    };
+    Ok(structural_arm(batch, x, y, a, c, n))
+}
+
+/// A structural cell: one frame of the pair on the GPU, its passes (two, as written) and its whole buffers against the
+/// CPU twin's, on a twin that runs the members and on one that fuses what it is given. No timing.
+fn run_structural(cell: Cell, pair: Pair, options: &Options) -> BenchResult<Value> {
+    let id = cell.id();
+    eprintln!("cell {id}");
+    let (device, _) = device_for(options)?;
+    let mut arm = cell.form.gpu(&device, cell.n, true, FrameTiming::Passes)?;
+    let outputs = arm.frame(true)?.outputs;
+    let passes = arm.passes()?;
+    drop(arm);
+    release(vec![device])?;
+    let dispatches = passes.as_ref().map(Vec::len);
+    let (vs_cpu, vs_cpu_fused, twin_passes) = structural_twin(cell, pair, &outputs)?;
+    // A joined name (`a+c`) on the GPU or on the fusing twin is the grouping fusing a pair the rule never fuses.
+    let grouped = passes
+        .iter()
+        .flatten()
+        .chain(&twin_passes)
+        .any(|name| name.contains('+'));
+    let mut json = json!({
+        "id": id, "form": cell.form.name(), "n": cell.n,
+        "protocol": "structural, untimed: one frame",
+        "dispatches_per_frame": dispatches,
+        "expected_dispatches": 2,
+        "passes": passes,
+        "twin_passes_fusing": twin_passes,
+        "correct": { "f_vs_cpu": vs_cpu, "f_vs_cpu_fused": vs_cpu_fused },
+    });
+    json["grouped"] = json!(grouped);
+    if grouped {
+        json["void"] = json!("the grouping fused a pair the rule never fuses (a joined pass name)");
+    } else if dispatches != Some(2) || vs_cpu == Some(false) || vs_cpu_fused == Some(false) {
+        json["void"] = json!(
+            "the pair did not run as two dispatches, or its whole buffers differ from the CPU twin's"
+        );
+    }
+    Ok(json)
+}
+
+#[cfg(gust_dual)]
+fn structural_twin(
+    cell: Cell,
+    pair: Pair,
+    outputs: &[Vec<u32>],
+) -> BenchResult<(Option<bool>, Option<bool>, Vec<String>)> {
+    let level = FrameTiming::Off;
+    let mut members =
+        structural_cpu(&Arc::new(CpuDevice::new()), pair, cell.n, level).map_err(text)?;
+    let mut kernel =
+        structural_cpu(&Arc::new(CpuDevice::new().fusing()), pair, cell.n, level).map_err(text)?;
+    // The names of the twin that fuses what it is given: `run_structural` voids the cell when one is joined.
+    let names = kernel.pass_names();
+    Ok((
+        Some(members.frame(true)?.outputs == outputs),
+        Some(kernel.frame(true)?.outputs == outputs),
+        names,
+    ))
+}
+
+#[cfg(not(gust_dual))]
+fn structural_twin(
+    _cell: Cell,
+    _pair: Pair,
+    _outputs: &[Vec<u32>],
+) -> BenchResult<(Option<bool>, Option<bool>, Vec<String>)> {
+    Ok((None, None, Vec::new()))
 }
 
 // ---- the builds ----
@@ -416,9 +1017,34 @@ enum Form {
     A4,
     BU32,
     BF32,
+    /// Form W: the whole `frames` batch of `examples/web-batch-frames`, as a user writes it.
+    WFrames,
+    /// Form W: the whole `rows` batch of `tests/precompiled/app`.
+    WRows,
+    /// A structural pair the rule never fuses (untimed): no read in common.
+    SDisjoint,
+    /// A structural pair that shares only some reads.
+    SPartly,
+    /// A structural pair that reads a shared input at another index.
+    SOther,
 }
 
 impl Form {
+    /// The structural pair of a form that is one (untimed, 1000 rows), if it is.
+    fn pair(self) -> Option<Pair> {
+        match self {
+            Self::SDisjoint => Some(Pair::Disjoint),
+            Self::SPartly => Some(Pair::Partly),
+            Self::SOther => Some(Pair::OtherIndex),
+            _ => None,
+        }
+    }
+
+    /// Whether the form is written for 1000 rows and keeps them under `--sizes`.
+    fn fixed(self) -> bool {
+        matches!(self, Self::WFrames | Self::WRows) || self.pair().is_some()
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::ALight => "A-light",
@@ -426,6 +1052,11 @@ impl Form {
             Self::A4 => "A4-light",
             Self::BU32 => "B-u32+Row",
             Self::BF32 => "B-f32+Row",
+            Self::WFrames => "W-frames",
+            Self::WRows => "W-rows",
+            Self::SDisjoint => "S-disjoint",
+            Self::SPartly => "S-partly-shared",
+            Self::SOther => "S-other-index",
         }
     }
 
@@ -443,6 +1074,17 @@ impl Form {
             Self::A4 => Box::new(on_gpu::form_a4(device, n, fused, level).map_err(text)?),
             Self::BU32 => Box::new(on_gpu::form_b_u32(device, n, fused, level).map_err(text)?),
             Self::BF32 => Box::new(on_gpu::form_b_f32(device, n, fused, level).map_err(text)?),
+            Self::WFrames => Box::new(whole_frames_gpu(device, n, fused, level).map_err(text)?),
+            Self::WRows => Box::new(whole_rows_gpu(device, n, fused, level).map_err(text)?),
+            Self::SDisjoint => {
+                Box::new(structural_gpu(device, Pair::Disjoint, n, level).map_err(text)?)
+            }
+            Self::SPartly => {
+                Box::new(structural_gpu(device, Pair::Partly, n, level).map_err(text)?)
+            }
+            Self::SOther => {
+                Box::new(structural_gpu(device, Pair::OtherIndex, n, level).map_err(text)?)
+            }
         })
     }
 
@@ -457,6 +1099,17 @@ impl Form {
             Self::A4 => Box::new(on_cpu::form_a4(device, n, true, level).map_err(text)?),
             Self::BU32 => Box::new(on_cpu::form_b_u32(device, n, true, level).map_err(text)?),
             Self::BF32 => Box::new(on_cpu::form_b_f32(device, n, true, level).map_err(text)?),
+            Self::WFrames => Box::new(whole_frames_cpu(device, n, true, level).map_err(text)?),
+            Self::WRows => Box::new(whole_rows_cpu(device, n, true, level).map_err(text)?),
+            Self::SDisjoint => {
+                Box::new(structural_cpu(device, Pair::Disjoint, n, level).map_err(text)?)
+            }
+            Self::SPartly => {
+                Box::new(structural_cpu(device, Pair::Partly, n, level).map_err(text)?)
+            }
+            Self::SOther => {
+                Box::new(structural_cpu(device, Pair::OtherIndex, n, level).map_err(text)?)
+            }
         })
     }
 }
@@ -479,6 +1132,16 @@ fn cells(set: &str, sizes: Option<&[u32]>) -> BenchResult<Vec<Cell>> {
     let power = |k: u32| 1u32 << k;
     let mut all = Vec::new();
     match set {
+        "w" => {
+            for form in [Form::WFrames, Form::WRows] {
+                all.push(Cell { form, n: 1000 });
+            }
+        }
+        "s" => {
+            for form in STRUCTURAL {
+                all.push(Cell { form, n: 1000 });
+            }
+        }
         "early" => {
             for k in [22, 24] {
                 all.push(Cell {
@@ -504,20 +1167,36 @@ fn cells(set: &str, sizes: Option<&[u32]>) -> BenchResult<Vec<Cell>> {
                     all.push(Cell { form, n });
                 }
             }
+            // Form W: the whole batches at the 1000 rows the repository's batches run.
+            for form in [Form::WFrames, Form::WRows] {
+                all.push(Cell { form, n: 1000 });
+            }
+            // The structural pairs the rule never fuses: untimed.
+            for form in STRUCTURAL {
+                all.push(Cell { form, n: 1000 });
+            }
         }
-        other => return Err(format!("--cells is early or full, not `{other}`").into()),
+        other => return Err(format!("--cells is early, full, w or s, not `{other}`").into()),
     }
     if let Some(sizes) = sizes {
-        // The sizes replace the cells' own: each form of the set once per size.
+        // The sizes replace the cells' own: each form of the set once per size. The forms written for 1000 rows (W and
+        // the structural pairs) keep their one cell.
         let mut forms: Vec<Form> = Vec::new();
         for cell in &all {
             if !forms.contains(&cell.form) {
                 forms.push(cell.form);
             }
         }
+        let kept: Vec<Cell> = all
+            .iter()
+            .copied()
+            .filter(|cell| cell.form.fixed())
+            .collect();
         all = forms
             .into_iter()
+            .filter(|form| !form.fixed())
             .flat_map(|form| sizes.iter().map(move |&n| Cell { form, n }))
+            .chain(kept)
             .collect();
     }
     Ok(all)
@@ -944,9 +1623,18 @@ fn run(options: &Options) -> BenchResult<bool> {
         .into_iter()
         .enumerate()
     {
-        match run_cell(cell, index, options.rounds, options) {
+        let outcome = match cell.form.pair() {
+            Some(pair) => run_structural(cell, pair, options),
+            None => run_cell(cell, index, options.rounds, options),
+        };
+        match outcome {
             Ok(value) => results.push(value),
             // A cell the adapter cannot build or run (a buffer over its limit) is dropped and labelled; the series goes on.
+            // A structural cell allocates a few KB: an error there is a failure of the check, never a dropped cell.
+            Err(error) if cell.form.pair().is_some() => results.push(json!({
+                "id": cell.id(), "form": cell.form.name(), "n": cell.n,
+                "void": format!("the structural cell failed: {error}"),
+            })),
             Err(error) => results.push(json!({
                 "id": cell.id(), "form": cell.form.name(), "n": cell.n,
                 "dropped": error.to_string(),

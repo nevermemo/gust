@@ -1582,7 +1582,12 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       the gate for defer1. The last-writer form cost 1.2 to 1.4 times the atomic add in every usable judged cell on
       both adapters (limit 4), every arm exact against a sequential host loop; one seed, a stand-in for Breeze's
       own measurement, which governs if it disagrees. The first-reading report for defer1a read "go"; the proxy
-      added three files with bounds and a reviewed checkpoint before the frame work. m14.defer1a is in progress.
+      added three files with bounds and a reviewed checkpoint before the frame work. m14.defer1a merged (the
+      first slice, `LastWriter` on 1-D targets): each writer gets a sync kernel placed at seal, a ticket or
+      `dispatch()` syncs a carried target, a view of one is `Error::Pending`, and a host write or resize replaces
+      what was pending. Elements are `u32`, `i32`, `f32` or a batch struct stored whole; enums (GUST-E1028) and
+      the fusion report's sync lines come with defer1b. Whole buffers match a host loop on the twin, the Radeon
+      890M and the RTX 5090.
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

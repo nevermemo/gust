@@ -71,6 +71,8 @@ pub(crate) struct BatchClause {
     /// The structs the block's elements name, as their derive handed them over (D279): the stage declares each one its
     /// elements use, for the validator and the Slang, and reaches the user's own type for the host side.
     pub(crate) structs: Vec<syn::ItemStruct>,
+    /// The hidden clause `defer("sync");`: the generated sync of a deferred target (the writer's expansion writes it).
+    pub(crate) sync: bool,
 }
 
 /// The macro input as written: the options, the shape (or the in-place target), the capture list, the closure.
@@ -89,11 +91,9 @@ pub(crate) struct Input {
 
 /// Whether the input is at a `scatter(..)` or `atomic(..)` clause.
 fn at_target_clause(input: ParseStream) -> bool {
-    input
-        .cursor()
-        .ident()
-        .is_some_and(|(keyword, _)| keyword == "scatter" || keyword == "atomic")
-        && input.peek2(syn::token::Paren)
+    input.cursor().ident().is_some_and(|(keyword, _)| {
+        keyword == "scatter" || keyword == "atomic" || keyword == "deferred"
+    }) && input.peek2(syn::token::Paren)
 }
 
 /// The `scatter(..)` or `atomic(..)` part that may follow the shape: `scatter(&mut a, &mut b),` (slice s2sc) or
@@ -166,6 +166,19 @@ fn parse_batch_clause(input: ParseStream) -> syn::Result<Option<BatchClause>> {
         second = Some(content.parse::<syn::LitStr>()?.value());
         input.parse::<Token![;]>()?;
     }
+    let mut sync = false;
+    if input
+        .cursor()
+        .ident()
+        .is_some_and(|(keyword, _)| keyword == "defer")
+        && input.peek2(syn::token::Paren)
+    {
+        input.parse::<syn::Ident>()?;
+        let content;
+        syn::parenthesized!(content in input);
+        sync = content.parse::<syn::LitStr>()?.value() == "sync";
+        input.parse::<Token![;]>()?;
+    }
     let mut enums = Vec::new();
     let mut structs = Vec::new();
     if input
@@ -196,6 +209,7 @@ fn parse_batch_clause(input: ParseStream) -> syn::Result<Option<BatchClause>> {
         second,
         enums,
         structs,
+        sync,
     }))
 }
 
@@ -209,6 +223,7 @@ impl Parse for Input {
                 second: None,
                 enums: clause.enums.clone(),
                 structs: clause.structs.clone(),
+                sync: false,
             })
         });
         let mut first = Self::member(input, batch)?;
@@ -294,6 +309,62 @@ pub(crate) struct TaskPlan {
     batch: Option<BatchStage>,
     /// The second stage of a fused kernel (see [`TaskPlan::fused`]): this plan's own body is the first stage's.
     second: Option<Box<Second>>,
+    /// A generated deferred kernel (slice defer1a): the writer of a deferred target or its sync. Only the macro's own
+    /// rewrite sets it, after the author's body has been checked as a scatter stage's.
+    deferred: Option<Deferred>,
+}
+
+/// The name of the hidden bin `win` in the kernel of a deferred sync, and of the writer's row values `val` in the list
+/// of the sync (a name no capture can have).
+const WIN: &str = "par_for_win";
+const VAL: &str = "par_for_val";
+
+/// A deferred writer or sync (slice defer1a, `LastWriter`).
+///
+/// The writer binds the bins' `win` under the target's name (`&mut [u32]`, touched only by `atomic_max`) and its row
+/// values `val` as its result buffer; each store `target[e] = v;` of the author's body becomes `val[row] = v;
+/// atomic_max(&mut win[e], row + 1)`. The sync binds the target, `win` and `val`; one thread per cell merges the
+/// winner (`target[k] = val[w - 1]`) and clears the mark.
+#[derive(Clone)]
+struct Deferred {
+    /// The sync, not the writer.
+    sync: bool,
+    /// The deferred target, as the block names it.
+    target: syn::Ident,
+    /// Its element type as written: `u32`, `i32`, `f32` or a struct of the batch.
+    element: syn::Type,
+    /// The struct the element names, as the block's derive handed it over: the nested sync declares it too.
+    structs: Vec<syn::ItemStruct>,
+}
+
+/// The stores of a deferred writer's body, rewritten: `target[e] = v;` becomes the store of `v` at the row and the
+/// mark of the row at the place `e`.
+struct DeferredStores<'a> {
+    target: &'a syn::Ident,
+    out: &'a syn::Ident,
+    row: &'a TokenStream,
+}
+
+impl VisitMut for DeferredStores<'_> {
+    fn visit_expr_mut(&mut self, expression: &mut syn::Expr) {
+        syn::visit_mut::visit_expr_mut(self, expression);
+        let syn::Expr::Assign(assign) = expression else {
+            return;
+        };
+        let syn::Expr::Index(index) = &*assign.left else {
+            return;
+        };
+        if root_name(&index.expr).is_none_or(|name| name != self.target) {
+            return;
+        }
+        let (place, value) = (&index.index, &assign.right);
+        let (target, out, row) = (self.target, self.out, self.row);
+        *expression = syn::parse_quote!({
+            let par_for_dv = #value;
+            #out[#row] = par_for_dv;
+            atomic_max(&mut #target[#place], #row + 1u32);
+        });
+    }
 }
 
 /// The second stage of a fused kernel: its body, which runs in a block of its own after the first stage's, and the
@@ -600,6 +671,7 @@ impl TaskPlan {
             scatter: Vec::new(),
             atomic: false,
             batch: Some(a),
+            deferred: None,
             second: Some(Box::new(Second {
                 name: b.name.unwrap_or_default(),
                 axis: axis_b,
@@ -638,6 +710,33 @@ impl TaskPlan {
                 syn::parse_quote!({ #(#first_block)* }),
                 syn::parse_quote!({ #(#second_block)* }),
             ];
+        }
+        if let Some(deferred) = &self.deferred {
+            let row = linear.map_or_else(|| quote!(#gid.x), Clone::clone);
+            if deferred.sync {
+                let (win, val, target) = (
+                    format_ident!("{}", WIN),
+                    format_ident!("{}", VAL),
+                    &deferred.target,
+                );
+                return vec![syn::parse_quote!({
+                    let par_for_w = #win[#gid.x];
+                    if par_for_w != 0u32 {
+                        #target[#gid.x] = #val[par_for_w - 1u32];
+                        #win[#gid.x] = 0u32;
+                    }
+                })];
+            }
+            let mut statements = self.stmts.clone();
+            let mut stores = DeferredStores {
+                target: &deferred.target,
+                out,
+                row: &row,
+            };
+            for statement in &mut statements {
+                stores.visit_stmt_mut(statement);
+            }
+            return statements;
         }
         let mut statements = self.stmts.clone();
         if let Some(tail) = &self.tail {
@@ -699,6 +798,14 @@ impl TaskPlan {
     /// The name of the binding that the kernel writes its result to: the result buffer, the in-place target, or (a
     /// scatter stage, which has no result of its own) its first scatter target.
     fn output_name(&self) -> syn::Ident {
+        if self
+            .deferred
+            .as_ref()
+            .is_some_and(|deferred| !deferred.sync)
+        {
+            // A deferred writer's result is its row values.
+            return format_ident!("{}", OUT);
+        }
         match (&self.target, self.scatter.first()) {
             (Some((name, _)), _) | (None, Some(name)) => name.clone(),
             (None, None) => format_ident!("{}", OUT),
@@ -707,13 +814,13 @@ impl TaskPlan {
 
     /// Whether `name` is a scatter target of this stage (an atomic target is a plain buffer, not a `ScatterMut`).
     pub(crate) fn is_scatter(&self, name: &syn::Ident) -> bool {
-        !self.atomic && self.scatter.iter().any(|target| target == name)
+        !self.atomic && self.deferred.is_none() && self.scatter.iter().any(|target| target == name)
     }
 
     /// The marker a stage with scatter targets puts on its kernel for the CPU twin (the stage's name after the marker's
     /// prefix); `None` for a stage with none (an atomic target has no marks).
     pub(crate) fn scatter_marker(&self) -> Option<String> {
-        if self.scatter.is_empty() || self.atomic {
+        if self.scatter.is_empty() || self.atomic || self.deferred.is_some() {
             return None;
         }
         let name = self
@@ -1932,6 +2039,14 @@ fn scatter_names(
             format!("`{word}()` names the handles the rows write into: `{word}(&mut out)`"),
         ));
     }
+    if keyword == "deferred" && entries.len() > 1 {
+        return Err(scatter_form(
+            atomic,
+            &entries[1],
+            "one target per writer in this release: `deferred(..)` names one handle, and a second target has a \
+             writer stage of its own",
+        ));
+    }
     if matches!(shape, syn::Expr::Reference(reference) if reference.mutability.is_some()) {
         return Err(scatter_form(
             atomic,
@@ -2010,6 +2125,33 @@ fn scatter_names(
     Ok(names)
 }
 
+/// A refusal of the form of a deferred writer's body that the scatter checks raise (they run first and unchanged),
+/// under the codes of the deferred clause: a store or a read of the target that the writer does not allow is
+/// GUST-E1029, any other form is GUST-E1028.
+fn as_deferred(error: syn::Error) -> syn::Error {
+    let text = error.to_string();
+    let mapped = [
+        (Code::BatchScatterStore, Code::BatchDeferUse),
+        (Code::TaskInPlaceRead, Code::BatchDeferUse),
+        (Code::BatchScatterForm, Code::BatchDeferForm),
+    ]
+    .into_iter()
+    .find_map(|(from, to)| {
+        text.strip_prefix(&format!("[{}] ", from.text()))
+            .map(|rest| (to, rest.to_owned()))
+    });
+    match mapped {
+        // The scatter checks speak of a scatter target and stage: the author wrote a deferred writer.
+        Some((code, rest)) => diagnostics::error_at(
+            code,
+            error.span(),
+            rest.replace("scatter target", "deferred target")
+                .replace("scatter stage", "deferred writer"),
+        ),
+        None => error,
+    }
+}
+
 /// Everything the macro makes of the call, or the first error.
 fn plan_of(input: Input, profile: Profile) -> syn::Result<Plan> {
     let Input {
@@ -2022,6 +2164,8 @@ fn plan_of(input: Input, profile: Profile) -> syn::Result<Plan> {
         second: _,
     } = input;
     let atomic = matches!(&scatter, Some((keyword, _)) if keyword == "atomic");
+    let deferred_clause = matches!(&scatter, Some((keyword, _)) if keyword == "deferred");
+    let sync_role = batch.as_ref().is_some_and(|clause| clause.sync);
     let scatter: Vec<syn::Ident> = match &scatter {
         Some((keyword, entries)) => scatter_names(
             keyword,
@@ -2030,7 +2174,14 @@ fn plan_of(input: Input, profile: Profile) -> syn::Result<Plan> {
             &shape,
             &closure,
             &options,
-        )?,
+        )
+        .map_err(|error| {
+            if deferred_clause {
+                as_deferred(error)
+            } else {
+                error
+            }
+        })?,
         None => Vec::new(),
     };
     if options.descriptor {
@@ -2162,6 +2313,51 @@ fn plan_of(input: Input, profile: Profile) -> syn::Result<Plan> {
         None
     };
 
+    // A deferred target holds a number or a struct of the batch: the element as the block spells it.
+    let deferred_element: Option<syn::Type> = deferred_clause
+        .then(|| {
+            scatter
+                .first()
+                .and_then(|target| list.iter().find(|entry| entry.name == *target))
+                .and_then(|entry| match &entry.ty {
+                    syn::Type::Reference(reference) => {
+                        type_argument(&reference.elem, "Stage").cloned()
+                    }
+                    _ => None,
+                })
+        })
+        .flatten();
+    let mut deferred_structs: Vec<syn::ItemStruct> = Vec::new();
+    if deferred_clause {
+        let element = deferred_element.as_ref();
+        let number = element.is_some_and(|ty| {
+            matches!(ty, syn::Type::Path(path) if path.qself.is_none()
+                && path.path.get_ident().is_some_and(|ident| ident == "u32" || ident == "i32" || ident == "f32"))
+        });
+        let definition = element.zip(batch.as_ref()).and_then(|(ty, clause)| {
+            struct_named(&clause.structs, ty).map(|(_, definition)| definition.clone())
+        });
+        let is_enum = element
+            .zip(batch.as_ref())
+            .is_some_and(|(ty, clause)| enum_named(&clause.enums, ty).is_some());
+        if is_enum {
+            return Err(diagnostics::error(
+                Code::BatchDeferForm,
+                &shape,
+                "an enum element of a deferred target is not in this release: a deferred target holds `u32`, `i32`, `f32` \
+                 or a struct of the batch",
+            ));
+        }
+        if !number && definition.is_none() {
+            return Err(diagnostics::error(
+                Code::BatchDeferForm,
+                &shape,
+                "a deferred target holds `u32`, `i32`, `f32` or a struct of the batch in this release, and the clause \
+                 names a handle of the block that was declared with `b.deferred::<T, LastWriter>(n)`",
+            ));
+        }
+        deferred_structs.extend(definition);
+    }
     // A stage of a batch: its handles, parameters and the body lowered to what the kernel sees.
     let mut result = result;
     let (list, batch) = match batch {
@@ -2180,18 +2376,37 @@ fn plan_of(input: Input, profile: Profile) -> syn::Result<Plan> {
                     target: target.as_ref().map(|(name, _)| name),
                     scatter: &scatter,
                     atomic,
+                    deferred: deferred_clause,
                     count: options.count.as_ref(),
                 },
             );
-            let lowered = lower_batch(
+            // The writer's result type is its element, so that a struct is declared and bound like a struct result.
+            let writer_result = if deferred_clause && !sync_role {
+                deferred_element.as_ref()
+            } else {
+                result.as_ref()
+            };
+            let mut lowered = lower_batch(
                 clause,
                 list,
-                result.as_ref(),
+                writer_result,
                 &scatter,
                 &mut stmts,
                 &mut tail,
                 facts,
             )?;
+            if deferred_clause && !sync_role {
+                // The writer's kernel binds the bins' `win` under the target's name, and stores its row values in its
+                // result buffer.
+                if let Some(entry) = lowered
+                    .list
+                    .iter_mut()
+                    .find(|entry| scatter.first().is_some_and(|target| *target == entry.name))
+                {
+                    entry.ty = syn::parse_quote!(&mut [u32]);
+                }
+                result.clone_from(&deferred_element);
+            }
             if let Some(word) = lowered.result {
                 result = Some(word);
             }
@@ -2344,7 +2559,11 @@ fn plan_of(input: Input, profile: Profile) -> syn::Result<Plan> {
     }
     let touched = std::mem::take(&mut rules.touched);
     if let Some(error) = rules.error {
-        return Err(error);
+        return Err(if deferred_clause {
+            as_deferred(error)
+        } else {
+            error
+        });
     }
     if atomic {
         if let Some(name) = scatter
@@ -2361,8 +2580,14 @@ fn plan_of(input: Input, profile: Profile) -> syn::Result<Plan> {
                 ),
             ));
         }
-    } else if !scatter.is_empty() {
-        check_scatter_paths(&scatter, &stmts, tail.as_ref())?;
+    } else if !scatter.is_empty() && !sync_role {
+        check_scatter_paths(&scatter, &stmts, tail.as_ref()).map_err(|error| {
+            if deferred_clause {
+                as_deferred(error)
+            } else {
+                error
+            }
+        })?;
     }
 
     // The generator's input: the list, then the result buffer.
@@ -2377,6 +2602,20 @@ fn plan_of(input: Input, profile: Profile) -> syn::Result<Plan> {
             ty: syn::parse_quote!(&mut [#ty]),
         });
     }
+    if deferred_clause && sync_role {
+        bindings.push(RawBinding {
+            name: format_ident!("{}", WIN),
+            ty: syn::parse_quote!(&mut [u32]),
+        });
+    }
+    let deferred = deferred_element
+        .zip(scatter.first().cloned())
+        .map(|(element, target)| Deferred {
+            sync: sync_role,
+            target,
+            element,
+            structs: deferred_structs,
+        });
     let ranges: syn::Expr = if rank == 1 {
         syn::parse_quote!(0..__gust_n)
     } else {
@@ -2401,6 +2640,7 @@ fn plan_of(input: Input, profile: Profile) -> syn::Result<Plan> {
         atomic,
         batch,
         second: None,
+        deferred,
     });
     Ok(plan)
 }
@@ -2767,6 +3007,7 @@ pub(crate) fn stage_facts_of(
         target: task.target.as_ref().map(|(name, _)| name),
         scatter: &task.scatter,
         atomic: task.atomic,
+        deferred: task.deferred.is_some(),
         count: count.as_ref(),
     }
     .form();
@@ -3267,7 +3508,15 @@ impl TaskPlan {
         let param_id = |name: &syn::Ident| format_ident!("__gust_p_{}", name.unraw());
 
         let view_parameters = batch.views.iter().map(|view| {
-            let (name, element, rank) = (&view.name, element_of(&view.name), rank_type(view.rank));
+            let element = match &self.deferred {
+                // The writer's kernel binds the target's name as the bins' `u32` words; its host function takes the
+                // target's own handle.
+                Some(deferred) if !deferred.sync && view.name == deferred.target => {
+                    self.output_element(plan)
+                }
+                _ => element_of(&view.name),
+            };
+            let (name, rank) = (&view.name, rank_type(view.rank));
             quote!(#name: &::gust::batch::Stage<#element, #rank>)
         });
         // An enum parameter is generic: the user's own type, which the stage's module cannot name (it declares a copy of
@@ -3310,7 +3559,21 @@ impl TaskPlan {
             .zip(&locals)
             .map(|((name, _, element, _), local)| {
                 let element = &element.host;
-                if *name == out {
+                if let Some(deferred) = self
+                    .deferred
+                    .as_ref()
+                    .filter(|deferred| !deferred.sync && *name == deferred.target)
+                {
+                    let target = &deferred.target;
+                    quote!(let #local = __gust_draft.deferred_win(#target);)
+                } else if let Some(deferred) = self
+                    .deferred
+                    .as_ref()
+                    .filter(|deferred| deferred.sync && *name == WIN)
+                {
+                    let target = &deferred.target;
+                    quote!(let #local = __gust_draft.deferred_win(#target);)
+                } else if *name == out {
                     quote!(let #local = __gust_draft.output::<#element>();)
                 } else if let (Some(second), true) = (fused, *name == out2) {
                     let second_name = &second.name;
@@ -3625,6 +3888,44 @@ impl TaskPlan {
             .enum_result
             .as_ref()
             .map(|(ty, _)| quote!(.retype::<#ty>()));
+        if let Some(deferred) = &self.deferred {
+            let target = &deferred.target;
+            if deferred.sync {
+                // The sync is no stage of the list: the builder records it where a stage touches the target.
+                return quote! {
+                    {
+                        #(#checks)*
+                        #builder.deferred_sync(&#target, move |__gust_b| {
+                            let __gust_draft = __gust_b.draft::<_, #rank>(&(#shape));
+                            let _ = #module::__gust_batch(__gust_draft, #(#views,)* #(&#params,)* #(#scalars,)*);
+                        });
+                    }
+                };
+            }
+            // The writer's value is `()`, like a scatter stage's: its row values are hidden bins no handle names. Its
+            // sync is the stage `gpu_task!` generates next, which keeps them.
+            let (element, val) = (&deferred.element, format_ident!("{}", VAL));
+            let structs = &deferred.structs;
+            let handed = if structs.is_empty() {
+                TokenStream::new()
+            } else {
+                quote!(enums { #(#structs)* })
+            };
+            return quote! {
+                {
+                    #(#checks)*
+                    #name
+                    let __gust_draft = #builder.draft::<_, #rank>(&(#shape));
+                    let #val = #module::__gust_batch(__gust_draft, #(#views,)* #(&#params,)* #(#scalars,)*);
+                    ::gust::gpu_task!(
+                        batch(#builder, ""); defer("sync"); #handed
+                        &#target, deferred(&mut #target),
+                        [#target: &mut Stage<#element>, #val: Stage<#element>],
+                        |par_for_k| {}
+                    );
+                }
+            };
+        }
         if !self.scatter.is_empty() {
             // A scatter stage has no handle of its own to give: its value is `()`, and the targets are the handles
             // that already exist.
@@ -3716,7 +4017,9 @@ fn expand_input(
         shape.done = Some(quote!(::std::vec::Vec<#ty>));
     }
     let Some(second) = second else {
-        return plan_of(parsed, profile)?.expand(environment, call_line);
+        let plan = plan_of(parsed, profile)?;
+        check_writer_buffers(&plan, environment)?;
+        return plan.expand(environment, call_line);
     };
     // A fused kernel (the hidden `fused(..)` clause): the one kernel of both stages, and the two stages as written,
     // which are what the batch records when its device does not fuse this kernel (the limit fallback).
@@ -3828,4 +4131,37 @@ fn is_fused_clause(input: ParseStream) -> bool {
         Ok(content.is_empty())
     })();
     parsed.unwrap_or(false) && fork.peek(Token![;])
+}
+
+/// GUST-E1028 in a crate with `limits = "portable"`: a deferred writer binds the buffers of the scatter stage it replaces
+/// and one more (its row values and its bins), so a writer that reads many handles meets the floor of 8 storage buffers
+/// before the generic check of the generated module does, and this message names the bins. In any other crate the macro
+/// does not refuse: a device opened with `with_storage_buffers(n)` allows more, and its own error applies.
+fn check_writer_buffers(plan: &Plan, environment: &Environment) -> syn::Result<()> {
+    let Some(deferred) = plan
+        .task
+        .as_ref()
+        .and_then(|task| task.deferred.as_ref())
+        .filter(|deferred| !deferred.sync)
+    else {
+        return Ok(());
+    };
+    let portable = matches!(
+        crate::manifest::read_dir(environment.manifest_dir.as_deref()),
+        Ok(Some(declarations)) if declarations.limits.is_some()
+    );
+    let count = plan.buffers().count();
+    if portable && count > 8 {
+        return Err(diagnostics::error(
+            Code::BatchDeferForm,
+            &deferred.target,
+            format!(
+                "this deferred writer binds {count} storage buffers (the handles its body reads, the `count(n)` handle, and \
+                 the two bins that GUST adds, its row values and `{0}.win`), and the portable floor allows 8: read fewer \
+                 handles in this writer, or split it into two writers",
+                deferred.target.unraw()
+            ),
+        ));
+    }
+    Ok(())
 }

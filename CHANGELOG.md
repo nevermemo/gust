@@ -7,6 +7,12 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Deferred writes in a batch (m14.defer1a): `b.deferred::<T, LastWriter>(n)` declares a handle and `gpu_task!(.., deferred(&mut
+  owner), |i| { owner[place] = value; })` writes it at places its rows compute, several rows to one place, the last row
+  winning (`T` is `u32`, `i32`, `f32` or a struct of the batch). GUST places the merging sync before the first stage that
+  touches the target, in the same frame or the next; `b.flush(&t)`, tickets and `dispatch()` merge it too, and
+  `Batch::view` of a target that can be pending is the new `Error::Pending`. New codes `GUST-E1028` and `GUST-E1029`,
+  `Batch::deferred()`. Nothing changes for a batch that declares no deferred handle.
 - `gpu_batch!` takes a block option `fuse(on);` (m14.pfsibM2): it runs two directly consecutive free stages that read
   the same inputs, each at its own index, as one kernel with two results. The grouping is opt-in: a block without the
   option (or with `fuse(off);`, the default written out) runs every stage as written, as before, and there is nothing

@@ -1177,6 +1177,23 @@ numbers of this page are kept, so this section carries the number 5a.
   (the exchange and the arithmetic ones) or whether the swap happened (compare-exchange); in a kernel only the old
   value of `atomic_add` is observable (`m11.fetch`, below), the others are statement-only. The twin's
   compare-exchange never fails spuriously.
+- **Deferred writes in a batch stage (slice m14.defer1a, D298).** `b.deferred::<T, LastWriter>(n)` declares a handle that
+  a stage with `deferred(&mut owner)` writes at places its rows compute, several rows to one place: `owner[place] =
+  value;`, a whole element, once on every path, never read in the writer. **The meaning is the sequential loop: the
+  stores take effect in the order frame, stage, row**, so the last row to store at a place wins, and a place no row
+  stored keeps its bytes. GUST generates the writer (each row's value in a hidden buffer, and per place the highest row
+  number plus one by `atomic_max` in hidden bins) and a sync (one thread per place copies the winner's whole value and
+  clears the mark; with nothing pending it changes nothing). The builder places a sync when the block is sealed, before
+  the first stage that touches the target after a writer: in the same frame, or, when no stage of the list touches the
+  target after its last writer (a carried target), in the next frame, so a write is pending across at most one frame that
+  reaches the queue. `b.flush(&owner);` is a sync at its place in the block. A ticket of a carried target and
+  `dispatch()` merge it in their frame, after the stages; a view of one is `Error::Pending`; a host `write` replaces the
+  target and what was pending; a resize of the target makes it and its bins again, zeroed, and a resize of the rows of
+  its last writer applies what was pending first, in a submission of its own. The CPU twin runs the same generated
+  writer and syncs through the same frame code, so a missing or misplaced sync shows on the twin; the tests compare the
+  whole target of the twin and of the GPU with a host loop. A place outside the target panics on the twin and is open on
+  the GPU (D39). A writer binds one storage buffer more than the scatter stage it replaces (its row values and its
+  bins), and a writer has fewer than `u32::MAX` rows.
 - **Atomics in a batch stage (slice m14.s2sa).** `gpu_task!(count(n); ROWS, atomic(&mut counts, &mut sums), |i| {
   atomic_add(&mut counts[key[i]], 1u32); })` accumulates into handles of the block at any `u32` index, with
   `atomic_add` on `u32` and `i32` targets and `atomic_min` and `atomic_max` on `u32` targets; `atomic_exchange` and

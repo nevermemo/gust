@@ -1024,6 +1024,7 @@ fn stage_use<'a>(
         target,
         scatter,
         atomic,
+        deferred: false,
         count,
     }
 }

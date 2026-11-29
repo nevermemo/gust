@@ -192,6 +192,9 @@ pub struct FrameRun<D: BatchDevice> {
     /// The buffers this frame has written or reserved a read-back of: a later `set` may not change their extents.
     used: Vec<usize>,
     reads: Vec<Box<dyn ReadSlot<D>>>,
+    /// The spare syncs of the deferred targets this frame reads (a ticket, `dispatch()`): the stage numbers. A spare the
+    /// frame did not ask for is not recorded.
+    requested: Vec<usize>,
     /// The frame's time, once [`time`](Self::time) asked for it.
     timed: Option<TimedFrame>,
     /// The frame was recorded into a caller's encoder (`encode`): the host cannot tell whether that encoder ran.
@@ -312,6 +315,7 @@ impl<D: BatchDevice> super::Batch<D> {
             staged: None,
             used: Vec::new(),
             reads: Vec::new(),
+            requested: Vec::new(),
             timed: None,
             encoded: false,
             done: false,
@@ -397,6 +401,80 @@ impl<D: BatchDevice> FrameRun<D> {
             .frame_write(frame, &buffer, &T::pack(data))
             .map_err(device_error::<D>)?;
         self.used.push(id);
+        // A write of a deferred target that can be pending replaces it and what was pending: the bins are cleared in
+        // this frame, before its stages, so the first sync finds nothing of an earlier frame to merge over the data.
+        if let Some(win) = self
+            .core
+            .carried
+            .iter()
+            .find(|carried| carried.target == id)
+            .map(|carried| carried.win)
+        {
+            let [width, height] = self.dims_of(win);
+            let zeros = vec![0_u32; width as usize * height as usize];
+            let bins = self.buffer_of::<u32>(win);
+            let frame = self
+                .frame
+                .as_mut()
+                .expect("a live frame holds its recorder");
+            self.core
+                .device
+                .frame_write(frame, &bins, &zeros)
+                .map_err(device_error::<D>)?;
+            self.used.push(win);
+        }
+        Ok(())
+    }
+
+    /// Ask for the spare sync of the deferred target `id` (when it can be pending), recorded after the frame's stages.
+    fn request(&mut self, id: usize) {
+        if let Some(stage) = self
+            .core
+            .carried
+            .iter()
+            .find(|carried| carried.target == id)
+            .map(|carried| carried.stage)
+            && !self.requested.contains(&stage)
+        {
+            self.requested.push(stage);
+        }
+    }
+
+    /// Run the spare sync of carried target `stage` over the batch's own buffers, in a submission of its own: what a
+    /// writer left pending is merged before a resize replaces the row values it points into. Unconditional (the host
+    /// keeps no "pending" state), and a second run finds the bins cleared.
+    fn apply_pending(&self, stage: usize) -> Result<(), Error> {
+        let core = &self.core;
+        let device = &*core.device;
+        let (prepared, values, dims) = {
+            let run = core.run.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                run.prepared[stage].clone(),
+                run.values.clone(),
+                run.dims.clone(),
+            )
+        };
+        let Some(prepared) = prepared else {
+            return Ok(());
+        };
+        let mut frame = device.begin_frame().map_err(device_error::<D>)?;
+        let mut encoder = device.new_encoder();
+        if let Some(update) = &core.stages[stage].update {
+            let values = Values {
+                params: values,
+                dims,
+            };
+            update(device, &mut frame, &values).map_err(device_error::<D>)?;
+        }
+        device
+            .frame_uploads(&mut frame, &mut encoder)
+            .map_err(device_error::<D>)?;
+        device
+            .frame_stage(&mut encoder, &prepared)
+            .map_err(device_error::<D>)?;
+        device
+            .submit_frame(frame, encoder)
+            .map_err(device_error::<D>)?;
         Ok(())
     }
 
@@ -595,6 +673,17 @@ impl<D: BatchDevice> FrameRun<D> {
             self.staged = None;
             return Ok(());
         }
+        // Only the rows of a deferred target's last writer change (its row values are made again, the target and its bins
+        // stay): what the writer left pending names rows of the old values, so it is merged first, over the batch's own
+        // buffers. (A resize of the target makes its bins again, zeroed, like any buffer.)
+        for carried in &core.carried {
+            if !same(carried.val, &sealed, &sealed_dims)
+                && same(carried.win, &sealed, &sealed_dims)
+                && same(carried.target, &sealed, &sealed_dims)
+            {
+                self.apply_pending(carried.stage)?;
+            }
+        }
         let layout = Layout {
             buffers: &buffers,
             dims: &dims,
@@ -740,6 +829,8 @@ impl<D: BatchDevice> FrameRun<D> {
             .reserve_read::<T::Word>(&buffer)
             .map_err(device_error::<D>)?;
         self.used.push(id);
+        // A deferred target that can be pending is merged after the stages and before the copy.
+        self.request(id);
         let cell = Arc::new(TicketCell {
             batch: Arc::clone(&self.core.name),
             stage: Arc::clone(&self.core.buffers[id].name),
@@ -903,6 +994,12 @@ impl<D: BatchDevice> FrameRun<D> {
         if let Some(staged) = &self.staged {
             for kept in &staged.prepared {
                 prepared[kept.stage].clone_from(&kept.prepared);
+            }
+        }
+        // A spare sync runs only in a frame that asked for it.
+        for carried in &core.carried {
+            if !self.requested.contains(&carried.stage) {
+                prepared[carried.stage] = None;
             }
         }
         let values = Values {
@@ -1203,7 +1300,18 @@ impl<D: BatchDevice> super::Batch<D> {
     ///
     /// Those of [`begin`](Self::begin) and [`FrameRun::submit`], and the device's failure to wait.
     pub fn dispatch(&mut self) -> Result<Blocking<'_, D>, Error> {
-        let frame = block_on(self.begin())?;
+        let mut frame = block_on(self.begin())?;
+        // `Blocking::read` is a read-back after the frame: a deferred target it can return is merged by the frame.
+        let carried: Vec<usize> = frame
+            .core
+            .carried
+            .iter()
+            .filter(|carried| frame.core.exposed[carried.target])
+            .map(|carried| carried.target)
+            .collect();
+        for id in carried {
+            frame.request(id);
+        }
         frame.submit()?.wait()?;
         Ok(Blocking { batch: self })
     }

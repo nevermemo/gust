@@ -198,6 +198,29 @@ pub enum Error {
         /// The stage, input or parameter.
         stage: String,
     },
+    /// A view was asked of a deferred target that can hold writes not yet merged (no stage of the list touches it after
+    /// its last writer): write `b.flush(&target)` after the last writer to make it merged when a frame ends.
+    Pending {
+        /// The batch.
+        batch: String,
+        /// The deferred target.
+        stage: String,
+    },
+    /// A deferred write was asked of a handle that is not a deferred target (`b.deferred`).
+    NotDeferred {
+        /// The batch.
+        batch: String,
+        /// The handle's name.
+        stage: String,
+    },
+    /// The stage recorded for a deferred writer is not the one its sync belongs to (a recording path put another stage
+    /// between them), so the writes would never be merged.
+    DeferredWriter {
+        /// The batch.
+        batch: String,
+        /// The deferred target.
+        stage: String,
+    },
     /// A `write` named a stage that is not an input.
     NotInput {
         /// The batch.
@@ -298,6 +321,20 @@ impl core::fmt::Display for Error {
             Self::NotOutput { batch, stage } => write!(
                 f,
                 "`{stage}` of batch `{batch}` is not among the handles the build block returned"
+            ),
+            Self::Pending { batch, stage } => write!(
+                f,
+                "`{stage}` of batch `{batch}` is a deferred target that can hold writes not merged yet when a frame ends, \
+                 so a view of it would read them unmerged: write `b.flush(&{stage});` after its last writer"
+            ),
+            Self::NotDeferred { batch, stage } => write!(
+                f,
+                "`{stage}` of batch `{batch}` is not a deferred target (declare it with `b.deferred::<T, LastWriter>(n)`)"
+            ),
+            Self::DeferredWriter { batch, stage } => write!(
+                f,
+                "the writer of the deferred target `{stage}` of batch `{batch}` was not the stage recorded last, so its \
+                 writes would never be merged"
             ),
             Self::NotInput { batch, stage } => {
                 write!(
@@ -645,6 +682,59 @@ impl<D: BatchDevice> DeviceRef for &Arc<D> {
     }
 }
 
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// The rule that decides which of several writes to one place of a deferred target (`b.deferred`) is kept. The rule
+/// belongs to the data, and the set is closed: GUST never guesses one, and no other crate implements this trait.
+///
+/// ```compile_fail,E0277
+/// struct Mine;
+/// impl gust::batch::DeferRule for Mine {}
+/// ```
+pub trait DeferRule: sealed::Sealed + 'static {}
+
+/// The write of the last row of the last writer stage wins: the meaning of the sequential loop over the rows.
+#[derive(Clone, Copy, Debug)]
+pub struct LastWriter;
+
+impl sealed::Sealed for LastWriter {}
+
+impl DeferRule for LastWriter {}
+
+/// How to record one sync stage of a deferred target (macro support).
+type SyncMaker<D> = Rc<dyn Fn(&Builder<D>)>;
+
+/// A stage that merges a deferred target: `spare` for the one at the tail of the list, which a frame records only when it
+/// asks (a ticket of the target, `dispatch()`), and the one `set` runs over the committed buffers.
+#[derive(Clone, Copy)]
+pub(crate) struct Merge {
+    pub(crate) target: usize,
+    pub(crate) win: usize,
+    /// The row values of the last writer, which the sync reads.
+    pub(crate) val: usize,
+    pub(crate) spare: bool,
+    /// The sync stands where the author wrote `b.flush`, not before a stage that touches the target.
+    pub(crate) flush: bool,
+}
+
+/// A deferred target that can be pending when a frame ends, and the spare sync that merges it on request.
+pub(crate) struct Carried {
+    pub(crate) target: usize,
+    pub(crate) win: usize,
+    pub(crate) val: usize,
+    /// The spare sync's number in the list of stages.
+    pub(crate) stage: usize,
+}
+
+/// A deferred target of a batch under construction: its buffer and the bins' `win` (the largest row number, plus one,
+/// that stored at each place; 0 when nothing is pending).
+struct DeferredTarget {
+    target: usize,
+    win: usize,
+}
+
 /// A buffer of a batch (an input or the result of a stage), seen from outside: the handle a frame writes or reads.
 /// `T` is the element, `R` the rank ([`D1`] or [`D2`]); a 2-D handle is row-major. The extents a handle reports
 /// ([`width`](Self::width), [`height`](Self::height), [`len`](Self::len)) are the ones the batch was sealed with: a
@@ -796,6 +886,28 @@ pub struct StageInfo {
     pub reads: Vec<String>,
 }
 
+/// What a batch holds of one deferred target (`b.deferred`): see [`Batch::deferred`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DeferredInfo {
+    /// The target's name.
+    pub name: String,
+    /// The merge rule: `"LastWriter"`.
+    pub rule: &'static str,
+    /// Writes can be pending when a frame ends (no stage touches the target after its last writer): a ticket of it and
+    /// `dispatch()` merge it in their frame, and a view of it is [`Error::Pending`].
+    pub carried: bool,
+    /// The syncs in the list of stages (each is one dispatch in every frame); the spare one that a ticket or `dispatch()`
+    /// asks for is not counted.
+    pub syncs: usize,
+    /// Where each sync stands, in list order: `before <stage>`, or `flush before <stage>` where the author wrote
+    /// `b.flush`, with `the end of the list` when nothing follows. A sync before the first stage that touches a carried
+    /// target merges the frame before.
+    pub places: Vec<String>,
+    /// The logical bytes of the hidden bins: the marks (`<name>.win`) and the row values of each writer.
+    pub bin_bytes: u64,
+}
+
 /// What a batch holds in memory: the logical bytes of its buffers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -895,6 +1007,12 @@ pub(crate) struct StageRec<D: BatchDevice> {
     pub(crate) first: Option<(usize, Arc<dyn Any>)>,
     /// An op's rule for a length of zero (`None` for a kernel stage).
     pub(crate) empty: Option<Empty<D>>,
+    /// The deferred target this stage is a writer of (its writes stay pending until a sync runs).
+    pub(crate) touch: Option<usize>,
+    /// For a deferred writer: how to record the sync that merges what it wrote.
+    sync: Option<SyncMaker<D>>,
+    /// For a sync of a deferred target: what it merges.
+    pub(crate) merge: Option<Merge>,
 }
 
 impl<D: BatchDevice> StageRec<D> {
@@ -934,6 +1052,9 @@ impl<D: BatchDevice> StageRec<D> {
             plan: None,
             first: None,
             empty: None,
+            touch: None,
+            sync: None,
+            merge: None,
         }
     }
 
@@ -981,6 +1102,9 @@ impl<D: BatchDevice> StageRec<D> {
             plan: Some(plan),
             first,
             empty: Some(empty),
+            touch: None,
+            sync: None,
+            merge: None,
         }
     }
 
@@ -1049,6 +1173,8 @@ pub(crate) struct Core<D: BatchDevice> {
     pub(crate) stages: Vec<StageRec<D>>,
     pub(crate) params: Vec<ParamEntry>,
     pub(crate) exposed: Vec<bool>,
+    /// The deferred targets that can be pending when a frame ends.
+    pub(crate) carried: Vec<Carried>,
     /// One counter per batch: moves when a buffer behind a handle is replaced (see [`Batch::generation`]).
     pub(crate) generation: AtomicU64,
     pub(crate) run: Mutex<RunState<D>>,
@@ -1139,6 +1265,7 @@ impl<D: BatchDevice> Batch<D> {
         self.core
             .stages
             .iter()
+            .filter(|stage| !stage.merge.is_some_and(|merge| merge.spare))
             .map(|stage| stage.name.clone())
             .collect()
     }
@@ -1168,6 +1295,28 @@ impl<D: BatchDevice> Batch<D> {
                         .map(|&id| buffers[id].name.to_string())
                         .collect()
                 };
+                if stage.touch.is_some() {
+                    // A deferred writer is one row, with the extents of its rows: its row values and its bins are
+                    // hidden, and no handle names them.
+                    return vec![StageInfo {
+                        name: stage.name.clone(),
+                        dims: dims[stage.write],
+                        reads: named(&stage.reads),
+                    }];
+                }
+                if let Some(merge) = stage.merge {
+                    // A sync of a deferred target is one row, named for the target, with the target's extents; the
+                    // spare one is no stage of the list.
+                    return if merge.spare {
+                        Vec::new()
+                    } else {
+                        vec![StageInfo {
+                            name: stage.name.clone(),
+                            dims: dims[merge.target],
+                            reads: named(&stage.reads),
+                        }]
+                    };
+                }
                 if !stage.members.is_empty() {
                     // A fused stage lists the stages as written, each by its own name and reads.
                     let dims = &dims;
@@ -1226,6 +1375,73 @@ impl<D: BatchDevice> Batch<D> {
             .extent_records
     }
 
+    /// The deferred targets that a writer stage writes (a target no writer writes is not listed): the rule, whether writes can be pending when a frame ends, the
+    /// number of syncs GUST placed in the list, and the bytes of the hidden bins, at the extents the last frame left.
+    #[must_use]
+    pub fn deferred(&self) -> Vec<DeferredInfo> {
+        let run = self.core.run.lock().unwrap_or_else(PoisonError::into_inner);
+        let bytes = |id: usize| {
+            u64::from(run.dims[id][0]) * u64::from(run.dims[id][1]) * self.core.buffers[id].stride
+        };
+        let mut found: Vec<DeferredInfo> = Vec::new();
+        let mut targets: Vec<usize> = Vec::new();
+        for merge in self.core.stages.iter().filter_map(|stage| stage.merge) {
+            if targets.contains(&merge.target) {
+                continue;
+            }
+            targets.push(merge.target);
+            let syncs = self
+                .core
+                .stages
+                .iter()
+                .filter(|stage| {
+                    stage
+                        .merge
+                        .is_some_and(|other| other.target == merge.target && !other.spare)
+                })
+                .count();
+            let places: Vec<String> = self
+                .core
+                .stages
+                .iter()
+                .enumerate()
+                .filter(|(_, stage)| {
+                    stage
+                        .merge
+                        .is_some_and(|other| other.target == merge.target && !other.spare)
+                })
+                .map(|(index, stage)| {
+                    let next = self.core.stages[index + 1..]
+                        .iter()
+                        .find(|stage| !stage.merge.is_some_and(|other| other.spare))
+                        .map_or("the end of the list", |stage| stage.name.as_str());
+                    let flush = stage.merge.is_some_and(|other| other.flush);
+                    format!("{}before {next}", if flush { "flush " } else { "" })
+                })
+                .collect();
+            let rows: u64 = self
+                .core
+                .stages
+                .iter()
+                .filter(|stage| stage.touch == Some(merge.target))
+                .map(|stage| bytes(stage.write))
+                .sum();
+            found.push(DeferredInfo {
+                name: self.core.buffers[merge.target].name.to_string(),
+                rule: "LastWriter",
+                carried: self
+                    .core
+                    .carried
+                    .iter()
+                    .any(|carried| carried.target == merge.target),
+                syncs,
+                places,
+                bin_bytes: bytes(merge.win) + rows,
+            });
+        }
+        found
+    }
+
     /// What the batch holds in memory, at the extents the last frame submitted or encoded left.
     #[must_use]
     pub fn report(&self) -> Report {
@@ -1249,6 +1465,7 @@ impl<D: BatchDevice> Batch<D> {
                 .core
                 .stages
                 .iter()
+                .filter(|stage| !stage.merge.is_some_and(|merge| merge.spare))
                 .map(|stage| stage.members.len().max(1))
                 .sum(),
             buffers: per_buffer.len(),
@@ -1295,6 +1512,10 @@ struct BuildState<D: BatchDevice> {
     params: Vec<ParamEntry>,
     exposed: Vec<usize>,
     timing: FrameTiming,
+    /// The deferred targets, in the order declared.
+    deferred: Vec<DeferredTarget>,
+    /// The `b.flush` calls: the target and the number of the stage that was next to be recorded.
+    flushes: Vec<(usize, usize)>,
 }
 
 impl<D: BatchDevice> BuildState<D> {
@@ -1452,6 +1673,236 @@ impl<D: BatchDevice> Builder<D> {
             Some((buffer, _)) => Stage::new(id, buffer, dims),
             None => Stage::new(id, usize::MAX, dims),
         }
+    }
+
+    /// A buffer that stages may write at places their rows compute, with several rows writing one place (a deferred
+    /// target, written by a stage with the clause `deferred(&mut name)`). `W` is the rule that decides which write is
+    /// kept: [`LastWriter`], the write of the last row of the last writer, as the sequential loop has it. The target
+    /// is a handle like an input's (the frames write it, a block may return it). GUST keeps hidden bins beside it and
+    /// places a sync before the first stage that touches the target after a writer, in the same frame or in the next.
+    /// A writer stage has fewer than `u32::MAX` rows (the mark of a row is its number plus one).
+    /// A call on a sealed builder records the error that [`check`](Self::check) reports.
+    pub fn deferred<T: Element, W: DeferRule, S: IntoShape<Rank = D1>>(
+        &self,
+        shape: S,
+    ) -> Stage<T, D1>
+    where
+        D::Buffer<T::Word>: 'static,
+    {
+        let handle = self.input::<T, S>(shape);
+        let mut state = self.state.borrow_mut();
+        if handle.id >= state.buffers.len() {
+            return handle;
+        }
+        let (name, dims, rule) = {
+            let entry = &state.buffers[handle.id];
+            (format!("{}.win", entry.name), entry.dims, entry.rule)
+        };
+        if let Some((win, _)) = state.add_buffer_ruled::<u32>(name, false, dims, rule) {
+            state.deferred.push(DeferredTarget {
+                target: handle.id,
+                win,
+            });
+        }
+        handle
+    }
+
+    /// A sync of a deferred target at this place of the stage list: what a writer left pending is merged into the
+    /// target here, in every frame. Written after the last writer, nothing is pending when a frame ends.
+    pub fn flush<T, R>(&self, handle: &Stage<T, R>) {
+        let mut state = self.state.borrow_mut();
+        if state.sealed {
+            let batch = state.name.clone();
+            state.fail(Error::Sealed { batch });
+            return;
+        }
+        let known = handle.batch == state.id && handle.id < state.buffers.len();
+        if !known {
+            let batch = state.name.clone();
+            state.fail(Error::Foreign {
+                batch,
+                stage: String::from("a handle"),
+            });
+        } else if state.deferred.iter().any(|entry| entry.target == handle.id) {
+            let at = state.stages.len();
+            state.flushes.push((handle.id, at));
+        } else {
+            let (batch, stage) = (state.name.clone(), state.buffers[handle.id].name.clone());
+            state.fail(Error::NotDeferred { batch, stage });
+        }
+    }
+
+    /// How to record the sync of the deferred writer that was recorded last, which writes the bins of `handle`'s
+    /// target: the stage is marked as a writer of the target (a stage that touches it) and keeps the maker. Macro
+    /// support.
+    #[doc(hidden)]
+    pub fn deferred_sync<T, R>(&self, handle: &Stage<T, R>, maker: impl Fn(&Self) + 'static) {
+        let mut state = self.state.borrow_mut();
+        let win = state
+            .deferred
+            .iter()
+            .find(|entry| entry.target == handle.id)
+            .map(|entry| entry.win);
+        if let (Some(win), Some(stage)) = (win, state.stages.last_mut())
+            && stage.written().any(|id| id == win)
+        {
+            stage.touch = Some(handle.id);
+            stage.sync = Some(Rc::new(maker));
+        } else {
+            let (batch, stage) = (
+                state.name.clone(),
+                state
+                    .buffers
+                    .get(handle.id)
+                    .map_or_else(|| String::from("a handle"), |entry| entry.name.clone()),
+            );
+            state.fail(Error::DeferredWriter { batch, stage });
+        }
+    }
+
+    /// Record the syncs of the deferred targets, when the block has ended and before the batch is sealed. Per
+    /// target, in list order: a sync goes before every stage that touches the target (reads it, writes it, or is a
+    /// writer of it) while something may be pending, and at every `b.flush`. Something may be pending after a writer;
+    /// and at the start of the list when the last stage that touches the target is a writer (the carried case: its
+    /// writes wait for the first toucher of the next frame). Each sync is made by the maker the writer left.
+    fn place_syncs(&self) {
+        #[derive(Clone, Copy)]
+        enum Item {
+            Stage(usize),
+            Flush(usize),
+        }
+        let mut plan: Vec<(usize, String, SyncMaker<D>, usize, bool, bool)> = Vec::new();
+        {
+            let state = self.state.borrow();
+            if state.deferred.is_empty() || state.error.is_some() {
+                return;
+            }
+            let count = state.stages.len();
+            let mut items = Vec::new();
+            for at in 0..=count {
+                for &(target, flushed) in &state.flushes {
+                    if flushed == at {
+                        items.push((at, Item::Flush(target)));
+                    }
+                }
+                if at < count {
+                    items.push((at, Item::Stage(at)));
+                }
+            }
+            for entry in &state.deferred {
+                let target = entry.target;
+                let writer = |index: usize| state.stages[index].touch == Some(target);
+                let touches = |index: usize| {
+                    let stage = &state.stages[index];
+                    writer(index)
+                        || stage.reads.contains(&target)
+                        || stage.written().any(|id| id == target)
+                };
+                let last = items.iter().rev().find(|(_, item)| match *item {
+                    Item::Stage(index) => touches(index),
+                    Item::Flush(flushed) => flushed == target,
+                });
+                let Some(&(_, last)) = last else { continue };
+                let mut pending = matches!(last, Item::Stage(index) if writer(index));
+                let mut maker = state
+                    .stages
+                    .iter()
+                    .rev()
+                    .find(|stage| stage.touch == Some(target))
+                    .and_then(|stage| stage.sync.clone());
+                let name = format!("flush({})", state.buffers[target].name);
+                for &(at, item) in &items {
+                    match item {
+                        Item::Flush(flushed) if flushed == target => {
+                            if let Some(maker) = &maker {
+                                plan.push((
+                                    at,
+                                    name.clone(),
+                                    Rc::clone(maker),
+                                    target,
+                                    false,
+                                    true,
+                                ));
+                            }
+                            pending = false;
+                        }
+                        Item::Stage(index) if touches(index) => {
+                            if let (true, Some(maker)) = (pending, &maker) {
+                                plan.push((
+                                    at,
+                                    name.clone(),
+                                    Rc::clone(maker),
+                                    target,
+                                    false,
+                                    false,
+                                ));
+                            }
+                            pending = false;
+                            if writer(index) {
+                                pending = true;
+                                maker = state.stages[index].sync.clone();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                // A carried target (a writer is the last to touch it) also gets a spare sync at the tail of the list,
+                // which a frame records only when it reads the target (a ticket, `dispatch()`) and `set` runs when a
+                // resize of the writer's rows replaces the row values.
+                if let (true, Some(maker)) = (pending, &maker) {
+                    plan.push((
+                        usize::MAX,
+                        name.clone(),
+                        Rc::clone(maker),
+                        target,
+                        true,
+                        false,
+                    ));
+                }
+            }
+        }
+        if plan.is_empty() {
+            return;
+        }
+        // Stable: two targets' syncs at one place keep the order of the targets' declarations.
+        plan.sort_by_key(|(at, ..)| *at);
+        // The makers record their stage at the end of the list: take the list away while they run, then put each
+        // new stage in its place.
+        let original = core::mem::take(&mut self.state.borrow_mut().stages);
+        let mut made: VecDeque<(usize, StageRec<D>)> = VecDeque::new();
+        for (at, name, maker, target, spare, flush) in plan {
+            self.state.borrow_mut().next_name = Some(name);
+            maker(self);
+            let mut state = self.state.borrow_mut();
+            if let Some(mut stage) = state.stages.pop() {
+                let win = state
+                    .deferred
+                    .iter()
+                    .find(|entry| entry.target == target)
+                    .map(|entry| entry.win);
+                if let (Some(win), Some(&val)) = (win, stage.reads.first()) {
+                    stage.merge = Some(Merge {
+                        target,
+                        win,
+                        val,
+                        spare,
+                        flush,
+                    });
+                }
+                made.push_back((at, stage));
+            }
+        }
+        let mut placed = Vec::with_capacity(original.len() + made.len());
+        for (index, stage) in original.into_iter().enumerate() {
+            while made.front().is_some_and(|(at, _)| *at == index) {
+                placed.extend(made.pop_front().map(|(_, stage)| stage));
+            }
+            placed.push(stage);
+        }
+        placed.extend(made.into_iter().map(|(_, stage)| stage));
+        let mut state = self.state.borrow_mut();
+        state.stages = placed;
+        state.flushes.clear();
     }
 
     /// A scalar with this starting value (`u32`, `i32`, `f32` or `bool`, or a `(u32, u32)` shape).
@@ -1622,6 +2073,18 @@ impl Error {
                 batch: batch.clone(),
                 stage: stage.clone(),
             },
+            Self::Pending { batch, stage } => Self::Pending {
+                batch: batch.clone(),
+                stage: stage.clone(),
+            },
+            Self::NotDeferred { batch, stage } => Self::NotDeferred {
+                batch: batch.clone(),
+                stage: stage.clone(),
+            },
+            Self::DeferredWriter { batch, stage } => Self::DeferredWriter {
+                batch: batch.clone(),
+                stage: stage.clone(),
+            },
             Self::NotInput { batch, stage } => Self::NotInput {
                 batch: batch.clone(),
                 stage: stage.clone(),
@@ -1767,6 +2230,47 @@ impl<'b, D: BatchDevice> StageDraft<'b, D> {
         Some(buffer)
     }
 
+    /// The hidden bins `win` of a deferred target, bound read-write: the first buffer a stage writes is its `write`,
+    /// the rest are written too (`also`). The stage's extents stay its rows'. Macro support.
+    pub fn deferred_win<T, R>(&mut self, owner: &Stage<T, R>) -> Option<Arc<D::Buffer<u32>>>
+    where
+        D::Buffer<u32>: 'static,
+    {
+        let found = {
+            let state = self.builder.state.borrow();
+            (owner.batch == state.id)
+                .then(|| state.deferred.iter().find(|entry| entry.target == owner.id))
+                .flatten()
+                .and_then(|entry| {
+                    state.buffers[entry.win]
+                        .buffer
+                        .downcast_ref::<Arc<D::Buffer<u32>>>()
+                        .cloned()
+                        .map(|buffer| (entry.win, buffer))
+                })
+        };
+        let Some((win, buffer)) = found else {
+            let mut state = self.builder.state.borrow_mut();
+            let batch = state.name.clone();
+            let stage = state
+                .buffers
+                .get(owner.id)
+                .map_or_else(|| String::from("a handle"), |entry| entry.name.clone());
+            state.fail(Error::NotDeferred { batch, stage });
+            drop(state);
+            self.ok = false;
+            return None;
+        };
+        self.bound.push(win);
+        self.scatter = true;
+        if self.write.is_none() {
+            self.write = Some(win);
+        } else {
+            self.also.push(win);
+        }
+        Some(buffer)
+    }
+
     /// The numbers of the buffers the stage binds, in the order it took them. Macro support.
     #[must_use]
     pub fn bound(&self) -> Vec<usize> {
@@ -1884,6 +2388,11 @@ impl<'b, D: BatchDevice> StageDraft<'b, D> {
             self.ok = false;
             return None;
         };
+        // A scatter stage that takes its result after its targets (a deferred writer: its bins, then its row values)
+        // keeps writing them: the first target moves to `also`.
+        if let (true, Some(first)) = (self.scatter, self.write) {
+            self.also.insert(0, first);
+        }
         self.write = Some(id);
         self.bound.push(id);
         Some(buffer)
@@ -2130,11 +2639,15 @@ pub fn build<D: BatchDevice, H: DeviceRef<Device = D>, O>(
             params: Vec::new(),
             exposed: Vec::new(),
             timing: FrameTiming::Off,
+            deferred: Vec::new(),
+            flushes: Vec::new(),
         })),
     };
     let output = {
         let _guard = BuildingGuard::enter();
-        block(&builder)
+        let output = block(&builder);
+        builder.place_syncs();
+        output
     };
     let mut state = builder.state.borrow_mut();
     state.sealed = true;
@@ -2174,6 +2687,18 @@ pub fn build<D: BatchDevice, H: DeviceRef<Device = D>, O>(
     let params = core::mem::take(&mut state.params);
     let values = params.iter().map(|entry| entry.value).collect();
     let mut stages = core::mem::take(&mut state.stages);
+    let carried = stages
+        .iter()
+        .enumerate()
+        .filter_map(|(stage, rec)| {
+            rec.merge.filter(|merge| merge.spare).map(|merge| Carried {
+                target: merge.target,
+                win: merge.win,
+                val: merge.val,
+                stage,
+            })
+        })
+        .collect();
     // A stage depends on the parameters that give the extents of the buffers it binds, as on the ones its body reads: a
     // `set` of one of them records its extent record again.
     for stage in &mut stages {
@@ -2241,6 +2766,7 @@ pub fn build<D: BatchDevice, H: DeviceRef<Device = D>, O>(
         stages,
         params,
         exposed,
+        carried,
         generation: AtomicU64::new(0),
         run: Mutex::new(RunState {
             values,

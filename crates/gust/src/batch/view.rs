@@ -134,12 +134,20 @@ impl<D: BatchDevice> Batch<D> {
     ///
     /// # Errors
     ///
-    /// [`Error::Foreign`] for a handle of another batch, [`Error::NotOutput`] for one the block did not return.
+    /// [`Error::Foreign`] for a handle of another batch, [`Error::NotOutput`] for one the block did not return, and
+    /// [`Error::Pending`] for a deferred target that can hold writes not merged yet when a frame ends.
     pub fn view<T: Element, R>(&self, handle: &Stage<T, R>) -> Result<View<D, T::Word>, Error>
     where
         D::Buffer<T::Word>: 'static,
     {
-        let (_, buffer, dims) = self.core.output(handle)?;
+        let (id, buffer, dims) = self.core.output(handle)?;
+        // A deferred target that can hold unmerged writes when a frame ends is no view (D298): the pass would read them.
+        if self.core.carried.iter().any(|carried| carried.target == id) {
+            return Err(Error::Pending {
+                batch: self.core.name.to_string(),
+                stage: self.core.buffers[id].name.to_string(),
+            });
+        }
         Ok(View {
             buffer,
             dims,

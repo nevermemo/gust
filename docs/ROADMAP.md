@@ -103,6 +103,12 @@ ahead of the rest of M14, in this order:
    (one kind at a time), then full groups with reordering. It also needs the CPU twin's equivalence, the content hash
    and D251's one submission per frame. Macro-time fusion comes first; its legality diagnostics are also the metadata
    that runtime fusion (After the first release) needs.
+   State: the legality facts are merged, and sibling fusion, first step, is merged as an opt-in (`fuse(on)`, D299).
+   Measured gain 25 to 32 % of GPU time for light shared-input pairs at 2^22 rows and above (on the RTX 5090 from
+   2^24; 2^22 there reads between 0.89 and 1.01 across windows), nothing at 1000 rows, and named losses for heavy
+   pairs at 1024 rows and for one row pair at 2^20 rows on the RTX 5090. Not done and next: the "pf.sib default"
+   spike, which decides whether the default can turn on, with the 5090 2^20 question. Reordering, in-place members,
+   rank 2 and groups of three stay in L.
 4. **An unchecked route for trusted kernels (pf.trust).** wgpu's runtime checks on WGSL cost about 20 to 30 % on
    loop-heavy code (the W3 observation). The opt-in `spirv-route` feature (D172, D174) already runs slangc's SPIR-V as
    a passthrough module on Vulkan, and wgpu can also create a WGSL module with its checks off. The slice makes one of

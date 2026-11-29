@@ -1556,6 +1556,19 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       killed: on the Radeon 890M the fused pair took 0.71 to 0.78 of its members' time at 2^22 and 2^24 rows;
       the RTX 5090 run was void by its speed-state probe. Owner, not blocking: the AC power overlay reads
       best power efficiency and the vendor profiles were not read; timed series record it.
+    - m14.pfsibM2 merged (pf.sib M slice 2, D299): `fuse(on);` in a `gpu_batch!` block groups a directly
+      consecutive pair of free 1-D stages that read the same inputs into one fused kernel on a device that fuses;
+      without it, with `fuse(off);` and on the CPU twin the stages run as written. Opt-in by the owner's proxy
+      (verdict OPT-IN, case B after pooling): the closing series and its rerun on both adapters, every whole buffer
+      equal to the CPU batch and the CPU fused twin. The series ran with the grouping on by default; the merged
+      tree differs in the default only, and a smoke on both adapters covers the flip. Gains for light pairs at
+      2^22 rows and above; losses named in the guide (890M heavy pair at 1024 rows; 5090 heavy pairs at 1024 and
+      16 384 rows; 5090 f32 + Row pair at 2^20 rows, confined to that size and adapter). The rerun covered the
+      5090 at 2^20 and 2^22 with six seeds and the 890M at 2^10 with three; no cell is left not read. The
+      repository's own batches stay as written. Queue: priority 1, the "pf.sib default" spike (loop weight at
+      small sizes, per-pass record), which gates any default-on; priority 2, what sets the times of a single frame
+      at 2^20 on the RTX 5090. For the owner, not blocking: after the first window the proxy relaxed two clauses
+      of its own rule (OPT-IN's bar and REVERT on a single confined cell), with reasons in D299.
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

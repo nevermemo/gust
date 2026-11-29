@@ -954,6 +954,8 @@ pub(crate) struct Report {
     /// What the grouping of `gpu_batch!` did with each pair it considered ([`Decision::line`]), in source order. Empty
     /// for the report [`diagnose`] gives; the batch rewriter adds them ([`Report::with_decisions`]).
     pub(crate) grouping: Vec<String>,
+    /// The lines about scatter targets and deferred targets ([`sync_lines`]); empty for a batch with neither.
+    pub(crate) sync: Vec<String>,
 }
 
 /// What the grouping pass of `gpu_batch!` did with one pair of directly consecutive stages that it offered to the
@@ -1110,7 +1112,116 @@ pub(crate) fn diagnose(stages: &[Stage]) -> Report {
             .filter_map(|stage| Some((stage.name.clone(), stage.unread.clone()?)))
             .collect(),
         grouping: Vec::new(),
+        sync: sync_lines(stages),
     }
+}
+
+/// The merge rule of a deferred target: `LastWriter` is the only one there is.
+const DEFERRED_RULE: &str = "LastWriter";
+
+/// A `b.flush(&t)` of the block: a deferred stage named `flush(<t>)`, the label `flush_summary` in batch.rs writes. No
+/// other stage label holds a `(`: they are `let` identifiers or `#<position>`.
+fn is_flush(stage: &Stage) -> bool {
+    stage.form == Form::Deferred && stage.name.starts_with("flush(")
+}
+
+/// The buffers written at computed places (`Any`) by the stages `wanted` picks, once each, in first-use order.
+fn computed_targets(stages: &[Stage], wanted: impl Fn(&Stage) -> bool) -> Vec<(usize, &str)> {
+    let mut found: Vec<(usize, &str)> = Vec::new();
+    for stage in stages.iter().filter(|stage| wanted(stage)) {
+        for touch in stage
+            .touches
+            .iter()
+            .filter(|t| t.access.write == Reach::Any)
+        {
+            if !found.iter().any(|(handle, _)| *handle == touch.handle) {
+                found.push((touch.handle, &touch.name));
+            }
+        }
+    }
+    found
+}
+
+/// The report lines of the scatter targets and the deferred targets of a batch (nothing for a batch with neither).
+/// A scatter target is distinct by declaration and checked on the twin only. For a deferred target: its rule, each sync
+/// the builder places (the runtime's rule, replayed on the summaries: a sync before every stage that touches the target
+/// while something may be pending, at every `b.flush`, and at the start of the list when the last toucher is a writer),
+/// that every sync is separate (the fold is held, D298) and the dispatches they add. A stage the macro could not read may
+/// touch the target, so then the places are left to the run. A target has a line only when the macro read one of its
+/// writers (a writer it could not read leaves the target out). A report, never an error.
+fn sync_lines(stages: &[Stage]) -> Vec<String> {
+    let mut lines: Vec<String> = computed_targets(stages, |stage| stage.form == Form::Scatter)
+        .into_iter()
+        .map(|(_, name)| {
+            format!(
+                "  {:<9} {name:<28} distinct by declaration; checked on the twin only",
+                "scatter"
+            )
+        })
+        .collect();
+    let unread = stages.iter().any(|stage| stage.form == Form::Unknown);
+    // A deferred stage is a writer of the target it writes only (the runtime's `touch`), not of one it reads.
+    let writer = |stage: &Stage, handle: usize| {
+        stage.form == Form::Deferred
+            && !is_flush(stage)
+            && stage
+                .touches
+                .iter()
+                .any(|t| t.handle == handle && t.access.write == Reach::Any)
+    };
+    let any_writer = |stage: &Stage| stage.form == Form::Deferred && !is_flush(stage);
+    for (handle, name) in computed_targets(stages, any_writer) {
+        let head = format!("  {:<9} {name:<28} rule {DEFERRED_RULE}; ", "deferred");
+        let touching: Vec<usize> = (0..stages.len())
+            .filter(|&at| {
+                stages[at]
+                    .touches
+                    .iter()
+                    .any(|touch| touch.handle == handle)
+            })
+            .collect();
+        if unread {
+            lines.push(format!("{head}sync places are decided when the block runs (a stage the macro could not read); all separate (the fold is held, D298)"));
+            continue;
+        }
+        let carried = touching
+            .last()
+            .is_some_and(|&at| writer(&stages[at], handle));
+        let (mut pending, mut written) = (carried, false);
+        let mut places = Vec::new();
+        for &at in &touching {
+            let frame = if written { "same frame" } else { "next frame" };
+            if is_flush(&stages[at]) {
+                // Nothing written before it and nothing carried in: the sync still runs and merges nothing.
+                let frame = if written || carried {
+                    frame
+                } else {
+                    "nothing pending"
+                };
+                let next = stages[at + 1..].iter().find(|stage| !is_flush(stage));
+                places.push(match next {
+                    Some(next) => format!("flush before {} ({frame})", next.name),
+                    None => format!("flush before the end of the list ({frame})"),
+                });
+                pending = false;
+            } else {
+                if pending {
+                    places.push(format!("before {} ({frame})", stages[at].name));
+                }
+                pending = writer(&stages[at], handle);
+                written |= pending;
+            }
+        }
+        let count = places.len();
+        lines.push(format!(
+            "{head}{}; syncs: {}; all separate (the fold is held, D298); adds {count} dispatch{} per frame{}",
+            if carried { "carried" } else { "same-frame" },
+            places.join(", "),
+            if count == 1 { "" } else { "es" },
+            if carried { ", plus 1 in a frame that asks for the merged target" } else { "" },
+        ));
+    }
+    lines
 }
 
 /// The finding about the adjacent stages `first` and `first + 1` of `stages`, as [`diagnose`] reports it; `None` when
@@ -1315,6 +1426,7 @@ impl Report {
             lines.push(line);
         }
         lines.extend(self.grouping.iter().cloned());
+        lines.extend(self.sync.iter().cloned());
         lines
     }
 

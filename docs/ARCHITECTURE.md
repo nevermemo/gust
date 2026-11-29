@@ -539,7 +539,14 @@ report file per batch beside the records, `<package>.fusion/<16 hex digits>.json
 `cargo gust fusion` and has no promised schema. The directory is not under `<package>/`,
 so `build` and `check` read exactly the records they read without it. The command prints one block per batch and a
 totals table, removes the record root as the other commands do, and exits with 0: it is a report, not a gate. The
-wording of the blocks and the layout of the totals may change and are not for parsing; there is no `--json`.
+wording of the blocks and the layout of the totals may change and are not for parsing; there is no `--json`. A block
+also has, after its pair and grouping lines, one `scatter` line per scatter target the macro read a scatter stage of
+("distinct by declaration; checked on the twin only") and one `deferred` line per deferred target the macro read a
+writer of (m14.d1sync; a writer it could not read leaves its target out): the rule, whether it can be pending when a frame ends,
+each sync the builder places with the stage it precedes (same frame or next) and "separate" (the fold of a sync into a
+reader is held, D298), and the dispatches those syncs add per frame. The places are the macro's replay of the builder's
+rule; when another stage of the block could not be read, the line says the places are decided when the block runs. A batch
+with neither kind of target has no such line.
 
 Textures (slices mx.t1 to mx.t3, D64, D90, D92). `gust::texture` names no wgpu type (D02). It holds the formats
 (`Format`, nine variants, tied to the Rust type of one texel by the sealed marker types `R32Uint` to `Rgba32Float`),

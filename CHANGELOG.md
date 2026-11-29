@@ -7,6 +7,10 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- `cargo gust fusion` gains lines for scatter and deferred targets (m14.d1sync): per scatter target "distinct by
+  declaration; checked on the twin only"; per deferred target its rule, each sync with the stage it precedes (same
+  frame or next), "separate" (the fold is held, D298) and the dispatches added. A report only; a batch with neither
+  prints what it printed before.
 - The old value of `atomic_exchange` in kernels (m14.xchg, D302): `let old = atomic_exchange(&mut c[i], v);` binds
   the value the cell held before this invocation's store (`u32`, `i32`; only as the whole initializer of a `let`).
   Which invocation gets which old value is unspecified on the GPU, so compare sets or walk a list, never a

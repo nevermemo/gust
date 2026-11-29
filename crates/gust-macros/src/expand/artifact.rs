@@ -2687,6 +2687,20 @@ pub(super) mod tests {
         // The record is also the fixture of `cargo-gust` (its own copy, kept equal by an xtask test; no crate reads another's tree).
         let fixture = include_str!("../../tests/golden/stage.kernel.json");
         assert_eq!(stage, fixture.replace("\r\n", "\n"));
+        // The record of a `gpu_task!` stage has no `source` (its sites are in a sidecar): the same bytes without the
+        // source block, kept equal in `cargo-gust` too.
+        let sited = sample_written_by(|record| {
+            KernelRecord {
+                reach: Some(&reach),
+                ..*record
+            }
+            .json_without_source()
+        });
+        assert_golden(
+            &sited,
+            "stage.site.kernel.json",
+            &include_str!("../../tests/golden/stage.site.kernel.json").replace("\r\n", "\n"),
+        );
     }
 
     /// Stages of one key whose records differ only in `reach` leave the first record as it was written and one file of

@@ -1849,28 +1849,43 @@ fn reach_files_beside_a_record_are_joined_into_it_whatever_their_names_sort_to()
     );
 }
 
+/// The sited stage record the macro writes (its golden, kept byte equal by an xtask test), with the key of this crate's
+/// sample text and the given reach on its two storage parameters. The golden's own reach is `pairs` read own and `out`
+/// write own.
+fn sited_stage_json(pairs: &str, out: &str) -> String {
+    let written = include_str!("testdata/reach/stage.site.kernel.json").replace("\r\n", "\n");
+    assert!(!written.contains("\"source\""));
+    let mut json = written.replacen("0123456789abcdef", SAMPLE_KEY, 1);
+    for (name, read, write, new) in [("pairs", "own", "none", pairs), ("out", "none", "own", out)] {
+        let block = format!(
+            "\"name\": \"{name}\",\n      \"reach\": {{\n        \"read\": \"{read}\",\n        \"write\": \"{write}\"\n      }}"
+        );
+        assert!(json.contains(&block), "{name}");
+        json = json.replacen(
+            &block,
+            &format!("\"name\": \"{name}\",\n      \"reach\": {new}"),
+            1,
+        );
+    }
+    json
+}
+
 #[test]
 fn a_batch_stage_record_without_a_source_joins_its_reach_files_beside_its_sites() {
     // A stage's record is a call-site record (no `source`, its sites in a sidecar) of schema 6, as the macro writes it.
-    let sited = |pairs: &str, out: &str| {
-        let json = reach_record_json(Some(pairs), Some(out));
-        let source = "  \"source\": {\n    \"file\": \"src/lib.rs\",\n    \"lines\": [\n      [3, 9, 12],\n      [5, 5, 14]\n    ]\n  },\n";
-        assert!(json.contains(source));
-        json.replace(source, "")
-    };
     let scratch = Scratch::new("sited reach");
     let directory = scratch.0.join("records");
     fs::create_dir_all(&directory).unwrap();
     let write = |name: &str, text: &str| fs::write(directory.join(name), text).unwrap();
     write(
         &format!("{SAMPLE_KEY}.kernel.json"),
-        &sited(WRITES_OWN, WRITES_OWN),
+        &sited_stage_json(WRITES_OWN, WRITES_OWN),
     );
     write(&format!("{SAMPLE_KEY}.slang"), SAMPLE_SLANG);
     write(SITE_LIB_NAME, SITE_LIB_JSON);
     write(
         &format!("{SAMPLE_KEY}.ffffffffffffffff.reach.json"),
-        &sited(READS_ANY, WRITES_OWN),
+        &sited_stage_json(READS_ANY, WRITES_OWN),
     );
     let records = read_records(&directory).unwrap();
     let [record] = &records[..] else {
@@ -1895,20 +1910,22 @@ fn a_reach_file_that_differs_from_its_record_outside_reach_is_refused() {
             "\"workgroup_size\": [32, 1, 1]",
         )
     };
-    let sited = |json: String| {
-        let source = "  \"source\": {\n    \"file\": \"src/lib.rs\",\n    \"lines\": [\n      [3, 9, 12],\n      [5, 5, 14]\n    ]\n  },\n";
-        assert!(json.contains(source));
-        json.replace(source, "")
+    // The unsited case is the plain record; the sited case is the macro's sited golden.
+    let record = |is_sited: bool, pairs: &str, out: &str| {
+        if is_sited {
+            sited_stage_json(pairs, out)
+        } else {
+            reach_record_json(Some(pairs), Some(out))
+        }
     };
     for is_sited in [false, true] {
-        let shape = |json: String| if is_sited { sited(json) } else { json };
         let scratch = Scratch::new("reach file of another kernel");
         let directory = scratch.0.join("records");
         fs::create_dir_all(&directory).unwrap();
         let write = |name: &str, text: &str| fs::write(directory.join(name), text).unwrap();
         write(
             &format!("{SAMPLE_KEY}.kernel.json"),
-            &shape(reach_record_json(Some(WRITES_OWN), Some(WRITES_OWN))),
+            &record(is_sited, WRITES_OWN, WRITES_OWN),
         );
         write(&format!("{SAMPLE_KEY}.slang"), SAMPLE_SLANG);
         if is_sited {
@@ -1916,10 +1933,7 @@ fn a_reach_file_that_differs_from_its_record_outside_reach_is_refused() {
         }
         write(
             &format!("{SAMPLE_KEY}.ffffffffffffffff.reach.json"),
-            &shape(other_size(reach_record_json(
-                Some(READS_ANY),
-                Some(WRITES_OWN),
-            ))),
+            &other_size(record(is_sited, READS_ANY, WRITES_OWN)),
         );
         let error = read_records(&directory).unwrap_err();
         assert!(

@@ -4,10 +4,14 @@
 use std::{fs, path::Path};
 
 /// `(the copy in gust-compute-macros, the copy in cargo-gust)`, relative to the workspace root.
-const COPIES: [(&str, &str); 2] = [
+const COPIES: [(&str, &str); 3] = [
     (
         "crates/gust-macros/tests/golden/stage.kernel.json",
         "crates/cargo-gust/src/testdata/reach/stage.kernel.json",
+    ),
+    (
+        "crates/gust-macros/tests/golden/stage.site.kernel.json",
+        "crates/cargo-gust/src/testdata/reach/stage.site.kernel.json",
     ),
     (
         "crates/gust-macros/tests/golden/frames.fusion.json",

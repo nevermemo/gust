@@ -1155,8 +1155,9 @@ numbers of this page are kept, so this section carries the number 5a.
 ## 6. Atomics
 
 - **GPU (exists).** `atomic_add`, `atomic_min`, `atomic_max`, `atomic_exchange` and `atomic_compare_exchange` are
-  statement-only calls on `RWStructuredBuffer<u32>` or `<i32>` elements (`i32` has no min or max), with one exception:
-  the old value of `atomic_add` may be bound by a `let` (`m11.fetch`, below). WGSL section 17.8:
+  statement-only calls on `RWStructuredBuffer<u32>` or `<i32>` elements (`i32` has no min or max), with two exceptions:
+  the old value of `atomic_add` and of `atomic_exchange` may be bound by a `let` (`m11.fetch`, `m14.xchg`, below).
+  WGSL section 17.8:
   "All atomic built-in functions use a relaxed memory ordering." and "No synchronization or ordering guarantees apply
   between atomic and non-atomic memory accesses". Ordering holds only among atomic operations on the same location,
   and GUST offers no stronger ordering. Do not use an atomic to publish non-atomic data to another invocation in the
@@ -1175,7 +1176,8 @@ numbers of this page are kept, so this section carries the number 5a.
   through a sealed helper trait, so a float receiver stays a rustc error (the validator already rejects it). Because the
   twin runs one invocation at a time, a plain read-modify-write is atomic. The shadow functions return the old value
   (the exchange and the arithmetic ones) or whether the swap happened (compare-exchange); in a kernel only the old
-  value of `atomic_add` is observable (`m11.fetch`, below), the others are statement-only. The twin's
+  value of `atomic_add` and of `atomic_exchange` is observable (`m11.fetch`, `m14.xchg`, below), the others are
+  statement-only. The twin's
   compare-exchange never fails spuriously.
 - **Deferred writes in a batch stage (slice m14.defer1a, D298).** `b.deferred::<T, LastWriter>(n)` declares a handle that
   a stage with `deferred(&mut owner)` writes at places its rows compute, several rows to one place: `owner[place] =
@@ -1228,9 +1230,24 @@ numbers of this page are kept, so this section carries the number 5a.
   returns the prefix sums in invocation order (the invocation with id k gets k for adds of 1 to a cell that held 0):
   one member of the set, its own order and nothing else. Tests of such kernels compare sets (the multiset of values or of the ids written by slot, with
   every slot below the count filled and none above), never a per-invocation GPU value, and never the twin's slot against
-  the GPU's. The value of `atomic_min`, `atomic_max`, `atomic_exchange` and `atomic_compare_exchange`, and the value of
-  `atomic_add` in any other position (an operand, an index, an argument, an assignment, a condition), stay
+  the GPU's. The value of `atomic_min`, `atomic_max` and `atomic_compare_exchange`, and the value of `atomic_add` or
+  `atomic_exchange` in any other position (an operand, an index, an argument, an assignment, a condition), stay
   `GUST-E0606`.
+- **The old value of `atomic_exchange` (`m14.xchg`).** `let old = atomic_exchange(&mut c[i], v);` (also `i32`, and with
+  a type annotation) binds the value the cell held before this invocation's store, under the same position rule as
+  `atomic_add`: the call is the whole initializer of a `let`. It lowers to `c[i].exchange(..)` (Slang's
+  `Atomic<T>.exchange` returns the old value; the emitted WGSL binds the result of `atomicExchange`). For a cell that
+  receives only `atomic_exchange` in the dispatch, the old values returned, together with the cell's final value, are a
+  permutation of the cell's initial value together with the values stored: every stored value is seen by exactly one
+  later invocation or is the final value. Which invocation gets which is unspecified on the GPU (WGSL 17.8: ordering
+  holds among the atomic operations on one location). This is not the prefix-sum statement of `atomic_add`. The twin
+  gives each invocation the value stored by the one before it in ascending order (the first gets the initial value) and
+  the last store stays, so a list pushed this way is exactly descending by row on the twin and some permutation on the
+  GPU: tests compare the permutation, or the set of ids reached from each list head, never a per-invocation GPU value
+  and never the twin's order with the GPU's, and the twin cannot show a reader that reverses where it should sort. A
+  store of the old value (`next[i] = old;`) is a non-atomic store, so it is not visible to another invocation of the
+  same dispatch: walk such a list in a later dispatch (or on the host) only. In a batch atomic stage `atomic_exchange`
+  stays `GUST-E1027`.
 - **Compare-exchange may fail spuriously.** WGSL's only compare-exchange is `atomicCompareExchangeWeak` (17.8.5):
   "The equality comparison may spuriously fail on some implementations." So even an uncontended compare-exchange
   that should succeed is not guaranteed to, and in the contended case the unchanged value (999 in the ledger case)
@@ -1252,8 +1269,9 @@ numbers of this page are kept, so this section carries the number 5a.
   on the GPU and 11 on the twin. For the contended
   exchange the GPU must end in 0 to 256 and for the contended compare-exchange in 1 to 257 or at the unchanged 999
   (the weak compare-exchange may fail every attempt); the twin is asserted at 256 and at 1 respectively, and never
-  compared with the GPU there. The returned old value of an atomic is observable in GPU code for `atomic_add` only
-  (`m11.fetch`, `crates/gust-wgpu/tests/fetch.rs`: the scatter and the signed ticket, compared as sets); for the others
+  compared with the GPU there. The returned old value of an atomic is observable in GPU code for `atomic_add`
+  (`m11.fetch`) and `atomic_exchange` (`m14.xchg`) only (`crates/gust-wgpu/tests/fetch.rs`: the scatter and the signed
+  ticket, compared as sets; the exchange permutation and the list push); for the others
   it is not (statement-only), and the twin returns it and `runtime.rs` unit-tests it.
 - **Weak compare-exchange on the GPU (D47).** The compare-exchange success cases (a single invocation, 7 to 11 and -5 to
   11) are asserted as the set `{7, 11}` and `{-5, 11}` on the GPU, because WGSL allows a spurious failure there too
@@ -1409,7 +1427,10 @@ Radeon 890M only.
   exchange and compare-exchange, where the targets are allowed to differ (KM-09). The old value of `atomic_add`
   (`fetch.rs`, `m11.fetch`): a scatter of items to cells by the slot that the old value gives (one invocation per
   workgroup and a 64-wide workgroup with a bounds check, which exercises wave-aggregated atomics), a signed ticket cell,
-  and a `u32` ticket cell that wraps past 2^32, compared as sets on the GPU (Radeon 890M only) and on the twin.
+  and a `u32` ticket cell that wraps past 2^32, compared as sets on the GPU (Radeon 890M only) and on the twin. The old
+  value of `atomic_exchange` (`fetch.rs`, `m14.xchg`): one contended `u32` cell in 64-wide workgroups and one signed cell
+  (the old values and the final value are a permutation of the initial value and the stores), and a keyed list push
+  (`head`, `next`) whose host walk reaches every writer of each key once and ends at 0.
 - **The wrapping methods** (slice m7.w): `wrapping_add`, `wrapping_sub`, `wrapping_mul` and `wrapping_neg` on `u32` and
   `i32`, asserted equal on the GPU, on the twin, in plain Rust's own `wrapping_*` and against exact `i128` arithmetic
   reduced modulo 2^32, over every operation on every pair of seven edge values per type, including `u32::MAX`,
@@ -1795,8 +1816,8 @@ sources non-negative and in range; these cases are not tested on the GPU.
 ### Refused, with codes
 
 **Two atomics on one cell in an assignment are refused (m9.z).** The old value of an atomic is not an operand in a
-`#[gpu_module]` body (the CPU twin returns it; section 6; the one exception since `m11.fetch` is the old value of `atomic_add`
-as the whole initializer of a `let`), so `out[atomic_add(&mut c[i], 1u32) as usize] = atomic_add(&mut c[i], 10u32);`
+`#[gpu_module]` body (the CPU twin returns it; section 6; the exceptions are the old value of `atomic_add` since
+`m11.fetch` and of `atomic_exchange` since `m14.xchg`, each as the whole initializer of a `let`), so `out[atomic_add(&mut c[i], 1u32) as usize] = atomic_add(&mut c[i], 10u32);`
 and `let i = atomic_add(&mut c[i], 1u32) + 1u32;` are refused with `GUST-E0606` (an atomic as a value). Any ordinary read or
 write of a buffer that the kernel also uses atomically, an index that reads the atomic cell among them, is refused with
 `GUST-E0607`; the regression test

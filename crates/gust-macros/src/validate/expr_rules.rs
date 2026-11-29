@@ -67,16 +67,20 @@ pub(super) fn atomic_operation_name(path: &syn::ExprPath) -> Option<&'static str
     }
 }
 
-/// The call, when `expression` is exactly an `atomic_add(..)` call: the one atomic whose old value a `let` may bind
-/// (slice m11.fetch). Parentheses and groups around it are not looked through, so the form stays one spelling.
-pub(super) fn fetch_add_call(expression: &syn::Expr) -> Option<&syn::ExprCall> {
+/// The operation and call, when `expression` is exactly an `atomic_add(..)` or `atomic_exchange(..)` call: the atomics
+/// whose old value a `let` may bind (slices m11.fetch, m14.xchg). Parentheses and groups around it are not looked
+/// through, so the form stays one spelling.
+pub(super) fn fetch_value_call(expression: &syn::Expr) -> Option<(&'static str, &syn::ExprCall)> {
     let syn::Expr::Call(call) = expression else {
         return None;
     };
     let syn::Expr::Path(path) = call.func.as_ref() else {
         return None;
     };
-    (atomic_operation_name(path) == Some("atomic_add")).then_some(call)
+    match atomic_operation_name(path) {
+        Some(op @ ("atomic_add" | "atomic_exchange")) => Some((op, call)),
+        _ => None,
+    }
 }
 
 /// Whether an expression is an integer literal with value zero, including a

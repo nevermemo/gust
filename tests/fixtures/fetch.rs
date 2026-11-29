@@ -58,4 +58,48 @@ mod fetch {
             out[id.x] = old;
         }
     }
+
+    // m14.xchg: the old value of `atomic_exchange`, bound by a `let`. For a cell that receives only exchanges, the old
+    // values together with the cell's final value are a permutation of the initial value and the stored values.
+
+    /// One contended `u32` cell in 64-wide workgroups: invocation `k` stores `k + 1` and keeps the old value.
+    #[kernel(workgroup_size(64, 1, 1))]
+    pub fn xchg_cell(
+        id: SV_DispatchThreadID,
+        mut cell: RWStructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        if id.x < out.len() {
+            let old = atomic_exchange(&mut cell[0u32], id.x + 1u32);
+            out[id.x] = old;
+        }
+    }
+
+    /// One signed cell: invocation `k` stores `vals[k]` and keeps the old value.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn xchg_signed(
+        id: SV_DispatchThreadID,
+        vals: StructuredBuffer<int>,
+        mut cell: RWStructuredBuffer<int>,
+        mut out: RWStructuredBuffer<int>,
+    ) {
+        let old: i32 = atomic_exchange(&mut cell[0u32], vals[id.x]);
+        out[id.x] = old;
+    }
+
+    /// The lock-free list push: item `i` links itself in front of the list of its key (`head` holds `i + 1`, `0` ends
+    /// the list), and keeps the previous head as its `next`. The list is walked in a later dispatch (on the host).
+    #[kernel(workgroup_size(64, 1, 1))]
+    pub fn list_push(
+        id: SV_DispatchThreadID,
+        keys: StructuredBuffer<uint>,
+        mut head: RWStructuredBuffer<uint>,
+        mut next: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        if i < keys.len() {
+            let old = atomic_exchange(&mut head[keys[i]], i + 1u32);
+            next[i] = old;
+        }
+    }
 }

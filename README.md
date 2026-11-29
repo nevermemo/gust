@@ -1359,8 +1359,8 @@ The direct syntax translator currently supports:
   which carry the emitted names; `rust_type` and your Rust source keep the spelling you wrote (m6.k, D17);
 - atomics on `RWStructuredBuffer<u32/i32>` elements: `atomic_add`,
   `atomic_exchange`, and `atomic_compare_exchange`, plus unsigned-only
-  `atomic_min`/`atomic_max` (T10); statements, except that the old value of `atomic_add` may be the
-  initializer of a `let` (m11.fetch);
+  `atomic_min`/`atomic_max` (T10); statements, except that the old value of `atomic_add` or `atomic_exchange` may be the
+  initializer of a `let` (m11.fetch, m14.xchg);
 - bounded `for i in start..end` loops whose bounds type-check as 32-bit integers,
   with `break`/`continue` (the end bound is evaluated once; see D18);
 - `wrapping_add`, `wrapping_sub`, `wrapping_mul` and `wrapping_neg` on `u32` and `i32` (m7.w, D87): the plain Slang

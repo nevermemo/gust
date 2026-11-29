@@ -422,10 +422,11 @@ impl<'ast> Visit<'ast> for RestrictedVisitor {
                 self.reject(
                     Code::AtomicAsValue,
                     call,
-                    &if op == "atomic_add" {
-                        "`atomic_add` gives its old value only as the whole initializer of a `let` (`let old = \
-                         atomic_add(&mut c[i], 1u32);`); anywhere else it is supported only as a statement"
-                            .to_owned()
+                    &if matches!(op, "atomic_add" | "atomic_exchange") {
+                        format!(
+                            "`{op}` gives its old value only as the whole initializer of a `let` (`let old = \
+                             {op}(&mut c[i], 1u32);`); anywhere else it is supported only as a statement"
+                        )
                     } else {
                         format!("`{op}` is supported only as a statement, not as a value")
                     },
@@ -1769,15 +1770,15 @@ impl<'ast> Visit<'ast> for RestrictedVisitor {
             // an untyped `let` has a type its arms show is decided where the type is inferred, when Slang is emitted.
             self.visit_pat(&local.pat);
             self.check_switch_match(value_match, MatchForm::Value);
-        } else if let Some(call) = local
+        } else if let Some((op, call)) = local
             .init
             .as_ref()
-            .and_then(|initial| fetch_add_call(&initial.expr))
+            .and_then(|initial| fetch_value_call(&initial.expr))
         {
-            // The old value of `atomic_add` (slice m11.fetch): the whole initializer of a `let`, and nothing else. In
-            // any other position the value stays refused (`GUST-E0606`), so no order-sensitive form is reachable.
+            // The old value of `atomic_add` or `atomic_exchange` (slices m11.fetch, m14.xchg): the whole initializer
+            // of a `let`, and nothing else. In any other position the value stays refused (`GUST-E0606`).
             self.visit_pat(&local.pat);
-            self.validate_atomic("atomic_add", call);
+            self.validate_atomic(op, call);
         } else {
             visit::visit_local(self, local);
         }

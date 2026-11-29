@@ -1593,8 +1593,13 @@ pub(crate) struct GpuSuitePin {
 /// fourteen tests in the new file; a review round added one (the reverse store at a split launch), so the pin is that
 /// count plus one, and the new file alone printed 15 passed on both adapters. Merged on 721 over 74 (m14.bzpre
 /// first): 744 over 75, measured by the full Gpu suite on the merged tree on the Radeon 890M and on the RTX 5090.
+///
+/// Slice m14.xchg, on 744 over 75: 744 over 75 became 749 over 75. The old value of `atomic_exchange` adds five tests
+/// to the existing `tests/fetch.rs` (the contended cell in 64-wide workgroups, the signed cell, the list push, the
+/// twin's own order, the emitted WGSL), so the one `test result:` line of that file is unchanged. Updated by count, not
+/// from a full Gpu suite run.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 744,
+    passed: 749,
     result_lines: 75,
 };
 

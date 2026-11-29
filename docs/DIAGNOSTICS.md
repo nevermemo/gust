@@ -1303,10 +1303,10 @@ Decision: T10.
 
 ### GUST-E0606 atomic as a value
 
-Atomics are statements; the old value is not returned. The one exception is `atomic_add` as the whole initializer of a `let`.
+Atomics are statements; the old value is not returned. The exceptions are `atomic_add` and `atomic_exchange` as the whole initializer of a `let`.
 Reached through `#[gpu_module]`.
-Rejected: `let old = atomic_exchange(&mut c[0], 1u32);`, `if atomic_compare_exchange(..) { .. }`, `out[atomic_add(&mut c[0], 1u32) as usize] = 1u32;`, `let old = atomic_add(&mut c[0], 1u32) + 1u32;`.
-Write instead: call it as a statement on its own line; for the old value of `atomic_add`, `let old = atomic_add(&mut c[0], 1u32);` and use `old` afterwards.
+Rejected: `let old = atomic_min(&mut c[0], 1u32);`, `if atomic_compare_exchange(..) { .. }`, `out[atomic_add(&mut c[0], 1u32) as usize] = 1u32;`, `let old = atomic_add(&mut c[0], 1u32) + 1u32;`, `out[0] = atomic_exchange(&mut c[0], 1u32);`.
+Write instead: call it as a statement on its own line; for the old value of `atomic_add` or `atomic_exchange`, `let old = atomic_exchange(&mut c[0], 1u32);` and use `old` afterwards.
 Decision: T10.
 
 ### GUST-E0607 direct access to an atomic buffer

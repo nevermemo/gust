@@ -263,3 +263,250 @@ fn unsigned_atomic_add_old_values_wrap_modulo_2_pow_32() {
     twin.sort_unstable();
     assert_eq!(twin, expected_sorted, "twin: the same set as the GPU");
 }
+
+// ---- m14.xchg: the old value of `atomic_exchange` ----------------------------------------------------------------
+//
+// For a cell that receives only exchanges, the old values returned together with the cell's final value are a
+// permutation of the cell's initial value together with the values stored (docs/SEMANTICS.md, section 6). Which
+// invocation gets which value is unspecified on the GPU, so no test compares a per-invocation GPU value or the twin's
+// order with the GPU's.
+
+/// Sorted copy.
+fn sorted<T: Ord + Clone>(values: &[T]) -> Vec<T> {
+    let mut copy = values.to_vec();
+    copy.sort_unstable();
+    copy
+}
+
+#[test]
+fn atomic_exchange_old_values_and_final_value_permute_the_stores_in_64_wide_workgroups() {
+    // 1000 is not a multiple of 64: the last workgroup is partial and the kernel bounds-checks.
+    const N: u32 = 1000;
+    const START: u32 = 7777;
+    // Initial value plus the stores `1..=N`.
+    let expected = sorted(&std::iter::once(START).chain(1..=N).collect::<Vec<_>>());
+
+    let device = common::device();
+    let info = device.adapter_info();
+    eprintln!("adapter: {} backend: {:?}", info.name, info.backend);
+    let cell = device.create_typed_buffer("xchg cell", &[START], GpuBufferAccess::ReadWrite);
+    let out = device.create_typed_buffer(
+        "xchg out",
+        &vec![u32::MAX; N as usize],
+        GpuBufferAccess::ReadWrite,
+    );
+    device
+        .dispatch_buffers(
+            &fetch::xchg_cell::DESCRIPTOR,
+            N,
+            &[
+                BufferBinding::read_write(&cell).independent_length(),
+                BufferBinding::read_write(&out).independent_length(),
+            ],
+        )
+        .unwrap();
+    let final_cell = device.read_typed_buffer(&cell).unwrap();
+    assert_eq!(final_cell.len(), 1);
+    let gpu = device.read_typed_buffer(&out).unwrap();
+    let mut seen = gpu.clone();
+    seen.push(final_cell[0]);
+    assert_eq!(
+        sorted(&seen),
+        expected,
+        "gpu: old values plus the final value are a permutation of the initial value and the stores"
+    );
+    eprintln!("xchg cell: n={N} permutation=true final={}", final_cell[0]);
+}
+
+#[test]
+fn signed_atomic_exchange_old_values_and_final_value_permute_the_stores() {
+    const N: u32 = 301;
+    const START: i32 = i32::MIN + 5;
+    // Distinct stores of both signs.
+    let vals: Vec<i32> = (0..N as i32).map(|k| (k - 150) * 37).collect();
+    let expected = sorted(
+        &std::iter::once(START)
+            .chain(vals.iter().copied())
+            .collect::<Vec<_>>(),
+    );
+
+    let device = common::device();
+    let info = device.adapter_info();
+    eprintln!("adapter: {} backend: {:?}", info.name, info.backend);
+    let value_buffer = device.create_typed_buffer("xchg vals", &vals, GpuBufferAccess::ReadOnly);
+    let cell = device.create_typed_buffer("xchg signed cell", &[START], GpuBufferAccess::ReadWrite);
+    let out = device.create_typed_buffer(
+        "xchg signed out",
+        &vec![i32::MAX; N as usize],
+        GpuBufferAccess::ReadWrite,
+    );
+    device
+        .dispatch_buffers(
+            &fetch::xchg_signed::DESCRIPTOR,
+            N,
+            &[
+                BufferBinding::read_only(&value_buffer).independent_length(),
+                BufferBinding::read_write(&cell).independent_length(),
+                BufferBinding::read_write(&out).independent_length(),
+            ],
+        )
+        .unwrap();
+    let mut seen = device.read_typed_buffer(&out).unwrap();
+    seen.extend(device.read_typed_buffer(&cell).unwrap());
+    assert_eq!(
+        sorted(&seen),
+        expected,
+        "gpu: the signed old values plus the final value are a permutation of the initial value and the stores"
+    );
+}
+
+/// Walks the list of every key from `head` through `next` on the host. Every item must be reached from the head of
+/// its own key exactly once, each list must end at 0, and the lists together must cover all items. Returns the
+/// number of items reached.
+fn check_lists(who: &str, keys: &[u32], head: &[u32], next: &[u32], cells: &[Vec<u32>]) -> usize {
+    assert_eq!(head.len(), CELLS as usize, "{who}: head length");
+    assert_eq!(next.len(), keys.len(), "{who}: next length");
+    let mut reached_total = 0;
+    let mut seen = vec![0u32; keys.len()];
+    for (key, expected) in cells.iter().enumerate() {
+        let mut reached = Vec::new();
+        let mut link = head[key];
+        while link != 0 {
+            assert!(
+                reached.len() <= expected.len(),
+                "{who}: the list of key {key} is longer than its writers (a cycle or a foreign link)"
+            );
+            let item = (link - 1) as usize;
+            assert!(item < keys.len(), "{who}: link {link} is not an item");
+            assert_eq!(
+                keys[item] as usize, key,
+                "{who}: item {item} is in the list of key {key}"
+            );
+            seen[item] += 1;
+            reached.push(item as u32);
+            link = next[item];
+        }
+        reached_total += reached.len();
+        assert_eq!(
+            sorted(&reached),
+            *expected,
+            "{who}: the items reached from the head of key {key} are not its writers"
+        );
+    }
+    assert!(
+        seen.iter().all(|&count| count == 1),
+        "{who}: an item is reached other than once"
+    );
+    reached_total
+}
+
+#[test]
+fn atomic_exchange_list_push_reaches_every_writer_of_each_key_once() {
+    let (keys, cells) = host_cells();
+    let heaviest = cells.iter().map(Vec::len).max().unwrap();
+    assert!(
+        heaviest > 500,
+        "the test needs a contended key, got {heaviest}"
+    );
+
+    let device = common::device();
+    let info = device.adapter_info();
+    eprintln!("adapter: {} backend: {:?}", info.name, info.backend);
+    let key_buffer = device.create_typed_buffer("xchg keys", &keys, GpuBufferAccess::ReadOnly);
+    let head = device.create_typed_buffer(
+        "xchg head",
+        &[0u32; CELLS as usize],
+        GpuBufferAccess::ReadWrite,
+    );
+    let next = device.create_typed_buffer(
+        "xchg next",
+        &vec![UNWRITTEN; ITEMS as usize],
+        GpuBufferAccess::ReadWrite,
+    );
+    device
+        .dispatch_buffers(
+            &fetch::list_push::DESCRIPTOR,
+            ITEMS,
+            &[
+                BufferBinding::read_only(&key_buffer).independent_length(),
+                BufferBinding::read_write(&head).independent_length(),
+                BufferBinding::read_write(&next).independent_length(),
+            ],
+        )
+        .unwrap();
+    // The walk is a later step (the host), never the same dispatch (docs/SEMANTICS.md, section 6).
+    let gpu_head = device.read_typed_buffer(&head).unwrap();
+    let gpu_next = device.read_typed_buffer(&next).unwrap();
+    let reached = check_lists("gpu", &keys, &gpu_head, &gpu_next, &cells);
+    assert_eq!(reached, ITEMS as usize);
+    eprintln!(
+        "xchg list: items={ITEMS} keys={CELLS} heaviest={heaviest} every_writer_once=true ends_at_0=true"
+    );
+}
+
+#[test]
+fn atomic_exchange_twin_gives_each_invocation_the_previous_ones_value() {
+    // The twin runs invocations one at a time in ascending order, so invocation `k` gets the value stored by `k - 1`
+    // (the first gets the initial value) and the last store stays. Asserted on its own, never against the GPU.
+    const N: u32 = 1000;
+    const START: u32 = 7777;
+    let cpu = CpuDevice::new();
+    let cell = cpu.buffer(&[START]);
+    let out = cpu.buffer(&vec![u32::MAX; N as usize]);
+    fetch::xchg_cell::dispatch(&cpu, N, Independent(&cell), Independent(&out)).unwrap();
+    let expected: Vec<u32> = std::iter::once(START).chain(1..N).collect();
+    assert_eq!(
+        out.read(),
+        expected,
+        "twin: the previous invocation's value"
+    );
+    assert_eq!(cell.read(), vec![N], "twin: the last store stays");
+
+    let (keys, cells) = host_cells();
+    let head = cpu.buffer(&[0u32; CELLS as usize]);
+    let next = cpu.buffer(&vec![UNWRITTEN; ITEMS as usize]);
+    let key_buffer = cpu.buffer(&keys);
+    fetch::list_push::dispatch(
+        &cpu,
+        ITEMS,
+        Independent(&key_buffer),
+        Independent(&head),
+        Independent(&next),
+    )
+    .unwrap();
+    let (head, next) = (head.read(), next.read());
+    check_lists("twin", &keys, &head, &next, &cells);
+    // The twin's own order: each list is exactly descending by item, so the head is the highest writer.
+    for (key, writers) in cells.iter().enumerate() {
+        assert_eq!(
+            head[key],
+            writers.last().map_or(0, |&item| item + 1),
+            "twin head of key {key}"
+        );
+    }
+    for (item, &link) in next.iter().enumerate() {
+        let before = cells[keys[item] as usize]
+            .iter()
+            .rev()
+            .find(|&&other| (other as usize) < item);
+        assert_eq!(
+            link,
+            before.map_or(0, |&other| other + 1),
+            "twin next of item {item}"
+        );
+    }
+}
+
+#[test]
+fn atomic_exchange_old_value_is_bound_in_the_emitted_wgsl() {
+    let wgsl = gust::slang::compile_wgsl(&fetch::list_push::DESCRIPTOR).unwrap();
+    eprintln!("XCHG-WGSL:\n{wgsl}");
+    assert!(
+        wgsl.lines().any(|line| {
+            let line = line.trim_start();
+            (line.starts_with("let ") || line.starts_with("var "))
+                && line.contains("= atomicExchange(")
+        }),
+        "the old value is the result of `atomicExchange`: {wgsl}"
+    );
+}

@@ -5,7 +5,7 @@
 //! second result is a struct row: `u32` + `Row` and `f32` + `Row`).
 //!
 //! ```text
-//! gust-bench fusion run   --out FILE [--adapter NAME] [--cells early|full|w|s] [--sizes N,N] [--rounds N] [--seed N]
+//! gust-bench fusion run   --out FILE [--adapter NAME] [--cells early|full|w|s|d] [--sizes N,N] [--rounds N] [--seed N]
 //!                         [--frames N] [--warmup N]
 //! gust-bench fusion probe --out FILE [--adapter NAME]
 //! ```
@@ -14,6 +14,11 @@
 //! `tests/precompiled/app`, written as a user writes them with `gpu_batch!`, at 1000 rows: arm F is the
 //! batch with `fuse(on);` (the grouping on), arm U the batch as written, U2 a second copy of U. `--cells w` runs those two
 //! cells alone.
+//!
+//! The pfdflt spike (`--cells d`, never in `full`): Form A heavy as a `gpu_batch!` block at 2^10 and 2^12 rows with 64, 256 and
+//! 1024 loop steps per stage, arms F (`fuse(on);`), U and U2, each at level `Frame` (the reading) and at level `Passes`
+//! (the per-pass record), small-size protocol, the mean of the frames stored beside the median
+//! (`plans/perf/prereg-pfdflt.md`).
 //!
 //! Three structural cells (`--cells s`, also in `full`; untimed) are the pairs the rule never fuses: no read in common, some
 //! reads in common, and a shared input read at another index. Each is written as plain `let`s with `fuse(on);`
@@ -92,7 +97,7 @@ fn row_value(i: u32) -> Row {
 /// The structural forms, in the order of the cells.
 const STRUCTURAL: [Form; 3] = [Form::SDisjoint, Form::SPartly, Form::SOther];
 
-const USAGE: &str = "usage: gust-bench fusion run --out FILE [--adapter NAME] [--cells early|full|w|s] [--sizes N,N] [--rounds N] [--seed N] [--frames N] [--warmup N]\n       gust-bench fusion probe --out FILE [--adapter NAME]";
+const USAGE: &str = "usage: gust-bench fusion run --out FILE [--adapter NAME] [--cells early|full|w|s|d] [--sizes N,N] [--rounds N] [--seed N] [--frames N] [--warmup N]\n       gust-bench fusion probe --out FILE [--adapter NAME]";
 
 /// The rounds of a cell (the spike's), and the frames of a small-size visit.
 const ROUNDS: usize = 30;
@@ -146,6 +151,9 @@ struct Frame {
     host: Duration,
     /// The whole buffers of the results, as words, in the order of the arm's outputs; empty when no ticket was taken.
     outputs: Vec<Vec<u32>>,
+    /// The passes of the frame at level `Passes` (the stages' names joined by `,`, and the pass's duration in ns), in
+    /// order; empty at the other levels.
+    passes: Vec<(String, f64)>,
 }
 
 /// A built batch of one form on one device, which runs frames.
@@ -225,13 +233,13 @@ where
                     .collect(),
             );
         }
-        let span = pollster::block_on(time)
-            .map_err(text)?
-            .map(|times| times.span);
+        let times = pollster::block_on(time).map_err(text)?;
+        let span = times.as_ref().map(|times| times.span);
         Ok(Frame {
             span,
             host,
             outputs,
+            passes: pass_record(times.as_ref()),
         })
     }
 
@@ -252,6 +260,19 @@ where
                 .collect()
         }))
     }
+}
+
+/// The passes of a timed frame: the names of each pass's stages joined by `,`, and its duration in ns.
+fn pass_record(times: Option<&gust::batch::FrameTimes>) -> Vec<(String, f64)> {
+    times
+        .map(|times| {
+            times
+                .passes
+                .iter()
+                .map(|pass| (pass.stages.join(","), nanos(pass.duration)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 // ---- Form W: whole batches ----
@@ -355,13 +376,13 @@ where
                     .collect(),
             })
             .collect();
-        let span = pollster::block_on(time)
-            .map_err(text)?
-            .map(|times| times.span);
+        let times = pollster::block_on(time).map_err(text)?;
+        let span = times.as_ref().map(|times| times.span);
         Ok(Frame {
             span,
             host,
             outputs,
+            passes: pass_record(times.as_ref()),
         })
     }
 
@@ -996,9 +1017,75 @@ macro_rules! forms {
     };
 }
 
+/// The heavy pair of the pfdflt spike as a user writes it: a `gpu_batch!` block of two siblings that share both inputs,
+/// each a loop of `$steps` iterations (the count is a compile-time constant of the kernel, so it is a token here). The
+/// bodies at 64 steps are the text of Form A heavy. `$fuse` is `fuse(on);` (arm F) or nothing (arm U).
+macro_rules! heavy_batch {
+    ($device:ident, $n:ident, $level:ident, $steps:tt, { $($fuse:tt)* }) => {
+        gpu_batch!("heavy", on($device); in_flight(1); $($fuse)* |b| {
+            b.frame_timing($level);
+            let x = b.input::<u32>($n);
+            let y = b.input::<u32>($n);
+            let p = gpu_task!($n, |i| -> u32 {
+                let mut v = x[i] % 65521u32;
+                for _k in 0u32..$steps { v = (v * 3u32 + y[i]) % 65521u32; }
+                v
+            });
+            let q = gpu_task!($n, |i| -> u32 {
+                let mut v = y[i] % 65521u32;
+                for _k in 0u32..$steps { v = (v * 5u32 + x[i]) % 65521u32; }
+                v
+            });
+            (x, y, p, q)
+        })
+    };
+}
+
+/// The loop counts of the pfdflt spike's cells: each has its own kernel text in [`heavy_forms`].
+const HEAVY_STEPS: [u32; 3] = [64, 256, 1024];
+
+/// The heavy pair on one device type: `fused` is the block with `fuse(on);`, otherwise the block as written.
+macro_rules! heavy_forms {
+    ($device:ty) => {
+        pub(super) fn form_heavy(
+            device: &Arc<$device>,
+            n: u32,
+            steps: u32,
+            fused: bool,
+            level: FrameTiming,
+        ) -> Result<Whole<$device>, Error> {
+            let (batch, (x, y, p, q)) = match (steps, fused) {
+                (64, true) => heavy_batch!(device, n, level, 64u32, {
+                    fuse(on);
+                })?,
+                (64, false) => heavy_batch!(device, n, level, 64u32, {})?,
+                (256, true) => heavy_batch!(device, n, level, 256u32, {
+                    fuse(on);
+                })?,
+                (256, false) => heavy_batch!(device, n, level, 256u32, {})?,
+                (1024, true) => heavy_batch!(device, n, level, 1024u32, {
+                    fuse(on);
+                })?,
+                (1024, false) => heavy_batch!(device, n, level, 1024u32, {})?,
+                _ => unreachable!("no heavy kernel for {steps} steps (see HEAVY_STEPS)"),
+            };
+            Ok(Whole {
+                batch,
+                inputs: vec![
+                    Input::Words(x, (0..n).map(|i| <u32 as Elem>::value(0, i)).collect()),
+                    Input::Words(y, (0..n).map(|i| <u32 as Elem>::value(1, i)).collect()),
+                ],
+                outputs: vec![Output::Words(p), Output::Words(q)],
+                written: false,
+            })
+        }
+    };
+}
+
 mod on_gpu {
     use super::*;
     forms!(HeadlessDevice);
+    heavy_forms!(HeadlessDevice);
 }
 
 /// The CPU twin's builds exist only in a `--cfg gust_dual` build (D26), the build the closing series uses.
@@ -1006,6 +1093,7 @@ mod on_gpu {
 mod on_cpu {
     use super::*;
     forms!(CpuDevice);
+    heavy_forms!(CpuDevice);
 }
 
 // ---- the cells ----
@@ -1027,6 +1115,8 @@ enum Form {
     SPartly,
     /// A structural pair that reads a shared input at another index.
     SOther,
+    /// The heavy pair of the pfdflt spike (a `gpu_batch!` block, `fuse(on);` or not) with this many loop steps per stage.
+    HeavyS(u32),
 }
 
 impl Form {
@@ -1057,6 +1147,10 @@ impl Form {
             Self::SDisjoint => "S-disjoint",
             Self::SPartly => "S-partly-shared",
             Self::SOther => "S-other-index",
+            Self::HeavyS(64) => "A-heavy-s64",
+            Self::HeavyS(256) => "A-heavy-s256",
+            Self::HeavyS(1024) => "A-heavy-s1024",
+            Self::HeavyS(_) => "A-heavy-s?",
         }
     }
 
@@ -1085,6 +1179,9 @@ impl Form {
             Self::SOther => {
                 Box::new(structural_gpu(device, Pair::OtherIndex, n, level).map_err(text)?)
             }
+            Self::HeavyS(steps) => {
+                Box::new(on_gpu::form_heavy(device, n, steps, fused, level).map_err(text)?)
+            }
         })
     }
 
@@ -1109,6 +1206,9 @@ impl Form {
             }
             Self::SOther => {
                 Box::new(structural_cpu(device, Pair::OtherIndex, n, level).map_err(text)?)
+            }
+            Self::HeavyS(steps) => {
+                Box::new(on_cpu::form_heavy(device, n, steps, true, level).map_err(text)?)
             }
         })
     }
@@ -1140,6 +1240,17 @@ fn cells(set: &str, sizes: Option<&[u32]>) -> BenchResult<Vec<Cell>> {
         "s" => {
             for form in STRUCTURAL {
                 all.push(Cell { form, n: 1000 });
+            }
+        }
+        "d" => {
+            // The pfdflt spike (`plans/perf/prereg-pfdflt.md`): Form A heavy as a `gpu_batch!` block, three loop counts.
+            for k in [10, 12] {
+                for steps in HEAVY_STEPS {
+                    all.push(Cell {
+                        form: Form::HeavyS(steps),
+                        n: power(k),
+                    });
+                }
             }
         }
         "early" => {
@@ -1176,7 +1287,9 @@ fn cells(set: &str, sizes: Option<&[u32]>) -> BenchResult<Vec<Cell>> {
                 all.push(Cell { form, n: 1000 });
             }
         }
-        other => return Err(format!("--cells is early, full, w or s, not `{other}`").into()),
+        other => {
+            return Err(format!("--cells is early, full, w, s or d, not `{other}`").into());
+        }
     }
     if let Some(sizes) = sizes {
         // The sizes replace the cells' own: each form of the set once per size. The forms written for 1000 rows (W and
@@ -1483,6 +1596,268 @@ fn run_cell(cell: Cell, index: usize, rounds: usize, options: &Options) -> Bench
     value
 }
 
+// ---- the pfdflt spike's cells: timing arms at level `Frame`, record arms at level `Passes` ----
+
+fn mean(values: &[f64]) -> f64 {
+    values.iter().sum::<f64>() / values.len() as f64
+}
+
+/// A visit of a timing arm (level `Frame`), small-size protocol: the median and the mean of the frames, GPU and host.
+#[derive(Clone, Copy)]
+struct SmallVisit {
+    gpu_median: f64,
+    gpu_mean: f64,
+    host_median: f64,
+    host_mean: f64,
+}
+
+/// A visit of a record arm (level `Passes`): the span and each pass of the frames, as median and mean over them.
+struct Recorded {
+    span: (f64, f64),
+    /// The stages of each pass, its median duration and its mean duration, in the order of the frame's passes.
+    passes: Vec<(String, f64, f64)>,
+}
+
+fn visit_small(arm: &mut dyn Arm, options: &Options) -> BenchResult<SmallVisit> {
+    for _ in 0..options.warmup {
+        arm.frame(true)?;
+    }
+    let (mut gpu, mut host) = (Vec::new(), Vec::new());
+    for _ in 0..options.frames {
+        let frame = arm.frame(true)?;
+        gpu.push(nanos(
+            frame.span.ok_or("this adapter has no timestamp queries")?,
+        ));
+        host.push(nanos(frame.host));
+    }
+    Ok(SmallVisit {
+        gpu_median: median(&gpu),
+        gpu_mean: mean(&gpu),
+        host_median: median(&host),
+        host_mean: mean(&host),
+    })
+}
+
+fn visit_record(arm: &mut dyn Arm, options: &Options) -> BenchResult<Recorded> {
+    for _ in 0..options.warmup {
+        arm.frame(true)?;
+    }
+    let mut spans = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut durations: Vec<Vec<f64>> = Vec::new();
+    for k in 0..options.frames {
+        let frame = arm.frame(true)?;
+        spans.push(nanos(
+            frame.span.ok_or("this adapter has no timestamp queries")?,
+        ));
+        if k == 0 {
+            names = frame.passes.iter().map(|(name, _)| name.clone()).collect();
+            durations = vec![Vec::new(); names.len()];
+        }
+        let same = frame.passes.len() == names.len()
+            && frame
+                .passes
+                .iter()
+                .zip(&names)
+                .all(|((name, _), first)| name == first);
+        if !same {
+            return Err("the passes of a frame differ from the first frame's".into());
+        }
+        for (list, (_, duration)) in durations.iter_mut().zip(&frame.passes) {
+            list.push(*duration);
+        }
+    }
+    Ok(Recorded {
+        span: (median(&spans), mean(&spans)),
+        passes: names
+            .into_iter()
+            .zip(&durations)
+            .map(|(name, list)| (name, median(list), mean(list)))
+            .collect(),
+    })
+}
+
+/// The arms of a pfdflt cell: 0 to 2 are F, U, U2 at level `Frame` (the reading), 3 to 5 the same at level `Passes`.
+const RECORD_ARMS: usize = 6;
+
+fn run_record_cell(cell: Cell, index: usize, options: &Options) -> BenchResult<Value> {
+    let id = cell.id();
+    eprintln!("cell {id}");
+    // One device per arm, created in an order that rotates with the cell and the seed, alive until the last visit.
+    let mut order: Vec<usize> = (0..RECORD_ARMS).collect();
+    order.rotate_left((index + options.seed as usize) % RECORD_ARMS);
+    let mut created: Vec<(usize, Arc<HeadlessDevice>, Box<dyn Arm>)> = Vec::new();
+    let mut build_ms = [0.0f64; RECORD_ARMS];
+    for slot in order {
+        let (device, _) = device_for(options)?;
+        let level = if slot < 3 {
+            FrameTiming::Frame
+        } else {
+            FrameTiming::Passes
+        };
+        let started = Instant::now();
+        let built = cell.form.gpu(&device, cell.n, slot % 3 == 0, level)?;
+        build_ms[slot] = started.elapsed().as_secs_f64() * 1e3;
+        created.push((slot, device, built));
+    }
+    created.sort_by_key(|(slot, _, _)| *slot);
+    let devices: Vec<Arc<HeadlessDevice>> = created
+        .iter()
+        .map(|(_, device, _)| device.clone())
+        .collect();
+    let mut arms: Vec<Box<dyn Arm>> = created.into_iter().map(|(_, _, built)| built).collect();
+    let value = measure_record(cell, index, options, &mut arms, build_ms);
+    drop(arms);
+    release(devices)?;
+    value
+}
+
+/// A quantity of a pfdflt cell: the median and the mean of each arm in each round (F, U, U2), the ratios of the medians.
+fn record_quantity(medians: &[[Option<f64>; 3]], means: &[[Option<f64>; 3]]) -> Value {
+    let (r_rounds, r) = ratio(medians, 0, 1);
+    let (_, aa) = ratio(medians, 2, 1);
+    let valid = aa.is_some_and(|aa| (aa - 1.0).abs() <= BAND);
+    let arm_median = |rounds: &[[Option<f64>; 3]], arm: usize| -> Option<f64> {
+        let values: Vec<f64> = rounds.iter().filter_map(|round| round[arm]).collect();
+        (!values.is_empty()).then(|| median(&values))
+    };
+    let difference = |rounds: &[[Option<f64>; 3]], a: usize, b: usize| -> Option<f64> {
+        let values: Vec<f64> = rounds
+            .iter()
+            .filter_map(|round| Some(round[a]? - round[b]?))
+            .collect();
+        (!values.is_empty()).then(|| median(&values))
+    };
+    let both = |rounds: &[[Option<f64>; 3]]| -> Vec<Value> {
+        rounds
+            .iter()
+            .map(|round| json!({"F": round[0], "U": round[1], "U2": round[2]}))
+            .collect()
+    };
+    json!({
+        "median_ns": { "F": arm_median(medians, 0), "U": arm_median(medians, 1), "U2": arm_median(medians, 2) },
+        "R": r, "R_rounds": r_rounds, "U2_over_U": aa, "valid": valid,
+        "F_minus_U_ns": difference(medians, 0, 1),
+        "U2_minus_U_ns": difference(medians, 2, 1),
+        "rounds": both(medians),
+        "mean_rounds": both(means),
+        "mean_F_minus_U_ns": difference(means, 0, 1),
+    })
+}
+
+fn recorded_json(visit: &Recorded) -> Value {
+    json!({
+        "span_median_ns": visit.span.0,
+        "span_mean_ns": visit.span.1,
+        "passes": visit.passes.iter().map(|(stages, median, mean)| json!({"stages": stages, "median_ns": median, "mean_ns": mean})).collect::<Vec<_>>(),
+    })
+}
+
+fn measure_record(
+    cell: Cell,
+    index: usize,
+    options: &Options,
+    arms: &mut [Box<dyn Arm>],
+    build_ms: [f64; RECORD_ARMS],
+) -> BenchResult<Value> {
+    let id = cell.id();
+    // The whole buffers before any timing: every arm (both levels) holds U's; F also against the CPU twin's batch (the
+    // members) and the twin's fused kernel.
+    let first = read_all(arms)?;
+    let f_vs_u = first[0] == first[1];
+    let u2_vs_u = first[2] == first[1];
+    let record_vs_u = first[3..].iter().all(|outputs| *outputs == first[1]);
+    let (f_vs_cpu, f_vs_cpu_fused) = against_twin(cell, &first[0])?;
+    // The structure of a frame at level `Passes`: F one pass, a joined name; U two passes, as written.
+    let passes_f = arms[3].frame(true)?.passes;
+    let passes_u = arms[4].frame(true)?.passes;
+    let joined = passes_f.len() == 1 && passes_f[0].0.contains('+');
+    let separate = passes_u.len() == 2 && passes_u.iter().all(|(name, _)| !name.contains('+'));
+    let names = |passes: &[(String, f64)]| -> Vec<String> {
+        passes.iter().map(|(name, _)| name.clone()).collect()
+    };
+    if !(f_vs_u
+        && u2_vs_u
+        && record_vs_u
+        && f_vs_cpu != Some(false)
+        && f_vs_cpu_fused != Some(false)
+        && joined
+        && separate)
+    {
+        return Ok(json!({
+            "id": id, "form": cell.form.name(), "n": cell.n,
+            "correct": { "f_vs_u": f_vs_u, "u2_vs_u": u2_vs_u, "record_arms_vs_u": record_vs_u, "f_vs_cpu": f_vs_cpu, "f_vs_cpu_fused": f_vs_cpu_fused },
+            "passes": { "F": names(&passes_f), "U": names(&passes_u) },
+            "void": "the whole buffers of an arm differ, or F is not one grouped pass and U two as written",
+        }));
+    }
+    let mut random = Seeded(options.seed ^ (u64::from(cell.n) << 8) ^ index as u64);
+    let mut order: Vec<usize> = (0..RECORD_ARMS).collect();
+    let mut round =
+        |arms: &mut [Box<dyn Arm>]| -> BenchResult<(SmallVisit3, [Option<Recorded>; 3])> {
+            random.shuffle(&mut order);
+            let mut small: [Option<SmallVisit>; 3] = [None; 3];
+            let mut recorded: [Option<Recorded>; 3] = [None, None, None];
+            for &arm in &order {
+                if arm < 3 {
+                    small[arm] = Some(visit_small(arms[arm].as_mut(), options)?);
+                } else {
+                    recorded[arm - 3] = Some(visit_record(arms[arm].as_mut(), options)?);
+                }
+            }
+            Ok((small, recorded))
+        };
+    for _ in 0..WARM_ROUNDS {
+        round(arms)?;
+    }
+    let mut gpu_median: Vec<[Option<f64>; 3]> = Vec::new();
+    let mut gpu_mean: Vec<[Option<f64>; 3]> = Vec::new();
+    let mut host_median: Vec<[Option<f64>; 3]> = Vec::new();
+    let mut host_mean: Vec<[Option<f64>; 3]> = Vec::new();
+    let mut records: [Vec<Value>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for _ in 0..options.rounds {
+        let (small, recorded) = round(arms)?;
+        let pick = |f: fn(&SmallVisit) -> f64| -> [Option<f64>; 3] {
+            [0, 1, 2].map(|arm| small[arm].as_ref().map(f))
+        };
+        gpu_median.push(pick(|v| v.gpu_median));
+        gpu_mean.push(pick(|v| v.gpu_mean));
+        host_median.push(pick(|v| v.host_median));
+        host_mean.push(pick(|v| v.host_mean));
+        for (arm, visit) in recorded.iter().enumerate() {
+            records[arm].push(visit.as_ref().map_or(Value::Null, recorded_json));
+        }
+    }
+    // The check once more after the last round.
+    let after = read_all(arms)?;
+    let still_correct = after == first;
+    let (gpu, host) = (
+        record_quantity(&gpu_median, &gpu_mean),
+        record_quantity(&host_median, &host_mean),
+    );
+    let mut cell_json = json!({
+        "id": id, "form": cell.form.name(), "n": cell.n,
+        "protocol": "steady state, median frame of a visit (mean beside it); timing arms at level Frame, record arms at level Passes",
+        "correct": { "f_vs_u": f_vs_u, "u2_vs_u": u2_vs_u, "record_arms_vs_u": record_vs_u, "f_vs_cpu": f_vs_cpu, "f_vs_cpu_fused": f_vs_cpu_fused, "after_last_round": still_correct },
+        "dispatches_per_frame": { "F": passes_f.len(), "U": passes_u.len() },
+        "passes": { "F": names(&passes_f), "U": names(&passes_u) },
+        "build_ms": { "F": build_ms[0], "U": build_ms[1], "U2": build_ms[2], "F_passes": build_ms[3], "U_passes": build_ms[4], "U2_passes": build_ms[5] },
+        "gpu_R": gpu["R"], "gpu_valid": gpu["valid"], "gpu_U_ns": gpu["median_ns"]["U"], "host_R": host["R"], "host_valid": host["valid"],
+        "gpu": gpu,
+        "host": host,
+        "record": { "F": records[0], "U": records[1], "U2": records[2] },
+    });
+    if !still_correct {
+        cell_json["void"] = json!(
+            "the whole buffers changed between the check before the timing and the one after the last round"
+        );
+    }
+    Ok(cell_json)
+}
+
+/// What a round of the timing arms gave, in the order F, U, U2.
+type SmallVisit3 = [Option<SmallVisit>; 3];
+
 #[allow(clippy::too_many_arguments)]
 fn measure(
     cell: Cell,
@@ -1625,6 +2000,7 @@ fn run(options: &Options) -> BenchResult<bool> {
     {
         let outcome = match cell.form.pair() {
             Some(pair) => run_structural(cell, pair, options),
+            None if matches!(cell.form, Form::HeavyS(_)) => run_record_cell(cell, index, options),
             None => run_cell(cell, index, options.rounds, options),
         };
         match outcome {

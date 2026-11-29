@@ -1614,6 +1614,10 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       targets match a host loop on the twin, the Radeon 890M and the RTX 5090 (same frame, carried, flush, two
       writers, a carried ticket with a host write, dispatch and resizes). A type named only by `b.deferred` is now
       collected for the block. The fold stays held (D298).
+    - The 5090 2^20 question closed (D304): the registered repeat in a second window read not separable in this
+      bench, cause not established; D299 stays as measured.
+    - The size guard's premise spike read "rows suffice" (m14.pfg, D305): the row count alone with a bound of 2^22
+      is the variable of a written option `fuse(auto);`. G1 (the option) is next; the default is unchanged.
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

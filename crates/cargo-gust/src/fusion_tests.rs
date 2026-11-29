@@ -204,3 +204,25 @@ fn the_report_directory_is_a_sibling_of_the_records_and_never_read_as_records() 
             .ends_with(DIRECTORY_SUFFIX)
     );
 }
+
+/// The report file of the macro's `deferred` fixture; the macro's own test pins that it is exactly what it writes.
+const DEFERRED: &str = include_str!("testdata/reach/deferred.json");
+
+#[test]
+fn the_scatter_and_deferred_lines_of_a_batch_are_printed_in_its_block() {
+    let report = BatchReport::parse(DEFERRED).unwrap();
+    let lines = render("probe", &[report]);
+    let block: Vec<&str> = lines.iter().take(5).map(String::as_str).collect();
+    assert_eq!(
+        block,
+        [
+            "batch \"deferred\" (3 stages)",
+            "  blocked   r + w                        `w` is a deferred writer",
+            "  blocked   w + s                        `w` is a deferred writer",
+            "  scatter   sc                           distinct by declaration; checked on the twin only",
+            "  deferred  t                            rule LastWriter; carried; syncs: before r (next frame); all separate (the fold is held, D298); adds 1 dispatch per frame, plus 1 in a frame that asks for the merged target",
+        ]
+    );
+    assert_eq!(lines[5], "");
+    assert_eq!(lines[6], "totals: 1 batch, 3 stages");
+}

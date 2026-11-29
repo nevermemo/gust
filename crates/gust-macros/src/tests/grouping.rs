@@ -709,3 +709,172 @@ fn an_author_cannot_write_the_hidden_sync_clause() {
     );
     assert!(read_with(&body, "", Vec::new()).is_err(), "{body}");
 }
+
+// ---- the report lines of scatter and deferred targets (m14.d1sync) ----
+
+const SCATTER: &str =
+    "let sc = b.input::<u32>(N); let s = gpu_task!(N, scatter(&mut sc), |i| { sc[src[i]] = i; });";
+
+fn reader(name: &str) -> String {
+    format!("let {name} = gpu_task!(N, |i| -> u32 {{ t[i] + 1u32 }});")
+}
+
+/// The block's text, and the lines of it that are about scatter or deferred targets.
+fn target_lines(body: &str) -> (Vec<String>, Vec<String>) {
+    let read = read(body);
+    let text = crate::fusion::diagnose(&read.summaries)
+        .with_decisions(&read.decisions)
+        .render("t");
+    let only = text
+        .iter()
+        .filter(|line| line.starts_with("  scatter ") || line.starts_with("  deferred "))
+        .cloned()
+        .collect();
+    (text, only)
+}
+
+fn deferred_line(rest: &str) -> String {
+    format!("  deferred  {:<28} rule LastWriter; {rest}", "t")
+}
+
+const SEPARATE: &str = "all separate (the fold is held, D298)";
+
+#[test]
+fn a_scatter_target_and_a_carried_deferred_target_have_their_lines_pinned() {
+    let body = format!("{SRC} {DEFERRED} {} {} {SCATTER}", reader("r"), writer("w"));
+    assert_eq!(
+        target_lines(&body).1,
+        [
+            format!(
+                "  scatter   {:<28} distinct by declaration; checked on the twin only",
+                "sc"
+            ),
+            deferred_line(&format!(
+                "carried; syncs: before r (next frame); {SEPARATE}; adds 1 dispatch per frame, plus 1 in a frame that asks for the merged target"
+            )),
+        ]
+    );
+}
+
+#[test]
+fn a_same_frame_deferred_target_names_each_sync_and_each_flush() {
+    let after = |tail: &str| target_lines(&format!("{SRC} {DEFERRED} {} {tail}", writer("w"))).1;
+    assert_eq!(
+        after(&reader("r")),
+        [deferred_line(&format!(
+            "same-frame; syncs: before r (same frame); {SEPARATE}; adds 1 dispatch per frame"
+        ))]
+    );
+    assert_eq!(
+        after(&format!("b.flush(&t); {}", reader("r"))),
+        [deferred_line(&format!(
+            "same-frame; syncs: flush before r (same frame); {SEPARATE}; adds 1 dispatch per frame"
+        ))]
+    );
+    assert_eq!(
+        after(&format!("{} b.flush(&t);", reader("r"))),
+        [deferred_line(&format!(
+            "same-frame; syncs: before r (same frame), flush before the end of the list (same frame); {SEPARATE}; adds 2 dispatches per frame"
+        ))]
+    );
+}
+
+#[test]
+fn a_stage_the_macro_could_not_read_leaves_the_places_to_the_run() {
+    let unread = "let bad = gpu_task!(N, [foreign: Stage<u32>], |i| -> u32 { foreign[i] });";
+    let body = format!("{SRC} {DEFERRED} {} {unread}", writer("w"));
+    assert_eq!(
+        target_lines(&body).1,
+        [deferred_line(
+            "sync places are decided when the block runs (a stage the macro could not read); all separate (the fold is held, D298)"
+        )]
+    );
+}
+
+#[test]
+fn a_block_with_neither_target_has_no_such_line() {
+    let read = read(&format!("{SRC} {} {}", stage("a"), stage("c")));
+    let report = crate::fusion::diagnose(&read.summaries);
+    // `render` only extends the text with `sync`, so an empty `sync` leaves the text as it was; the bytes of that text are
+    // pinned by `FRAMES_TEXT` and `frames.fusion.json` in `fusion_tests.rs`.
+    assert!(report.sync.is_empty());
+}
+
+fn line_of(name: &str, rest: &str) -> String {
+    format!("  deferred  {name:<28} rule LastWriter; {rest}")
+}
+
+#[test]
+fn the_places_follow_the_writers_of_each_target_not_the_stages_that_only_read_it() {
+    // Two writers of one target: the first waits for the frame before, the second for the first.
+    let w1 = "let w1 = gpu_task!(N, deferred(&mut t), |i| { t[src[i]] = i; });";
+    let w2 = "let w2 = gpu_task!(N, deferred(&mut t), |i| { t[src[i]] = i + 1u32; });";
+    assert_eq!(
+        target_lines(&format!("{SRC} {DEFERRED} {w1} {w2}")).1,
+        [deferred_line(&format!(
+            "carried; syncs: before w1 (next frame), before w2 (same frame); {SEPARATE}; adds 2 dispatches per frame, plus 1 in a frame that asks for the merged target"
+        ))]
+    );
+    // A writer of `t1` that reads `t2` is no writer of `t2`.
+    let two =
+        "let t2 = b.deferred::<u32, LastWriter>(N); let t1 = b.deferred::<u32, LastWriter>(N);
+         let w2 = gpu_task!(N, deferred(&mut t2), |i| { t2[src[i]] = i; });
+         let w1 = gpu_task!(N, deferred(&mut t1), |i| { t1[t2[i]] = i; });";
+    assert_eq!(
+        target_lines(&format!("{SRC} {two}")).1,
+        [
+            line_of(
+                "t2",
+                &format!(
+                    "same-frame; syncs: before w1 (same frame); {SEPARATE}; adds 1 dispatch per frame"
+                )
+            ),
+            line_of(
+                "t1",
+                &format!(
+                    "carried; syncs: before w1 (next frame); {SEPARATE}; adds 1 dispatch per frame, plus 1 in a frame that asks for the merged target"
+                )
+            ),
+        ]
+    );
+    // A flush before the writer merges the frame before; a flush with nothing before it merges nothing.
+    assert_eq!(
+        target_lines(&format!("{SRC} {DEFERRED} b.flush(&t); {}", writer("w"))).1,
+        [deferred_line(&format!(
+            "carried; syncs: flush before w (next frame); {SEPARATE}; adds 1 dispatch per frame, plus 1 in a frame that asks for the merged target"
+        ))]
+    );
+    let idle = format!(
+        "{SRC} {DEFERRED} b.flush(&t); {} b.flush(&t); {}",
+        writer("w"),
+        reader("r")
+    );
+    assert_eq!(
+        target_lines(&idle).1,
+        [deferred_line(&format!(
+            "same-frame; syncs: flush before w (nothing pending), flush before r (same frame); {SEPARATE}; adds 2 dispatches per frame"
+        ))]
+    );
+    // A stage that is no deferred stage and only reads `t` is the first toucher after the writer.
+    let after = format!(
+        "{SRC} {DEFERRED} {} let c = gpu_task!(N, |i| -> u32 {{ t[src[i]] }});",
+        writer("w")
+    );
+    assert_eq!(
+        target_lines(&after).1,
+        [deferred_line(&format!(
+            "same-frame; syncs: before c (same frame); {SEPARATE}; adds 1 dispatch per frame"
+        ))]
+    );
+}
+
+#[test]
+fn the_report_file_of_a_deferred_block_is_the_fixture_that_cargo_gust_prints() {
+    let body = format!("{SRC} {DEFERRED} {} {} {SCATTER}", reader("r"), writer("w"));
+    let read = read(&body);
+    let json = crate::fusion::diagnose(&read.summaries)
+        .with_decisions(&read.decisions)
+        .to_json("deferred");
+    let fixture = include_str!("../../tests/golden/deferred.fusion.json");
+    assert_eq!(json, fixture.replace("\r\n", "\n"));
+}

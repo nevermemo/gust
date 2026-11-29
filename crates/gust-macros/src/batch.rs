@@ -1666,7 +1666,8 @@ impl<'ast> Visit<'ast> for UserTypes<'_> {
             && let Some(syn::GenericArgument::Type(ty)) = turbofish.args.first()
             && on_builder
             && (call.method == "param"
-                || (call.method == "input" && is_element_user_type_candidate(ty)))
+                || ((call.method == "input" || call.method == "deferred")
+                    && is_element_user_type_candidate(ty)))
         {
             self.note(ty);
         }

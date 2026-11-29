@@ -611,7 +611,7 @@ codes! {
     /// A deferred target or its writer clause that is not one of its forms (slice defer1a): a `deferred(..)` clause
     /// outside a stage of a `gpu_batch!`, on an in-place or 2-D stage or one with a result type, with an empty list, an
     /// entry that is not `&mut name`, more than one target, a name that is no handle declared with `b.deferred`, an
-    /// element that is not a number or a struct of the batch (an enum is not in this release); `scatter(..)`,
+    /// element that is not a number, an enum or a struct of the batch; `scatter(..)`,
     /// `atomic(..)` or an in-place stage on a deferred handle; a 2-D `b.deferred`.
     BatchDeferForm = 1028 => "GUST-E1028";
     /// A use of a deferred target in its writer other than `target[place] = value;` at most once on every path

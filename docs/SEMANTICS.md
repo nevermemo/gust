@@ -1181,10 +1181,10 @@ numbers of this page are kept, so this section carries the number 5a.
   compare-exchange never fails spuriously.
 - **Deferred writes in a batch stage (slice m14.defer1a, D298).** `b.deferred::<T, LastWriter>(n)` declares a handle that
   a stage with `deferred(&mut owner)` writes at places its rows compute, several rows to one place: `owner[place] =
-  value;`, a whole element, once on every path, never read in the writer. **The meaning is the sequential loop: the
-  stores take effect in the order frame, stage, row**, so the last row to store at a place wins, and a place no row
-  stored keeps its bytes. GUST generates the writer (each row's value in a hidden buffer, and per place the highest row
-  number plus one by `atomic_max` in hidden bins) and a sync (one thread per place copies the winner's whole value and
+  value;`, a whole element (a number, a struct or an enum of the batch; an enum travels as its word), once on every
+  path, never read in the writer. **The meaning is the sequential loop: the stores take effect in the order frame,
+  stage, row**, so the last row to store at a place wins, and a place no row stored keeps its bytes. GUST generates
+  the writer (each row's value in a hidden buffer, and per place the highest row number plus one by `atomic_max` in hidden bins) and a sync (one thread per place copies the winner's whole value and
   clears the mark; with nothing pending it changes nothing). The builder places a sync when the block is sealed, before
   the first stage that touches the target after a writer: in the same frame, or, when no stage of the list touches the
   target after its last writer (a carried target), in the next frame, so a write is pending across at most one frame that

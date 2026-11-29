@@ -106,8 +106,9 @@ ahead of the rest of M14, in this order:
    State: the legality facts are merged, and sibling fusion, first step, is merged as an opt-in (`fuse(on)`, D299).
    Measured gain 25 to 32 % of GPU time for light shared-input pairs at 2^22 rows and above (on the RTX 5090 from
    2^24; 2^22 there reads between 0.89 and 1.01 across windows), nothing at 1000 rows, and named losses for heavy
-   pairs at 1024 rows and for one row pair at 2^20 rows on the RTX 5090. Not done and next: the "pf.sib default"
-   spike, which decides whether the default can turn on, with the 5090 2^20 question. Reordering, in-place members,
+   pairs at 1024 rows and for one row pair at 2^20 rows on the RTX 5090. The "pf.sib default"
+   spike read "scaling" (D300): a heavy pair at small sizes loses more the heavier its bodies are, so the default
+   stays off until a size guard at build is designed (L). Open: the 5090 2^20 question. Reordering, in-place members,
    rank 2 and groups of three stay in L.
 4. **An unchecked route for trusted kernels (pf.trust).** wgpu's runtime checks on WGSL cost about 20 to 30 % on
    loop-heavy code (the W3 observation). The opt-in `spirv-route` feature (D172, D174) already runs slangc's SPIR-V as

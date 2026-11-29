@@ -1569,6 +1569,20 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       small sizes, per-pass record), which gates any default-on; priority 2, what sets the times of a single frame
       at 2^20 on the RTX 5090. For the owner, not blocking: after the first window the proxy relaxed two clauses
       of its own rule (OPT-IN's bar and REVERT on a single confined cell), with reasons in D299.
+    - m14.pfdflt merged (the "pf.sib default" spike, bench only, D300): `fusion run --cells d` times a heavy pair
+      grouped with `fuse(on);` at 1024 and 4096 rows with 64, 256 and 1024 loop steps. Reading "scaling" on both
+      adapters (the loss grows with the bodies' weight), so a default-on is closed until a size guard at build is
+      designed (L). The pass record could not show the suspected overlap of two small dispatches.
+    - m14.pfsibfu merged (tests and test data only): the macro's sited stage record with reach is a golden, with a
+      byte-equal copy in cargo-gust's reach testdata; the sited join and refusal tests read it, so no fixture is made
+      by deleting `source` any more. Retype tests check that views of an annotated input, of a view, of an op output
+      and of an in-place result resolve to the receiver's buffer and that a write through one blocks a reorder of
+      its readers; each assertion was shown to fail under a mutation.
+    - Deferred writes (D297, D298): the premise spike, hand-written kernels on a local branch, never merged, opened
+      the gate for defer1. The last-writer form cost 1.2 to 1.4 times the atomic add in every usable judged cell on
+      both adapters (limit 4), every arm exact against a sequential host loop; one seed, a stand-in for Breeze's
+      own measurement, which governs if it disagrees. The first-reading report for defer1a read "go"; the proxy
+      added three files with bounds and a reviewed checkpoint before the frame work. m14.defer1a is in progress.
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

@@ -1606,6 +1606,10 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       was taken as the statement form, so a value `if` branch could bind the old value of any atomic; it is now
       GUST-E0606 and the statement form needs its `;`. m14.nagafix: the naga_layout pins for the fetch golden
       (missed by m14.xchg; merge gate t67 caught it on the 890M).
+    - m14.d1sync merged (defer1b part 1, report only): `cargo gust fusion` prints a `scatter` line per scatter
+      target and a `deferred` line per deferred target (its rule, each sync with the stage it precedes and the
+      frame, separate while the fold is held (D298), the dispatches added). The macro replays the builder's
+      placement on its summaries; a writer counts only for its own target. Part 2, enum elements, is next.
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

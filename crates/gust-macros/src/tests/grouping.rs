@@ -1,0 +1,623 @@
+//! The grouping of fused pairs in `gpu_batch!` (pf.sib M, slice 2): which directly consecutive stages become one `let (a,
+//! b) = gpu_task!(..)` of the hidden fused clause, in which order, and the reason line of each pair that is offered and
+//! not fused; `fuse(on)` and `fuse(off)`, the default being off; and the kill check, that no pair the rule does not admit is ever grouped.
+
+use proc_macro2::TokenStream;
+
+use crate::{
+    batch::{BatchRead, read_batch},
+    expand::{Environment, Profile},
+    task::{check_fused, gpu_task_in},
+};
+
+/// The block `|b| { body }` read as the macro reads it, with the block options `options` (each ending with `;`).
+fn read_with(body: &str, options: &str, enums: Vec<syn::Item>) -> Result<BatchRead, String> {
+    let tokens: TokenStream = format!("\"t\", on(&device); {options} |b| {{ {body} }}")
+        .parse()
+        .expect("tokens");
+    read_batch(tokens, enums)
+}
+
+fn read(body: &str) -> BatchRead {
+    read_with(body, "fuse(on);", Vec::new()).unwrap_or_else(|error| panic!("{body}: {error}"))
+}
+
+/// What the build block of an expansion holds: for each `let <pattern> = gpu_task!(..)`, the pattern as `a` or `a+c` and
+/// the macro's tokens as text.
+fn stages(read: &BatchRead) -> Vec<(String, String)> {
+    let call: syn::ExprCall =
+        crate::diagnostics::testing::parse2(read.expansion.clone()).expect("a call of `build`");
+    let Some(syn::Expr::Closure(closure)) = call.args.last() else {
+        panic!("the last argument of `build` is the block");
+    };
+    let syn::Expr::Block(block) = &*closure.body else {
+        panic!("the block's body is a block");
+    };
+    block
+        .block
+        .stmts
+        .iter()
+        .filter_map(|statement| {
+            let syn::Stmt::Local(local) = statement else {
+                return None;
+            };
+            let syn::Expr::Macro(mac) = &*local.init.as_ref()?.expr else {
+                return None;
+            };
+            let name = match &local.pat {
+                syn::Pat::Ident(pat) => pat.ident.to_string(),
+                syn::Pat::Type(typed) => match &*typed.pat {
+                    syn::Pat::Ident(pat) => pat.ident.to_string(),
+                    other => panic!("the name of a typed stage: {other:?}"),
+                },
+                syn::Pat::Tuple(tuple) => tuple
+                    .elems
+                    .iter()
+                    .map(|element| match element {
+                        syn::Pat::Ident(pat) => pat.ident.to_string(),
+                        other => panic!("a name in a fused pattern: {other:?}"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("+"),
+                other => panic!("the pattern of a stage: {other:?}"),
+            };
+            Some((name, mac.mac.tokens.to_string()))
+        })
+        .collect()
+}
+
+/// The names of the `let`s that hold stages, in order: a fused pair is `a+c`.
+fn lets(read: &BatchRead) -> Vec<String> {
+    stages(read).into_iter().map(|(name, _)| name).collect()
+}
+
+/// The report lines of the grouping.
+fn lines(read: &BatchRead) -> Vec<String> {
+    read.decisions
+        .iter()
+        .map(|decision| decision.line())
+        .collect()
+}
+
+/// A free stage over the extent `N` that reads `src` at its own index.
+fn stage(name: &str) -> String {
+    format!("let {name} = gpu_task!(N, |i| -> u32 {{ src[i] + 1u32 }});")
+}
+
+const SRC: &str = "let src = b.input::<u32>(N);";
+
+#[test]
+fn two_siblings_over_the_same_inputs_become_one_fused_stage_of_the_hidden_clause() {
+    let read = read(&format!("{SRC} {} {}", stage("a"), stage("c")));
+    assert_eq!(lets(&read), ["a+c"]);
+    assert_eq!(lines(&read), ["  fused: a+c"]);
+    let (_, tokens) = &stages(&read)[0];
+    assert!(
+        tokens.starts_with("batch (b , \"a\") ; fused (\"c\") ;"),
+        "{tokens}"
+    );
+    // Both members are written out, each with its own shape and closure.
+    assert_eq!(tokens.matches("| i | -> u32").count(), 2, "{tokens}");
+    // The pair is exactly what the kernel's own check calls one kernel: its buffers are the input and two outputs.
+    assert_eq!(
+        check_fused(tokens.parse().expect("tokens"), &Environment::default()),
+        Ok(3)
+    );
+}
+
+#[test]
+fn a_run_is_grouped_left_to_right_in_pairs_that_do_not_overlap() {
+    let four = read(&format!(
+        "{SRC} {} {} {} {}",
+        stage("a"),
+        stage("b"),
+        stage("c"),
+        stage("d")
+    ));
+    assert_eq!(lets(&four), ["a+b", "c+d"]);
+    assert_eq!(lines(&four), ["  fused: a+b", "  fused: c+d"]);
+    // A run of three: the third has no partner and stays a stage of its own.
+    let three = read(&format!(
+        "{SRC} {} {} {}",
+        stage("a"),
+        stage("b"),
+        stage("c")
+    ));
+    assert_eq!(lets(&three), ["a+b", "c"]);
+    assert_eq!(lines(&three), ["  fused: a+b"]);
+    // Five: two pairs and one left over.
+    let five = read(&format!(
+        "{SRC} {} {} {} {} {}",
+        stage("a"),
+        stage("b"),
+        stage("c"),
+        stage("d"),
+        stage("e")
+    ));
+    assert_eq!(lets(&five), ["a+b", "c+d", "e"]);
+}
+
+#[test]
+fn a_run_ends_at_any_statement_that_is_not_a_plain_stage_let() {
+    // A statement between the two, and the other forms of a `let`, each break the run: nothing is grouped and nothing is said.
+    for (between, why) in [
+        ("let k = 3u32;", "a plain `let` between"),
+        ("b.next_name(\"x\");", "a call between"),
+    ] {
+        let read = read(&format!("{SRC} {} {between} {}", stage("a"), stage("c")));
+        assert_eq!(lets(&read), ["a", "c"], "{why}");
+        assert!(read.decisions.is_empty(), "{why}");
+    }
+    for (name, first) in [
+        (
+            "an attribute",
+            "#[allow(unused)] let a = gpu_task!(N, |i| -> u32 { src[i] + 1u32 });",
+        ),
+        (
+            "a type",
+            "let a: Stage<u32> = gpu_task!(N, |i| -> u32 { src[i] + 1u32 });",
+        ),
+        (
+            "a mutable name",
+            "let mut a = gpu_task!(N, |i| -> u32 { src[i] + 1u32 });",
+        ),
+    ] {
+        let read = read(&format!("{SRC} {first} {}", stage("c")));
+        assert_eq!(lets(&read), ["a", "c"], "{name}");
+        assert!(read.decisions.is_empty(), "{name}");
+    }
+    // A stage under a block, or an `if`, is not a statement of the build block.
+    let read = read(&format!(
+        "{SRC} {{ {} }} {} {}",
+        stage("a"),
+        stage("c"),
+        stage("d")
+    ));
+    assert_eq!(lets(&read), ["c+d"]);
+}
+
+#[test]
+fn a_stage_that_is_not_a_free_one_dimensional_stage_is_never_a_member() {
+    for (name, first, second) in [
+        (
+            "an in-place stage",
+            "gpu_task!(&mut dst, |i| { dst[i] = src[i] + 1u32; });",
+            "let c = gpu_task!(N, |i| -> u32 { src[i] + 1u32 });",
+        ),
+        (
+            "a counted stage",
+            "let a = gpu_task!(count(n); N, |i| -> u32 { src[i] + 1u32 });",
+            "let c = gpu_task!(N, |i| -> u32 { src[i] + 1u32 });",
+        ),
+        (
+            "a two-dimensional stage",
+            "let a = gpu_task!((N, N), |x, y| -> u32 { src[x] + 1u32 });",
+            "let c = gpu_task!(N, |i| -> u32 { src[i] + 1u32 });",
+        ),
+    ] {
+        let read = read(&format!(
+            "{SRC} let dst = b.input::<u32>(N); let n = b.input::<u32>(1u32); {first} {second}"
+        ));
+        assert!(
+            lets(&read).iter().all(|name| !name.contains('+')),
+            "{name}: {:?}",
+            lets(&read)
+        );
+        assert!(read.decisions.is_empty(), "{name}: {:?}", lines(&read));
+    }
+}
+
+/// The reason line of the one pair a block offers, and that nothing was grouped.
+fn refused(body: &str, enums: Vec<syn::Item>) -> String {
+    let read =
+        read_with(body, "fuse(on);", enums).unwrap_or_else(|error| panic!("{body}: {error}"));
+    let lines = lines(&read);
+    assert_eq!(lines.len(), 1, "{body}: {lines:?}");
+    assert!(
+        !read.expansion.to_string().contains("fused ("),
+        "{body}: {}",
+        read.expansion
+    );
+    lines.into_iter().next().unwrap()
+}
+
+#[test]
+fn a_pair_that_reads_a_shared_input_at_another_index_stays_two_stages_and_says_so() {
+    let line = refused(
+        &format!(
+            "{SRC} {} let c = gpu_task!(N, |i| -> u32 {{ src[(i + 1u32) % 4u32] + 1u32 }});",
+            stage("a")
+        ),
+        Vec::new(),
+    );
+    assert_eq!(
+        line,
+        "  not fused: a shared input is read at another index (a+c)"
+    );
+}
+
+#[test]
+fn a_pair_over_the_binding_cap_stays_two_stages_and_says_so() {
+    // The members read `k` inputs at their own index each, and write one result each: `k + 2` buffers in the fused kernel.
+    let pair = |k: usize| {
+        let inputs: String = (0..k)
+            .map(|n| format!("let s{n} = b.input::<u32>(N);"))
+            .collect();
+        let sum = |tail: &str| {
+            (0..k)
+                .map(|n| format!("s{n}[i]"))
+                .collect::<Vec<_>>()
+                .join(" + ")
+                + tail
+        };
+        format!(
+            "{inputs} let a = gpu_task!(N, |i| -> u32 {{ {} }}); let c = gpu_task!(N, |i| -> u32 {{ {} }});",
+            sum(""),
+            sum(" + 1u32"),
+        )
+    };
+    // Six inputs and two outputs are eight storage buffers: the cap itself still fuses.
+    let at_the_cap = read(&pair(6));
+    assert_eq!(lets(&at_the_cap), ["a+c"]);
+    let (_, tokens) = &stages(&at_the_cap)[0];
+    assert_eq!(
+        check_fused(tokens.parse().expect("tokens"), &Environment::default()),
+        Ok(8)
+    );
+    // Seven and two are nine.
+    assert_eq!(
+        refused(&pair(7), Vec::new()),
+        "  not fused: binding cap (a+c)"
+    );
+}
+
+#[test]
+fn the_buffers_the_analysis_counts_are_the_storage_bindings_of_the_fused_kernel() {
+    // The count the analysis makes of the union of two stages (`fusion::buffers_of`: the handles each touches, its own
+    // result included) is the number of storage bindings the fused kernel declares, whatever number of inputs.
+    for k in 1..=6 {
+        let inputs: String = (0..k)
+            .map(|n| format!("let s{n} = b.input::<u32>(N);"))
+            .collect();
+        let sum = (0..k)
+            .map(|n| format!("s{n}[i]"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let read = read(&format!(
+            "{inputs} let a = gpu_task!(N, |i| -> u32 {{ {sum} }}); let c = gpu_task!(N, |i| -> u32 {{ {sum} + 2u32 }});"
+        ));
+        assert_eq!(lets(&read), ["a+c"], "{k} inputs");
+        let (_, tokens) = &stages(&read)[0];
+        let kernel = check_fused(tokens.parse().expect("tokens"), &Environment::default());
+        let analysis = crate::fusion::buffers_of(&read.summaries[0], &read.summaries[1]);
+        assert_eq!(kernel, Ok(analysis), "{k} inputs");
+        assert_eq!(analysis, k + 2);
+    }
+}
+
+#[test]
+fn a_scalar_of_one_name_and_two_types_stays_two_stages_and_says_so() {
+    let line = refused(
+        &format!(
+            "{SRC} let a = gpu_task!(N, [k: u32], |i| -> u32 {{ src[i] + k }});
+             let c = gpu_task!(N, [k: f32], |i| -> u32 {{ src[i] + (k as u32) }});"
+        ),
+        Vec::new(),
+    );
+    assert_eq!(
+        line,
+        "  not fused: `k` is bound with two different types in the two stages of a fused kernel (a+c)"
+    );
+}
+
+#[test]
+fn a_pair_with_an_enum_parameter_stays_two_stages_and_says_so() {
+    let mode: syn::Item = crate::diagnostics::testing::parse_str(
+        "#[repr(u32)] enum Mode { Square = 5u32, Linear = 0u32 }",
+    )
+    .expect("an enum");
+    let line = refused(
+        &format!(
+            "let mode = b.param::<Mode>(Mode::Linear); {SRC}
+             let a = gpu_task!(N, |i| -> u32 {{
+                 let v: u32 = match mode.get() {{ Mode::Linear => src[i], Mode::Square => src[i] * 2u32 }};
+                 v
+             }});
+             let c = gpu_task!(N, |i| -> u32 {{
+                 let v: u32 = match mode.get() {{ Mode::Linear => src[i] + 1u32, Mode::Square => src[i] }};
+                 v
+             }});"
+        ),
+        vec![mode],
+    );
+    assert_eq!(
+        line,
+        "  not fused: a stage with an enum parameter or element is not fused (a+c)"
+    );
+}
+
+#[test]
+fn a_pair_with_an_enum_element_stays_two_stages_and_says_so() {
+    let kind: syn::Item = crate::diagnostics::testing::parse_str(
+        "#[repr(u32)] enum Kind { Zero = 0u32, One = 1u32, Two = 2u32 }",
+    )
+    .expect("an enum");
+    let line = refused(
+        "let ks = b.input::<Kind>(N);
+         let a = gpu_task!(N, |i| -> u32 { match ks[i] { Kind::Zero => 0u32, Kind::One => 1u32, Kind::Two => 2u32 } });
+         let c = gpu_task!(N, |i| -> u32 { match ks[i] { Kind::Zero => 0u32, Kind::One => 3u32, Kind::Two => 4u32 } });",
+        vec![kind],
+    );
+    assert_eq!(
+        line,
+        "  not fused: a stage with an enum parameter or element is not fused (a+c)"
+    );
+}
+
+#[test]
+fn a_pair_with_another_workgroup_size_or_another_spelling_of_the_extent_stays_two_stages_and_says_so()
+ {
+    // Another workgroup size: the analysis blocks the pair for its launch shape, and the grouping says so too.
+    let line = refused(
+        &format!(
+            "{SRC} let a = gpu_task!(workgroup_size(64); N, |i| -> u32 {{ src[i] + 1u32 }});
+             let c = gpu_task!(workgroup_size(128); N, |i| -> u32 {{ src[i] + 2u32 }});"
+        ),
+        Vec::new(),
+    );
+    assert_eq!(line, "  not fused: different workgroup size (a+c)");
+    // One extent written two ways (`&size` and `size`: the analysis takes both for the parameter's own extent), which the
+    // fused kernel's one shape cannot take.
+    let line = refused(
+        "let size = b.param::<u32>(N); let src = b.input::<u32>(&size);
+         let a = gpu_task!(&size, |i| -> u32 { src[i] + 1u32 });
+         let c = gpu_task!(size, |i| -> u32 { src[i] + 2u32 });",
+        Vec::new(),
+    );
+    assert_eq!(
+        line,
+        "  not fused: the two stages of a fused kernel must have one shape (a+c)"
+    );
+}
+
+#[test]
+fn two_stages_of_one_name_stay_two_stages_and_say_so() {
+    let line = refused(&format!("{SRC} {} {}", stage("a"), stage("a")), Vec::new());
+    assert_eq!(line, "  not fused: the two stages have one name (a+a)");
+}
+
+#[test]
+fn a_block_without_fuse_on_runs_every_stage_as_written() {
+    // The default is off (proxy ruling 5): a block that does not say `fuse(on);` is not grouped, and says nothing.
+    let body = format!("{SRC} {} {}", stage("a"), stage("c"));
+    let on = read(&body);
+    assert_eq!(lets(&on), ["a+c"]);
+    for options in [
+        "",
+        "in_flight(2);",
+        "fuse(off);",
+        "in_flight(2); fuse(off);",
+    ] {
+        let off = read_with(&body, options, Vec::new()).expect("a block");
+        assert_eq!(lets(&off), ["a", "c"], "{options}");
+        assert!(off.decisions.is_empty(), "{options}");
+    }
+    // The option is the form of `on(..)` and `in_flight(..)`, in any place among them.
+    let on = read_with(&body, "fuse(on); in_flight(2);", Vec::new()).expect("a block");
+    assert_eq!(lets(&on), ["a+c"]);
+    let off = read_with(&body, "in_flight(2); fuse(off);", Vec::new()).expect("a block");
+    assert_eq!(lets(&off), ["a", "c"]);
+    // Its stages are the same stages as the unfused expansion's, with no fused clause in either.
+    assert!(
+        stages(&off)
+            .iter()
+            .all(|(_, tokens)| !tokens.contains("fused (")),
+        "{:?}",
+        stages(&off)
+    );
+}
+
+#[test]
+fn fuse_takes_on_or_off_and_nothing_else_and_is_given_once() {
+    let body = format!("{SRC} {} {}", stage("a"), stage("c"));
+    for (options, message) in [
+        ("fuse();", "`fuse(..)` takes `on` or `off`"),
+        ("fuse(auto);", "`fuse(..)` takes `on` or `off`"),
+        ("fuse(off, on);", "`fuse(..)` takes `on` or `off`"),
+        ("fuse(on); fuse(on);", "`fuse(on)` given twice"),
+        ("fuse(off); fuse(off);", "`fuse(off)` given twice"),
+        (
+            "fuse(on); fuse(off);",
+            "`fuse(on)` and `fuse(off)` in one block",
+        ),
+        (
+            "fuse(off); fuse(on);",
+            "`fuse(off)` and `fuse(on)` in one block",
+        ),
+    ] {
+        let error = read_with(&body, options, Vec::new())
+            .err()
+            .unwrap_or_else(|| panic!("{options} is refused"));
+        assert!(error.contains(message), "{options}: {error}");
+    }
+}
+
+#[test]
+fn a_batch_with_no_pair_the_rule_admits_groups_nothing() {
+    // The kill check: a disjoint pair, a partly shared pair and a pair that reads at another index are never grouped, and a
+    // chain is not offered either.
+    let two_inputs = "let x = b.input::<u32>(N); let y = b.input::<u32>(N);";
+    for (name, body, offered) in [
+        (
+            "disjoint",
+            "let a = gpu_task!(N, |i| -> u32 { x[i] + 1u32 }); let c = gpu_task!(N, |i| -> u32 { y[i] + 1u32 });",
+            false,
+        ),
+        (
+            "partly shared",
+            "let a = gpu_task!(N, |i| -> u32 { x[i] + y[i] }); let c = gpu_task!(N, |i| -> u32 { x[i] + 1u32 });",
+            false,
+        ),
+        (
+            "other index",
+            "let a = gpu_task!(N, |i| -> u32 { x[i] + y[i] }); let c = gpu_task!(N, |i| -> u32 { x[i + 1u32] + y[i] });",
+            true,
+        ),
+        (
+            "chain",
+            "let a = gpu_task!(N, |i| -> u32 { x[i] + y[i] }); let c = gpu_task!(N, |i| -> u32 { a[i] + 1u32 });",
+            false,
+        ),
+    ] {
+        let read = read(&format!("{two_inputs} {body}"));
+        assert_eq!(
+            lets(&read),
+            ["x", "y", "a", "c"].map(str::to_owned)[2..],
+            "{name}"
+        );
+        assert_eq!(read.decisions.len(), usize::from(offered), "{name}");
+        assert!(
+            read.decisions
+                .iter()
+                .all(|decision| decision.refusal.is_some()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_user_shape_that_calls_a_function_named_fused_still_parses_after_the_batch_clause() {
+    // `fused(..)` after `batch(..);` is the hidden clause only when it is `fused("<name>");`: a shape expression that calls
+    // a host function of that name is a shape (review N2).
+    let text = gpu_task_in(
+        "batch(b, \"a\"); fused(len), [src: Stage<u32>], |i| -> u32 { src[i] }"
+            .parse()
+            .expect("tokens"),
+        &Environment::default(),
+        Profile::Other,
+        1,
+    )
+    .to_string();
+    assert!(!text.contains("compile_error"), "{text}");
+    assert!(text.contains("fused (len)"), "{text}");
+    // And the clause itself is still read.
+    let text = gpu_task_in(
+        "batch(b, \"a\"); fused(\"c\"); N, [src: Stage<u32>], |i| -> u32 { src[i] }, N, [src: Stage<u32>], |i| -> u32 { src[i] + 1u32 }"
+            .parse()
+            .expect("tokens"),
+        &Environment::default(),
+        Profile::Other,
+        1,
+    )
+    .to_string();
+    assert!(!text.contains("compile_error"), "{text}");
+}
+
+#[test]
+fn the_strict_error_of_a_missing_fused_artifact_names_both_cures() {
+    let text = gpu_task_in(
+        "batch(b, \"a\"); fused(\"c\"); N, [src: Stage<u32>], |i| -> u32 { src[i] }, N, [src: Stage<u32>], |i| -> u32 { src[i] + 1u32 }"
+            .parse()
+            .expect("tokens"),
+        &Environment::default(),
+        Profile::Other,
+        1,
+    )
+    .to_string();
+    for cure in [
+        "run `cargo gust build`",
+        "remove `fuse(on);` from the `gpu_batch!` block",
+        "stages `a` and `c`",
+    ] {
+        assert!(text.contains(cure), "{cure}: {text}");
+    }
+    // It is a check of the kernel's own descriptor, under the profile the `gust` crate was built with.
+    assert!(text.contains("STRICT"), "{text}");
+    assert!(text.contains("artifacts . is_empty"), "{text}");
+}
+
+#[test]
+fn only_a_pair_with_no_dependency_and_one_read_set_is_offered_and_so_has_a_reason_line() {
+    // A chain whose stages differ in workgroup size is a chain: not offered, no line (the analysis blocks it for its
+    // launch shape before it looks at the dependency).
+    let chain = read(&format!(
+        "{SRC} let a = gpu_task!(workgroup_size(64); N, |i| -> u32 {{ src[i] + 1u32 }});
+         let c = gpu_task!(workgroup_size(128); N, |i| -> u32 {{ a[i] + 1u32 }});"
+    ));
+    assert_eq!(lets(&chain), ["a", "c"]);
+    assert!(chain.decisions.is_empty(), "{:?}", lines(&chain));
+    // A partly shared pair over more than eight buffers is not offered either, whatever the cap says of it.
+    let inputs: String = (0..9)
+        .map(|n| format!("let s{n} = b.input::<u32>(N);"))
+        .collect();
+    let wide = (0..9)
+        .map(|n| format!("s{n}[i]"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let partly = read(&format!(
+        "{inputs} let a = gpu_task!(N, |i| -> u32 {{ {wide} }});
+         let c = gpu_task!(N, |i| -> u32 {{ s0[i] + 1u32 }});"
+    ));
+    assert_eq!(lets(&partly), ["a", "c"]);
+    assert!(partly.decisions.is_empty(), "{:?}", lines(&partly));
+    // The same all-shared pair over nine buffers is offered, and says why it is not one kernel.
+    let all = read(&format!(
+        "{inputs} let a = gpu_task!(N, |i| -> u32 {{ {wide} }});
+         let c = gpu_task!(N, |i| -> u32 {{ {wide} + 1u32 }});"
+    ));
+    assert_eq!(lines(&all), ["  not fused: binding cap (a+c)"]);
+}
+
+#[test]
+fn a_pair_over_two_extents_is_offered_and_says_so() {
+    let line = refused(
+        "let n = b.param::<u32>(4u32); let m = b.param::<u32>(4u32); let src = b.input::<u32>(&n);
+         let a = gpu_task!(&n, |i| -> u32 { src[i] + 1u32 });
+         let c = gpu_task!(&m, |i| -> u32 { src[i] + 2u32 });",
+        Vec::new(),
+    );
+    assert_eq!(line, "  not fused: different extent (a+c)");
+    // An extent the macro has no identity for (an expression) is equal to nothing, itself included.
+    let line = refused(
+        &format!(
+            "{SRC} let a = gpu_task!(N * 2u32, |i| -> u32 {{ src[i] + 1u32 }});
+             let c = gpu_task!(N * 2u32, |i| -> u32 {{ src[i] + 2u32 }});"
+        ),
+        Vec::new(),
+    );
+    assert_eq!(
+        line,
+        "  not fused: an extent the macro cannot compare (a+c)"
+    );
+}
+
+#[test]
+fn a_refused_pair_does_not_move_the_pairs_after_it() {
+    // (a, b) is refused (`k` has two types), so (c, d) is still the second pair of the run and is fused.
+    let read = read(&format!(
+        "{SRC} let a = gpu_task!(N, [k: u32], |i| -> u32 {{ src[i] + k }});
+         let b2 = gpu_task!(N, [k: f32], |i| -> u32 {{ src[i] + (k as u32) }});
+         {} {}",
+        stage("c"),
+        stage("d")
+    ));
+    assert_eq!(lets(&read), ["a", "b2", "c+d"]);
+    let lines = lines(&read);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("  not fused:") && lines[0].ends_with("(a+b2)"));
+    assert_eq!(lines[1], "  fused: c+d");
+}
+
+#[test]
+fn the_decision_lines_reach_the_text_of_the_report_after_its_pairs() {
+    let read = read(&format!("{SRC} {} {}", stage("a"), stage("c")));
+    let report = crate::fusion::diagnose(&read.summaries).with_decisions(&read.decisions);
+    let text = report.render("t");
+    assert_eq!(
+        text.last().map(String::as_str),
+        Some("  fused: a+c"),
+        "{text:?}"
+    );
+    assert!(text.len() >= 2, "{text:?}");
+    assert!(report.to_json("t").contains("fused: a+c"));
+}

@@ -319,6 +319,11 @@ const EXAMPLE_GPU_TESTS: &[(&str, &[&str])] = &[
             "gpu_an_f32_pair_with_arithmetic_equals_the_unfused_batch_bit_for_bit",
             "gpu_a_fused_pair_past_the_dispatch_limit_equals_the_unfused_batch",
             "gpu_a_pair_over_a_shared_row_input_equals_the_unfused_batch_and_the_twin",
+            // `tests/grouped.rs`: pairs grouped by `gpu_batch!` itself (pf.sib M, slice 2).
+            "gpu_a_grouped_pair_equals_the_unfused_twin_over_every_frame_and_is_described_as_written",
+            "gpu_frame_timing_names_a_grouped_pair_and_fuse_off_keeps_two_passes",
+            "gpu_a_grouped_f32_and_row_pair_equals_the_unfused_gpu_bit_for_bit_and_the_twin_within_rounding",
+            "gpu_a_grouped_pair_over_a_shared_row_input_equals_the_unfused_twin",
         ],
     ),
     (

@@ -1,5 +1,6 @@
 //! A fused pair of stages (pf.sib M, slice 1): one kernel with two outputs from two free 1-D stages that share their
-//! inputs, written by hand through the hidden `fused(..)` clause (`gpu_batch!` never writes it in this release).
+//! inputs, written by hand through the hidden `fused(..)` clause (`gpu_batch!` writes it itself for the pairs it groups,
+//! see `grouped.rs`; the unfused builds here say `fuse(off);`).
 //!
 //! The batch has two inputs `x` and `y`, the pair `a` and `c` (`a = x + 2 y`, `c = x * y`), and a later stage `d` that
 //! reads the second output (`d = c + 1`). Every fused build is set beside the same batch written as separate stages
@@ -66,7 +67,7 @@ macro_rules! define_builds {
             device: &Arc<$device>,
             level: FrameTiming,
         ) -> Result<(Batch<$device>, Handles), Error> {
-            gpu_batch!("pair", on(device); in_flight($depth); |b| {
+            gpu_batch!("pair", on(device); in_flight($depth); fuse(off); |b| {
                 b.frame_timing(level);
                 let size = b.param::<u32>(LEN);
                 let x = b.input::<u32>(&size);
@@ -380,7 +381,7 @@ macro_rules! define_float_builds {
         fn $plain(
             device: &Arc<HeadlessDevice>,
         ) -> Result<(Batch<HeadlessDevice>, [Stage<f32, D1>; 5]), Error> {
-            gpu_batch!("floats", on(device); in_flight(1); |b| {
+            gpu_batch!("floats", on(device); in_flight(1); fuse(off); |b| {
                 let x = b.input::<f32>(LEN);
                 let y = b.input::<f32>(LEN);
                 let z = b.input::<f32>(LEN);

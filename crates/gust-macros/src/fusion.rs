@@ -66,6 +66,15 @@
 //! parameter in the kernel's record (record schema 6). The attribute is a doc attribute that no pass reads and that the
 //! expansion removes from the kernel it keeps ([`is_reach_marker`]), so it is no part of the Slang, of a key or of the
 //! documentation.
+//!
+//! # The grouping
+//!
+//! `gpu_batch!` also acts on the analysis (pf.sib M, slice 2): over the directly consecutive plain `let x = gpu_task!(..)`
+//! stages it takes [`adjacent_finding`] of each pair, left to right in pairs that do not overlap, and a pair the analysis
+//! calls siblings over all their inputs ([`Outcome::Siblings`] with [`Tag::All`]), with no shared input read at another
+//! index ([`Stage::reads_elsewhere`]) and a fused kernel that passes every check of its expansion within [`MAX_BUFFERS`]
+//! storage buffers, becomes one fused stage. Each pair offered and not fused is a [`Decision`] with its reason, which
+//! [`Report::with_decisions`] adds to the report's text; a pair the analysis does not offer has no decision.
 
 use std::{collections::HashSet, fmt::Write as _};
 
@@ -809,6 +818,35 @@ pub(crate) enum Block {
     },
 }
 
+/// The labels of [`Block::Shape`].
+pub(crate) const SHAPE_RANK: &str = "rank";
+pub(crate) const SHAPE_WORKGROUP: &str = "workgroup size";
+pub(crate) const SHAPE_EXTENT: &str = "extent";
+
+impl Block {
+    /// The reason line of the grouping for a block of a pair it offered (no dependency, one read set): the cap, a
+    /// launch shape that differs, or an extent the macro cannot compare. `None` for the blocks a pair that is offered
+    /// cannot have.
+    pub(crate) fn grouping_reason(&self) -> Option<&'static str> {
+        match self {
+            Block::Buffers(_) => Some("binding cap"),
+            Block::Shape(SHAPE_WORKGROUP) => Some("different workgroup size"),
+            Block::Shape(SHAPE_EXTENT) => Some("different extent"),
+            Block::UnknownExtent => Some("an extent the macro cannot compare"),
+            _ => None,
+        }
+    }
+}
+
+/// Whether the grouping offers the adjacent pair to a fused kernel: no dependency and the same set of reads, with at
+/// least one read in common (the pair [`diagnose`] tags `Siblings { All }`, as far as the dependency and the reads
+/// decide it). A pair with a dependency, a partly shared pair and a disjoint pair are never offered.
+pub(crate) fn offered(first: &Stage, second: &Stage) -> bool {
+    dependencies(first, second).is_empty()
+        && !shared_reads(first, second).is_empty()
+        && read_set(first) == read_set(second)
+}
+
 /// What [`diagnose`] says about one pair.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -905,6 +943,30 @@ pub(crate) struct Report {
     pub(crate) findings: Vec<Finding>,
     /// The stages the batch side could not read, as `(name, reason)`, in order.
     pub(crate) unread: Vec<(String, String)>,
+    /// What the grouping of `gpu_batch!` did with each pair it considered ([`Decision::line`]), in source order. Empty
+    /// for the report [`diagnose`] gives; the batch rewriter adds them ([`Report::with_decisions`]).
+    pub(crate) grouping: Vec<String>,
+}
+
+/// What the grouping pass of `gpu_batch!` did with one pair of directly consecutive stages that it offered to the
+/// fused kernel: the two names and the verdict.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Decision {
+    pub(crate) first: String,
+    pub(crate) second: String,
+    /// `None` when the pair is one fused kernel, else the reason it is not.
+    pub(crate) refusal: Option<String>,
+}
+
+impl Decision {
+    /// The line of the report for the pair: `fused: a+b` or `not fused: <reason> (a+b)`.
+    pub(crate) fn line(&self) -> String {
+        let pair = format!("{}+{}", self.first, self.second);
+        match &self.refusal {
+            None => format!("  fused: {pair}"),
+            Some(reason) => format!("  not fused: {reason} ({pair})"),
+        }
+    }
 }
 
 /// The first dependency of the pair `(first, second)` in the order of the handles, as `(hazard, handle name, both
@@ -966,20 +1028,20 @@ fn read_set(stage: &Stage) -> Vec<usize> {
 /// Whether the launch shapes of two stages agree, or why not.
 fn same_launch(first: &Stage, second: &Stage) -> Result<(), Block> {
     if first.rank != second.rank {
-        return Err(Block::Shape("rank"));
+        return Err(Block::Shape(SHAPE_RANK));
     }
     if first.workgroup != second.workgroup {
-        return Err(Block::Shape("workgroup size"));
+        return Err(Block::Shape(SHAPE_WORKGROUP));
     }
     match (&first.extent, &second.extent) {
         (Extent::Known(a), Extent::Known(b)) if a == b => Ok(()),
-        (Extent::Known(_), Extent::Known(_)) => Err(Block::Shape("extent")),
+        (Extent::Known(_), Extent::Known(_)) => Err(Block::Shape(SHAPE_EXTENT)),
         _ => Err(Block::UnknownExtent),
     }
 }
 
 /// The buffers of the union of two stages.
-fn buffers_of(first: &Stage, second: &Stage) -> usize {
+pub(crate) fn buffers_of(first: &Stage, second: &Stage) -> usize {
     let mut handles: Vec<usize> = first
         .touches
         .iter()
@@ -1039,6 +1101,23 @@ pub(crate) fn diagnose(stages: &[Stage]) -> Report {
             .iter()
             .filter_map(|stage| Some((stage.name.clone(), stage.unread.clone()?)))
             .collect(),
+        grouping: Vec::new(),
+    }
+}
+
+/// The finding about the adjacent stages `first` and `first + 1` of `stages`, as [`diagnose`] reports it; `None` when
+/// the pair is not reported (no dependency and no read in common, and no fused kernel could take it).
+pub(crate) fn adjacent_finding(stages: &[Stage], first: usize) -> Option<Finding> {
+    pair(stages, first, &stages[first], first + 1, &stages[first + 1])
+}
+
+impl Stage {
+    /// Whether the stage reads any buffer at an index the analysis cannot show is its own: a pair in which one side
+    /// does is no sibling pair for a fused kernel, since a shared buffer read at another index shares no load.
+    pub(crate) fn reads_elsewhere(&self) -> bool {
+        self.touches
+            .iter()
+            .any(|touch| touch.access.read == Reach::Any)
     }
 }
 
@@ -1120,6 +1199,12 @@ fn pair(stages: &[Stage], i: usize, first: &Stage, j: usize, second: &Stage) -> 
 }
 
 impl Report {
+    /// The report with the decisions of the grouping pass added: one line each, after the pairs.
+    pub(crate) fn with_decisions(mut self, decisions: &[Decision]) -> Self {
+        self.grouping = decisions.iter().map(Decision::line).collect();
+        self
+    }
+
     /// The counts of the batch.
     pub(crate) fn counts(&self) -> Counts {
         let mut counts = Counts {
@@ -1221,6 +1306,7 @@ impl Report {
             }
             lines.push(line);
         }
+        lines.extend(self.grouping.iter().cloned());
         lines
     }
 

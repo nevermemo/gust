@@ -1,0 +1,517 @@
+//! The grouping of fused pairs by `gpu_batch!` itself (pf.sib M, slice 2). Two directly consecutive free stages that read
+//! the same inputs, each at its own index, are one fused kernel with two outputs when the block says `fuse(on);`; without
+//! it, and with `fuse(off);`, they stay two.
+//!
+//! Every block is built from the same text with `fuse(on);` and with `fuse(off);` (the first u32 block also with no
+//! option). The results of the grouped build on the GPU are equal, whole buffers, element for element, to the unfused build on the CPU twin (the reference: it
+//! runs each stage as written) on every frame of a resize; `stages()` and `report()` are equal on the GPU and the twin,
+//! grouped or not (they describe the stages as written; only frame timing names a pair `a+c`).
+//!
+//! The `twin_` tests run on the CPU twin, which does not fuse unless a test makes it (`CpuDevice::fusing`, hidden). The
+//! `gpu_` tests are `#[ignore]`d like the example's other GPU tests and run in full verification on each adapter.
+
+#![allow(clippy::too_many_arguments, clippy::type_complexity)]
+
+use std::sync::Arc;
+
+use batch_basics::app::block_on;
+use gust::batch::{Batch, BatchDevice, D1, Error, FrameTiming, Param, Stage};
+use gust::cpu::CpuDevice;
+use gust::{gpu_batch, gpu_task};
+use gust_wgpu::HeadlessDevice;
+
+/// The rows of the first frame.
+const LEN: u32 = 1000;
+
+/// The sizes of the frames of a resize: it grows, shrinks and grows again.
+const SIZES: [u32; 5] = [LEN, 257, 4096, 4096, 31];
+
+fn private_device() -> Arc<HeadlessDevice> {
+    let device = HeadlessDevice::new().unwrap_or_else(|error| {
+        panic!("a GPU adapter is required; this test must not silently skip: {error}")
+    });
+    println!("grouped adapter: {}", device.adapter_info().name);
+    Arc::new(device)
+}
+
+// ---- u32: a pair over two inputs and a later stage that reads the second output ----
+
+#[derive(Clone, Copy)]
+struct Handles {
+    size: Param<u32>,
+    x: Stage<u32, D1>,
+    y: Stage<u32, D1>,
+    a: Stage<u32, D1>,
+    c: Stage<u32, D1>,
+    d: Stage<u32, D1>,
+}
+
+/// The block with `fuse(on);` (`$grouped`), with no option (`$plain`) and with `fuse(off);` (`$off`), on one device type.
+macro_rules! define_builds {
+    ($grouped:ident, $plain:ident, $off:ident, $device:ty) => {
+        fn $grouped(
+            device: &Arc<$device>,
+            level: FrameTiming,
+        ) -> Result<(Batch<$device>, Handles), Error> {
+            gpu_batch!("pair", on(device); in_flight(1); fuse(on); |b| {
+                b.frame_timing(level);
+                let size = b.param::<u32>(LEN);
+                let x = b.input::<u32>(&size);
+                let y = b.input::<u32>(&size);
+                let a = gpu_task!(&size, |i| -> u32 { x[i] + y[i] * 2u32 });
+                let c = gpu_task!(&size, |i| -> u32 { x[i] * y[i] });
+                let d = gpu_task!(&size, |i| -> u32 { c[i] + 1u32 });
+                Handles { size, x, y, a, c, d }
+            })
+        }
+
+        /// The block with no `fuse(..)` option: the default, which runs the stages as written.
+        fn $plain(
+            device: &Arc<$device>,
+            level: FrameTiming,
+        ) -> Result<(Batch<$device>, Handles), Error> {
+            gpu_batch!("pair", on(device); in_flight(1); |b| {
+                b.frame_timing(level);
+                let size = b.param::<u32>(LEN);
+                let x = b.input::<u32>(&size);
+                let y = b.input::<u32>(&size);
+                let a = gpu_task!(&size, |i| -> u32 { x[i] + y[i] * 2u32 });
+                let c = gpu_task!(&size, |i| -> u32 { x[i] * y[i] });
+                let d = gpu_task!(&size, |i| -> u32 { c[i] + 1u32 });
+                Handles { size, x, y, a, c, d }
+            })
+        }
+
+        fn $off(
+            device: &Arc<$device>,
+            level: FrameTiming,
+        ) -> Result<(Batch<$device>, Handles), Error> {
+            gpu_batch!("pair", on(device); in_flight(1); fuse(off); |b| {
+                b.frame_timing(level);
+                let size = b.param::<u32>(LEN);
+                let x = b.input::<u32>(&size);
+                let y = b.input::<u32>(&size);
+                let a = gpu_task!(&size, |i| -> u32 { x[i] + y[i] * 2u32 });
+                let c = gpu_task!(&size, |i| -> u32 { x[i] * y[i] });
+                let d = gpu_task!(&size, |i| -> u32 { c[i] + 1u32 });
+                Handles { size, x, y, a, c, d }
+            })
+        }
+    };
+}
+
+define_builds!(grouped_cpu, plain_cpu, off_cpu, CpuDevice);
+define_builds!(grouped_gpu, plain_gpu, off_gpu, HeadlessDevice);
+
+fn inputs(n: u32, frame: u32) -> (Vec<u32>, Vec<u32>) {
+    (
+        (0..n).map(|i| (i * 7 + frame * 13) % 1000).collect(),
+        (0..n).map(|i| (i * 3 + frame * 5 + 1) % 1000).collect(),
+    )
+}
+
+type Out = (Vec<u32>, Vec<u32>, Vec<u32>);
+
+fn frame<D: BatchDevice>(batch: &mut Batch<D>, h: &Handles, n: u32, number: u32) -> Out
+where
+    D::Buffer<u32>: 'static,
+{
+    let (x, y) = inputs(n, number);
+    block_on(async {
+        let mut run = batch.begin().await?;
+        run.set(&h.size, n)?;
+        run.write(&h.x, &x)?;
+        run.write(&h.y, &y)?;
+        let (a, c, d) = (run.ticket(&h.a)?, run.ticket(&h.c)?, run.ticket(&h.d)?);
+        let _submitted = run.submit()?;
+        Ok::<_, Error>((a.await?, c.await?, d.await?))
+    })
+    .unwrap()
+}
+
+/// The host model of the three results.
+fn model(n: u32, number: u32) -> Out {
+    let (x, y) = inputs(n, number);
+    (
+        x.iter().zip(&y).map(|(x, y)| x + y * 2).collect(),
+        x.iter().zip(&y).map(|(x, y)| x * y).collect(),
+        x.iter().zip(&y).map(|(x, y)| x * y + 1).collect(),
+    )
+}
+
+/// The stages as written, whichever way the batch was built.
+fn assert_described_as_written<A: BatchDevice, B: BatchDevice>(left: &Batch<A>, right: &Batch<B>) {
+    assert_eq!(left.stages(), right.stages());
+    assert_eq!(left.report(), right.report());
+    let names: Vec<String> = left.stages().into_iter().map(|stage| stage.name).collect();
+    assert_eq!(names, ["a", "c", "d"], "the stages as written");
+    let reads: Vec<Vec<String>> = left.stages().into_iter().map(|stage| stage.reads).collect();
+    assert_eq!(reads, [vec!["x", "y"], vec!["x", "y"], vec!["c"]]);
+    assert_eq!(left.report().stages, 3);
+}
+
+#[test]
+fn twin_a_grouped_pair_equals_the_block_with_fuse_off_and_describes_the_stages_as_written() {
+    let device = Arc::new(CpuDevice::new());
+    let (mut grouped, gh) = grouped_cpu(&device, FrameTiming::Off).unwrap();
+    let (mut off, oh) = off_cpu(&device, FrameTiming::Off).unwrap();
+    for (number, &n) in SIZES.iter().enumerate() {
+        let number = u32::try_from(number).unwrap();
+        let got = frame(&mut grouped, &gh, n, number);
+        assert_eq!(got, model(n, number), "frame {number}: against the model");
+        assert_eq!(got, frame(&mut off, &oh, n, number), "frame {number}");
+    }
+    assert_described_as_written(&grouped, &off);
+    assert_eq!(
+        grouped.pass_names(),
+        ["a", "c", "d"],
+        "a twin runs the members"
+    );
+}
+
+#[test]
+fn twin_a_grouped_pair_is_one_fused_kernel_on_a_twin_that_fuses_and_equals_its_members() {
+    let (mut fused, fh) =
+        grouped_cpu(&Arc::new(CpuDevice::new().fusing()), FrameTiming::Off).unwrap();
+    let (mut off, oh) = off_cpu(&Arc::new(CpuDevice::new().fusing()), FrameTiming::Off).unwrap();
+    assert_eq!(fused.pass_names(), ["a+c", "d"], "the pair is one kernel");
+    assert_eq!(off.pass_names(), ["a", "c", "d"], "fuse(off) keeps two");
+    for (number, &n) in SIZES.iter().enumerate() {
+        let number = u32::try_from(number).unwrap();
+        assert_eq!(
+            frame(&mut fused, &fh, n, number),
+            frame(&mut off, &oh, n, number),
+            "frame {number}: the fused kernel against its members"
+        );
+    }
+    assert_described_as_written(&fused, &off);
+}
+
+#[test]
+fn twin_a_block_without_fuse_on_is_not_grouped_on_a_twin_that_fuses() {
+    // The default is off: the same text with no option runs two kernels for the pair, as `fuse(off);` does.
+    let (mut plain, ph) =
+        plain_cpu(&Arc::new(CpuDevice::new().fusing()), FrameTiming::Off).unwrap();
+    let (mut off, oh) = off_cpu(&Arc::new(CpuDevice::new().fusing()), FrameTiming::Off).unwrap();
+    assert_eq!(
+        plain.pass_names(),
+        ["a", "c", "d"],
+        "three dispatches, no pair"
+    );
+    assert_eq!(plain.pass_names(), off.pass_names());
+    for (number, &n) in SIZES.iter().enumerate() {
+        let number = u32::try_from(number).unwrap();
+        assert_eq!(
+            frame(&mut plain, &ph, n, number),
+            frame(&mut off, &oh, n, number),
+            "frame {number}"
+        );
+    }
+    assert_described_as_written(&plain, &off);
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_grouped_pair_equals_the_unfused_twin_over_every_frame_and_is_described_as_written() {
+    let device = private_device();
+    let (mut grouped, gh) = grouped_gpu(&device, FrameTiming::Off).unwrap();
+    let (mut off, oh) = off_gpu(&device, FrameTiming::Off).unwrap();
+    // The grouped build ran the fused kernel (a fallback to the members would pass the comparisons below).
+    assert_eq!(
+        grouped.pass_names(),
+        ["a+c", "d"],
+        "the GPU runs the pair as one kernel"
+    );
+    assert_eq!(
+        off.pass_names(),
+        ["a", "c", "d"],
+        "fuse(off) keeps the members"
+    );
+    let twin = Arc::new(CpuDevice::new());
+    let (mut reference, rh) = off_cpu(&twin, FrameTiming::Off).unwrap();
+    for (number, &n) in SIZES.iter().enumerate() {
+        let number = u32::try_from(number).unwrap();
+        let want = frame(&mut reference, &rh, n, number);
+        assert_eq!(want, model(n, number), "frame {number}: the reference");
+        assert_eq!(
+            frame(&mut grouped, &gh, n, number),
+            want,
+            "frame {number}: grouped GPU against the unfused twin"
+        );
+        assert_eq!(
+            frame(&mut off, &oh, n, number),
+            want,
+            "frame {number}: fuse(off) on the GPU against the unfused twin"
+        );
+    }
+    assert_described_as_written(&grouped, &reference);
+    assert_described_as_written(&off, &reference);
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_frame_timing_names_a_grouped_pair_and_fuse_off_keeps_two_passes() {
+    let device = private_device();
+    let (mut grouped, gh) = grouped_gpu(&device, FrameTiming::Passes).unwrap();
+    let (mut off, oh) = off_gpu(&device, FrameTiming::Passes).unwrap();
+    // A block with no option is the default: not grouped on a device that fuses, as written.
+    let (mut plain, ph) = plain_gpu(&device, FrameTiming::Passes).unwrap();
+    assert_eq!(grouped.pass_names(), ["a+c", "d"]);
+    assert_eq!(off.pass_names(), ["a", "c", "d"]);
+    assert_eq!(plain.pass_names(), ["a", "c", "d"]);
+    let Some(names) = pass_names(&mut grouped, &gh) else {
+        no_timestamps("the pass names were not checked");
+        return;
+    };
+    assert_eq!(names, ["a+c", "d"]);
+    assert_eq!(
+        pass_names(&mut plain, &ph).expect("timestamps"),
+        ["a", "c", "d"],
+        "three timed passes for a block without `fuse(on)`"
+    );
+    assert_eq!(
+        pass_names(&mut off, &oh).expect("timestamps"),
+        ["a", "c", "d"]
+    );
+}
+
+fn pass_names(batch: &mut Batch<HeadlessDevice>, h: &Handles) -> Option<Vec<String>> {
+    batch.frame_timing()?;
+    let (x, y) = inputs(LEN, 0);
+    let time = block_on(async {
+        let mut run = batch.begin().await?;
+        run.set(&h.size, LEN)?;
+        run.write(&h.x, &x)?;
+        run.write(&h.y, &y)?;
+        let ticket = run.ticket(&h.d)?;
+        let time = run.time();
+        let _submitted = run.submit()?;
+        ticket.await?;
+        Ok::<_, Error>(time)
+    })
+    .unwrap();
+    let times = block_on(time).unwrap().expect("a timed frame has a time");
+    Some(
+        times
+            .passes
+            .iter()
+            .map(|pass| pass.stages.join(","))
+            .collect(),
+    )
+}
+
+/// An adapter without timestamp queries skips the pass-name checks only when the environment says it has none
+/// (`GUST_NO_TIMESTAMPS=1`); on the adapters a verification names, a missing timestamp is a failure, not a skip.
+fn no_timestamps(what: &str) {
+    assert!(
+        std::env::var_os("GUST_NO_TIMESTAMPS").is_some(),
+        "this adapter gave no timestamps: set GUST_NO_TIMESTAMPS=1 if that is expected ({what})"
+    );
+    println!("this adapter has no timestamp queries; {what}");
+}
+
+// ---- f32: arithmetic that has to agree bit for bit ----
+
+type Floats = ([Stage<f32, D1>; 3], Stage<f32, D1>, Stage<Row, D1>);
+
+macro_rules! define_float_builds {
+    ($grouped:ident, $off:ident, $device:ty) => {
+        fn $grouped(device: &Arc<$device>) -> Result<(Batch<$device>, Floats), Error> {
+            gpu_batch!("floats", on(device); in_flight(1); fuse(on); |b| {
+                let x = b.input::<f32>(LEN);
+                let y = b.input::<f32>(LEN);
+                let z = b.input::<f32>(LEN);
+                let p = gpu_task!(LEN, |i| -> f32 { x[i] * y[i] + z[i] });
+                let q = gpu_task!(LEN, |i| -> Row {
+                    Row { life: x[i] - y[i] * z[i], flags: 7u32, tag: 9u32 }
+                });
+                ([x, y, z], p, q)
+            })
+        }
+
+        fn $off(device: &Arc<$device>) -> Result<(Batch<$device>, Floats), Error> {
+            gpu_batch!("floats", on(device); in_flight(1); fuse(off); |b| {
+                let x = b.input::<f32>(LEN);
+                let y = b.input::<f32>(LEN);
+                let z = b.input::<f32>(LEN);
+                let p = gpu_task!(LEN, |i| -> f32 { x[i] * y[i] + z[i] });
+                let q = gpu_task!(LEN, |i| -> Row {
+                    Row { life: x[i] - y[i] * z[i], flags: 7u32, tag: 9u32 }
+                });
+                ([x, y, z], p, q)
+            })
+        }
+    };
+}
+
+define_float_builds!(floats_cpu, floats_off_cpu, CpuDevice);
+define_float_builds!(floats_gpu, floats_off_gpu, HeadlessDevice);
+
+fn float_frame<D: BatchDevice>(batch: &mut Batch<D>, h: &Floats) -> (Vec<u32>, Vec<(u32, u32, u32)>)
+where
+    D::Buffer<f32>: 'static,
+    D::Buffer<Row>: 'static,
+{
+    let column = |k: u32| -> Vec<f32> {
+        (0..LEN)
+            .map(|i| ((i * (k + 3) + 11 * k) % 997) as f32 * 0.0137 - 3.1)
+            .collect()
+    };
+    block_on(async {
+        let mut run = batch.begin().await?;
+        for (k, handle) in h.0.iter().enumerate() {
+            run.write(handle, &column(u32::try_from(k).unwrap()))?;
+        }
+        let (p, q) = (run.ticket(&h.1)?, run.ticket(&h.2)?);
+        let _submitted = run.submit()?;
+        let bits = |values: Vec<f32>| values.into_iter().map(f32::to_bits).collect::<Vec<u32>>();
+        let rows = q
+            .await?
+            .into_iter()
+            .map(|row| (row.life.to_bits(), row.flags, row.tag))
+            .collect();
+        Ok::<_, Error>((bits(p.await?), rows))
+    })
+    .unwrap()
+}
+
+#[test]
+fn twin_an_f32_and_a_row_pair_is_one_fused_kernel_on_a_twin_that_fuses_and_equals_its_members() {
+    let (mut fused, fh) = floats_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    let (mut off, oh) = floats_off_cpu(&Arc::new(CpuDevice::new())).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q"]);
+    assert_eq!(off.pass_names(), ["p", "q"]);
+    assert_eq!(float_frame(&mut fused, &fh), float_frame(&mut off, &oh));
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_grouped_f32_and_row_pair_equals_the_unfused_gpu_bit_for_bit_and_the_twin_within_rounding()
+{
+    let device = private_device();
+    let (mut grouped, gh) = floats_gpu(&device).unwrap();
+    let (mut off, oh) = floats_off_gpu(&device).unwrap();
+    let (mut reference, rh) = floats_off_cpu(&Arc::new(CpuDevice::new())).unwrap();
+    assert_eq!(
+        grouped.pass_names(),
+        ["p+q"],
+        "the GPU runs the pair as one kernel"
+    );
+    assert_eq!(off.pass_names(), ["p", "q"], "fuse(off) keeps the members");
+    let got = float_frame(&mut grouped, &gh);
+    // The fused kernel and its members are one compiler's arithmetic: equal bit for bit.
+    assert_eq!(got, float_frame(&mut off, &oh), "fuse(off) on the GPU");
+    // The twin rounds each operation (no fused multiply-add): the same values to rounding, the integers exact.
+    let want = float_frame(&mut reference, &rh);
+    let close = |a: u32, b: u32| {
+        let (a, b) = (f32::from_bits(a), f32::from_bits(b));
+        (a - b).abs() <= 1e-4 * (1.0 + a.abs().max(b.abs()))
+    };
+    assert_eq!(got.0.len(), want.0.len());
+    assert!(
+        got.0.iter().zip(&want.0).all(|(a, b)| close(*a, *b)),
+        "the f32 result"
+    );
+    assert_eq!(got.1.len(), want.1.len());
+    assert!(
+        got.1
+            .iter()
+            .zip(&want.1)
+            .all(|(a, b)| close(a.0, b.0) && a.1 == b.1 && a.2 == b.2),
+        "the Row result"
+    );
+    assert_eq!(grouped.stages(), reference.stages());
+    assert_eq!(grouped.report(), reference.report());
+}
+
+// ---- a struct element shared by the pair ----
+
+#[derive(Clone, Copy, Debug, PartialEq, gust::GpuStruct)]
+#[repr(C)]
+struct Row {
+    life: f32,
+    flags: u32,
+    tag: u32,
+}
+
+type RowHandles = (Stage<Row, D1>, Stage<u32, D1>, Stage<Row, D1>);
+
+macro_rules! define_row_builds {
+    ($grouped:ident, $off:ident, $device:ty) => {
+        fn $grouped(device: &Arc<$device>) -> Result<(Batch<$device>, RowHandles), Error> {
+            gpu_batch!("rows", on(device); in_flight(1); fuse(on); |b| {
+                let rows = b.input::<Row>(LEN);
+                let p = gpu_task!(LEN, |i| -> u32 { (rows[i].flags + 3u32) * (rows[i].tag + 7u32) });
+                let r = gpu_task!(LEN, |i| -> Row {
+                    Row { life: rows[i].life, flags: rows[i].tag, tag: rows[i].flags }
+                });
+                (rows, p, r)
+            })
+        }
+
+        fn $off(device: &Arc<$device>) -> Result<(Batch<$device>, RowHandles), Error> {
+            gpu_batch!("rows", on(device); in_flight(1); fuse(off); |b| {
+                let rows = b.input::<Row>(LEN);
+                let p = gpu_task!(LEN, |i| -> u32 { (rows[i].flags + 3u32) * (rows[i].tag + 7u32) });
+                let r = gpu_task!(LEN, |i| -> Row {
+                    Row { life: rows[i].life, flags: rows[i].tag, tag: rows[i].flags }
+                });
+                (rows, p, r)
+            })
+        }
+    };
+}
+
+define_row_builds!(rows_cpu, rows_off_cpu, CpuDevice);
+define_row_builds!(rows_gpu, rows_off_gpu, HeadlessDevice);
+
+fn row_frame<D: BatchDevice>(batch: &mut Batch<D>, h: &RowHandles) -> (Vec<u32>, Vec<Row>)
+where
+    D::Buffer<u32>: 'static,
+    D::Buffer<Row>: 'static,
+{
+    let input: Vec<Row> = (0..LEN)
+        .map(|i| Row {
+            life: (i % 61) as f32 * 0.125,
+            flags: (i * 7 + 14) % 1000,
+            tag: (i * 3 + 5) % 1000,
+        })
+        .collect();
+    block_on(async {
+        let mut run = batch.begin().await?;
+        run.write(&h.0, &input)?;
+        let (p, r) = (run.ticket(&h.1)?, run.ticket(&h.2)?);
+        let _submitted = run.submit()?;
+        Ok::<_, Error>((p.await?, r.await?))
+    })
+    .unwrap()
+}
+
+#[test]
+fn twin_a_pair_over_a_shared_row_input_is_one_fused_kernel_and_equals_its_members() {
+    let (mut fused, fh) = rows_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    let (mut off, oh) = rows_off_cpu(&Arc::new(CpuDevice::new())).unwrap();
+    assert_eq!(fused.pass_names(), ["p+r"]);
+    assert_eq!(off.pass_names(), ["p", "r"]);
+    assert_eq!(row_frame(&mut fused, &fh), row_frame(&mut off, &oh));
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_grouped_pair_over_a_shared_row_input_equals_the_unfused_twin() {
+    let device = private_device();
+    let (mut grouped, gh) = rows_gpu(&device).unwrap();
+    let (mut off, oh) = rows_off_gpu(&device).unwrap();
+    let (mut reference, rh) = rows_off_cpu(&Arc::new(CpuDevice::new())).unwrap();
+    assert_eq!(
+        grouped.pass_names(),
+        ["p+r"],
+        "the GPU runs the pair as one kernel"
+    );
+    assert_eq!(off.pass_names(), ["p", "r"], "fuse(off) keeps the members");
+    let want = row_frame(&mut reference, &rh);
+    assert_eq!(row_frame(&mut grouped, &gh), want, "grouped GPU");
+    assert_eq!(row_frame(&mut off, &oh), want, "fuse(off) on the GPU");
+    assert_eq!(grouped.stages(), reference.stages());
+    assert_eq!(grouped.report(), reference.report());
+}

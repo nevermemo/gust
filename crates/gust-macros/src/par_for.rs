@@ -1305,6 +1305,43 @@ impl Plan {
         })
     }
 
+    /// The kernel's module as it is expanded and the name it has, after every check an expansion makes of it: the
+    /// body is a kernel the validator accepts (a dialect error is reported at the body's own tokens with its code), and
+    /// the module meets the portable floor (m11.floor), whose buffers and extent record are counted from the generated
+    /// module because the kernel's parameters are the classified bindings.
+    fn checked(&self, environment: &Environment) -> syn::Result<(syn::ItemMod, syn::Ident)> {
+        crate::validate::validate_module_in(
+            &GRID,
+            &self.module(&format_ident!("par_for_view"), &VIEW),
+        )?;
+        let hash = self.lowered_hash()?;
+        let name = format_ident!("{}_{}", PLACEHOLDER, hash);
+        let module = self.module(&name, &FINAL);
+        crate::validate::limits::check_generated(
+            &module,
+            environment.manifest_dir.as_deref(),
+            &proc_macro2::Ident::new("par_for", Span::call_site()),
+            if self.task.is_some() {
+                "gpu_task!"
+            } else {
+                "par_for!"
+            },
+        )?;
+        Ok((module, name))
+    }
+
+    /// What [`expand_parts`](Self::expand_parts) checks, without expanding: the number of storage buffers the kernel
+    /// binds (outputs included), or the first error. The grouping of `gpu_batch!` asks it of a fused kernel before it
+    /// offers one, so that a pair the expansion would refuse stays two stages.
+    pub(crate) fn check_storage(&self, environment: &Environment) -> syn::Result<usize> {
+        self.checked(environment)?;
+        Ok(self
+            .bindings
+            .iter()
+            .filter(|binding| !matches!(binding.kind, Kind::Scalar(_)))
+            .count())
+    }
+
     /// [`expand`](Self::expand) in two parts: the items of the expansion (the kernel module and its host side), the
     /// value that records or runs the stage, and the name of the module.
     pub(crate) fn expand_parts(
@@ -1319,27 +1356,7 @@ impl Plan {
                 "`count(..)` is a clause of a stage of a `gpu_batch!`, not of `par_for!`: the loop's extent is its own",
             ));
         }
-        // The body as a kernel of a module with names the validator accepts: a dialect error is reported at the
-        // body's own tokens with its code.
-        crate::validate::validate_module_in(
-            &GRID,
-            &self.module(&format_ident!("par_for_view"), &VIEW),
-        )?;
-        let hash = self.lowered_hash()?;
-        let name = format_ident!("{}_{}", PLACEHOLDER, hash);
-        let module = self.module(&name, &FINAL);
-        // The portable floor (m11.floor): the kernel's parameters are the classified bindings, so the buffers and the
-        // extent record are counted from the generated module.
-        crate::validate::limits::check_generated(
-            &module,
-            environment.manifest_dir.as_deref(),
-            &proc_macro2::Ident::new("par_for", Span::call_site()),
-            if self.task.is_some() {
-                "gpu_task!"
-            } else {
-                "par_for!"
-            },
-        )?;
+        let (module, name) = self.checked(environment)?;
         let host = self.host_items();
         let expanded = expand_validated(
             module,

@@ -503,7 +503,7 @@ impl TaskPlan {
             return refuse("a fused kernel is two free 1-D stages");
         };
         if quote!(#shape_a).to_string() != quote!(#shape_b).to_string() {
-            return refuse("the two stages of a fused kernel have one shape");
+            return refuse("the two stages of a fused kernel must have one shape");
         }
         if a.builder != b.builder {
             return refuse("the two stages of a fused kernel belong to one builder");
@@ -3730,13 +3730,22 @@ fn expand_input(
         plan_of((*second).clone(), profile)?,
     )?;
     let (fused_items, fused_value, fused_module) = fused.expand_parts(environment, call_line)?;
+    let names = [&parsed, &*second].map(|member| {
+        member
+            .batch
+            .as_ref()
+            .and_then(|clause| clause.name.clone())
+            .unwrap_or_default()
+    });
     let (first_items, first_value, _) =
         plan_of(parsed, profile)?.expand_parts(environment, call_line)?;
     let (second_items, second_value, _) =
         plan_of(*second, profile)?.expand_parts(environment, call_line)?;
+    let missing = fused_artifact_check(&fused_module, &names[0], &names[1]);
     Ok(quote! {
         {
             #fused_items
+            #missing
             #first_items
             #second_items
             if #builder.fuses(&<#fused_module::run as ::gust::Kernel>::DESCRIPTOR) {
@@ -3746,6 +3755,56 @@ fn expand_input(
             }
         }
     })
+}
+
+/// The message of the compile error a strict profile gives for a fused pair that has no precompiled artifact: the two
+/// cures. The pair's members have artifacts of their own (they are the fallback); this is the pair's.
+fn missing_fused_message(first: &str, second: &str) -> String {
+    format!(
+        "gust: a strict profile (GUST_PROFILE native or web) needs a precompiled artifact for the fused kernel of the \
+         stages `{first}` and `{second}` (the block says `fuse(on);`, so `gpu_batch!` runs them as one kernel); run \
+         `cargo gust build`, or remove `fuse(on);` from the `gpu_batch!` block to run them as two kernels"
+    )
+}
+
+/// The check of a fused pair's artifact: the kernel's own `require_artifact` says only that a strict profile needs one,
+/// and a fused pair has a cure more than any other kernel (removing `fuse(on)`), so this item names both. It fails exactly when
+/// the profile is strict and the kernel's descriptor carries no artifact, which is when the kernel's own check fails;
+/// under `dev` and `cpu` it does nothing.
+fn fused_artifact_check(module: &syn::Ident, first: &str, second: &str) -> TokenStream {
+    let message = missing_fused_message(first, second);
+    quote! {
+        const _: () = ::core::assert!(
+            !::gust::profile::STRICT
+                || !<#module::run as ::gust::Kernel>::DESCRIPTOR.artifacts.is_empty(),
+            #message
+        );
+    }
+}
+
+/// What the grouping of `gpu_batch!` asks before it offers a pair to one kernel: the pair as the hidden clause spells
+/// it (`input`, the tokens a `gpu_task!` of a batch holds), planned and checked as its expansion would, without
+/// expanding. The number of storage buffers the fused kernel binds, or the reason the pair cannot be one kernel.
+pub(crate) fn check_fused(input: TokenStream, environment: &Environment) -> Result<usize, String> {
+    let reason = |error: syn::Error| {
+        let text = error.to_string();
+        match text
+            .strip_prefix('[')
+            .and_then(|rest| rest.split_once("] "))
+        {
+            Some((_, message)) => message.to_owned(),
+            None => text,
+        }
+    };
+    let mut parsed = diagnostics::parse2::<Input>(Code::TaskForm, input).map_err(reason)?;
+    let Some(second) = parsed.second.take() else {
+        return Err("the pair is not written as a fused clause".to_owned());
+    };
+    let first = plan_of(parsed, Profile::Other).map_err(reason)?;
+    let second = plan_of(*second, Profile::Other).map_err(reason)?;
+    Plan::fused(first, second)
+        .and_then(|fused| fused.check_storage(environment))
+        .map_err(reason)
 }
 
 /// Whether the tokens mention the keyword `return`, at any depth of grouping.

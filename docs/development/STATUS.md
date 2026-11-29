@@ -1602,6 +1602,10 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       the RTX 5090 check that old values with the final value permute the initial value and the stores, and that a
       keyed list push reaches every writer once; the twin's order is tested on its own. Breeze's linked-list form
       of its ALL rule can now be written.
+    - m14.iftail merged (review of m14.xchg, S-1): an atomic call written as a block's last expression without `;`
+      was taken as the statement form, so a value `if` branch could bind the old value of any atomic; it is now
+      GUST-E0606 and the statement form needs its `;`. m14.nagafix: the naga_layout pins for the fetch golden
+      (missed by m14.xchg; merge gate t67 caught it on the 890M).
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

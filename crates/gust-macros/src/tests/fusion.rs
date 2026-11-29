@@ -827,6 +827,94 @@ fn a_retype_of_an_annotated_input_or_of_a_view_leaves_the_stages_read() {
     );
     assert!(summaries.iter().all(|stage| stage.form != Form::Unknown));
     assert!(report.unread.is_empty(), "{:?}", report.unread);
+    // `v` and `w` are `raw`'s buffer (the first `let` of the block), not buffers of their own.
+    assert_eq!(handle_of(&summaries, "x", "v"), 0, "{summaries:#?}");
+    assert_eq!(handle_of(&summaries, "y", "w"), 0, "{summaries:#?}");
+}
+
+/// The handle (the index of the buffer's `let`) that the stage `stage` touches by the name `name`.
+fn handle_of(summaries: &[crate::fusion::Stage], stage: &str, name: &str) -> usize {
+    summaries
+        .iter()
+        .find(|summary| summary.name == stage)
+        .and_then(|summary| summary.touches.iter().find(|touch| touch.name == name))
+        .unwrap_or_else(|| panic!("no touch of {name} in {stage}: {summaries:#?}"))
+        .handle
+}
+
+#[test]
+fn a_write_to_a_view_of_a_view_is_a_write_to_the_annotated_inputs_buffer() {
+    // `w` views `v` views `raw`: the in-place stage on `w` writes `raw`'s buffer between the two readers of `v`, so
+    // they cannot be brought together.
+    let (summaries, report) = block(
+        "let raw: Stage<u32> = b.input(N);
+         let v: Stage<u32> = raw.retype::<u32>();
+         let w: Stage<u32> = v.retype::<u32>();
+         let x = gpu_task!(N, |i| -> u32 { v[i] });
+         let _h = gpu_task!(&mut w, |i| { w[i] = 0u32; });
+         let y = gpu_task!(N, |i| -> u32 { v[i] + 1u32 });",
+    );
+    assert!(summaries.iter().all(|stage| stage.form != Form::Unknown));
+    assert!(matches!(
+        &finding(&report, "x", "y").outcome,
+        Outcome::Blocked(Block::Reorder { .. })
+    ));
+}
+
+/// An op output: `s` is the scan's buffer, `v` its view; the in-place stage on `v` writes `s` between its readers.
+const OP_OUTPUT_VIEW: &str = "let src = b.input::<u32>(N);
+         let s = gust::scan(&src);
+         let v: Stage<u32> = s.retype::<u32>();
+         let x = gpu_task!(N, |i| -> u32 { s[i] });
+         let _h = gpu_task!(&mut v, |i| { v[i] = 0u32; });
+         let y = gpu_task!(N, |i| -> u32 { s[i] + 1u32 });";
+
+/// An in-place result: `r` is `a`'s buffer, `v` its view.
+const IN_PLACE_VIEW: &str = "let a = b.input::<u32>(N);
+         let r = gpu_task!(&mut a, |i| { a[i] = 1u32; });
+         let v: Stage<u32> = r.retype::<u32>();
+         let x = gpu_task!(N, |i| -> u32 { a[i] });
+         let _h = gpu_task!(&mut v, |i| { v[i] = 0u32; });
+         let y = gpu_task!(N, |i| -> u32 { a[i] + 1u32 });";
+
+#[test]
+fn a_view_of_an_op_output_has_the_op_outputs_handle() {
+    let (summaries, _) = block(OP_OUTPUT_VIEW);
+    assert!(summaries.iter().all(|stage| stage.form != Form::Unknown));
+    assert_eq!(
+        handle_of(&summaries, "_h", "v"),
+        handle_of(&summaries, "x", "s"),
+        "{summaries:#?}"
+    );
+}
+
+#[test]
+fn a_write_to_a_view_of_an_op_output_blocks_the_reorder_of_its_readers() {
+    let (_, report) = block(OP_OUTPUT_VIEW);
+    assert!(matches!(
+        &finding(&report, "x", "y").outcome,
+        Outcome::Blocked(Block::Reorder { .. })
+    ));
+}
+
+#[test]
+fn a_view_of_an_in_place_result_has_the_targets_handle() {
+    let (summaries, _) = block(IN_PLACE_VIEW);
+    assert!(summaries.iter().all(|stage| stage.form != Form::Unknown));
+    assert_eq!(
+        handle_of(&summaries, "_h", "v"),
+        handle_of(&summaries, "x", "a"),
+        "{summaries:#?}"
+    );
+}
+
+#[test]
+fn a_write_to_a_view_of_an_in_place_result_blocks_the_reorder_of_its_readers() {
+    let (_, report) = block(IN_PLACE_VIEW);
+    assert!(matches!(
+        &finding(&report, "x", "y").outcome,
+        Outcome::Blocked(Block::Reorder { .. })
+    ));
 }
 
 #[test]

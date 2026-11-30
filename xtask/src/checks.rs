@@ -692,6 +692,9 @@ pub(crate) const CPU_REQUIRED_TESTS: &[(&str, &[&str])] = &[
             "twin_an_f32_and_a_row_pair_is_one_fused_kernel_on_a_twin_that_fuses_and_equals_its_members",
             "twin_a_pair_over_a_shared_row_input_is_one_fused_kernel_and_equals_its_members",
             "twin_a_block_without_fuse_on_is_not_grouped_on_a_twin_that_fuses",
+            // `tests/guarded.rs`: pairs `fuse(auto);` guards by the frame's rows (m14.pfg1, slice G1).
+            "twin_auto_runs_the_stages_as_written_on_the_default_twin_and_one_kernel_on_a_twin_that_fuses",
+            "twin_a_deferred_target_read_by_an_auto_pair_reports_the_places_of_the_stages_as_written",
         ],
     ),
 ];

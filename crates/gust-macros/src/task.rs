@@ -61,6 +61,9 @@ pub(crate) struct BatchClause {
     /// The name of the second stage of a fused kernel: the hidden clause `fused("<name>");`, which only a hand-written
     /// call has (`gpu_batch!` never writes it). The input then holds two stages, this one and that one.
     pub(crate) second: Option<String>,
+    /// The hidden clause `fused("<name>", auto);`: the pair is guarded by the device's row bound (`fuse(auto);`), so the
+    /// expansion also records the two stages as written, beside the fused kernel, for a frame below the bound.
+    pub(crate) auto: bool,
     /// The builder of the block (`b` of `|b| { .. }`).
     pub(crate) builder: syn::Ident,
     /// The name of the stage's `let`; `None` for a stage that no `let` names.
@@ -154,16 +157,26 @@ fn parse_batch_clause(input: ParseStream) -> syn::Result<Option<BatchClause>> {
     let name = name.value();
     // The hidden `fused("<name>");` clause: this stage and the one named so are one kernel.
     let mut second = None;
+    let mut auto = false;
     if input
         .cursor()
         .ident()
         .is_some_and(|(keyword, _)| keyword == "fused")
         && is_fused_clause(input)
     {
-        input.parse::<syn::Ident>()?;
+        let keyword = input.parse::<syn::Ident>()?;
         let content;
         syn::parenthesized!(content in input);
         second = Some(content.parse::<syn::LitStr>()?.value());
+        if content.parse::<Option<Token![,]>>()?.is_some() {
+            if content.parse::<syn::Ident>()? != "auto" {
+                return Err(batch_form(
+                    &keyword,
+                    "the hidden `fused(..)` clause takes the second stage's name and, optionally, the word `auto`",
+                ));
+            }
+            auto = true;
+        }
         input.parse::<Token![;]>()?;
     }
     let mut sync = false;
@@ -207,6 +220,7 @@ fn parse_batch_clause(input: ParseStream) -> syn::Result<Option<BatchClause>> {
         builder,
         name: (!name.is_empty()).then_some(name),
         second,
+        auto,
         enums,
         structs,
         sync,
@@ -221,6 +235,7 @@ impl Parse for Input {
                 builder: clause.builder.clone(),
                 name: Some(name.clone()),
                 second: None,
+                auto: false,
                 enums: clause.enums.clone(),
                 structs: clause.structs.clone(),
                 sync: false,
@@ -4023,6 +4038,7 @@ fn expand_input(
         .as_ref()
         .map(|clause| clause.builder.clone())
         .expect("a fused clause is a clause of a batch");
+    let auto = parsed.batch.as_ref().is_some_and(|clause| clause.auto);
     let fused = Plan::fused(
         plan_of(parsed.clone(), profile)?,
         plan_of((*second).clone(), profile)?,
@@ -4039,25 +4055,60 @@ fn expand_input(
         plan_of(parsed, profile)?.expand_parts(environment, call_line)?;
     let (second_items, second_value, _) =
         plan_of(*second, profile)?.expand_parts(environment, call_line)?;
-    let missing = fused_artifact_check(&fused_module, &names[0], &names[1]);
+    let missing = fused_artifact_check(&fused_module, &names[0], &names[1], auto);
+    let descriptor = quote!(&<#fused_module::run as ::gust::Kernel>::DESCRIPTOR);
+    let choice = if auto {
+        // `fuse(auto);`: where the device runs the fused kernel and gives a bound, the fused stage and, beside it, the
+        // two stages as written over the same two result buffers (the frame takes one form by its rows); else the
+        // stages as written. A bound of 0 (a twin that fuses) is marked too, so that the descriptions read as under `auto`
+        // on a device with a bound, and needs no alternate: the fused stage always runs.
+        quote! {
+            match #builder.auto_fuses(#descriptor) {
+                ::core::option::Option::Some(__gust_bound) => {
+                    let __gust_pair = #fused_value;
+                    if #builder.guard(__gust_bound, &__gust_pair.0, &__gust_pair.1)
+                        && __gust_bound > 0
+                    {
+                        let _ = #first_value;
+                        let _ = #second_value;
+                    }
+                    __gust_pair
+                }
+                ::core::option::Option::None => (#first_value, #second_value),
+            }
+        }
+    } else {
+        quote! {
+            if #builder.fuses(#descriptor) {
+                #fused_value
+            } else {
+                (#first_value, #second_value)
+            }
+        }
+    };
     Ok(quote! {
         {
             #fused_items
             #missing
             #first_items
             #second_items
-            if #builder.fuses(&<#fused_module::run as ::gust::Kernel>::DESCRIPTOR) {
-                #fused_value
-            } else {
-                (#first_value, #second_value)
-            }
+            #choice
         }
     })
 }
 
 /// The message of the compile error a strict profile gives for a fused pair that has no precompiled artifact: the two
-/// cures. The pair's members have artifacts of their own (they are the fallback); this is the pair's.
-fn missing_fused_message(first: &str, second: &str) -> String {
+/// cures. The pair's members have artifacts of their own (they are the fallback); this is the pair's. A block that says
+/// `fuse(auto);` names that word and the cure `fuse(off);`.
+fn missing_fused_message(first: &str, second: &str, auto: bool) -> String {
+    if auto {
+        return format!(
+            "gust: a strict profile (GUST_PROFILE native or web) needs a precompiled artifact for the fused kernel of the \
+             stages `{first}` and `{second}` (the block says `fuse(auto);`, so `gpu_batch!` runs them as one kernel in a \
+             frame with enough rows); run `cargo gust build`, or write `fuse(off);` in the `gpu_batch!` block to run \
+             them as two kernels"
+        );
+    }
     format!(
         "gust: a strict profile (GUST_PROFILE native or web) needs a precompiled artifact for the fused kernel of the \
          stages `{first}` and `{second}` (the block says `fuse(on);`, so `gpu_batch!` runs them as one kernel); run \
@@ -4069,8 +4120,8 @@ fn missing_fused_message(first: &str, second: &str) -> String {
 /// and a fused pair has a cure more than any other kernel (removing `fuse(on)`), so this item names both. It fails exactly when
 /// the profile is strict and the kernel's descriptor carries no artifact, which is when the kernel's own check fails;
 /// under `dev` and `cpu` it does nothing.
-fn fused_artifact_check(module: &syn::Ident, first: &str, second: &str) -> TokenStream {
-    let message = missing_fused_message(first, second);
+fn fused_artifact_check(module: &syn::Ident, first: &str, second: &str, auto: bool) -> TokenStream {
+    let message = missing_fused_message(first, second, auto);
     quote! {
         const _: () = ::core::assert!(
             !::gust::profile::STRICT
@@ -4123,6 +4174,9 @@ fn is_fused_clause(input: ParseStream) -> bool {
         let content;
         syn::parenthesized!(content in fork);
         content.parse::<syn::LitStr>()?;
+        if content.parse::<Option<Token![,]>>()?.is_some() {
+            content.parse::<syn::Ident>()?;
+        }
         Ok(content.is_empty())
     })();
     parsed.unwrap_or(false) && fork.peek(Token![;])

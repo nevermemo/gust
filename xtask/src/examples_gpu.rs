@@ -352,6 +352,15 @@ const EXAMPLE_GPU_TESTS: &[(&str, &[&str])] = &[
             "gpu_frame_timing_names_a_grouped_pair_and_fuse_off_keeps_two_passes",
             "gpu_a_grouped_f32_and_row_pair_equals_the_unfused_gpu_bit_for_bit_and_the_twin_within_rounding",
             "gpu_a_grouped_pair_over_a_shared_row_input_equals_the_unfused_twin",
+            // `tests/guarded.rs`: pairs `fuse(auto);` guards by the frame's rows (m14.pfg1, slice G1).
+            "gpu_a_guarded_pair_is_two_passes_below_the_bound_and_one_at_and_above_it",
+            "gpu_a_set_across_the_bound_up_and_down_with_two_frames_in_flight_is_exact_and_one_submission",
+            "gpu_tickets_and_views_of_a_guarded_pair_read_the_right_frame_across_a_crossing",
+            "gpu_encode_across_the_bound_and_a_dropped_encoded_frame_leave_the_choice_to_the_extents",
+            "gpu_frame_timing_names_follow_the_frame_at_level_passes_and_level_frame_times_both_forms",
+            "gpu_a_deferred_target_read_by_a_guarded_pair_reports_the_places_of_the_stages_as_written",
+            "gpu_auto_on_a_device_the_fused_kernel_does_not_fit_runs_the_members",
+            "gpu_the_real_bound_groups_at_2_pow_22_whole_and_at_2_pow_24_split_and_not_below_it",
         ],
     ),
     (

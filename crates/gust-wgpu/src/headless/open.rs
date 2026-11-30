@@ -134,6 +134,7 @@ impl HeadlessDevice {
             pipeline_cache: Mutex::new(PipelineCache::default()),
             timestamp_profiler,
             limits,
+            fuse_bound: None,
             fragment_storage,
             indirect_execution,
             capabilities,

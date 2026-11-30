@@ -130,10 +130,10 @@ it: 16 in Chrome 158 on the two adapters measured, other browsers unmeasured; wi
 8). `examples/batch-basics/tests/limits.rs` has the checks.
 
 Two stages that follow each other directly in the block and read exactly the same inputs, each at its own index, can
-run as one kernel with two results. This is opt-in: a block groups them only when it says `fuse(on);` among its
-options, written like `on(..)` and `in_flight(..)`. A block without it runs every stage as written, on every device,
-and `fuse(off);` says the same thing out loud; a block takes one `fuse(..)` option, and two of them are a compile
-error. With `fuse(on);`, over a run of plain `let name = gpu_task!(..)` statements, the macro takes the stages left to
+run as one kernel with two results. This is opt-in: a block groups them only when it says `fuse(on);` or `fuse(auto);`
+among its options, written like `on(..)` and `in_flight(..)`. A block without either runs every stage as written, on
+every device, and `fuse(off);` says the same thing out loud; a block takes one `fuse(..)` option, and two of them are a
+compile error. With `fuse(on);`, over a run of plain `let name = gpu_task!(..)` statements, the macro takes the stages left to
 right in pairs that do not overlap (a run of three groups the first two and leaves the third alone; a run of four
 groups two pairs). Only a plain statement at the top of the block counts: a free, one-dimensional stage with no
 attribute or type on its `let`, which is not counted, in place, a scatter or an atomic stage. Stages that share only
@@ -149,6 +149,24 @@ fused kernel needs runs the two stages instead. A crate whose `fuse(on);` block 
 `cargo gust build` again, because the fused kernel has an artifact of its own (both stages' artifacts stay); under
 the strict profile a missing one is a build error that names `cargo gust build`, or removing `fuse(on);`, as the two
 cures. `examples/batch-basics/tests/grouped.rs` has the checks.
+
+`fuse(auto);` groups the same pairs, in the same places, but keeps the choice of kernel for each frame: `fuse(auto);`
+groups an eligible pair only in a frame whose launch has at least 4 194 304 rows (2^22); below that the frame runs the
+stages as written. The bound comes from readings on two adapters (an RTX 5090 and a Radeon 890M) at 2^22 and 2^24 rows.
+There, grouped pairs with bodies from a few operations up to an integer loop of 1024 steps per element read at most 1.03
+times the GPU time of the same pair as written. The heaviest body read is that 1024-step loop; heavier bodies, other
+sizes, other adapters and the browser were not read. `fuse(off);` keeps the stages as written at every size.
+`fuse(on);` keeps its meaning (always, where the device runs the fused kernel) and a block with nothing written stays
+as written. On a browser device `fuse(auto);` runs the stages as written. For a pair that `fuse(auto);` groups,
+`cargo gust fusion` prints `grouped at or above the device's row bound: a+c` in place of `fused: a+c`; the fused
+kernel has its artifact, so the crate needs `cargo gust build` again, and under the strict profile a missing one is a
+build error that names `cargo gust build`, or writing `fuse(off);`, as the two cures.
+
+The names that frame timing gives the passes of one batch can differ between two of its frames. A pair that
+`fuse(auto);` guards is the pass `a+c` in a frame whose launch has at least the bound and the passes `a` and `c`
+in a frame below it, so a `set` that takes a shape across the bound changes the names the next frame carries.
+`stages()` and `report()` read the same either way, and name the stages as written. Code that keys on pass names has to
+expect both forms.
 
 `fuse(on);` is opt-in because it does not always pay. It was measured to cost in these cases, so a block that groups
 a pair of heavy stages, or any pair at a small size, should be timed both ways first. On the Radeon 890M, a heavy

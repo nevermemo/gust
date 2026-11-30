@@ -966,13 +966,18 @@ pub(crate) struct Decision {
     pub(crate) second: String,
     /// `None` when the pair is one fused kernel, else the reason it is not.
     pub(crate) refusal: Option<String>,
+    /// The block says `fuse(auto);`: the macro cannot say whether a frame runs the pair as one kernel, which the frame's
+    /// rows and the device's bound decide.
+    pub(crate) auto: bool,
 }
 
 impl Decision {
-    /// The line of the report for the pair: `fused: a+b` or `not fused: <reason> (a+b)`.
+    /// The line of the report for the pair: `fused: a+b`, or `grouped at or above the device's row bound: a+b` under
+    /// `fuse(auto);`, or `not fused: <reason> (a+b)`.
     pub(crate) fn line(&self) -> String {
         let pair = format!("{}+{}", self.first, self.second);
         match &self.refusal {
+            None if self.auto => format!("  grouped at or above the device's row bound: {pair}"),
             None => format!("  fused: {pair}"),
             Some(reason) => format!("  not fused: {reason} ({pair})"),
         }

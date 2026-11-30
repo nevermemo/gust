@@ -421,10 +421,20 @@ fn a_block_without_fuse_on_runs_every_stage_as_written() {
 fn fuse_takes_on_or_off_and_nothing_else_and_is_given_once() {
     let body = format!("{SRC} {} {}", stage("a"), stage("c"));
     for (options, message) in [
-        ("fuse();", "`fuse(..)` takes `on` or `off`"),
-        ("fuse(auto);", "`fuse(..)` takes `on` or `off`"),
-        ("fuse(off, on);", "`fuse(..)` takes `on` or `off`"),
+        ("fuse();", "`fuse(..)` takes `on`, `off` or `auto`"),
+        ("fuse(maybe);", "`fuse(..)` takes `on`, `off` or `auto`"),
+        ("fuse(off, on);", "`fuse(..)` takes `on`, `off` or `auto`"),
+        ("fuse(auto, on);", "`fuse(..)` takes `on`, `off` or `auto`"),
         ("fuse(on); fuse(on);", "`fuse(on)` given twice"),
+        ("fuse(auto); fuse(auto);", "`fuse(auto)` given twice"),
+        (
+            "fuse(auto); fuse(on);",
+            "`fuse(auto)` and `fuse(on)` in one block",
+        ),
+        (
+            "fuse(off); fuse(auto);",
+            "`fuse(off)` and `fuse(auto)` in one block",
+        ),
         ("fuse(off); fuse(off);", "`fuse(off)` given twice"),
         (
             "fuse(on); fuse(off);",
@@ -534,6 +544,133 @@ fn the_strict_error_of_a_missing_fused_artifact_names_both_cures() {
     // It is a check of the kernel's own descriptor, under the profile the `gust` crate was built with.
     assert!(text.contains("STRICT"), "{text}");
     assert!(text.contains("artifacts . is_empty"), "{text}");
+}
+
+/// The expansion of a pair written by the grouping of `fuse(auto);`, as the strict profile sees it (test 10 of G1).
+#[test]
+fn the_strict_error_of_a_missing_fused_artifact_under_auto_names_auto_and_the_cure_off() {
+    let text = gpu_task_in(
+        "batch(b, \"a\"); fused(\"c\", auto); N, [src: Stage<u32>], |i| -> u32 { src[i] }, N, [src: Stage<u32>], |i| -> u32 { src[i] + 1u32 }"
+            .parse()
+            .expect("tokens"),
+        &Environment::default(),
+        Profile::Other,
+        1,
+    )
+    .to_string();
+    assert!(!text.contains("compile_error"), "{text}");
+    for cure in [
+        "run `cargo gust build`",
+        "write `fuse(off);` in the `gpu_batch!` block",
+        "the block says `fuse(auto);`",
+        "stages `a` and `c`",
+    ] {
+        assert!(text.contains(cure), "{cure}: {text}");
+    }
+    assert!(!text.contains("remove `fuse(on);`"), "{text}");
+    assert!(text.contains("STRICT"), "{text}");
+    // The guarded form records the pair and, beside it, the two stages as written; `on` records the pair only.
+    assert!(text.contains("auto_fuses"), "{text}");
+    assert!(text.contains(". guard ("), "{text}");
+    let on = gpu_task_in(
+        "batch(b, \"a\"); fused(\"c\"); N, [src: Stage<u32>], |i| -> u32 { src[i] }, N, [src: Stage<u32>], |i| -> u32 { src[i] + 1u32 }"
+            .parse()
+            .expect("tokens"),
+        &Environment::default(),
+        Profile::Other,
+        1,
+    )
+    .to_string();
+    assert!(
+        !on.contains("auto_fuses") && !on.contains(". guard ("),
+        "{on}"
+    );
+}
+
+#[test]
+fn fuse_auto_groups_the_pairs_fuse_on_groups_and_marks_the_hidden_clause() {
+    let body = format!("{SRC} {} {}", stage("a"), stage("c"));
+    let auto = read_with(&body, "fuse(auto);", Vec::new()).expect("a block");
+    assert_eq!(lets(&auto), ["a+c"]);
+    assert_eq!(
+        lines(&auto),
+        ["  grouped at or above the device's row bound: a+c"]
+    );
+    let (_, tokens) = &stages(&auto)[0];
+    assert!(
+        tokens.starts_with("batch (b , \"a\") ; fused (\"c\" , auto) ;"),
+        "{tokens}"
+    );
+    // The same pairs, in the same order, as `fuse(on);`: only the clause and the report line differ.
+    let on = read(&body);
+    assert_eq!(lets(&auto), lets(&on));
+    let (_, on_tokens) = &stages(&on)[0];
+    assert_eq!(tokens.replace(" , auto", ""), *on_tokens);
+    assert_eq!(lines(&on), ["  fused: a+c"]);
+    // A run of five: two pairs and one left over, as under `on`.
+    let five = read_with(
+        &format!(
+            "{SRC} {} {} {} {} {}",
+            stage("a"),
+            stage("b"),
+            stage("c"),
+            stage("d"),
+            stage("e")
+        ),
+        "fuse(auto); in_flight(2);",
+        Vec::new(),
+    )
+    .expect("a block");
+    assert_eq!(lets(&five), ["a+b", "c+d", "e"]);
+}
+
+#[test]
+fn a_block_with_fuse_auto_and_no_eligible_pair_expands_as_a_block_with_nothing_written() {
+    // Token for token, whichever way no pair is eligible: nothing in the expansion carries the option.
+    let two_inputs = "let x = b.input::<u32>(N); let y = b.input::<u32>(N);";
+    for (name, body) in [
+        (
+            "disjoint",
+            "let a = gpu_task!(N, |i| -> u32 { x[i] + 1u32 }); let c = gpu_task!(N, |i| -> u32 { y[i] + 1u32 });",
+        ),
+        (
+            "partly shared",
+            "let a = gpu_task!(N, |i| -> u32 { x[i] + y[i] }); let c = gpu_task!(N, |i| -> u32 { x[i] + 1u32 });",
+        ),
+        (
+            "other index",
+            "let a = gpu_task!(N, |i| -> u32 { x[i] + y[i] }); let c = gpu_task!(N, |i| -> u32 { x[i + 1u32] + y[i] });",
+        ),
+        (
+            "chain",
+            "let a = gpu_task!(N, |i| -> u32 { x[i] + y[i] }); let c = gpu_task!(N, |i| -> u32 { a[i] + 1u32 });",
+        ),
+        (
+            "one stage",
+            "let a = gpu_task!(N, |i| -> u32 { x[i] + y[i] });",
+        ),
+    ] {
+        let body = format!("{two_inputs} {body}");
+        let nothing = read_with(&body, "", Vec::new()).expect("a block");
+        let auto = read_with(&body, "fuse(auto);", Vec::new()).expect("a block");
+        assert_eq!(
+            auto.expansion.to_string(),
+            nothing.expansion.to_string(),
+            "{name}: the expansion is the one of a block with nothing written"
+        );
+        // None of these is grouped under `auto`, as under `on` (the kill check of the rule, once per rule).
+        assert!(
+            lets(&auto).iter().all(|name| !name.contains('+')),
+            "{name}: {:?}",
+            lets(&auto)
+        );
+        assert!(
+            auto.decisions
+                .iter()
+                .all(|decision| decision.refusal.is_some()),
+            "{name}"
+        );
+    }
 }
 
 #[test]

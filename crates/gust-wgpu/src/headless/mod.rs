@@ -57,6 +57,9 @@ pub struct HeadlessDevice {
     /// Limits every launch check reads: the opened device's, or lower ones installed
     /// by `with_limits`.
     pub(crate) limits: wgpu::Limits,
+    /// The bound of `fuse(auto);` a test installed through `with_fuse_bound`; `None` is the device's own bound.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fuse_bound: Option<u64>,
     /// Whether the adapter lets a fragment shader write a storage buffer (`DownlevelFlags::FRAGMENT_WRITABLE_STORAGE`),
     /// which every `pixel` kernel does (D120). A `pixel` call on an adapter without it is `Error::ShapeUnsupported`.
     pub(crate) fragment_storage: bool,

@@ -434,6 +434,13 @@ pub trait BatchDevice: MapHost + Sized + 'static {
         false
     }
 
+    /// The rows at and above which a block that says `fuse(auto);` runs an eligible pair as its fused kernel, and below
+    /// which it runs the two stages as written. `None` (the default): `fuse(auto);` behaves as `fuse(off);` on this
+    /// device. `Some(0)`: always the fused kernel, where [`fuses`](Self::fuses) says the device runs it.
+    fn fuse_bound(&self) -> Option<u64> {
+        None
+    }
+
     /// Start a frame.
     ///
     /// # Errors
@@ -977,6 +984,32 @@ pub(crate) struct Member {
     pub(crate) reads: Vec<usize>,
 }
 
+/// The mark of a record of a pair that `fuse(auto);` guards: the batch holds three records of the pair in a row, the
+/// fused stage and then its two members, over the same buffers, and a frame records the fused stage when the pair's rows
+/// are at or above the bound and the two members below it. The number is the bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Guard {
+    /// The fused stage: recorded at or above the bound.
+    Fused(u64),
+    /// One of the two stages as written: recorded below the bound. Not a stage of any description.
+    Member(u64),
+}
+
+/// The rows of a stage whose result has these extents.
+pub(crate) const fn rows_of(dims: [u32; 2]) -> u64 {
+    dims[0] as u64 * dims[1] as u64
+}
+
+impl Guard {
+    /// Whether a frame whose pair has `rows` records this record.
+    pub(crate) const fn runs(self, rows: u64) -> bool {
+        match self {
+            Self::Fused(bound) => rows >= bound,
+            Self::Member(bound) => rows < bound,
+        }
+    }
+}
+
 pub(crate) struct StageRec<D: BatchDevice> {
     pub(crate) name: String,
     /// What the stage dispatches as it was sealed: `None` for an op sealed over zero elements, where nothing is
@@ -996,6 +1029,8 @@ pub(crate) struct StageRec<D: BatchDevice> {
     /// own name and reads. Empty for every other stage. `stages()` and `report()` read it, so a fusing device and one
     /// that does not describe the same stages; the stage's own `name` ("a+b") is what frame timing shows.
     pub(crate) members: Vec<Member>,
+    /// The mark of a record of a pair `fuse(auto);` guards (see [`Guard`]); `None` for every other stage.
+    pub(crate) guard: Option<Guard>,
     /// Where a scatter stage's extents come from: its rows', which are not those of the buffers it writes. `None` for
     /// every other stage, whose extents are the written buffer's (a kernel stage) or the first operand's (an op).
     pub(crate) extent: Option<Rule>,
@@ -1047,6 +1082,7 @@ impl<D: BatchDevice> StageRec<D> {
             write,
             also: Vec::new(),
             members: Vec::new(),
+            guard: None,
             extent: None,
             remake: None,
             plan: None,
@@ -1097,6 +1133,7 @@ impl<D: BatchDevice> StageRec<D> {
             write: written[0].0,
             also: written[1..].iter().map(|(id, _)| *id).collect(),
             members: Vec::new(),
+            guard: None,
             extent: None,
             remake: None,
             plan: Some(plan),
@@ -1245,6 +1282,7 @@ impl<D: BatchDevice> core::fmt::Debug for Batch<D> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Batch")
             .field("name", &self.core.name)
+            // The records of the batch: a pair `fuse(auto);` guards is three (the fused stage and both stages as written).
             .field("stages", &self.core.stages.len())
             .finish_non_exhaustive()
     }
@@ -1258,14 +1296,27 @@ impl<D: BatchDevice> Batch<D> {
     }
 
     /// The names of the batch's passes as frame timing names them: a fused pair is one entry, `"a+b"`, and every other
-    /// stage its own name. Not the description (`stages()` lists the stages as written). Test support.
+    /// stage its own name. A pair `fuse(auto);` guards follows the extents the last frame left: `"a+b"` at or above the
+    /// device's bound, `"a"` and `"b"` below it. Not the description (`stages()` lists the stages as written). Test support.
     #[doc(hidden)]
     #[must_use]
     pub fn pass_names(&self) -> Vec<String> {
+        let dims = self
+            .core
+            .run
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .dims
+            .clone();
         self.core
             .stages
             .iter()
             .filter(|stage| !stage.merge.is_some_and(|merge| merge.spare))
+            .filter(|stage| {
+                stage
+                    .guard
+                    .is_none_or(|guard| guard.runs(rows_of(dims[stage.write])))
+            })
             .map(|stage| stage.name.clone())
             .collect()
     }
@@ -1288,6 +1339,8 @@ impl<D: BatchDevice> Batch<D> {
         self.core
             .stages
             .iter()
+            // The two stages a guarded fused record also lists are described by that record.
+            .filter(|stage| !matches!(stage.guard, Some(Guard::Member(_))))
             .flat_map(|stage| {
                 let named = |reads: &[usize]| -> Vec<String> {
                     reads
@@ -1411,10 +1464,20 @@ impl<D: BatchDevice> Batch<D> {
                         .is_some_and(|other| other.target == merge.target && !other.spare)
                 })
                 .map(|(index, stage)| {
+                    // The place is named by the stages as written: a guarded pair by its first stage, and its two
+                    // alternates are not records of the list.
                     let next = self.core.stages[index + 1..]
                         .iter()
-                        .find(|stage| !stage.merge.is_some_and(|other| other.spare))
-                        .map_or("the end of the list", |stage| stage.name.as_str());
+                        .find(|stage| {
+                            !stage.merge.is_some_and(|other| other.spare)
+                                && !matches!(stage.guard, Some(Guard::Member(_)))
+                        })
+                        .map_or("the end of the list", |stage| {
+                            match (stage.guard, stage.members.first()) {
+                                (Some(_), Some(first)) => first.name.as_str(),
+                                _ => stage.name.as_str(),
+                            }
+                        });
                     let flush = stage.merge.is_some_and(|other| other.flush);
                     format!("{}before {next}", if flush { "flush " } else { "" })
                 })
@@ -1466,6 +1529,7 @@ impl<D: BatchDevice> Batch<D> {
                 .stages
                 .iter()
                 .filter(|stage| !stage.merge.is_some_and(|merge| merge.spare))
+                .filter(|stage| !matches!(stage.guard, Some(Guard::Member(_))))
                 .map(|stage| stage.members.len().max(1))
                 .sum(),
             buffers: per_buffer.len(),
@@ -1516,6 +1580,10 @@ struct BuildState<D: BatchDevice> {
     deferred: Vec<DeferredTarget>,
     /// The `b.flush` calls: the target and the number of the stage that was next to be recorded.
     flushes: Vec<(usize, usize)>,
+    /// The result buffers the next drafts take instead of making their own (the two members of a guarded pair, queued by
+    /// `Builder::guard`), and the pair's bound.
+    alternates: VecDeque<usize>,
+    alternate_bound: u64,
 }
 
 impl<D: BatchDevice> BuildState<D> {
@@ -1986,10 +2054,57 @@ impl<D: BatchDevice> Builder<D> {
         self.state.borrow().device.fuses(kernel)
     }
 
+    /// For a pair of a block that says `fuse(auto);`: the device's bound in rows when it runs the fused kernel `kernel`
+    /// at all and gives a bound ([`BatchDevice::fuse_bound`]), else `None` and the pair is built as written. Macro
+    /// support.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn auto_fuses(&self, kernel: &crate::KernelDescriptor) -> Option<u64> {
+        let state = self.state.borrow();
+        state
+            .device
+            .fuses(kernel)
+            .then(|| state.device.fuse_bound())
+            .flatten()
+    }
+
+    /// Guard the fused pair just recorded, whose results are `first` and `second`: the record is marked as the one a frame
+    /// takes at `bound` rows and above, and the next two stages recorded take those two buffers as their results, as
+    /// the alternates a frame takes below it (a `bound` of 0 queues none: the fused stage always runs). `false` (nothing
+    /// queued) when the last record is not that pair. Macro support.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn guard<T, U, Rk>(&self, bound: u64, first: &Stage<T, Rk>, second: &Stage<U, Rk>) -> bool {
+        let mut state = self.state.borrow_mut();
+        let id = state.id;
+        let Some(stage) = state.stages.last_mut() else {
+            return false;
+        };
+        if first.batch != id
+            || second.batch != id
+            || stage.members.len() != 2
+            || !stage.written().eq([first.id, second.id])
+        {
+            return false;
+        }
+        stage.guard = Some(Guard::Fused(bound));
+        // A bound of 0 (a twin that fuses) always runs the fused stage: it is marked, so that the descriptions name the
+        // stages as written, and queues no alternate.
+        if bound > 0 {
+            state.alternates = VecDeque::from([first.id, second.id]);
+            state.alternate_bound = bound;
+        }
+        true
+    }
+
     /// Begin recording a stage of this shape. Macro support.
     #[doc(hidden)]
     pub fn draft<S: IntoShape<Rank = R>, R: Rank>(&self, shape: &S) -> StageDraft<'_, D> {
         let mut state = self.state.borrow_mut();
+        let alternate = state
+            .alternates
+            .pop_front()
+            .map(|result| (result, state.alternate_bound));
         if state.sealed {
             let batch = state.name.clone();
             state.fail(Error::Sealed { batch });
@@ -2012,6 +2127,7 @@ impl<D: BatchDevice> Builder<D> {
             scatter: false,
             second: None,
             members: Vec::new(),
+            alternate,
             ok: true,
         }
     }
@@ -2163,6 +2279,8 @@ pub struct StageDraft<'b, D: BatchDevice> {
     second: Option<String>,
     /// The two stages of a fused stage as written (see `StageRec::members`).
     members: Vec<Member>,
+    /// An alternate of a guarded pair: the buffer it takes as its result instead of making one, and the pair's bound.
+    alternate: Option<(usize, u64)>,
     ok: bool,
 }
 
@@ -2201,6 +2319,7 @@ impl<'b, D: BatchDevice> StageDraft<'b, D> {
             scatter: false,
             second: None,
             members: Vec::new(),
+            alternate: None,
             ok: false,
         }
     }
@@ -2381,6 +2500,25 @@ impl<'b, D: BatchDevice> StageDraft<'b, D> {
     where
         D::Buffer<T>: 'static,
     {
+        if let Some((result, _)) = self.alternate {
+            // An alternate of a guarded pair writes the buffer the fused stage made, whole, as the fused stage does.
+            // The extents are checked too: an alternate of another shape would write a buffer it does not fill.
+            let found = self
+                .builder
+                .state
+                .borrow()
+                .buffers
+                .get(result)
+                .filter(|entry| entry.dims == self.dims)
+                .and_then(|entry| entry.buffer.downcast_ref::<Arc<D::Buffer<T>>>().cloned());
+            let Some(buffer) = found else {
+                self.foreign();
+                return None;
+            };
+            self.write = Some(result);
+            self.bound.push(result);
+            return Some(buffer);
+        }
         let mut state = self.builder.state.borrow_mut();
         let name = self.name.clone();
         let Some((id, buffer)) = state.add_buffer_ruled::<T>(name, false, self.dims, self.rule)
@@ -2549,6 +2687,7 @@ impl<'b, D: BatchDevice> StageDraft<'b, D> {
             rule,
             second,
             members,
+            alternate,
             ok,
             ..
         } = self;
@@ -2571,6 +2710,7 @@ impl<'b, D: BatchDevice> StageDraft<'b, D> {
                 let mut rec =
                     StageRec::kernel(name, prepared, Box::new(update), params, reads, write)
                         .with_remake(remake);
+                rec.guard = alternate.map(|(_, bound)| Guard::Member(bound));
                 let mut written = vec![write];
                 if scatter {
                     written.extend(&also);
@@ -2641,6 +2781,8 @@ pub fn build<D: BatchDevice, H: DeviceRef<Device = D>, O>(
             timing: FrameTiming::Off,
             deferred: Vec::new(),
             flushes: Vec::new(),
+            alternates: VecDeque::new(),
+            alternate_bound: 0,
         })),
     };
     let output = {

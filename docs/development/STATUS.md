@@ -1630,6 +1630,12 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       Radeon 890M runs are owed (890M away). Opus review: merge after fixes; one fix round, re-check merge.
       Open: a unit test of the hidden clause's refusal, a golden of the `fused("c", auto)` expansion, a few
       redundant asserts (review nits).
+    - m14.pfg1n merged: those nits. A unit test of the hidden clause's refusal; goldens of the clause's choice code
+      only (the chooser and its two member drafts, kernel module names numbered), bless writes on a mismatch and
+      fails; debug-only checks that a guard is followed by its two drafts (before sync placement) and that the
+      alternate dims agree; the twin test's stage count is now relative. Each new test was shown to fail when its
+      guarded code was broken. Guarded GPU tests, ignored ones included, green on the RTX 5090 after the last edit;
+      890M owed. Opus review: merge after fixes; one fix round, re-check merge.
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

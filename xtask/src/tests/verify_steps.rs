@@ -593,6 +593,55 @@ fn the_full_mode_runs_the_gpu_suite_under_dev_subgroups_after_the_plain_run() {
     }
 }
 
+/// The Full mode also runs the 14 bench adapter tests (m14.benchgpu) as one recorded step: right after the Gpu suite under
+/// dev+subgroups, inside the same Full-only branch, before `check-dual`, through the suite's own function and the shared
+/// list. Hermetic: it reads the source, no GPU.
+#[test]
+fn the_full_mode_runs_the_bench_adapter_tests_once_after_the_profile_gpu_pass() {
+    use crate::suite::{BENCH_ADAPTER_TESTS, BENCH_GPU_CHECK};
+    assert_eq!(BENCH_ADAPTER_TESTS.len(), 14);
+    assert!(BENCH_GPU_CHECK.contains("gust-bench"));
+    let source = include_str!("../verify.rs").replace("\r\n", "\n");
+    let body = &source[source.find("fn verify_inner(").expect("verify_inner")..];
+    let body = &body[..body.find("\n}\n").expect("its end")];
+    let profile = body
+        .find("report_check(checks, FULL_GPU_PROFILE_CHECK, outcome)?;")
+        .expect("the profile step");
+    let bench = body
+        .find("run_bench_adapter_tests(root)")
+        .expect("the Full mode must run the bench adapter tests");
+    let record = body
+        .find("report_check(checks, BENCH_GPU_CHECK, outcome)?;")
+        .expect("recorded under its name");
+    let dual = body.find("if runs_check_dual(mode) {").unwrap();
+    assert!(profile < bench && bench < record && record < dual);
+    // In the same Full-only branch as the profile step, and once only.
+    let open = body[..bench]
+        .rfind("if mode == VerifyMode::Full {")
+        .expect("an `if mode == VerifyMode::Full` branch");
+    assert!(
+        !body[open..bench].contains("\n    }\n"),
+        "the branch closes before the step"
+    );
+    assert_eq!(source.matches("run_bench_adapter_tests(root)").count(), 1);
+    // It is the suite's step: the same constant, run by the same runner as `Step::Named`.
+    let suite = include_str!("../suite.rs").replace("\r\n", "\n");
+    let function = &suite[suite
+        .find("pub(crate) fn run_bench_adapter_tests(")
+        .expect("the function")..];
+    let function = &function[..function.find("\n}\n").expect("its end")];
+    assert!(function.contains("Step::Named(&BENCH_GPU_TESTS).run_in("));
+    // No cargo call of any mode carries it (it is an in-process step like the profile one).
+    for mode in ALL_MODES {
+        assert!(
+            !cargo_calls(mode)
+                .iter()
+                .any(|call| call.iter().any(|arg| arg == "bench/Cargo.toml")),
+            "{mode:?}"
+        );
+    }
+}
+
 #[test]
 fn the_width_of_the_example_mains_defaults_to_three_and_takes_a_whole_number() {
     use crate::gpu_jobs::example_jobs;

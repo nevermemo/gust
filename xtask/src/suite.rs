@@ -75,7 +75,7 @@ pub(crate) enum Step {
     /// verify.rs), as `verify --mode gpu` does (m7.r1). Not a Unit step: the `unit` CI job stays free of wgpu (R4.10).
     AlgoGpuSuite,
     /// A `cargo test` call with named tests required (`NamedTests`), run in the workspace root: the helper-backed
-    /// tests of `cargo-gust` and its variant gate (m8.x1).
+    /// tests of `cargo-gust` and its variant gate (m8.x1), and the adapter tests of `gust-bench` in the Gpu suite (m14.benchgpu).
     Named(&'static NamedTests),
     /// Prints the adapter the Gpu suite's tests will open (`adapter_info`), so a log names the device it ran on.
     NameAdapter,
@@ -463,17 +463,32 @@ const BENCH_CLIPPY: Step = Step::Cargo(&[
     "-D",
     "warnings",
 ]);
-/// The 13 tests of `gust-bench` that open an adapter ("an adapter is needed"; the `gust_gpu` and `wgsl_wgpu` GPU tests)
-/// fail where none exists (the `unit` CI job, the no-GPU gate stages), so this CPU step skips them by name (`--exact`,
-/// so a longer test name that merely contains one is kept); those tests run by hand where an adapter exists
-/// (`cargo test --manifest-path bench/Cargo.toml -p gust-bench`). The step runs in the tool-free environment of the
-/// `unit` job with the Vulkan loader pointed at no driver ([`Step::ToolFreeCargo`]), so a new adapter test that misses
-/// the list fails here as it does in CI.
-const BENCH_TESTS: Step = Step::ToolFreeCargo {
-    args: BENCH_TESTS_ARGS,
-    hide_vulkan: true,
-};
-const BENCH_TESTS_ARGS: &[&str] = &[
+/// The 14 tests of `gust-bench` that open an adapter ("an adapter is needed"; the `gust_gpu` and `wgsl_wgpu` GPU tests),
+/// by their libtest names. One list for both uses, so the two cannot drift: the Unit step skips them
+/// ([`BENCH_TESTS`]) and the Gpu suite runs exactly them on the adapter ([`BENCH_GPU_TESTS`], m14.benchgpu). A new
+/// adapter test of `gust_gpu.rs` or `wgsl_wgpu.rs` that calls one of the four opener patterns directly and is missing here
+/// fails a unit test of xtask that reads those two files (a scan of their test modules, not a proof). A test that opens
+/// the adapter some other way (through a new helper, in another file or folder) is caught by the tool-free Unit step
+/// instead, which has no driver. Renaming a test takes three edits: its source, this list and the literal Unit-step pin in
+/// `xtask/src/tests/suite.rs`.
+pub(crate) const BENCH_ADAPTER_TESTS: [&str; 14] = [
+    "gust_gpu::tests::a_cold_start_records_the_route_that_ran",
+    "gust_gpu::tests::a_w6_graph_reports_a_gpu_time_for_one_run_and_for_a_repeated_batch",
+    "gust_gpu::tests::a_w7_sum_is_one_batch_and_its_gpu_time_follows_the_adapter",
+    "gust_gpu::tests::every_gust_stage_is_inside_its_own_bound_in_both_forms",
+    "gust_gpu::tests::every_workload_passes_its_bound_on_gust_and_an_undispatched_output_fails",
+    "gust_gpu::tests::pfonepass_rows_pass_the_w6_bound_and_record_the_passes_they_name",
+    "gust_gpu::tests::the_bound_falls_back_to_the_looser_of_v0_and_v1_where_v1_is_not_admitted",
+    "wgsl_wgpu::tests::a_w7_batch_reads_one_timestamp_pair_per_repeat",
+    "wgsl_wgpu::tests::ablation_backends_flip_one_switch_and_have_their_own_ids",
+    "wgsl_wgpu::tests::all_on_has_every_switch_on_and_a_fresh_vec_like_percall",
+    "wgsl_wgpu::tests::each_switch_changes_exactly_what_it_claims",
+    "wgsl_wgpu::tests::every_hand_stage_is_inside_its_own_bound_on_the_gpu",
+    "wgsl_wgpu::tests::every_workload_passes_its_bound_on_hand_wgsl_in_both_modes",
+    "wgsl_wgpu::tests::the_unchecked_rows_have_their_own_ids_and_the_host_shape_of_their_twin",
+];
+/// The arguments both bench test calls start with: `cargo test` of `gust-bench`, then libtest's `--exact`.
+const BENCH_TEST_HEAD: [&str; 8] = [
     "test",
     "--locked",
     "--manifest-path",
@@ -482,35 +497,62 @@ const BENCH_TESTS_ARGS: &[&str] = &[
     "gust-bench",
     "--",
     "--exact",
-    "--skip",
-    "gust_gpu::tests::a_cold_start_records_the_route_that_ran",
-    "--skip",
-    "gust_gpu::tests::a_w6_graph_reports_a_gpu_time_for_one_run_and_for_a_repeated_batch",
-    "--skip",
-    "gust_gpu::tests::a_w7_sum_is_one_batch_and_its_gpu_time_follows_the_adapter",
-    "--skip",
-    "gust_gpu::tests::every_gust_stage_is_inside_its_own_bound_in_both_forms",
-    "--skip",
-    "gust_gpu::tests::every_workload_passes_its_bound_on_gust_and_an_undispatched_output_fails",
-    "--skip",
-    "gust_gpu::tests::pfonepass_rows_pass_the_w6_bound_and_record_the_passes_they_name",
-    "--skip",
-    "gust_gpu::tests::the_bound_falls_back_to_the_looser_of_v0_and_v1_where_v1_is_not_admitted",
-    "--skip",
-    "wgsl_wgpu::tests::a_w7_batch_reads_one_timestamp_pair_per_repeat",
-    "--skip",
-    "wgsl_wgpu::tests::ablation_backends_flip_one_switch_and_have_their_own_ids",
-    "--skip",
-    "wgsl_wgpu::tests::all_on_has_every_switch_on_and_a_fresh_vec_like_percall",
-    "--skip",
-    "wgsl_wgpu::tests::each_switch_changes_exactly_what_it_claims",
-    "--skip",
-    "wgsl_wgpu::tests::every_hand_stage_is_inside_its_own_bound_on_the_gpu",
-    "--skip",
-    "wgsl_wgpu::tests::every_workload_passes_its_bound_on_hand_wgsl_in_both_modes",
-    "--skip",
-    "wgsl_wgpu::tests::the_unchecked_rows_have_their_own_ids_and_the_host_shape_of_their_twin",
 ];
+/// The tests above fail where no adapter exists (the `unit` CI job, the no-GPU gate stages), so this CPU step skips
+/// them by name (`--exact`, so a longer test name that merely contains one is kept); the Gpu suite runs them
+/// ([`BENCH_GPU_TESTS`]). The step runs in the tool-free environment of the `unit` job with the Vulkan loader pointed
+/// at no driver ([`Step::ToolFreeCargo`]), so a new adapter test that misses the list fails here as it does in CI.
+const BENCH_TESTS: Step = Step::ToolFreeCargo {
+    args: BENCH_TESTS_ARGS,
+    hide_vulkan: true,
+};
+/// The argv of both bench test calls from the one list: the head, then each adapter test (after `--skip` when `skip`).
+/// `N` must be exactly the length that results; a wrong length fails the build (an index out of range in a constant).
+const fn bench_argv<const N: usize>(skip: bool) -> [&'static str; N] {
+    let mut argv = [""; N];
+    let mut at = 0;
+    while at < BENCH_TEST_HEAD.len() {
+        argv[at] = BENCH_TEST_HEAD[at];
+        at += 1;
+    }
+    let mut test = 0;
+    while test < BENCH_ADAPTER_TESTS.len() {
+        if skip {
+            argv[at] = "--skip";
+            at += 1;
+        }
+        argv[at] = BENCH_ADAPTER_TESTS[test];
+        at += 1;
+        test += 1;
+    }
+    assert!(at == N);
+    argv
+}
+const BENCH_TESTS_ARGV: [&str; BENCH_TEST_HEAD.len() + 2 * BENCH_ADAPTER_TESTS.len()] =
+    bench_argv(true);
+const BENCH_TESTS_ARGS: &[&str] = &BENCH_TESTS_ARGV;
+/// The same 14 tests, run on the adapter by the Gpu suite (m14.benchgpu): `--exact` with their names only, each
+/// required `ok` by its libtest name, so a renamed, deleted or filtered test fails the step. The bench is the evidence
+/// source of the speed decisions; before this step these tests ran in no gate.
+pub(crate) const BENCH_GPU_TESTS: NamedTests = NamedTests {
+    args: &BENCH_GPU_ARGV,
+    names: &BENCH_ADAPTER_TESTS,
+    profile: None,
+    lines: &[],
+};
+/// How the Full mode of `verify` records the step that runs [`BENCH_GPU_TESTS`] (`.ai/VALIDATION.json`).
+pub(crate) const BENCH_GPU_CHECK: &str = "test --suite Gpu (gust-bench adapter tests)";
+
+/// Runs [`BENCH_GPU_TESTS`] on the adapter exactly as the Gpu suite's step does (the same constant, the same judging of
+/// the output), for the Full mode of `verify`: one place, so the two cannot differ.
+pub(crate) fn run_bench_adapter_tests(root: &Path) -> Result<String, String> {
+    Step::Named(&BENCH_GPU_TESTS).run_in(root, &run_cargo_test_captured_under)?;
+    Ok(format!(
+        "the {} adapter tests of gust-bench passed, each by name\n",
+        BENCH_ADAPTER_TESTS.len()
+    ))
+}
+const BENCH_GPU_ARGV: [&str; BENCH_TEST_HEAD.len() + BENCH_ADAPTER_TESTS.len()] = bench_argv(false);
 /// Its nested `cargo check` runs without `--locked`, so it relies on [`BENCH_CLIPPY`] having run first on the same lock.
 const BENCH_PRE_CHECK: Step = Step::Cargo(&[
     "run",
@@ -598,10 +640,10 @@ impl Suite {
                 "the D17 layout gate: native reflection helper, core and wgpu reflection tests, and the naga layout gate (every fixture's WGSL checked by wgpu's naga against the descriptors' layouts)"
             }
             Self::Gpu => {
-                "the adapter named in the log (adapter_info), all gust-wgpu tests (the doc tests of that crate included) on the first Vulkan adapter wgpu finds (their `test result:` lines checked against GPU_SUITE_PIN, as in verify --mode gpu), then all gust-algo tests (the reduce and scan calls, their dispatch counts and the float bound on the adapter; its `gpu::` tests are pinned by name), then the differential batch of all 8 seeds (128 generated kernels: interpreter, CPU twin and GPU compared; report.json judged by cargo xtask check-difftest), the short_circuit GPU test of tests/difftest and the same batch again under GUST_PROFILE=dev+subgroups (judged the same way; every program must report the `subgroups` capability from its own build, and its exported records must be byte for byte those of the `dev` batch). The dev+subgroups batch opens its device with the subgroups capability, so the first Vulkan adapter must offer subgroup operations or the suite fails with MissingCapability"
+                "the adapter named in the log (adapter_info), all gust-wgpu tests (the doc tests of that crate included) on the first Vulkan adapter wgpu finds (their `test result:` lines checked against GPU_SUITE_PIN, as in verify --mode gpu), then all gust-algo tests (the reduce and scan calls, their dispatch counts and the float bound on the adapter; its `gpu::` tests are pinned by name), then the 14 tests of gust-bench that open an adapter (the `gust_gpu` and `wgsl_wgpu` tests of the benchmark workspace bench/, each required ok by name), then the differential batch of all 8 seeds (128 generated kernels: interpreter, CPU twin and GPU compared; report.json judged by cargo xtask check-difftest), the short_circuit GPU test of tests/difftest and the same batch again under GUST_PROFILE=dev+subgroups (judged the same way; every program must report the `subgroups` capability from its own build, and its exported records must be byte for byte those of the `dev` batch). The dev+subgroups batch opens its device with the subgroups capability, so the first Vulkan adapter must offer subgroup operations or the suite fails with MissingCapability"
             }
             Self::Full => {
-                "the release gate: lint, fmt, clippy, workspace tests, the fmt, clippy and tests of the harness crate tests/difftest, the release-profile Slang tests of the gust library and the release-profile known-mismatch ledger, examples (including `subgroup-reduce`, run under GUST_PROFILE=native+subgroups from its committed artifacts, which also needs an adapter with subgroup operations), the whole Gpu suite again under GUST_PROFILE=dev+subgroups (the pinned gust-wgpu targets, then all of gust-algo, so that its subgroup body runs in the release gate), artifacts and SPIR-V validation, check-dual in full mode, then the whole check-precompiled, the whole check-web (Chrome with a WebGPU adapter; a missing one fails the suite, only `cargo xtask check-full --skip-web` goes without, and records that) and, last, check-difftest (all 8 seeds on the adapter, the short_circuit GPU test and the dev+subgroups batch with its byte compare); writes .ai/VALIDATION.json"
+                "the release gate: lint, fmt, clippy, workspace tests, the fmt, clippy and tests of the harness crate tests/difftest, the release-profile Slang tests of the gust library and the release-profile known-mismatch ledger, examples (including `subgroup-reduce`, run under GUST_PROFILE=native+subgroups from its committed artifacts, which also needs an adapter with subgroup operations), the whole Gpu suite again under GUST_PROFILE=dev+subgroups (the pinned gust-wgpu targets, then all of gust-algo, so that its subgroup body runs in the release gate), artifacts and SPIR-V validation, check-dual in full mode, then the whole check-precompiled, the whole check-web (Chrome with a WebGPU adapter; a missing one fails the suite, only `cargo xtask check-full --skip-web` goes without, and records that) and, last, check-difftest (all 8 seeds on the adapter, the short_circuit GPU test and the dev+subgroups batch with its byte compare); the 14 adapter tests of gust-bench run once on the adapter, after the dev+subgroups Gpu pass, through the same list as the Gpu suite; the rest of bench/ (its fmt, clippy and tool-free tests, check-bench) is not run; writes .ai/VALIDATION.json"
             }
         }
     }
@@ -685,6 +727,7 @@ impl Suite {
                 Step::NameAdapter,
                 Step::GpuSuite,
                 Step::AlgoGpuSuite,
+                Step::Named(&BENCH_GPU_TESTS),
                 DIFFTEST_GPU,
             ],
             Self::Full => vec![Step::Verify(VerifyMode::Full, true)],

@@ -1,6 +1,7 @@
 use super::{
-    DIFFTEST_FMT, DIFFTEST_UNIT_STEPS, NamedTests, Step, Suite, TestRequest, parse_test_args,
-    plan_suite, run_label, run_step_with, step_time_line, test_command, timing_summary,
+    BENCH_ADAPTER_TESTS, DIFFTEST_FMT, DIFFTEST_UNIT_STEPS, NamedTests, Step, Suite, TestRequest,
+    parse_test_args, plan_suite, run_label, run_step_with, step_time_line, test_command,
+    timing_summary,
 };
 use crate::gpu_jobs::{
     End, JOB_TIME_LIMIT, Job, JobOutput, Process, block, call_with, is_package_variable, judge,
@@ -906,6 +907,7 @@ fn the_other_tiers_alias_existing_commands() {
             Step::NameAdapter,
             Step::GpuSuite,
             Step::AlgoGpuSuite,
+            Step::Named(&super::BENCH_GPU_TESTS),
             Step::CheckDifftest(&[])
         ]
     );
@@ -3125,4 +3127,101 @@ fn timing_summary_of_few_steps_lists_all_of_them() {
         timing_summary(&timings, Duration::from_secs(2)),
         ["   slowest: 1.5 s only", "   steps 1.5 s of 2.0 s"]
     );
+}
+
+/// The adapter tests of `gust-bench` named once (m14.benchgpu): the Unit step skips exactly the names of
+/// `BENCH_ADAPTER_TESTS` and the Gpu suite runs exactly them, and that list is the set of tests in the bench sources that
+/// take an adapter (the ones that call the `gpu()` / `gpu_context()` helpers, or open a device themselves). A new adapter
+/// test that is not listed, or a listed name that no longer exists, fails here, before a gate runs.
+#[test]
+fn the_bench_adapter_tests_are_one_list_that_the_unit_step_skips_and_the_gpu_suite_runs() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bench/gust-bench/src");
+    let mut found: Vec<String> = Vec::new();
+    for module in ["gust_gpu", "wgsl_wgpu"] {
+        let text = std::fs::read_to_string(src.join(format!("{module}.rs")))
+            .unwrap()
+            .replace("\r\n", "\n");
+        let tests = &text[text.find("\nmod tests {").expect("a tests module")..];
+        // The helpers that open the adapter (each holds the text "an adapter is needed").
+        assert_eq!(tests.matches("an adapter is needed").count(), 1, "{module}");
+        for chunk in tests.split("#[test]").skip(1) {
+            let name = chunk
+                .split("fn ")
+                .nth(1)
+                .and_then(|rest| rest.split('(').next())
+                .expect("a test function")
+                .trim();
+            // The test's own function: up to the first closing brace at the indent of a test.
+            let body = chunk.split("\n    }\n").next().unwrap_or(chunk);
+            let opens = [
+                "= gpu();",
+                "= gpu_context();",
+                "HeadlessDevice::new",
+                "WgpuContext::new",
+            ]
+            .iter()
+            .any(|call| body.contains(call));
+            if opens {
+                found.push(format!("{module}::tests::{name}"));
+            }
+        }
+    }
+    found.sort();
+    let mut listed: Vec<String> = BENCH_ADAPTER_TESTS
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    listed.sort();
+    assert_eq!(found, listed, "BENCH_ADAPTER_TESTS in xtask/src/suite.rs");
+    // No other file of the bench opens an adapter in a test the list does not know.
+    for entry in std::fs::read_dir(&src).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "rs") {
+            let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+            if stem != "gust_gpu" && stem != "wgsl_wgpu" {
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(!text.contains("an adapter is needed"), "{stem}.rs");
+            }
+        }
+    }
+    // The Unit step skips each name once, `--exact`; the Gpu suite step runs each by name and requires it `ok`.
+    let skip = Suite::Unit
+        .steps()
+        .into_iter()
+        .find_map(|step| match step {
+            Step::ToolFreeCargo { args, .. } if args.contains(&"bench/Cargo.toml") => Some(args),
+            _ => None,
+        })
+        .expect("the bench CPU step");
+    assert_eq!(
+        skip.iter().filter(|arg| **arg == "--skip").count(),
+        BENCH_ADAPTER_TESTS.len()
+    );
+    for name in BENCH_ADAPTER_TESTS {
+        let at = skip.iter().position(|arg| *arg == name).expect(name);
+        assert_eq!(skip[at - 1], "--skip", "{name}");
+    }
+    let run = Suite::Gpu
+        .steps()
+        .into_iter()
+        .find_map(|step| match step {
+            Step::Named(tests) if tests.args.contains(&"bench/Cargo.toml") => Some(tests),
+            _ => None,
+        })
+        .expect("the bench step of the Gpu suite");
+    assert_eq!(run.names, BENCH_ADAPTER_TESTS.as_slice());
+    assert_eq!(run.profile, None);
+    assert_eq!(run.args[..8], skip[..8]);
+    assert_eq!(run.args[8..], BENCH_ADAPTER_TESTS);
+    assert!(!run.args.contains(&"--skip"));
+    // It is a Gpu-suite step only: Unit and Slangc stay free of an adapter.
+    for suite in [Suite::Unit, Suite::Slangc] {
+        assert!(
+            !suite
+                .steps()
+                .iter()
+                .any(|step| matches!(step, Step::Named(tests) if tests.args == run.args))
+        );
+    }
+    assert!(Suite::Gpu.covers().contains("14 tests of gust-bench"));
 }

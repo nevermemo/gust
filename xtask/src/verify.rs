@@ -26,7 +26,7 @@ use crate::{
     reflect::{BuildOptions, build_slang_reflect},
     release::check_release_report,
     shader::{compile_golden_spirv, copy_logical_note},
-    suite::DIFFTEST_CARGO_CALLS,
+    suite::{BENCH_GPU_CHECK, DIFFTEST_CARGO_CALLS, run_bench_adapter_tests},
     time::now_utc,
     ui::check_ui,
     validation::{AdapterRecord, ArtifactRecord, GitStamp, RunInfo, sha256_hex, write_validation},
@@ -513,6 +513,10 @@ fn verify_inner(
             .map(|summary| format!("{summary}\n"))
             .map_err(|error| vec![error]);
         report_check(checks, FULL_GPU_PROFILE_CHECK, outcome)?;
+        // The adapter tests of the benchmark workspace (m14.benchgpu), the same list and judging as the Gpu suite's step.
+        // Full runs the Gpu tier on one adapter, so they run once, here, as one recorded step.
+        let outcome = run_bench_adapter_tests(root).map_err(|error| vec![error]);
+        report_check(checks, BENCH_GPU_CHECK, outcome)?;
     }
     if runs_check_dual(mode) {
         // The dual build and the example runs with the CPU twin (D26): its cargo calls are its own, with their own

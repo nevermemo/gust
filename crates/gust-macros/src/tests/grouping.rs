@@ -588,6 +588,144 @@ fn the_strict_error_of_a_missing_fused_artifact_under_auto_names_auto_and_the_cu
 }
 
 #[test]
+fn the_hidden_fused_clause_takes_the_word_auto_and_no_other() {
+    let text = gpu_task_in(
+        "batch(b, \"a\"); fused(\"c\", on); N, [src: Stage<u32>], |i| -> u32 { src[i] }, N, [src: Stage<u32>], |i| -> u32 { src[i] + 1u32 }"
+            .parse()
+            .expect("tokens"),
+        &Environment::default(),
+        Profile::Other,
+        1,
+    )
+    .to_string();
+    assert!(text.contains("compile_error"), "{text}");
+    assert!(text.contains("optionally, the word `auto`"), "{text}");
+}
+
+/// The choice code of a `gpu_task!` expansion, for the golden: the text from the choice (`match b . auto_fuses` or
+/// `if b . fuses`) to the end, with each `__gust_pf_<16 hex>` module name renamed `__gust_pf_0`, `_1`, `_2` in order of
+/// first appearance in the whole text (so the slice does not depend on the kernels' content hashes), one statement or
+/// brace per line.
+fn choice_slice(text: &str) -> String {
+    const PREFIX: &str = "__gust_pf_";
+    let mut names: Vec<String> = Vec::new();
+    let mut renamed = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(PREFIX) {
+        let (before, tail) = rest.split_at(at + PREFIX.len());
+        renamed.push_str(before);
+        let hex = tail
+            .bytes()
+            .take_while(u8::is_ascii_hexdigit)
+            .count()
+            .min(16);
+        let name = &tail[..hex];
+        let index = names
+            .iter()
+            .position(|seen| seen == name)
+            .unwrap_or_else(|| {
+                names.push(name.to_owned());
+                names.len() - 1
+            });
+        renamed.push_str(&index.to_string());
+        rest = &tail[hex..];
+    }
+    renamed.push_str(rest);
+    let start = renamed
+        .find("match b . auto_fuses")
+        .or_else(|| renamed.find("if b . fuses"))
+        .expect("the choice code");
+    let mut lined = String::new();
+    for c in renamed[start..].chars() {
+        match c {
+            '{' | ';' => {
+                lined.push(c);
+                lined.push('\n');
+            }
+            '}' => {
+                lined.push('\n');
+                lined.push(c);
+                lined.push('\n');
+            }
+            _ => lined.push(c),
+        }
+    }
+    let mut out = String::new();
+    for line in lined.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if line == ";" && out.ends_with('\n') {
+            // A statement's own `;` after a closing brace stays on the brace's line.
+            out.pop();
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// The choice code of the hidden fused clause of a pair, on the CPU profile: `fused("c", auto)` (the guard and the two
+/// members as alternates) and `fused("c")` (the choice `fuse(on);` has always written). The golden is the slice
+/// `choice_slice` takes, so it changes only when the choice code does; the kernel modules before it are pinned by the
+/// `par_for` tests and the Slang goldens. The structural asserts cover what the slice leaves out. `BLESS_GOLDEN=1`
+/// writes a golden that differs and then fails; review the diff, then rerun without it.
+#[test]
+fn the_choice_code_of_the_hidden_fused_clause_is_the_reviewed_golden() {
+    let mut blessed = Vec::new();
+    for (clause, fixture, golden, chooser) in [
+        (
+            "fused(\"c\", auto)",
+            "batch_fused_auto.golden",
+            include_str!("batch_fused_auto.golden"),
+            "auto_fuses",
+        ),
+        (
+            "fused(\"c\")",
+            "batch_fused_on.golden",
+            include_str!("batch_fused_on.golden"),
+            "fuses",
+        ),
+    ] {
+        let text = gpu_task_in(
+            format!(
+                "batch(b, \"a\"); {clause}; N, [src: Stage<u32>], |i| -> u32 {{ src[i] }}, N, [src: Stage<u32>], |i| -> u32 {{ src[i] + 1u32 }}"
+            )
+            .parse()
+            .expect("tokens"),
+            &Environment::default(),
+            Profile::Cpu,
+            1,
+        )
+        .to_string();
+        assert!(!text.contains("compile_error"), "{clause}: {text}");
+        assert_eq!(text.matches("mod __gust_pf_").count(), 3, "{clause}");
+        let slice = choice_slice(&text);
+        // The first module is the fused one, and it is the one the choice asks about.
+        assert!(
+            slice.contains(&format!(
+                "b . {chooser} (& < __gust_pf_0 :: run as :: gust :: Kernel > :: DESCRIPTOR)"
+            )),
+            "{clause}: {slice}"
+        );
+        let expected = golden.replace("\r\n", "\n");
+        if slice != expected {
+            if std::env::var_os("BLESS_GOLDEN").is_some_and(|value| value == "1") {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("src/tests")
+                    .join(fixture);
+                std::fs::write(&path, &slice)
+                    .unwrap_or_else(|error| panic!("could not write {fixture}: {error}"));
+                blessed.push(fixture);
+                continue;
+            }
+            assert_eq!(slice, expected, "{fixture}");
+        }
+    }
+    assert!(
+        blessed.is_empty(),
+        "golden blessed; review the diff and rerun without BLESS_GOLDEN ({blessed:?})"
+    );
+}
+
+#[test]
 fn fuse_auto_groups_the_pairs_fuse_on_groups_and_marks_the_hidden_clause() {
     let body = format!("{SRC} {} {}", stage("a"), stage("c"));
     let auto = read_with(&body, "fuse(auto);", Vec::new()).expect("a block");
@@ -663,6 +801,12 @@ fn a_block_with_fuse_auto_and_no_eligible_pair_expands_as_a_block_with_nothing_w
             lets(&auto).iter().all(|name| !name.contains('+')),
             "{name}: {:?}",
             lets(&auto)
+        );
+        // Only the pair over another index is offered, so only it has a decision, and that one is a refusal.
+        assert_eq!(
+            auto.decisions.len(),
+            usize::from(name == "other index"),
+            "{name}"
         );
         assert!(
             auto.decisions

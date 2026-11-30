@@ -1624,6 +1624,12 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       tests guard the list, the step and its place. All 14 pass on the Radeon 890M and the RTX 5090 by hand; the
       merge gate runs the Gpu suite on the 890M; no check-full has run the step yet. Opus review: merge after fixes;
       one fix round, re-check merge.
+    - m14.pfg1 merged (G1, D306): `fuse(auto);` groups an eligible sibling pair per frame at or above the
+      device's row bound (2^22 native; none on wasm32 and the default twin), else runs the members as written.
+      Twin, check-cpu, check-cfg (wasm32 built), GPU tests and check-examples green on the RTX 5090; the
+      Radeon 890M runs are owed (890M away). Opus review: merge after fixes; one fix round, re-check merge.
+      Open: a unit test of the hidden clause's refusal, a golden of the `fused("c", auto)` expansion, a few
+      redundant asserts (review nits).
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

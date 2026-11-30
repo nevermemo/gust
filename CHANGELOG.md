@@ -7,6 +7,9 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- `fuse(auto);` in `gpu_batch!` (m14.pfg1, D306): an eligible sibling pair runs as one fused kernel only in a
+  frame of at least 2^22 rows on a native GPU, else as the two stages written; on wasm32 and the default CPU twin
+  it runs as written. `fuse(on);` and the default are unchanged.
 - A deferred target can hold an enum of the batch (m14.d1enum, D303): `b.deferred::<E, LastWriter>(n)` stores and
   merges the enum's word and reads decode it; the enum needs a variant of word 0 (GUST-E1012). Before, an enum
   element was GUST-E1028.

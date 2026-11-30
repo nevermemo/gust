@@ -78,6 +78,11 @@ impl BatchDevice for CpuDevice {
     fn fuses(&self, _kernel: &crate::KernelDescriptor) -> bool {
         self.fuses
     }
+    /// `fuse(auto);` on the twin: the stages as written on the default twin, the fused kernel at every size on a
+    /// `fusing()` one (so a series that compares the guarded arm with the twin compares it with the fused kernel).
+    fn fuse_bound(&self) -> Option<u64> {
+        self.fuses.then_some(0)
+    }
     fn prepare<K, R, const N: usize>(
         &self,
         keep: R,

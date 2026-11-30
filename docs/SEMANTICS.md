@@ -106,7 +106,11 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   floats under the rule of section 4, and `Batch::stages()`, `Batch::report()` and every error name the stages as
   written (only frame timing calls the pass `a+c`). A device whose storage-buffer limit is below the fused kernel's
   count runs the two stages. Grouping is opt-in: a block without `fuse(on);`, or with `fuse(off);` (the default
-  written out), keeps every stage separate.
+  written out), keeps every stage separate. A block that says `fuse(auto);` groups the same pairs, and a frame runs
+  such a pair as the one kernel only when its launch has at least the device's row bound (4 194 304 rows on a native
+  GPU adapter, never on a browser device, always on the twin that fuses and never on the twin that does not), and as
+  the two stages as written below it; `stages()` and `report()` read the same either way, and only frame timing
+  names the pass `a+c` or the passes `a` and `c` by the frame's rows.
 - **Counted batch stages are twin-run (D278).** A stage of a `gpu_batch!` that names a count (`count(n);`) runs over
   the rows `0 .. min(n, capacity)` on the GPU, launched indirectly or over the grid of the capacity (both mean the
   same), and on the twin, which reads `n` from its own buffer when the stage runs and loops over the same rows. A count

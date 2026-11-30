@@ -43,6 +43,37 @@ pub use build::GpuStage;
 pub use frame::{GpuEncoded, GpuFrame, GpuSubmission};
 pub use ticket::GpuRead;
 
+/// The rows at and above which a block that says `fuse(auto);` runs an eligible pair as its fused kernel: 2^22, one
+/// constant for every native adapter (the readings are in the guide's section on `fuse`). Below it the frame runs the
+/// stages as written.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+const AUTO_FUSE_ROWS: u64 = 1 << 22;
+
+impl HeadlessDevice {
+    /// The bound of `fuse(auto);` on this device: `None` on `wasm32` (the pair is built as written, so `auto` is `off`
+    /// there), else [`AUTO_FUSE_ROWS`] or the value a test installed.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn auto_fuse_rows(&self) -> Option<u64> {
+        Some(self.fuse_bound.unwrap_or(AUTO_FUSE_ROWS))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[allow(clippy::unused_self)]
+    fn auto_fuse_rows(&self) -> Option<u64> {
+        None
+    }
+
+    /// Test support, outside the pre-1.0 promise (D111): the device with another bound for `fuse(auto);`, for the
+    /// batches built on it afterwards. A bound is part of a batch from its seal.
+    #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn with_fuse_bound(mut self, rows: u64) -> Self {
+        self.fuse_bound = Some(rows);
+        self
+    }
+}
+
 impl BatchDevice for HeadlessDevice {
     type Prepared = GpuStage;
     type Frame = GpuFrame;
@@ -67,6 +98,10 @@ impl BatchDevice for HeadlessDevice {
 
     fn fuses(&self, kernel: &gust::KernelDescriptor) -> bool {
         self.fused_kernel_fits(kernel)
+    }
+
+    fn fuse_bound(&self) -> Option<u64> {
+        self.auto_fuse_rows()
     }
 
     fn begin_frame(&self) -> Result<GpuFrame, Error> {

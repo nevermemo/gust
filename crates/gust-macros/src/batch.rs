@@ -49,9 +49,10 @@ struct Input {
     device: Option<syn::Expr>,
     krate: Option<syn::Path>,
     in_flight: u32,
-    /// `fuse(on);` groups sibling stage pairs into fused kernels; `fuse(off);` (the default, written out) and no option
-    /// both run the block's stages as written. `None` when the block says nothing.
-    fuse: Option<bool>,
+    /// `fuse(on);` groups sibling stage pairs into fused kernels; `fuse(auto);` groups them too, but a frame runs the
+    /// fused kernel only at or above the device's row bound; `fuse(off);` (the default, written out) and no option both
+    /// run the block's stages as written. `None` when the block says nothing.
+    fuse: Option<Fuse>,
     builder: syn::Ident,
     stmts: Vec<syn::Stmt>,
 }
@@ -116,13 +117,15 @@ impl Parse for Input {
                         .filter(|_| content.is_empty())
                         .map(|word| word.to_string());
                     let chosen = match word.as_deref() {
-                        Some("on") => true,
-                        Some("off") => false,
+                        Some("on") => Fuse::On,
+                        Some("off") => Fuse::Off,
+                        Some("auto") => Fuse::Auto,
                         _ => {
                             return Err(batch_form(
                                 &keyword,
-                                "`fuse(..)` takes `on` or `off`: `fuse(on);` groups sibling stage pairs into fused \
-                                 kernels, `fuse(off);` (the default) runs every stage of the block as written",
+                                "`fuse(..)` takes `on`, `off` or `auto`: `fuse(on);` groups sibling stage pairs into \
+                                 fused kernels, `fuse(auto);` groups them in frames with enough rows, `fuse(off);` (the \
+                                 default) runs every stage of the block as written",
                             ));
                         }
                     };
@@ -209,9 +212,22 @@ impl Parse for Input {
     }
 }
 
+/// A `fuse(..)` option.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fuse {
+    On,
+    Off,
+    /// A pair is one fused kernel in a frame with at least the device's bound of rows (`BatchDevice::fuse_bound`).
+    Auto,
+}
+
 /// The word of a `fuse(..)` option, for the error that names both.
-fn fuse_word(on: bool) -> &'static str {
-    if on { "on" } else { "off" }
+fn fuse_word(fuse: Fuse) -> &'static str {
+    match fuse {
+        Fuse::On => "on",
+        Fuse::Off => "off",
+        Fuse::Auto => "auto",
+    }
 }
 
 /// What a name of the block is, as far as the macro can tell.
@@ -1912,10 +1928,11 @@ fn expand(
     if let Some(error) = rewriter.error.take() {
         return Err(error);
     }
-    let decisions = if fuse == Some(true) {
-        group_siblings(&mut stmts, &rewriter, environment)
-    } else {
-        Vec::new()
+    let decisions = match fuse {
+        Some(mode @ (Fuse::On | Fuse::Auto)) => {
+            group_siblings(&mut stmts, &rewriter, environment, mode == Fuse::Auto)
+        }
+        _ => Vec::new(),
     };
     #[cfg(test)]
     LAST_READ.with(|slot| {
@@ -2014,6 +2031,7 @@ fn group_siblings(
     stmts: &mut Vec<syn::Stmt>,
     rewriter: &Rewriter,
     environment: &Environment,
+    auto: bool,
 ) -> Vec<fusion::Decision> {
     let stages = &rewriter.summaries;
     let member = |index: usize| -> Option<(&syn::Ident, &Site)> {
@@ -2059,7 +2077,11 @@ fn group_siblings(
                     let tokens = {
                         let (builder, enums) = (&rewriter.builder, &rewriter.enums);
                         let (body_a, body_b) = (&first_site.body, &second_site.body);
-                        quote!(batch(#builder, #a); fused(#b); #enums #body_a, #body_b)
+                        if auto {
+                            quote!(batch(#builder, #a); fused(#b, auto); #enums #body_a, #body_b)
+                        } else {
+                            quote!(batch(#builder, #a); fused(#b); #enums #body_a, #body_b)
+                        }
                     };
                     let refusal = if one.reads_elsewhere() || two.reads_elsewhere() {
                         Some("a shared input is read at another index".to_owned())
@@ -2083,6 +2105,7 @@ fn group_siblings(
                 first: one.name.clone(),
                 second: two.name.clone(),
                 refusal,
+                auto,
             });
         }
     }

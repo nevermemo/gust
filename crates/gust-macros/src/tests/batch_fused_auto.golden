@@ -1,0 +1,34 @@
+match b . auto_fuses (& < __gust_pf_0 :: run as :: gust :: Kernel > :: DESCRIPTOR) {
+:: core :: option :: Option :: Some (__gust_bound) => {
+let __gust_pair = {
+b . next_name ("a") ;
+let __gust_draft = b . draft :: < _ , :: gust :: batch :: D1 > (& (N)) ;
+__gust_pf_0 :: __gust_batch (__gust_draft , & src ,)
+};
+if b . guard (__gust_bound , & __gust_pair . 0 , & __gust_pair . 1) && __gust_bound > 0 {
+let _ = {
+b . next_name ("a") ;
+let __gust_draft = b . draft :: < _ , :: gust :: batch :: D1 > (& (N)) ;
+__gust_pf_1 :: __gust_batch (__gust_draft , & src ,)
+};
+let _ = {
+b . next_name ("c") ;
+let __gust_draft = b . draft :: < _ , :: gust :: batch :: D1 > (& (N)) ;
+__gust_pf_2 :: __gust_batch (__gust_draft , & src ,)
+};
+}
+__gust_pair
+}
+:: core :: option :: Option :: None => ({
+b . next_name ("a") ;
+let __gust_draft = b . draft :: < _ , :: gust :: batch :: D1 > (& (N)) ;
+__gust_pf_1 :: __gust_batch (__gust_draft , & src ,)
+}
+, {
+b . next_name ("c") ;
+let __gust_draft = b . draft :: < _ , :: gust :: batch :: D1 > (& (N)) ;
+__gust_pf_2 :: __gust_batch (__gust_draft , & src ,)
+}
+) ,
+}
+}

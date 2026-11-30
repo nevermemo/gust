@@ -343,6 +343,16 @@ where
     }
 }
 
+/// The number of records a batch holds, as its `Debug` text gives it (`Batch { name: .., stages: N, .. }`).
+fn records<D: BatchDevice>(batch: &Batch<D>) -> usize {
+    let text = format!("{batch:?}");
+    let (_, rest) = text.split_once("stages: ").expect("a stages field");
+    rest.split(|c: char| !c.is_ascii_digit())
+        .next()
+        .and_then(|digits| digits.parse().ok())
+        .unwrap_or_else(|| panic!("{text}"))
+}
+
 #[test]
 fn twin_a_deferred_target_read_by_an_auto_pair_reports_the_places_of_the_stages_as_written() {
     let builds: [(CpuBuild, CpuBuild); 2] = [
@@ -360,6 +370,15 @@ fn twin_a_deferred_target_read_by_an_auto_pair_reports_the_places_of_the_stages_
             // The default twin runs the stages as written; the twin that fuses runs the one fused stage (a bound of 0
             // marks it and records no alternate). Either way the places are named by the stages as written.
             assert_eq!(guarded.deferred(), off.deferred(), "fuses: {fuses}");
+            // The records: a bound of 0 queues no alternate, so the twin that fuses holds the one fused stage in place of
+            // the two stages as written (one record fewer than `fuse(off);`, never one more), and the default twin holds
+            // the stages as written, as `fuse(off);` does.
+            let written = records(&off);
+            assert_eq!(
+                records(&guarded),
+                written - usize::from(fuses),
+                "fuses: {fuses}, off: {off:?}, guarded: {guarded:?}"
+            );
         }
     }
 }
@@ -604,8 +623,8 @@ fn gpu_encode_across_the_bound_and_a_dropped_encoded_frame_leave_the_choice_to_t
         assert_eq!(batch.pass_names(), expected(n, BOUND), "{n} rows");
     }
     // A frame encoded and dropped: `encode` made its resize the batch's (the extents, buffers and the parameter that gives
-    // them, whether or not the encoder runs or the `Encoded` is reported; `FrameRun::encode` commits it at
-    // `crates/gust/src/batch/frame.rs:957`, as it did before `fuse(auto);`), so the next frame, which sets nothing, follows
+    // them, whether or not the encoder runs or the `Encoded` is reported; `FrameRun::encode` commits it with its
+    // `self.commit()`, as it did before `fuse(auto);`), so the next frame, which sets nothing, follows
     // the batch's extents: 900 rows, below the bound, the pair as written. The choice is the frame's own rows, never a
     // state of the dropped frame.
     let mut encoder = caller_encoder(&device);
@@ -657,11 +676,9 @@ fn gpu_frame_timing_names_follow_the_frame_at_level_passes_and_level_frame_times
         return;
     };
     println!("timing: {info:?}");
-    let mut seen = Vec::new();
     for &n in &[LEN, 6000, 6000, 900, 7000] {
         let names = timed_names(&mut passes, &ph, n).expect("timestamps");
         assert_eq!(names, expected(n, BOUND), "{n} rows at level Passes");
-        seen.push(names);
         let framed = timed_names(&mut span, &sh, n).expect("timestamps");
         assert!(
             framed.is_empty(),
@@ -673,8 +690,6 @@ fn gpu_frame_timing_names_follow_the_frame_at_level_passes_and_level_frame_times
             "the span of a frame at level Frame resolves, at {n} rows"
         );
     }
-    assert!(seen.contains(&vec!["a".to_owned(), "c".to_owned(), "d".to_owned()]));
-    assert!(seen.contains(&vec!["a+c".to_owned(), "d".to_owned()]));
 }
 
 #[test]

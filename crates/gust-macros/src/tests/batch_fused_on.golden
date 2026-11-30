@@ -1,0 +1,21 @@
+if b . fuses (& < __gust_pf_0 :: run as :: gust :: Kernel > :: DESCRIPTOR) {
+{
+b . next_name ("a") ;
+let __gust_draft = b . draft :: < _ , :: gust :: batch :: D1 > (& (N)) ;
+__gust_pf_0 :: __gust_batch (__gust_draft , & src ,)
+}
+}
+else {
+({
+b . next_name ("a") ;
+let __gust_draft = b . draft :: < _ , :: gust :: batch :: D1 > (& (N)) ;
+__gust_pf_1 :: __gust_batch (__gust_draft , & src ,)
+}
+, {
+b . next_name ("c") ;
+let __gust_draft = b . draft :: < _ , :: gust :: batch :: D1 > (& (N)) ;
+__gust_pf_2 :: __gust_batch (__gust_draft , & src ,)
+}
+)
+}
+}

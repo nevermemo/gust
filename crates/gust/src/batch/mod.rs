@@ -2503,14 +2503,19 @@ impl<'b, D: BatchDevice> StageDraft<'b, D> {
         if let Some((result, _)) = self.alternate {
             // An alternate of a guarded pair writes the buffer the fused stage made, whole, as the fused stage does.
             // The extents are checked too: an alternate of another shape would write a buffer it does not fill.
-            let found = self
-                .builder
-                .state
-                .borrow()
-                .buffers
-                .get(result)
-                .filter(|entry| entry.dims == self.dims)
-                .and_then(|entry| entry.buffer.downcast_ref::<Arc<D::Buffer<T>>>().cloned());
+            let found = {
+                let state = self.builder.state.borrow();
+                let entry = state.buffers.get(result);
+                // A mismatch is a macro regression (the macro emits the same shape tokens for the pair), not a handle
+                // of another batch; `foreign()` below is the release behaviour, the assert names the cause in tests.
+                debug_assert!(
+                    entry.is_none_or(|entry| entry.dims == self.dims),
+                    "an alternate of a guarded pair has other extents than the fused stage's result"
+                );
+                entry
+                    .filter(|entry| entry.dims == self.dims)
+                    .and_then(|entry| entry.buffer.downcast_ref::<Arc<D::Buffer<T>>>().cloned())
+            };
             let Some(buffer) = found else {
                 self.foreign();
                 return None;
@@ -2788,6 +2793,16 @@ pub fn build<D: BatchDevice, H: DeviceRef<Device = D>, O>(
     let output = {
         let _guard = BuildingGuard::enter();
         let output = block(&builder);
+        // A guarded pair's alternates are taken by the two drafts that follow it at once; one left over means a guarded
+        // pair not followed by its two member drafts (a macro regression). Checked before `place_syncs`, whose sync
+        // stages are recorded through `draft()` and would take a leftover alternate silently.
+        debug_assert!(
+            {
+                let state = builder.state.borrow();
+                state.error.is_some() || state.alternates.is_empty()
+            },
+            "a guarded pair was not followed by its two member drafts"
+        );
         builder.place_syncs();
         output
     };

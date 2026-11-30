@@ -3130,9 +3130,10 @@ fn timing_summary_of_few_steps_lists_all_of_them() {
 }
 
 /// The adapter tests of `gust-bench` named once (m14.benchgpu): the Unit step skips exactly the names of
-/// `BENCH_ADAPTER_TESTS` and the Gpu suite runs exactly them, and that list is the set of tests in the bench sources that
-/// take an adapter (the ones that call the `gpu()` / `gpu_context()` helpers, or open a device themselves). A new adapter
-/// test that is not listed, or a listed name that no longer exists, fails here, before a gate runs.
+/// `BENCH_ADAPTER_TESTS` and the Gpu suite runs exactly them. The test checks the tests of `gust_gpu.rs` and
+/// `wgsl_wgpu.rs` that call one of the four openers directly (the `gpu()` / `gpu_context()` helpers, or a device opened by
+/// the test itself): a new such test that is not listed, or a listed name that no longer exists, fails here, before a gate
+/// runs. A test that opens the adapter some other way is caught by the tool-free Unit step instead.
 #[test]
 fn the_bench_adapter_tests_are_one_list_that_the_unit_step_skips_and_the_gpu_suite_runs() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bench/gust-bench/src");
@@ -3224,4 +3225,9 @@ fn the_bench_adapter_tests_are_one_list_that_the_unit_step_skips_and_the_gpu_sui
         );
     }
     assert!(Suite::Gpu.covers().contains("14 tests of gust-bench"));
+    assert!(
+        Suite::Full
+            .covers()
+            .contains("14 adapter tests of gust-bench")
+    );
 }

@@ -666,7 +666,7 @@ impl Suite {
                 "SPIR-V validation or lint; the device is whatever wgpu picks, so name it in the run record, and the dev+subgroups batch needs that adapter to offer subgroup operations (a first adapter without them fails the suite instead of skipping the batch); the plain suite is a `dev` build, so the gust-wgpu targets and the gust-algo tests under dev+subgroups are the profile form (`--suite Gpu --profile dev+subgroups`), which runs the pinned gust-wgpu targets and then all of gust-algo with the capabilities line of each build required, and is not part of the plain suite"
             }
             Self::Full => {
-                "nothing named here is skipped, but a software adapter is only Gpu (software); the dev+subgroups batch and the subgroup-reduce example need an adapter with subgroup operations, and the Chrome WebGPU backend maps no subgroup feature, so the web check shows only that the request is refused"
+                "nothing named here is skipped, but a software adapter is only Gpu (software); the dev+subgroups batch and the subgroup-reduce example need an adapter with subgroup operations, and the Chrome WebGPU backend maps no subgroup feature, so the web check shows only that the request is refused; of bench/, only the 14 adapter tests run (not its fmt, clippy, tool-free tests or check-bench)"
             }
         }
     }

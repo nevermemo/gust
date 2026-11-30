@@ -1636,6 +1636,9 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       alternate dims agree; the twin test's stage count is now relative. Each new test was shown to fail when its
       guarded code was broken. Guarded GPU tests, ignored ones included, green on the RTX 5090 after the last edit;
       890M owed. Opus review: merge after fixes; one fix round, re-check merge.
+    - m14.benchnits merged: two text nits of m14.benchgpu. The Full suite's not-covered text says that of bench/
+      only the adapter tests run, the Full covers text is pinned like the Gpu one, and the pin test's doc comment
+      matches what it checks. The new pin was shown to fail when the phrase was dropped. Opus review: ready.
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

@@ -1373,7 +1373,7 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
     - m14.benchfmt: the gates format, lint and test the bench workspace. The fmt and clippy steps also run over
       bench/Cargo.toml (all members and targets, -D warnings); the Unit stage runs the gust-bench CPU tests tool-free
       with the Vulkan driver hidden (adapter tests skipped by exact name) and a `cargo gust check` of gust-bench-pre
-      with --allow-slang-mismatch. Bench files reformatted only. Open: the 13 adapter bench tests run in no gate yet;
+      with --allow-slang-mismatch. Bench files reformatted only. Open: adapter bench tests in a gate (m14.benchgpu);
       the added cold-build cost in CI is unmeasured. Opus review: merge after fixes; one fix round, re-check merge.
     - m14.s2e2d (D276): an in-place target `&mut Stage<E>` may hold a `GpuEnum`. A store writes the variant's word,
       a load decodes through the one decoder (last-variant fallback, D275), the zero-word rule (GUST-E1012) applies at
@@ -1618,6 +1618,12 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       bench, cause not established; D299 stays as measured.
     - The size guard's premise spike read "rows suffice" (m14.pfg, D305): the row count alone with a bound of 2^22
       is the variable of a written option `fuse(auto);`. G1 (the option) is next; the default is unchanged.
+    - m14.benchgpu merged: the 14 gust-bench tests that open an adapter (seven gust_gpu, seven wgsl_wgpu; a 14th
+      was added after m14.benchfmt) run as a named step of the Gpu suite, after the algorithm suite, from the same
+      list the Unit stage skips; each must report ok. check-full's Full mode runs the step after its Gpu pass. Pin
+      tests guard the list, the step and its place. All 14 pass on the Radeon 890M and the RTX 5090 by hand; the
+      merge gate runs the Gpu suite on the 890M; no check-full has run the step yet. Opus review: merge after fixes;
+      one fix round, re-check merge.
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

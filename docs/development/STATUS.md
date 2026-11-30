@@ -1639,6 +1639,12 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
     - m14.benchnits merged: two text nits of m14.benchgpu. The Full suite's not-covered text says that of bench/
       only the adapter tests run, the Full covers text is pinned like the Gpu one, and the pin test's doc comment
       matches what it checks. The new pin was shown to fail when the phrase was dropped. Opus review: ready.
+    - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
+      guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
+      2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no
+      GPU-time failure in the 39 cells read. Proxy ruling (D307): `fuse(auto);` stays the written option, the
+      default (G3) is closed, no rerun. Owed: the Radeon 890M half, and m14.pfg2h (a pooled host reading at 2^20
+      rows on the RTX 5090, registered with a kill rule).
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

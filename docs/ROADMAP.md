@@ -108,8 +108,11 @@ ahead of the rest of M14, in this order:
    2^24; 2^22 there reads between 0.89 and 1.01 across windows), nothing at 1000 rows, and named losses for heavy
    pairs at 1024 rows and for one row pair at 2^20 rows on the RTX 5090. The "pf.sib default"
    spike read "scaling" (D300): a heavy pair at small sizes loses more the heavier its bodies are, so the default
-   stays off until a size guard at build is designed (L). Open: the 5090 2^20 question. Reordering, in-place members,
-   rank 2 and groups of three stay in L.
+   stays off until a size guard at build is designed (L). The guard is built as the written option `fuse(auto);`
+   (D305, D306). Its closing series, RTX 5090 half, read FAIL on host time at 2^20 rows with every GPU claim held
+   (D307): `fuse(auto);` stays opt-in and the default (G3) is closed. Owed: the Radeon 890M half under its own
+   registration, and m14.pfg2h, a bench-only host reading at 2^20 rows on the RTX 5090 with a kill rule. Reopening
+   the default needs both, or the owner's word. Reordering, in-place members, rank 2 and groups of three stay in L.
 4. **An unchecked route for trusted kernels (pf.trust).** wgpu's runtime checks on WGSL cost about 20 to 30 % on
    loop-heavy code (the W3 observation). The opt-in `spirv-route` feature (D172, D174) already runs slangc's SPIR-V as
    a passthrough module on Vulkan, and wgpu can also create a WGSL module with its checks off. The slice makes one of

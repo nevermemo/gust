@@ -10,6 +10,14 @@ breaks existing code bumps the minor version, and the promise is described in th
 - `fuse(auto);` in `gpu_batch!` (m14.pfg1, D306): an eligible sibling pair runs as one fused kernel only in a
   frame of at least 2^22 rows on a native GPU, else as the two stages written; on wasm32 and the default CPU twin
   it runs as written. `fuse(on);` and the default are unchanged.
+  It stays opt-in (D307). Measured on the RTX 5090 only (m14.pfg2): from 2^22 rows a guarded pair runs the fused
+  kernel and reads as `fuse(on);` does (light pairs about 0.67 to 0.72 of the as-written GPU frame time, host frame
+  time about 0.78 to 0.94); below 2^22 rows it runs the stages as written, and GPU time read level with an unguarded
+  block in every cell read, including the heavy pairs where `fuse(on);` costs up to 1.49. Limits: at 2^20 rows host
+  frame time read 1.03 to 1.09 of the unguarded block in three of five pairs, in a one-frame reading whose own
+  control scatters as much (not established as a cost, not excluded); the frame that resizes a guarded pair down
+  cost about 1.4 times the unguarded one in host time; the two light shared-input pairs at 2^22 rows were not read
+  (control out of band; every seed under 1.00 against both unguarded copies). Radeon 890M: not measured, owed.
 - A deferred target can hold an enum of the batch (m14.d1enum, D303): `b.deferred::<E, LastWriter>(n)` stores and
   merges the enum's word and reads decode it; the enum needs a variant of word 0 (GUST-E1012). Before, an enum
   element was GUST-E1028.

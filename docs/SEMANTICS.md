@@ -2323,9 +2323,17 @@ An instance is a distinct kernel: it has its own handle, descriptor, entry point
 has none, so `place` is not callable and not dispatchable; `place_a` and `place_b` are. Generic code is not
 monomorphised on demand: a type that is not on the list has no kernel. A scalar is not an instance type (a wrapper
 struct is: `pub struct Id { pub v: u32 }`). The body cannot name `T` as a path (`T::f()`), build it (`T { .. }`),
-match on it or pass it to a macro (GUST-E0114): reach it through the bound. An error found by the validator in an
-instance names the instance and its type map; later errors (the classifier, the emitter, the Slang compile, the build script) name the instance's
-own kernel, as for a hand-written one. A generic kernel and its instances have no `#[variant]` and no `requires(..)` in this
+match on it or pass it to a macro (GUST-E0114): reach it through the bound. An error found in an
+instance names the instance, its generic kernel and its type map, whether the validator finds it or it is raised while the
+kernel is expanded (the classifier, the emitter, the descriptor, the twin, the records' parameter layouts). An error that the
+expansion writes into the generated code instead of returning it (a half artifact pair GUST-E0711, a failed record write GUST-E0712,
+the package name GUST-E0713), and rustc's own errors on the generated items, is reported as for any kernel, as is an error of the module as a whole
+(raised before or after the walk of its kernels), of the Slang compiler
+or of the build script. An error raised before the validation is named by neither path: the column groups of section 21
+are lowered after the instances and before the validation, so an error of that pass (GUST-E0129) names no instance, and a
+generic kernel with a `Columns<K>` parameter is refused with GUST-E0114 by the signature rule before that pass runs. The
+debug errors of section 20 (GUST-E0760 to GUST-E0763) name the instance in a generic kernel, found by the validator or by the walk. An
+error raised in a helper or a struct that several kernels share names whichever kernel was walked first. A generic kernel and its instances have no `#[variant]` and no `requires(..)` in this
 release. A method name that an instance type shares with an inherent method of its own, or with a method of another trait
 it implements, is GUST-E0328 (a module-wide rule): that is what keeps `row.key()` the same method in the generic original
 and in the Slang of each instance.
@@ -2333,7 +2341,7 @@ and in the Slang of each instance.
 ### Evidence
 
 `crates/gust-macros/src/tests/instances.rs` (refusals, the lowering, golden identity, the per-instance handle, entry
-point, key and record), the fixtures `tests/fixtures/generic_kernel.{rs,slang}` and `tests/ui/generic-kernel*`, and the
+point, key and record, and the instance named in an error raised after the validation, with its caret), the fixtures `tests/fixtures/generic_kernel.{rs,slang}` and `tests/ui/generic-kernel*`, and the
 GPU test `crates/gust-wgpu/tests/generic_kernel.rs` (both instances, with different row counts, on the GPU, the twin and a
 host reference); the SPIR-V of both instance entry points, made from the golden by `cargo xtask slangc`, passes
 `cargo xtask spirv-val --target-env vulkan1.2` (structure only, not semantics). The
@@ -2377,7 +2385,8 @@ refuses a kernel with an assert (GUST-E0763) until its record has a layout. A fa
 `gpu_assert!` stands in the kernel body (GUST-E0761), and the generated kernel of a `par_for!`, a `gpu_task!` or a stage
 of a `gpu_batch!` has no place for one either (GUST-E0761, with the switch on or off). A pixel kernel with an assert is
 refused by the shape classifier as GUST-E0723 in both builds; the emitter keeps its own refusal (GUST-E0761) as a
-defence, which no source reaches through `#[gpu_module]`.
+defence, which no source reaches through `#[gpu_module]`. In an instance of a generic kernel (section 19) each of these
+errors names the instance, its generic kernel and its type map.
 
 **A condition with a side effect.** The condition is meant to be a pure test. If it has an effect (an atomic call, or a
 block that assigns a local, as in `gpu_assert!({ x += 1; x < 4u32 })`), the twin runs it always (`assert!` evaluates its

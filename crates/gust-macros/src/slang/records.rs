@@ -13,6 +13,9 @@ pub struct LineRecord {
 pub struct EmittedKernel {
     pub source: String,
     pub lines: Vec<LineRecord>,
+    /// The `gpu_assert!` sites of a kernel emitted with `GUST_DEBUG=1`, indexed by the number the shader reports; empty
+    /// otherwise.
+    pub sites: Vec<super::debug::AssertSite>,
 }
 
 /// Records which Rust line each emitted statement, helper and struct came from.

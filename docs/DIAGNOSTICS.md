@@ -1800,6 +1800,53 @@ Fixtures: `tests/ui/profile-manifest-malformed` and `tests/ui/profile-manifest-e
 Write instead: the keys are `profiles` (an array of profile strings), `limits = "portable"` and `routes` (a table of tags, each `{ targets = ["gpu", "cpu"], default = "gpu" }`); a dotted tag is a quoted key, `"physics.broadphase" = {}`; omit `targets` for the default instead of writing an empty list.
 Decision: D138.
 
+### GUST-E0760 `gpu_assert!` takes exactly one expression
+
+`gpu_assert!(condition);` is one boolean expression and nothing else (m14.g3a1, D240): no message, no format arguments, no trailing comma, nor a body that does not parse as an expression. The host form is `assert!(condition)`, so an assert that the host would accept with a message is refused on the GPU rather than silently losing the text.
+Reached through `#[gpu_module]`.
+Rejected: `gpu_assert!();`, `gpu_assert!(x < 10u32, "message");`, `gpu_assert!(x < 10u32,);`, `gpu_assert!(x <);`, and a condition that calls `workgroup_barrier` or a subgroup operation (the barrier and subgroup rules read the syntax tree, not a macro's tokens, so the call is refused here: compute the value in a `let` before the assert).
+Fixtures: `tests/ui/gpu-assert-form`.
+Write instead: `gpu_assert!(x < 10u32);` with a semicolon, and a comment for the message.
+Decision: D240.
+
+### GUST-E0761 `gpu_assert!` outside a kernel body
+
+A `gpu_assert!` in a helper function, a method or a closure, or in the generated kernel of a `par_for!`, a `gpu_task!` or a stage of a `gpu_batch!`, or (with `GUST_DEBUG=1`) in a kernel of a shape that has no debug buffer (a `pixel` kernel). The record names the element that failed, which only a kernel knows: a helper has no dispatch-thread id of its own, and a `pixel` kernel has no binding for the buffer. The `pixel` branch is unreachable through `#[gpu_module]`: the shape classifier refuses the kernel first (GUST-E0723, with the switch on or off), so the emitter's own refusal is a defence that stops a fragment entry with an unbindable storage buffer if the classifier ever learns the macro.
+Reached through `#[gpu_module]`, `par_for!`, `gpu_task!` and `gpu_batch!`.
+Rejected: `fn check(x: u32) { gpu_assert!(x < 10u32); }` called from a kernel; a `gpu_assert!` in a closure or a method; a `gpu_assert!` anywhere in the body of a `par_for!`, in the closure of a `gpu_task!` or in a stage of a `gpu_batch!` (the macro refuses it as it parses, with the switch on or off, in either closure of a fused pair).
+Fixtures: `tests/ui/gpu-assert-in-helper`.
+Write instead: assert in the kernel, on the value the helper returned.
+Decision: D240.
+
+### GUST-E0762 no binding left for the debug buffer
+
+`GUST_DEBUG=1` adds one storage buffer, `__gust_debug`, to a kernel that has a `gpu_assert!`. A kernel that already has the portable limit's eight storage buffers (`max_storage_buffers_per_shader_stage`) has no binding left for it. The switch off adds nothing and the same kernel builds.
+Reached through `#[gpu_module]`, with `GUST_DEBUG=1`.
+Rejected: a kernel with eight storage buffer parameters and a `gpu_assert!`, under `GUST_DEBUG=1`.
+Fixtures: `tests/ui/gpu-assert-budget` (built with `GUST_DEBUG=1`, see its `env.txt`).
+Write instead: pass fewer buffers to the kernel for the debug run, or build without `GUST_DEBUG`.
+Decision: D240.
+
+### GUST-E0763 `GUST_DEBUG=1` with an export record
+
+`GUST_DEBUG=1` together with `GUST_EXPORT_DIR` (`cargo gust` export mode) for a kernel that has a `gpu_assert!`. The export record has no layout for the hidden debug buffer yet: the schema that carries the assert sites belongs to the next debug slice (g3.assert), and a record that left the buffer out would describe a kernel the device cannot run. A kernel without an assert exports as it always did.
+Reached through `#[gpu_module]`, with `GUST_DEBUG=1` and `GUST_EXPORT_DIR`.
+Rejected: a kernel with `gpu_assert!` expanded in export mode under `GUST_DEBUG=1`.
+Write instead: export without `GUST_DEBUG`; run the debug build through the macro's own descriptor.
+Decision: D240.
+
+### GUST-R0003 assertion failed (run time)
+
+Not a macro code: the text of a failed `gpu_assert!` that a `GUST_DEBUG=1` dispatch recorded and the host decoded (`gust::debug::DebugFault`): the line `GUST-R0003 assertion failed: <condition> at <file>:<line>:<column>, element (x, y, z)`, the condition between backticks. The file is the kernel module's recorded path, the position is the assert's own (counted from 1), and the element is the dispatch-thread id of the invocation that failed it. The invocation carries on (record, then run unchanged), a launch records at most 16 failures and counts the rest (`DebugReport::attempts`), and the order of the recorded ones is by element, not the order the GPU ran them. `HeadlessDevice::take_debug_reports` returns the reports.
+Decision: D240.
+
+### A `GUST_DEBUG=1` build without debug assertions (rustc, not a macro code)
+
+A crate built with `GUST_DEBUG=1` and `debug-assertions = false` fails to compile in a constant assertion that the expansion of a kernel with a `gpu_assert!` adds (rustc E0080, the message says that `GUST_DEBUG=1` needs debug assertions). The switch is a debug build's: a release build neither pays for the buffer nor reads it.
+Fixtures: `tests/ui/debug-without-assertions` (built with `GUST_DEBUG=1` and `CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false`, see its `env.txt`).
+Write instead: build with a profile that has `debug-assertions = true`, or unset `GUST_DEBUG`.
+Decision: D240.
+
 ### Numbers in the M8 range that are not assigned, and the M8 errors that are not macro codes
 
 E0737, E0738, E0739 and E0752 are not assigned and have no heading: the range was set aside for M8's slices, and they

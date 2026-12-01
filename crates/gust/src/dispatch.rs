@@ -1016,7 +1016,12 @@ impl KernelDescriptor {
                     | (ParameterKind::Texture, ParameterKind::Texture)
                     | (ParameterKind::Sampler, ParameterKind::Sampler)
             );
-            if same {
+            // The hidden debug buffer of a `GUST_DEBUG=1` kernel is the host's, not one of a call's arguments.
+            let hidden = match (self.debug, self.parameters[index].binding) {
+                (Some(debug), Some(binding)) => binding.binding == debug.binding,
+                _ => false,
+            };
+            if same && !hidden {
                 count += 1;
             }
             index += 1;

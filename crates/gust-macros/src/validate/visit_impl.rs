@@ -1537,6 +1537,38 @@ impl<'ast> Visit<'ast> for RestrictedVisitor {
 
     fn visit_stmt(&mut self, statement: &'ast syn::Stmt) {
         match statement {
+            // `gpu_assert!(condition);` (m14.g3a1): one expression, in a kernel body only; the condition is judged like
+            // any other expression of the body, with the switch on or off.
+            syn::Stmt::Macro(item) if crate::slang::debug::is_assert(&item.mac) => {
+                if !self.in_kernel {
+                    self.reject(
+                        Code::GpuAssertPlace,
+                        item,
+                        "`gpu_assert!` stands in the body of a kernel only, not in a helper, a method or a closure: \
+                         assert in the kernel, on the value the helper returned",
+                    );
+                    return;
+                }
+                match crate::slang::debug::parse_assert(&item.mac) {
+                    Ok(condition) => {
+                        // The barrier and uniformity rules read the syntax tree, not the tokens of a macro, so a call
+                        // they govern is refused here instead of slipping past them under the switch.
+                        if let Some(name) = super::barrier::synchronising_call(&condition) {
+                            self.errors.push(crate::diagnostics::error(
+                                Code::GpuAssertForm,
+                                &item.mac,
+                                format!(
+                                    "a `gpu_assert!` condition cannot call `{name}`: the barrier and subgroup rules do \
+                                     not see inside it; compute the value in a `let` before the assert"
+                                ),
+                            ));
+                            return;
+                        }
+                        self.visit_expr(&condition);
+                    }
+                    Err(error) => self.errors.push(error),
+                }
+            }
             syn::Stmt::Expr(syn::Expr::Match(expression), None)
                 if is_switch_match(expression)
                     && self.body_tail_match == Some(std::ptr::from_ref(expression) as usize)

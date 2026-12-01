@@ -144,6 +144,13 @@ contains no Slang bridge, helper or GPU runtime. A kernel marked `#[kernel(cpu =
 of an element-wise map (`#[gpu_fn]` on a function) run in parallel chunks of the output (see "Current subset").
 `cargo xtask check-cpu-target` is the evidence (the `Cpu` tier).
 
+The debug build (D240, `docs/SEMANTICS.md` section 20). `GUST_DEBUG=1` in the environment of the build turns the
+`gpu_assert!(condition);` statements of a kernel body on: the kernel gets one hidden storage buffer, a failed assert
+records its site and the failing element in it and the invocation carries on, and `HeadlessDevice::take_debug_reports`
+returns what a dispatch recorded (the text starts with `GUST-R0003`). It needs debug assertions (a crate without them
+fails to compile when it has an assert), runs a kernel as one blocking dispatch on a native device, and is refused with
+`GUST_EXPORT_DIR` (GUST-E0763). Unset, `gpu_assert!` emits nothing to the shader and is `assert!` on the CPU twin.
+
 Capabilities (D138). `GUST_PROFILE` may name capabilities after its target, `<target>(+<capability>)*`, for example
 `native+subgroups`. The one capability of this release is `subgroups`. `f16` and `atomics64` are reserved names that
 the build script refuses as not supported, `cpu` takes none, and `web+subgroups` is refused because wgpu 30.0 (the

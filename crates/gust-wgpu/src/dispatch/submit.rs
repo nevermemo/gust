@@ -146,7 +146,25 @@ impl HeadlessDevice {
     /// `queue.submit` ([`gust_submissions`](Self::gust_submissions)) and
     /// [`EncodedJob::submitted`](crate::EncodedJob::submitted). A batch with no work makes no submission and returns a
     /// job that is complete at once. To put a batch and your own commands in one submission, use `encode_batch`.
+    ///
+    /// A batch that includes a kernel built with `GUST_DEBUG=1` (`KernelDescriptor::debug`) must be that one dispatch:
+    /// the device binds the kernel's hidden debug buffer, waits for the dispatch, reads the buffer back and keeps the
+    /// report ([`take_debug_reports`](Self::take_debug_reports)); the job it returns is complete (slice m14.g3a1).
     pub fn submit_batch<'device>(
+        &'device self,
+        dispatches: &[BufferDispatch<'_>],
+    ) -> Result<WgpuJob<'device>, Error> {
+        if dispatches
+            .iter()
+            .any(|dispatch| dispatch.kernel.debug.is_some())
+        {
+            return self.submit_debug_batch(dispatches);
+        }
+        self.submit_batch_plain(dispatches)
+    }
+
+    /// [`submit_batch`](Self::submit_batch) for a batch with no debug kernel.
+    pub(crate) fn submit_batch_plain<'device>(
         &'device self,
         dispatches: &[BufferDispatch<'_>],
     ) -> Result<WgpuJob<'device>, Error> {

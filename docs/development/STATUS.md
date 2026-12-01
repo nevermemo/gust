@@ -1669,6 +1669,9 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
     - m14.g3a1 merged (D313): `gpu_assert!` with the `GUST_DEBUG=1` build, SEMANTICS section 20; the merge fixed dev's
       Gpu suite after m14.g1 (generic_kernel golden registered in the naga layout walk, pin 750/76 measured on the
       RTX 5090). Merge gate t76 on the m14.g1 head had failed on exactly that. The 890M half is owed.
+    - m14.c1 merged (D314): read-only column groups `Columns<K>` in kernels, SEMANTICS section 21, GUST-E0129; a
+      generic kernel with a group is GUST-E0114 until a later round. Gpu suite pin 752/77 measured on the RTX 5090
+      (column_group golden registered). The 890M half is owed.
     - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
       guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
       2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no

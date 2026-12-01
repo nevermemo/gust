@@ -64,6 +64,10 @@ pub(crate) struct BatchClause {
     /// The hidden clause `fused("<name>", auto);`: the pair is guarded by the device's row bound (`fuse(auto);`), so the
     /// expansion also records the two stages as written, beside the fused kernel, for a frame below the bound.
     pub(crate) auto: bool,
+    /// The hidden clause `fused("<name>", chain);` (m14.pfcm): the second stage reads the first one's result, every read at
+    /// its own index, and the kernel keeps the first stage's value in a local instead of binding the first result as a
+    /// read view of the second. Only the grouping of `fuse(on);` writes it; `auto` and `chain` are not written together.
+    pub(crate) chain: bool,
     /// The builder of the block (`b` of `|b| { .. }`).
     pub(crate) builder: syn::Ident,
     /// The name of the stage's `let`; `None` for a stage that no `let` names.
@@ -158,6 +162,7 @@ fn parse_batch_clause(input: ParseStream) -> syn::Result<Option<BatchClause>> {
     // The hidden `fused("<name>");` clause: this stage and the one named so are one kernel.
     let mut second = None;
     let mut auto = false;
+    let mut chain = false;
     if input
         .cursor()
         .ident()
@@ -169,13 +174,17 @@ fn parse_batch_clause(input: ParseStream) -> syn::Result<Option<BatchClause>> {
         syn::parenthesized!(content in input);
         second = Some(content.parse::<syn::LitStr>()?.value());
         if content.parse::<Option<Token![,]>>()?.is_some() {
-            if content.parse::<syn::Ident>()? != "auto" {
+            let word = content.parse::<syn::Ident>()?;
+            if word == "auto" {
+                auto = true;
+            } else if word == "chain" {
+                chain = true;
+            } else {
                 return Err(batch_form(
                     &keyword,
-                    "the hidden `fused(..)` clause takes the second stage's name and, optionally, the word `auto`",
+                    "the hidden `fused(..)` clause takes the second stage's name and, optionally, the word `auto` or `chain`",
                 ));
             }
-            auto = true;
         }
         input.parse::<Token![;]>()?;
     }
@@ -221,6 +230,7 @@ fn parse_batch_clause(input: ParseStream) -> syn::Result<Option<BatchClause>> {
         name: (!name.is_empty()).then_some(name),
         second,
         auto,
+        chain,
         enums,
         structs,
         sync,
@@ -236,6 +246,7 @@ impl Parse for Input {
                 name: Some(name.clone()),
                 second: None,
                 auto: false,
+                chain: clause.chain,
                 enums: clause.enums.clone(),
                 structs: clause.structs.clone(),
                 sync: false,
@@ -393,6 +404,88 @@ struct Second {
     tail: syn::Expr,
     first_reads: Vec<syn::Ident>,
     second_reads: Vec<syn::Ident>,
+    /// A chain (m14.pfcm): the local that holds the first stage's value, and its zero. The second stage's reads of the
+    /// first result were replaced by the local, and the kernel declares it in front of both blocks.
+    chain: Option<ChainLocal>,
+}
+
+/// The local of a chain's fused kernel and the zero it starts at (Slang has no uninitialised `let`).
+struct ChainLocal {
+    name: syn::Ident,
+    zero: syn::Expr,
+}
+
+/// The first stage of a chain, as the second stage's plan learns it before the pair is fused ([`prepare_chain`]): the
+/// first stage's name, which is the handle the second reads, and the element the first stage's result holds.
+#[derive(Clone)]
+struct ChainLink {
+    producer: String,
+    element: ChainElement,
+}
+
+/// The elements a chain is offered for: the allow-list of the proxy ruling (`u32` and `i32`, and `f32` after the f32
+/// step read "offered"). Anything else is refused by name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChainElement {
+    U32,
+    I32,
+    F32,
+}
+
+impl ChainElement {
+    /// The zero the producer local starts at.
+    fn zero(self) -> syn::Expr {
+        match self {
+            Self::U32 => syn::parse_quote!(0u32),
+            Self::I32 => syn::parse_quote!(0i32),
+            Self::F32 => syn::parse_quote!(0.0f32),
+        }
+    }
+}
+
+/// The reads of a chain's first result in the second stage's body (the module doc of `fusion.rs` has the rest): `p[i]`, with `i` the second stage's own index, becomes
+/// the local. Anything that binds `p` or `i` again, or reads `p` another way, is left for the check after the walk.
+struct ChainReads<'a> {
+    producer: String,
+    axis: Option<String>,
+    local: &'a syn::Ident,
+    replaced: usize,
+    rebound: bool,
+}
+
+impl VisitMut for ChainReads<'_> {
+    fn visit_expr_mut(&mut self, expression: &mut syn::Expr) {
+        if let syn::Expr::Index(index) = &*expression
+            && crate::fusion::plain_name(&index.expr).is_some_and(|name| name == self.producer)
+            && let Some(axis) = &self.axis
+            && crate::fusion::plain_name(&index.index).is_some_and(|name| name == *axis)
+        {
+            let local = self.local;
+            *expression = syn::parse_quote!(#local);
+            self.replaced += 1;
+            return;
+        }
+        syn::visit_mut::visit_expr_mut(self, expression);
+    }
+
+    fn visit_pat_mut(&mut self, pattern: &mut syn::Pat) {
+        if let syn::Pat::Ident(ident) = &*pattern {
+            let name = ident.ident.unraw().to_string();
+            if name == self.producer || self.axis.as_ref().is_some_and(|axis| *axis == name) {
+                self.rebound = true;
+            }
+        }
+        syn::visit_mut::visit_pat_mut(self, pattern);
+    }
+}
+
+/// Whether the tokens name the identifier `name`, at any depth of grouping.
+fn mentions_name(tokens: TokenStream, name: &str) -> bool {
+    tokens.into_iter().any(|tree| match tree {
+        proc_macro2::TokenTree::Ident(ident) => ident.unraw() == name,
+        proc_macro2::TokenTree::Group(group) => mentions_name(group.stream(), name),
+        _ => false,
+    })
 }
 
 /// What a stage of a batch captures: handles of the block (flat views of its buffers), parameters, and host scalars.
@@ -426,6 +519,9 @@ struct BatchStage {
     /// What the body and the form of the stage do to each buffer, read before the body is lowered (the same analysis
     /// the batch rewriter runs for its report, [`crate::fusion::stage_facts`]).
     facts: crate::fusion::Facts,
+    /// The second stage of a chain (m14.pfcm): the first stage it reads from a local. Set by [`prepare_chain`] after the
+    /// plan is made, so that [`TaskPlan::fused`] knows which view is the first result.
+    chain: Option<ChainLink>,
 }
 
 impl BatchStage {
@@ -552,7 +648,7 @@ impl TaskPlan {
         second: Self,
         axis_b: Option<syn::Ident>,
     ) -> syn::Result<Self> {
-        let (Some(mut a), Some(b)) = (first.batch, second.batch) else {
+        let (Some(mut a), Some(mut b)) = (first.batch, second.batch) else {
             unreachable!("a fused member is a stage of a batch")
         };
         let builder = a.builder.clone();
@@ -630,7 +726,67 @@ impl TaskPlan {
             return refuse("a fused kernel only reads its handles");
         }
         let first_reads: Vec<syn::Ident> = a.views.iter().map(|view| view.name.clone()).collect();
-        let second_reads: Vec<syn::Ident> = b.views.iter().map(|view| view.name.clone()).collect();
+        let mut second_reads: Vec<syn::Ident> =
+            b.views.iter().map(|view| view.name.clone()).collect();
+        let mut second_stmts = second.stmts;
+        let mut tail_b = tail_b;
+        let mut chain = None;
+        if let Some(link) = b.chain.take() {
+            // A chain (m14.pfcm): the second stage reads the first one's result at its own index, and the kernel hands it
+            // over in a local. The first result is the kernel's own result (written, not read), so the second stage's view
+            // of it goes, and so does what the analysis said the second stage does to it.
+            let producer = link.producer.clone();
+            let Some(position) = b
+                .views
+                .iter()
+                .position(|view| view.name.unraw() == producer.as_str())
+            else {
+                return refuse(
+                    "the second stage of a chain does not read the first one's result by its name",
+                );
+            };
+            if b.views[position].rank != 1 {
+                return refuse("a chain reads its producer as a flat one-dimensional view");
+            }
+            b.views.remove(position);
+            b.facts.accesses.retain(|(name, _)| *name != producer);
+            for read in &mut second_reads {
+                if read.unraw() == producer.as_str() {
+                    *read = format_ident!("{}", OUT);
+                }
+            }
+            let local = format_ident!("par_for_chain_{}", producer);
+            let mut reads = ChainReads {
+                producer: producer.clone(),
+                axis: axis_b.as_ref().map(|axis| axis.unraw().to_string()),
+                local: &local,
+                replaced: 0,
+                rebound: false,
+            };
+            for statement in &mut second_stmts {
+                reads.visit_stmt_mut(statement);
+            }
+            reads.visit_expr_mut(&mut tail_b);
+            let (replaced, rebound) = (reads.replaced, reads.rebound);
+            let mut rest = TokenStream::new();
+            for statement in &second_stmts {
+                statement.to_tokens(&mut rest);
+            }
+            tail_b.to_tokens(&mut rest);
+            if rebound || mentions_name(rest, &producer) {
+                return refuse(
+                    "a chain reads its producer only at its own index (`p[i]`), and the second stage binds neither the \
+                     producer's name nor its own index again",
+                );
+            }
+            if replaced == 0 {
+                return refuse("the second stage of a chain does not read the first one's result");
+            }
+            chain = Some(ChainLocal {
+                name: local,
+                zero: link.element.zero(),
+            });
+        }
         for view in b.views {
             match a.views.iter().find(|own| own.name == view.name) {
                 Some(own) if own.rank != view.rank => {
@@ -690,10 +846,11 @@ impl TaskPlan {
             second: Some(Box::new(Second {
                 name: b.name.unwrap_or_default(),
                 axis: axis_b,
-                stmts: second.stmts,
+                stmts: second_stmts,
                 tail: tail_b,
                 first_reads,
                 second_reads,
+                chain,
             })),
         })
     }
@@ -714,17 +871,37 @@ impl TaskPlan {
             // A fused kernel: each stage's statements and store in a block of its own, so that neither sees the
             // other's locals. Both are free 1-D stages (checked by `fused`), indexed by the invocation's own id.
             let (mut first_block, mut second_block) = (self.stmts.clone(), Vec::new());
-            first_block.push(syn::parse_quote!(#out[#gid.x] = #tail;));
+            let mut lead: Vec<syn::Stmt> = Vec::new();
+            if let Some(chain) = &second.chain {
+                // A chain: the first stage's value goes to a local of the kernel (declared in front of both blocks, at the
+                // zero of its element) and from there to the first result, and the second stage reads the local.
+                let (local, zero) = (&chain.name, &chain.zero);
+                lead.push(syn::parse_quote!(
+                    #[allow(unused_assignments)]
+                    let mut #local = #zero;
+                ));
+                first_block.push(syn::parse_quote!(#local = #tail;));
+                first_block.push(syn::parse_quote!(#out[#gid.x] = #local;));
+            } else {
+                first_block.push(syn::parse_quote!(#out[#gid.x] = #tail;));
+            }
             if let Some(axis) = &second.axis {
-                second_block.push(syn::parse_quote!(let #axis = #gid.x;));
+                if second.chain.is_some() {
+                    // The reads of the producer went to the local, so the index may be read no more.
+                    second_block.push(syn::parse_quote!(
+                        #[allow(unused_variables)]
+                        let #axis = #gid.x;
+                    ));
+                } else {
+                    second_block.push(syn::parse_quote!(let #axis = #gid.x;));
+                }
             }
             second_block.extend(second.stmts.iter().cloned());
             let second_tail = &second.tail;
             second_block.push(syn::parse_quote!(#out2[#gid.x] = #second_tail;));
-            return vec![
-                syn::parse_quote!({ #(#first_block)* }),
-                syn::parse_quote!({ #(#second_block)* }),
-            ];
+            lead.push(syn::parse_quote!({ #(#first_block)* }));
+            lead.push(syn::parse_quote!({ #(#second_block)* }));
+            return lead;
         }
         if let Some(deferred) = &self.deferred {
             let row = linear.map_or_else(|| quote!(#gid.x), Clone::clone);
@@ -2987,6 +3164,7 @@ fn lower_batch(
             structs: struct_book.structs,
             struct_elements: struct_book.elements,
             facts,
+            chain: None,
         },
     })
 }
@@ -4039,9 +4217,11 @@ fn expand_input(
         .map(|clause| clause.builder.clone())
         .expect("a fused clause is a clause of a batch");
     let auto = parsed.batch.as_ref().is_some_and(|clause| clause.auto);
-    let fused = Plan::fused(
+    let chain = parsed.batch.as_ref().is_some_and(|clause| clause.chain);
+    let fused = fused_plan(
         plan_of(parsed.clone(), profile)?,
         plan_of((*second).clone(), profile)?,
+        chain,
     )?;
     let (fused_items, fused_value, fused_module) = fused.expand_parts(environment, call_line)?;
     let names = [&parsed, &*second].map(|member| {
@@ -4078,11 +4258,22 @@ fn expand_input(
             }
         }
     } else {
+        // The stages as written. A chain's second stage names the first one's handle, which the caller's `let (a, b)`
+        // binds only after the whole expression: the first stage is bound to its own name here, for the second.
+        let members = if chain {
+            let first_name = handle_ident(&names[0]);
+            quote!({
+                let #first_name = #first_value;
+                (#first_name, #second_value)
+            })
+        } else {
+            quote!((#first_value, #second_value))
+        };
         quote! {
             if #builder.fuses(#descriptor) {
                 #fused_value
             } else {
-                (#first_value, #second_value)
+                #members
             }
         }
     };
@@ -4149,11 +4340,87 @@ pub(crate) fn check_fused(input: TokenStream, environment: &Environment) -> Resu
     let Some(second) = parsed.second.take() else {
         return Err("the pair is not written as a fused clause".to_owned());
     };
+    let chain = parsed.batch.as_ref().is_some_and(|clause| clause.chain);
     let first = plan_of(parsed, Profile::Other).map_err(reason)?;
     let second = plan_of(*second, Profile::Other).map_err(reason)?;
-    Plan::fused(first, second)
+    fused_plan(first, second, chain)
         .and_then(|fused| fused.check_storage(environment))
         .map_err(reason)
+}
+
+/// The identifier of a stage's name, for the handle the chain's second stage reads: raw when the name is a keyword.
+fn handle_ident(name: &str) -> syn::Ident {
+    let plain = syn::Ident::new(name, proc_macro2::Span::call_site());
+    let tokens = TokenStream::from(proc_macro2::TokenTree::Ident(plain));
+    diagnostics::parse2::<syn::Ident>(Code::TaskForm, tokens)
+        .unwrap_or_else(|_| syn::Ident::new_raw(name, proc_macro2::Span::call_site()))
+}
+
+/// [`Plan::fused`] of the two plans of a pair. A chain (the hidden clause `fused("<name>", chain);`) first has its second
+/// plan told which stage it reads from a local ([`prepare_chain`]).
+fn fused_plan(first: Plan, mut second: Plan, chain: bool) -> syn::Result<Plan> {
+    if chain {
+        prepare_chain(&first, &mut second)?;
+    }
+    Plan::fused(first, second)
+}
+
+/// What a chain asks of its two plans before they are fused, each refusal by name: the first stage has a name, its result
+/// is a `u32`, `i32` or `f32`, and the second stage binds that handle as a read view of the same element. The second
+/// plan then drops that binding (the first result is the fused kernel's own, not a buffer it reads) and carries the link
+/// ([`TaskPlan::fused`] rewrites the second stage's reads).
+fn prepare_chain(first: &Plan, second: &mut Plan) -> syn::Result<()> {
+    let Some(a) = first.task.as_ref().and_then(|task| task.batch.as_ref()) else {
+        unreachable!("a fused member is a stage of a batch")
+    };
+    let refuse = |message: &str| Err(batch_form(&a.builder, message));
+    let Some(producer) = a.name.clone().filter(|name| !name.is_empty()) else {
+        return refuse("a chain's first stage is named by its `let`");
+    };
+    let result = first
+        .bindings
+        .iter()
+        .find(|binding| binding.name == OUT)
+        .and_then(|binding| match &binding.kind {
+            Kind::Slice { element, .. } => Some(element.host.to_string().replace(' ', "")),
+            _ => None,
+        });
+    let element = match result.as_deref() {
+        Some("::core::primitive::u32") => ChainElement::U32,
+        Some("::core::primitive::i32") => ChainElement::I32,
+        Some("::core::primitive::f32") => ChainElement::F32,
+        other => {
+            return refuse(&format!(
+                "a chain is fused for a `u32`, `i32` or `f32` first result, and `{}` is not one (a struct, an enum or a \
+                 vector element is not offered)",
+                other.unwrap_or("a stage with no result")
+            ));
+        }
+    };
+    let read = second
+        .bindings
+        .iter()
+        .position(|binding| binding.name.unraw() == producer.as_str());
+    let Some(read) = read else {
+        return refuse(
+            "the second stage of a chain does not read the first one's result by its name",
+        );
+    };
+    let same = matches!(
+        &second.bindings[read].kind,
+        Kind::Slice { mutable: false, element } if element.host.to_string().replace(' ', "") == result.as_deref().unwrap_or("")
+    );
+    if !same {
+        return refuse(
+            "the second stage of a chain reads the first one's result as another element type, or not as a read view",
+        );
+    }
+    second.bindings.remove(read);
+    let Some(b) = second.task.as_mut().and_then(|task| task.batch.as_mut()) else {
+        unreachable!("a fused member is a stage of a batch")
+    };
+    b.chain = Some(ChainLink { producer, element });
+    Ok(())
 }
 
 /// Whether the tokens mention the keyword `return`, at any depth of grouping.

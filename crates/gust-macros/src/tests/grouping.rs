@@ -454,8 +454,8 @@ fn fuse_takes_on_or_off_and_nothing_else_and_is_given_once() {
 
 #[test]
 fn a_batch_with_no_pair_the_rule_admits_groups_nothing() {
-    // The kill check: a disjoint pair, a partly shared pair and a pair that reads at another index are never grouped, and a
-    // chain is not offered either.
+    // The kill check: a disjoint pair, a partly shared pair and a pair that reads at another index are never grouped. A
+    // chain is grouped under `fuse(on);` only (m14.pfcm), and has its own tests below.
     let two_inputs = "let x = b.input::<u32>(N); let y = b.input::<u32>(N);";
     for (name, body, offered) in [
         (
@@ -473,11 +473,6 @@ fn a_batch_with_no_pair_the_rule_admits_groups_nothing() {
             "let a = gpu_task!(N, |i| -> u32 { x[i] + y[i] }); let c = gpu_task!(N, |i| -> u32 { x[i + 1u32] + y[i] });",
             true,
         ),
-        (
-            "chain",
-            "let a = gpu_task!(N, |i| -> u32 { x[i] + y[i] }); let c = gpu_task!(N, |i| -> u32 { a[i] + 1u32 });",
-            false,
-        ),
     ] {
         let read = read(&format!("{two_inputs} {body}"));
         assert_eq!(
@@ -493,6 +488,126 @@ fn a_batch_with_no_pair_the_rule_admits_groups_nothing() {
             "{name}"
         );
     }
+}
+
+const CHAIN: &str = "let a = gpu_task!(N, |i| -> u32 { src[i] + 1u32 }); let c = gpu_task!(N, |i| -> u32 { a[i] * 2u32 });";
+
+#[test]
+fn a_chain_under_fuse_on_is_one_fused_stage_that_keeps_the_first_value_in_a_local() {
+    let read = read(&format!("{SRC} {CHAIN}"));
+    assert_eq!(lets(&read), ["a+c"]);
+    assert_eq!(lines(&read), ["  fused chain: a->c"]);
+    let (_, tokens) = &stages(&read)[0];
+    assert!(
+        tokens.starts_with("batch (b , \"a\") ; fused (\"c\" , chain) ;"),
+        "{tokens}"
+    );
+    // The kernel's buffers are the input and the two results: the first stage's result is no read view of it.
+    assert_eq!(
+        check_fused(tokens.parse().expect("tokens"), &Environment::default()),
+        Ok(3)
+    );
+    let text = gpu_task_in(
+        tokens.parse().expect("tokens"),
+        &Environment::default(),
+        Profile::Other,
+        1,
+    )
+    .to_string();
+    assert!(!text.contains("compile_error"), "{text}");
+    assert!(text.contains("par_for_chain_a"), "{text}");
+}
+
+#[test]
+fn a_chain_under_fuse_auto_stays_as_written_and_says_why() {
+    let body = format!("{SRC} {CHAIN}");
+    let auto = read_with(&body, "fuse(auto);", Vec::new()).expect("a block");
+    assert_eq!(lets(&auto), ["a", "c"]);
+    assert_eq!(
+        lines(&auto),
+        ["  not fused: a chain has no measured bound (a->c)"]
+    );
+    let nothing = read_with(&body, "", Vec::new()).expect("a block");
+    assert_eq!(auto.expansion.to_string(), nothing.expansion.to_string());
+    assert!(nothing.decisions.is_empty());
+}
+
+#[test]
+fn a_chain_whose_consumer_reads_another_input_at_another_index_is_still_one_kernel() {
+    let read = read(&format!(
+        "{SRC} let x = b.input::<u32>(N); let a = gpu_task!(N, |i| -> u32 {{ src[i] + 1u32 }});
+         let c = gpu_task!(N, |i| -> u32 {{ a[i] + x[i + 1u32] }});"
+    ));
+    assert_eq!(lets(&read), ["a+c"], "{:?}", lines(&read));
+    assert_eq!(lines(&read), ["  fused chain: a->c"]);
+}
+
+#[test]
+fn a_chain_that_reads_its_producer_at_another_index_or_a_producer_that_is_no_scalar_is_not_fused() {
+    // The consumer reads the producer at another index: that is no chain, and nothing is grouped.
+    let shifted = read(&format!(
+        "{SRC} let a = gpu_task!(N, |i| -> u32 {{ src[i] + 1u32 }});
+         let c = gpu_task!(N, |i| -> u32 {{ a[i + 1u32] }});"
+    ));
+    assert_eq!(lets(&shifted), ["a", "c"]);
+    // The producer's element is a `u64`: refused by name.
+    let wide = read(&format!(
+        "{SRC} let a = gpu_task!(N, |i| -> u64 {{ 1u64 }});
+         let c = gpu_task!(N, |i| -> u32 {{ a[i] as u32 }});"
+    ));
+    assert_eq!(lets(&wide), ["a", "c"], "{:?}", lines(&wide));
+}
+
+#[test]
+fn a_chain_is_fused_up_to_the_binding_cap_and_says_binding_cap_past_it() {
+    for (k, fused) in [(6usize, true), (7, false)] {
+        let inputs: String = (0..k)
+            .map(|n| format!("let s{n} = b.input::<u32>(N);"))
+            .collect();
+        let sum = (0..k)
+            .map(|n| format!("s{n}[i]"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let read = read(&format!(
+            "{inputs} let a = gpu_task!(N, |i| -> u32 {{ {sum} }});
+             let c = gpu_task!(N, |i| -> u32 {{ a[i] + s0[i] }});"
+        ));
+        if fused {
+            assert_eq!(lets(&read), ["a+c"], "{k} inputs: {:?}", lines(&read));
+            assert_eq!(lines(&read), ["  fused chain: a->c"]);
+            let (_, tokens) = &stages(&read)[0];
+            assert_eq!(
+                check_fused(tokens.parse().expect("tokens"), &Environment::default()),
+                Ok(k + 2),
+                "{k} inputs"
+            );
+        } else {
+            assert_eq!(lets(&read), ["a", "c"], "{k} inputs");
+            assert_eq!(lines(&read), ["  not fused: binding cap (a->c)"]);
+        }
+    }
+}
+
+#[test]
+fn a_chain_of_two_different_workgroup_sizes_is_not_offered_and_has_no_line() {
+    let read = read(&format!(
+        "{SRC} let a = gpu_task!(workgroup_size(64); N, |i| -> u32 {{ src[i] + 1u32 }});
+         let c = gpu_task!(workgroup_size(128); N, |i| -> u32 {{ a[i] * 2u32 }});"
+    ));
+    assert_eq!(lets(&read), ["a", "c"]);
+    assert!(read.decisions.is_empty(), "{:?}", lines(&read));
+}
+
+#[test]
+fn a_chain_is_positional_so_a_refused_chain_still_takes_its_chunk() {
+    // Four stages: (a->b) is a chain, (c+d) are siblings of the one input; the chain takes the first chunk.
+    let read = read(&format!(
+        "{SRC} let a = gpu_task!(N, |i| -> u32 {{ src[i] + 1u32 }});
+         let b2 = gpu_task!(N, |i| -> u32 {{ a[i] * 2u32 }}); {} {}",
+        stage("c"),
+        stage("d")
+    ));
+    assert_eq!(lets(&read), ["a+b2", "c+d"], "{:?}", lines(&read));
 }
 
 #[test]
@@ -670,23 +785,34 @@ fn choice_slice(text: &str) -> String {
 #[test]
 fn the_choice_code_of_the_hidden_fused_clause_is_the_reviewed_golden() {
     let mut blessed = Vec::new();
-    for (clause, fixture, golden, chooser) in [
+    let siblings = "[src: Stage<u32>], |i| -> u32 { src[i] + 1u32 }";
+    let chain = "[a: Stage<u32>], |i| -> u32 { a[i] + 1u32 }";
+    for (clause, fixture, golden, chooser, second) in [
         (
             "fused(\"c\", auto)",
             "batch_fused_auto.golden",
             include_str!("batch_fused_auto.golden"),
             "auto_fuses",
+            siblings,
         ),
         (
             "fused(\"c\")",
             "batch_fused_on.golden",
             include_str!("batch_fused_on.golden"),
             "fuses",
+            siblings,
+        ),
+        (
+            "fused(\"c\", chain)",
+            "batch_fused_chain.golden",
+            include_str!("batch_fused_chain.golden"),
+            "fuses",
+            chain,
         ),
     ] {
         let text = gpu_task_in(
             format!(
-                "batch(b, \"a\"); {clause}; N, [src: Stage<u32>], |i| -> u32 {{ src[i] }}, N, [src: Stage<u32>], |i| -> u32 {{ src[i] + 1u32 }}"
+                "batch(b, \"a\"); {clause}; N, [src: Stage<u32>], |i| -> u32 {{ src[i] }}, N, {second}"
             )
             .parse()
             .expect("tokens"),
@@ -778,10 +904,6 @@ fn a_block_with_fuse_auto_and_no_eligible_pair_expands_as_a_block_with_nothing_w
         (
             "other index",
             "let a = gpu_task!(N, |i| -> u32 { x[i] + y[i] }); let c = gpu_task!(N, |i| -> u32 { x[i + 1u32] + y[i] });",
-        ),
-        (
-            "chain",
-            "let a = gpu_task!(N, |i| -> u32 { x[i] + y[i] }); let c = gpu_task!(N, |i| -> u32 { a[i] + 1u32 });",
         ),
         (
             "one stage",

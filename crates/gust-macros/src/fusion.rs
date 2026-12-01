@@ -52,7 +52,7 @@
 //!
 //! # What the macro does not see
 //!
-//! `expose`, `Batch::view` and tickets (so every output is still stored: a fused chain would save the reload, not the
+//! `expose`, `Batch::view` and tickets (so every output is still stored: a fused chain saves the reload, not the
 //! store); a handle's length and rank (the extent key compensates); a split launch (a launch past the device limit
 //! runs as pieces from a split variant with a key of its own, so a fused kernel needs its own split artifact, and a
 //! split breaks the sharing of bind groups); device storage-buffer limits above [`MAX_BUFFERS`]; float contraction
@@ -75,6 +75,12 @@
 //! index ([`Stage::reads_elsewhere`]) and a fused kernel that passes every check of its expansion within [`MAX_BUFFERS`]
 //! storage buffers, becomes one fused stage. Each pair offered and not fused is a [`Decision`] with its reason, which
 //! [`Report::with_decisions`] adds to the report's text; a pair the analysis does not offer has no decision.
+//!
+//! A *chain* of two free stages ([`Outcome::Chain`] with no in-place member) is grouped too (m14.pfcm), under `fuse(on);`
+//! only: the fused kernel keeps the first stage's value in a local, stores it to the first result as before, and the
+//! second stage reads the local where it read the first result at its own index. Under `fuse(auto);` a chain stays as
+//! written (no row bound was measured for it) and says so; a chain over [`MAX_BUFFERS`] says `binding cap`; a chain
+//! blocked by its launch shape or extent has no decision, as before.
 
 use std::{collections::HashSet, fmt::Write as _};
 
@@ -197,7 +203,7 @@ fn stripped(mut expression: &syn::Expr) -> &syn::Expr {
 }
 
 /// The name of a plain path (`h`), if `expression` is one.
-fn plain_name(expression: &syn::Expr) -> Option<String> {
+pub(crate) fn plain_name(expression: &syn::Expr) -> Option<String> {
     match stripped(expression) {
         syn::Expr::Path(path) if path.qself.is_none() => {
             path.path.get_ident().map(|ident| ident.unraw().to_string())
@@ -855,6 +861,13 @@ pub(crate) fn offered(first: &Stage, second: &Stage) -> bool {
         && read_set(first) == read_set(second)
 }
 
+/// Whether the second stage depends on the first (a hazard of any kind between them): a pair that is no sibling pair. The
+/// grouping asks it of a pair the analysis blocks for its buffer count, to tell a chain over the cap from a sibling pair
+/// over it.
+pub(crate) fn depends(first: &Stage, second: &Stage) -> bool {
+    !dependencies(first, second).is_empty()
+}
+
 /// What [`diagnose`] says about one pair.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -969,12 +982,21 @@ pub(crate) struct Decision {
     /// The block says `fuse(auto);`: the macro cannot say whether a frame runs the pair as one kernel, which the frame's
     /// rows and the device's bound decide.
     pub(crate) auto: bool,
+    /// The pair is a chain (m14.pfcm): the second stage reads the first one's result at its own index.
+    pub(crate) chain: bool,
 }
 
 impl Decision {
     /// The line of the report for the pair: `fused: a+b`, or `grouped at or above the device's row bound: a+b` under
-    /// `fuse(auto);`, or `not fused: <reason> (a+b)`.
+    /// `fuse(auto);`, or `not fused: <reason> (a+b)`; for a chain `fused chain: a->b` and `not fused: <reason> (a->b)`.
     pub(crate) fn line(&self) -> String {
+        if self.chain {
+            let pair = format!("{}->{}", self.first, self.second);
+            return match &self.refusal {
+                None => format!("  fused chain: {pair}"),
+                Some(reason) => format!("  not fused: {reason} ({pair})"),
+            };
+        }
         let pair = format!("{}+{}", self.first, self.second);
         match &self.refusal {
             None if self.auto => format!("  grouped at or above the device's row bound: {pair}"),

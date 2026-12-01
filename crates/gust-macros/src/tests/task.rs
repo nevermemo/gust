@@ -743,6 +743,93 @@ fn a_loop_variable_that_is_the_other_stages_handle_is_refused() {
     assert!(scratch.files(".slang").is_empty());
 }
 
+// ---- a fused chain (m14.pfcm): the second stage reads the first one's result at its own index ----
+
+const CHAIN: &str = "batch(b, \"a\"); fused(\"c\", chain); n, [x: Stage<u32>, y: Stage<u32>], |i| -> u32 { x[i] + y[i] * 2u32 }, \
+                     n, [a: Stage<u32>, y: Stage<u32>], |j| -> u32 { a[j] * y[j] }";
+
+#[test]
+fn a_fused_chain_exports_the_fused_kernel_its_split_and_both_members() {
+    let scratch = Scratch::new("chain");
+    let text = expand(CHAIN, &scratch, 1, Profile::Other);
+    assert!(!failed(&text), "{text}");
+    assert_eq!(scratch.files(".kernel.json").len(), 3, "{text}");
+    assert_eq!(text.matches("mod __gust_pf_").count(), 3, "{text}");
+    for part in [
+        "b . fuses (& < __gust_pf_",
+        "finish_pair",
+        "par_for_chain_a",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+}
+
+#[test]
+fn the_fused_chain_kernel_stores_both_results_and_binds_the_producer_as_a_result_not_a_view() {
+    let scratch = Scratch::new("chain-slang");
+    let text = expand(CHAIN, &scratch, 1, Profile::Other);
+    assert!(!failed(&text), "{text}");
+    let slang = fused_slang(&scratch);
+    for buffer in ["__gust_task_out", "__gust_task_out2"] {
+        assert!(
+            slang.contains(&format!("RWStructuredBuffer<uint> {buffer}")),
+            "{buffer}: {slang}"
+        );
+    }
+    // The first value is stored and kept in a local; the second stage reads the local, not a buffer named like the
+    // producer.
+    assert!(slang.contains("par_for_chain_a"), "{slang}");
+    assert!(
+        !slang.contains("StructuredBuffer<uint> a"),
+        "no view of the producer: {slang}"
+    );
+    assert!(
+        !slang.contains("a[j]") && !slang.contains("a[i]"),
+        "{slang}"
+    );
+    assert_eq!(
+        slang.matches("StructuredBuffer<uint> y").count(),
+        1,
+        "{slang}"
+    );
+}
+
+#[test]
+fn a_hand_written_chain_clause_names_the_first_stage_or_is_a_compile_error() {
+    let first = "[x: Stage<u32>, y: Stage<u32>], |i| -> u32 { x[i] + y[i] }";
+    for (what, second) in [
+        (
+            "no read of the producer by its name",
+            "[x: Stage<u32>], |i| -> u32 { x[i] }",
+        ),
+        (
+            "a read of the producer at another index",
+            "[a: Stage<u32>], |i| -> u32 { a[i + 1u32] }",
+        ),
+        (
+            "a rebinding of the producer",
+            "[a: Stage<u32>], |i| -> u32 { let a = 3u32; a + a }",
+        ),
+    ] {
+        let input = format!("batch(b, \"a\"); fused(\"c\", chain); n, {first}, n, {second}");
+        let scratch = Scratch::new("chain-refused");
+        let text = expand(&input, &scratch, 1, Profile::Other);
+        assert!(failed(&text), "{what}: {input}\n{text}");
+        assert!(scratch.files(".slang").is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn a_chain_over_a_struct_element_is_refused_by_name() {
+    let input = "batch(b, \"a\"); fused(\"c\", chain); enums { pub struct Row { pub life: f32, pub flags: u32 } } \
+                 n, [x: Stage<u32>], |i| -> Row { Row { life: 1.0f32, flags: x[i] } }, \
+                 n, [a: Stage<Row>], |i| -> u32 { a[i].flags }";
+    let scratch = Scratch::new("chain-struct");
+    let text = expand(input, &scratch, 1, Profile::Other);
+    assert!(failed(&text), "{text}");
+    assert!(text.contains("a chain is fused for a"), "{text}");
+}
+
 /// The `key` of each exported kernel record of an expansion.
 fn keys_of(scratch: &Scratch) -> Vec<String> {
     scratch

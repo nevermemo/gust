@@ -7,6 +7,14 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed: `fuse(on);` in `gpu_batch!` now also groups a chain (m14.pfcm). An adjacent pair of free stages where
+  the second reads the first one's result at its own index, with a `u32`, `i32` or `f32` first result, runs as one
+  kernel that keeps the first value in a register and still stores it; the first result stays a result. A block that
+  had such a pair gets a new fused kernel and, under a strict profile, needs its artifact (`cargo gust build`).
+  `fuse(auto);` keeps a chain as written and says why in `cargo gust fusion` (a chain has no measured bound);
+  `fuse(off);` and a block with no clause are unchanged. Measured on the RTX 5090 only, by hand-written kernels (the
+  light chain of two stages at 2^24 rows read 0.83 of the as-written GPU time, 0.53 at 1024 rows); the built kernel
+  has no reading yet, and the Radeon 890M is not measured, so chains have no default and no row bound.
 - `fuse(auto);` in `gpu_batch!` (m14.pfg1, D306): an eligible sibling pair runs as one fused kernel only in a
   frame of at least 2^22 rows on a native GPU, else as the two stages written; on wasm32 and the default CPU twin
   it runs as written. `fuse(on);` and the default are unchanged.

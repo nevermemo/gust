@@ -99,7 +99,12 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   counted, in place, scatter or atomic, not under a block, an `if` or a `match`) into one kernel with two results when
   the analysis of `cargo gust fusion` calls them siblings over the same inputs: both read every input of the other,
   none at an index that is not its own, with one launch shape, and the fused kernel binds at most the 8 storage
-  buffers of a default device (every input and both results). A run is taken left to right in pairs that do not
+  buffers of a default device (every input and both results). Under `fuse(on);` only, a chain is grouped the same
+  way: the second stage reads the first one's result by its name and every such read is at its own index, and the
+  first result's element is `u32`, `i32` or `f32`. The kernel keeps the first stage's value in a local of its own,
+  stores it to the first result as before, and the second stage takes its reads of that result from the local; the first
+  result stays a result (returned, read by a ticket or by a later stage). `fuse(auto);` keeps a chain as written (its
+  report line says a chain has no measured bound). A run is taken left to right in pairs that do not
   overlap, so the third stage of a run of three stays alone and a refused pair does not move the pairs after it.
   Nothing a pair reads or writes differs from the two stages: the twin runs each stage as written (the twin that fuses
   is a hidden test helper), so a fused pair is compared with the twin over whole buffers like any two stages, the

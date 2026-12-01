@@ -607,3 +607,307 @@ fn gpu_a_pair_over_a_shared_row_input_equals_the_unfused_batch_and_the_twin() {
         "against the twin's fused kernel"
     );
 }
+
+// ---- a chain: the second stage reads the first one's result at its own index (m14.pfcm) ----
+
+/// `p = x + 2 y`, `q = p * y + 1` (the chain), and a later stage `d = p + q` that reads both results: the first stage's
+/// result is still stored and readable by ticket and by a later stage.
+type ChainHandles = (
+    Param<u32>,
+    Stage<u32, D1>,
+    Stage<u32, D1>,
+    Stage<u32, D1>,
+    Stage<u32, D1>,
+    Stage<u32, D1>,
+);
+
+macro_rules! define_chain_builds {
+    ($fused:ident, $plain:ident, $device:ty) => {
+        fn $fused(device: &Arc<$device>) -> Result<(Batch<$device>, ChainHandles), Error> {
+            gust::batch::build("chain", device, 1, |b| {
+                b.next_name("size");
+                let size = b.param::<u32>(LEN);
+                b.next_name("x");
+                let x = b.input::<u32, _>(&size);
+                b.next_name("y");
+                let y = b.input::<u32, _>(&size);
+                let (p, q) = gpu_task!(
+                    batch(b, "p"); fused("q", chain);
+                    &size, [x: Stage<u32>, y: Stage<u32>], |i| -> u32 { x[i] + y[i] * 2u32 },
+                    &size, [p: Stage<u32>, y: Stage<u32>], |i| -> u32 { p[i] * y[i] + 1u32 }
+                );
+                let d = gpu_task!(batch(b, "d"); &size, [p: Stage<u32>, q: Stage<u32>], |i| -> u32 { p[i] + q[i] });
+                for handle in [&x, &y, &p, &q, &d] {
+                    b.expose(handle);
+                }
+                (size, x, y, p, q, d)
+            })
+        }
+
+        fn $plain(device: &Arc<$device>) -> Result<(Batch<$device>, ChainHandles), Error> {
+            gpu_batch!("chain", on(device); in_flight(1); fuse(off); |b| {
+                let size = b.param::<u32>(LEN);
+                let x = b.input::<u32>(&size);
+                let y = b.input::<u32>(&size);
+                let p = gpu_task!(&size, |i| -> u32 { x[i] + y[i] * 2u32 });
+                let q = gpu_task!(&size, |i| -> u32 { p[i] * y[i] + 1u32 });
+                let d = gpu_task!(&size, |i| -> u32 { p[i] + q[i] });
+                (size, x, y, p, q, d)
+            })
+        }
+    };
+}
+
+define_chain_builds!(chain_fused_cpu, chain_plain_cpu, CpuDevice);
+define_chain_builds!(chain_fused_gpu, chain_plain_gpu, HeadlessDevice);
+
+/// One frame of `n` rows: the results `p`, `q` and `d`.
+fn chain_frame<D: BatchDevice>(
+    batch: &mut Batch<D>,
+    h: &ChainHandles,
+    n: u32,
+    number: u32,
+) -> (Vec<u32>, Vec<u32>, Vec<u32>)
+where
+    D::Buffer<u32>: 'static,
+{
+    let (x, y) = inputs(n, number);
+    block_on(async {
+        let mut run = batch.begin().await?;
+        run.set(&h.0, n)?;
+        run.write(&h.1, &x)?;
+        run.write(&h.2, &y)?;
+        let (p, q, d) = (run.ticket(&h.3)?, run.ticket(&h.4)?, run.ticket(&h.5)?);
+        let _submitted = run.submit()?;
+        Ok::<_, Error>((p.await?, q.await?, d.await?))
+    })
+    .unwrap()
+}
+
+/// The host model of the chain.
+fn chain_model(n: u32, number: u32) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+    let (x, y) = inputs(n, number);
+    let p: Vec<u32> = x.iter().zip(&y).map(|(x, y)| x + y * 2).collect();
+    let q: Vec<u32> = p.iter().zip(&y).map(|(p, y)| p * y + 1).collect();
+    let d = p.iter().zip(&q).map(|(p, q)| p + q).collect();
+    (p, q, d)
+}
+
+#[test]
+fn twin_the_fused_chain_on_the_cpu_equals_its_members_over_whole_buffers() {
+    // 1000 rows, a count that is not a multiple of the workgroup size (257), no rows at all, and the first size again.
+    let (mut fused, fh) = chain_fused_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    let (mut plain, ph) = chain_plain_cpu(&Arc::new(CpuDevice::new())).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q", "d"], "the twin ran the chain");
+    assert_eq!(plain.pass_names(), ["p", "q", "d"]);
+    for (number, n) in [LEN, 257, 0, LEN].into_iter().enumerate() {
+        let number = u32::try_from(number).unwrap();
+        let got = chain_frame(&mut fused, &fh, n, number);
+        assert_eq!(got, chain_model(n, number), "frame {number} at {n} rows");
+        assert_eq!(
+            got,
+            chain_frame(&mut plain, &ph, n, number),
+            "frame {number}"
+        );
+    }
+    // A twin that does not fuse runs the members of the fused clause as written.
+    let (mut members, mh) = chain_fused_cpu(&Arc::new(CpuDevice::new())).unwrap();
+    assert_eq!(members.pass_names(), ["p", "q", "d"]);
+    assert_eq!(
+        chain_frame(&mut members, &mh, LEN, 0),
+        chain_model(LEN, 0),
+        "the members of the fused clause"
+    );
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_fused_chain_equals_the_unfused_batch_and_the_twin_over_every_frame() {
+    let device = private_device();
+    let (mut fused, fh) = chain_fused_gpu(&device).unwrap();
+    let (mut plain, ph) = chain_plain_gpu(&device).unwrap();
+    assert_eq!(
+        fused.pass_names(),
+        ["p+q", "d"],
+        "the GPU runs the chain as one kernel"
+    );
+    assert_eq!(plain.pass_names(), ["p", "q", "d"]);
+    let (mut reference, rh) = chain_plain_cpu(&Arc::new(CpuDevice::new())).unwrap();
+    for (number, &n) in SIZES.iter().enumerate() {
+        let number = u32::try_from(number).unwrap();
+        let want = chain_frame(&mut reference, &rh, n, number);
+        assert!(want == chain_model(n, number), "frame {number}: reference");
+        assert!(
+            chain_frame(&mut fused, &fh, n, number) == want,
+            "frame {number}: fused chain against the twin"
+        );
+        assert!(
+            chain_frame(&mut plain, &ph, n, number) == want,
+            "frame {number}: unfused GPU against the twin"
+        );
+    }
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_the_producer_of_a_fused_chain_is_stored_and_readable_by_ticket_and_by_a_later_stage() {
+    let device = private_device();
+    let (mut fused, fh) = chain_fused_gpu(&device).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q", "d"]);
+    let (p, q, d) = chain_frame(&mut fused, &fh, LEN, 3);
+    let (want_p, want_q, want_d) = chain_model(LEN, 3);
+    assert!(p == want_p, "the producer's own ticket");
+    assert!(q == want_q, "the consumer's result");
+    assert!(
+        d == want_d,
+        "a later stage that reads the producer and the consumer"
+    );
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_fused_chain_past_the_dispatch_limit_equals_the_unfused_batch() {
+    // 2^24 rows at 256 per workgroup is 65536 workgroups, one past the per-dimension limit: the launch takes the split
+    // variant of the fused chain kernel.
+    let device = private_device();
+    let (mut fused, fh) = chain_fused_gpu(&device).unwrap();
+    let (mut plain, ph) = chain_plain_gpu(&device).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q", "d"]);
+    let n = 1u32 << 24;
+    let got = chain_frame(&mut fused, &fh, n, 0);
+    assert!(got == chain_model(n, 0), "2^24 rows: against the model");
+    assert!(
+        got == chain_frame(&mut plain, &ph, n, 0),
+        "2^24 rows: fused against unfused"
+    );
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_device_limited_below_the_fused_chain_count_runs_the_members() {
+    // The members bind three buffers each; the fused chain binds four (two inputs and the two results).
+    let device = device_with(3);
+    let (mut fused, fh) = chain_fused_gpu(&device).unwrap();
+    assert_eq!(
+        fused.pass_names(),
+        ["p", "q", "d"],
+        "the members, not the fused chain"
+    );
+    for (number, &n) in SIZES.iter().enumerate() {
+        let number = u32::try_from(number).unwrap();
+        assert!(
+            chain_frame(&mut fused, &fh, n, number) == chain_model(n, number),
+            "frame {number}: the members' results"
+        );
+    }
+    let roomy = device_with(4);
+    let (fused, _) = chain_fused_gpu(&roomy).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q", "d"]);
+}
+
+/// `p = x * y`, `q = p + z` over `f32`: a product that ends the producer and a sum that starts the consumer, the shape
+/// where one rounding and two differ (a contracted multiply-add).
+type FloatChain = ([Stage<f32, D1>; 3], Stage<f32, D1>, Stage<f32, D1>);
+
+macro_rules! define_float_chain_builds {
+    ($fused:ident, $plain:ident, $device:ty) => {
+        fn $fused(device: &Arc<$device>) -> Result<(Batch<$device>, FloatChain), Error> {
+            gust::batch::build("float chain", device, 1, |b| {
+                b.next_name("x");
+                let x = b.input::<f32, _>(LEN);
+                b.next_name("y");
+                let y = b.input::<f32, _>(LEN);
+                b.next_name("z");
+                let z = b.input::<f32, _>(LEN);
+                let (p, q) = gpu_task!(
+                    batch(b, "p"); fused("q", chain);
+                    LEN, [x: Stage<f32>, y: Stage<f32>], |i| -> f32 { x[i] * y[i] },
+                    LEN, [p: Stage<f32>, z: Stage<f32>], |i| -> f32 { p[i] + z[i] }
+                );
+                for handle in [&x, &y, &z, &p, &q] {
+                    b.expose(handle);
+                }
+                ([x, y, z], p, q)
+            })
+        }
+
+        fn $plain(device: &Arc<$device>) -> Result<(Batch<$device>, FloatChain), Error> {
+            gpu_batch!("float chain", on(device); in_flight(1); fuse(off); |b| {
+                let x = b.input::<f32>(LEN);
+                let y = b.input::<f32>(LEN);
+                let z = b.input::<f32>(LEN);
+                let p = gpu_task!(LEN, |i| -> f32 { x[i] * y[i] });
+                let q = gpu_task!(LEN, |i| -> f32 { p[i] + z[i] });
+                ([x, y, z], p, q)
+            })
+        }
+    };
+}
+
+define_float_chain_builds!(float_chain_fused_cpu, float_chain_plain_cpu, CpuDevice);
+define_float_chain_builds!(float_chain_fused_gpu, float_chain_plain_gpu, HeadlessDevice);
+
+fn float_columns() -> [Vec<f32>; 3] {
+    [0u32, 1, 2].map(|k| {
+        (0..LEN)
+            .map(|i| ((i * (k + 3) + 11 * k) % 997) as f32 * 0.0137 - 3.1)
+            .collect()
+    })
+}
+
+fn float_chain_frame<D: BatchDevice>(batch: &mut Batch<D>, h: &FloatChain) -> (Vec<u32>, Vec<u32>)
+where
+    D::Buffer<f32>: 'static,
+{
+    let columns = float_columns();
+    block_on(async {
+        let mut run = batch.begin().await?;
+        for (handle, column) in h.0.iter().zip(&columns) {
+            run.write(handle, column)?;
+        }
+        let (p, q) = (run.ticket(&h.1)?, run.ticket(&h.2)?);
+        let _submitted = run.submit()?;
+        let bits = |values: Vec<f32>| values.into_iter().map(f32::to_bits).collect::<Vec<u32>>();
+        Ok::<_, Error>((bits(p.await?), bits(q.await?)))
+    })
+    .unwrap()
+}
+
+#[test]
+fn twin_an_f32_chain_equals_its_members_bit_for_bit_and_the_shape_is_not_vacuous() {
+    // Not vacuous: a good share of the rows round differently when the product and the sum are one rounding.
+    let [x, y, z] = float_columns();
+    let differing = (0..LEN as usize)
+        .filter(|&i| x[i].mul_add(y[i], z[i]) != x[i] * y[i] + z[i])
+        .count();
+    assert!(
+        differing > 50,
+        "{differing} rows of {LEN} round differently"
+    );
+    let (mut fused, fh) = float_chain_fused_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    let (mut plain, ph) = float_chain_plain_cpu(&Arc::new(CpuDevice::new())).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q"]);
+    assert!(
+        float_chain_frame(&mut fused, &fh) == float_chain_frame(&mut plain, &ph),
+        "twin: fused chain against its members, bit for bit"
+    );
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_an_f32_chain_with_a_product_then_add_equals_the_unfused_batch_bit_for_bit() {
+    let device = private_device();
+    let (mut fused, fh) = float_chain_fused_gpu(&device).unwrap();
+    let (mut plain, ph) = float_chain_plain_gpu(&device).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q"], "the GPU ran the chain");
+    assert_eq!(plain.pass_names(), ["p", "q"]);
+    let got = float_chain_frame(&mut fused, &fh);
+    assert!(
+        got == float_chain_frame(&mut plain, &ph),
+        "GPU: fused chain against unfused, bit for bit"
+    );
+    // The twin fused against the twin unfused, bit for bit (each on its own arithmetic).
+    let (mut tf, tfh) = float_chain_fused_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    let (mut tp, tph) = float_chain_plain_cpu(&Arc::new(CpuDevice::new())).unwrap();
+    assert!(float_chain_frame(&mut tf, &tfh) == float_chain_frame(&mut tp, &tph));
+}

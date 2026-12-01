@@ -515,3 +515,283 @@ fn gpu_a_grouped_pair_over_a_shared_row_input_equals_the_unfused_twin() {
     assert_eq!(grouped.stages(), reference.stages());
     assert_eq!(grouped.report(), reference.report());
 }
+
+// ---- a chain: the second stage reads the first one's result at its own index (m14.pfcm) ----
+
+/// `p = x + 2 y`, `q = p * y + 1` (the chain) and a later stage `d = p + q`.
+type ChainHandles = (
+    Param<u32>,
+    Stage<u32, D1>,
+    Stage<u32, D1>,
+    Stage<u32, D1>,
+    Stage<u32, D1>,
+    Stage<u32, D1>,
+);
+
+/// The chain block with the option `$options` (each ending with `;`), on one device type.
+macro_rules! chain_build {
+    ($name:ident, $device:ty, $($options:tt)*) => {
+        fn $name(device: &Arc<$device>) -> Result<(Batch<$device>, ChainHandles), Error> {
+            gpu_batch!("chain", on(device); in_flight(1); $($options)* |b| {
+                let size = b.param::<u32>(LEN);
+                let x = b.input::<u32>(&size);
+                let y = b.input::<u32>(&size);
+                let p = gpu_task!(&size, |i| -> u32 { x[i] + y[i] * 2u32 });
+                let q = gpu_task!(&size, |i| -> u32 { p[i] * y[i] + 1u32 });
+                let d = gpu_task!(&size, |i| -> u32 { p[i] + q[i] });
+                (size, x, y, p, q, d)
+            })
+        }
+    };
+}
+
+chain_build!(chain_on_cpu, CpuDevice, fuse(on););
+chain_build!(chain_auto_cpu, CpuDevice, fuse(auto););
+chain_build!(chain_plain_cpu, CpuDevice,);
+chain_build!(chain_off_cpu, CpuDevice, fuse(off););
+chain_build!(chain_on_gpu, HeadlessDevice, fuse(on););
+chain_build!(chain_auto_gpu, HeadlessDevice, fuse(auto););
+chain_build!(chain_plain_gpu, HeadlessDevice,);
+chain_build!(chain_off_gpu, HeadlessDevice, fuse(off););
+
+type ChainOut = (Vec<u32>, Vec<u32>, Vec<u32>);
+
+fn chain_frame<D: BatchDevice>(
+    batch: &mut Batch<D>,
+    h: &ChainHandles,
+    n: u32,
+    number: u32,
+) -> ChainOut
+where
+    D::Buffer<u32>: 'static,
+{
+    let (x, y) = inputs(n, number);
+    block_on(async {
+        let mut run = batch.begin().await?;
+        run.set(&h.0, n)?;
+        run.write(&h.1, &x)?;
+        run.write(&h.2, &y)?;
+        let (p, q, d) = (run.ticket(&h.3)?, run.ticket(&h.4)?, run.ticket(&h.5)?);
+        let _submitted = run.submit()?;
+        Ok::<_, Error>((p.await?, q.await?, d.await?))
+    })
+    .unwrap()
+}
+
+fn chain_model(n: u32, number: u32) -> ChainOut {
+    let (x, y) = inputs(n, number);
+    let p: Vec<u32> = x.iter().zip(&y).map(|(x, y)| x + y * 2).collect();
+    let q: Vec<u32> = p.iter().zip(&y).map(|(p, y)| p * y + 1).collect();
+    let d = p.iter().zip(&q).map(|(p, q)| p + q).collect();
+    (p, q, d)
+}
+
+/// The stages as written, whichever way the chain was built.
+fn assert_chain_described_as_written<A: BatchDevice, B: BatchDevice>(
+    left: &Batch<A>,
+    right: &Batch<B>,
+) {
+    assert_eq!(left.stages(), right.stages());
+    assert_eq!(left.report(), right.report());
+    let names: Vec<String> = left.stages().into_iter().map(|stage| stage.name).collect();
+    assert_eq!(names, ["p", "q", "d"], "the stages as written");
+    assert_eq!(left.report().stages, 3);
+}
+
+#[test]
+fn twin_a_grouped_chain_equals_the_block_with_fuse_off_and_describes_the_stages_as_written() {
+    let device = Arc::new(CpuDevice::new());
+    let (mut grouped, gh) = chain_on_cpu(&device).unwrap();
+    let (mut off, oh) = chain_off_cpu(&device).unwrap();
+    for (number, &n) in SIZES.iter().enumerate() {
+        let number = u32::try_from(number).unwrap();
+        let got = chain_frame(&mut grouped, &gh, n, number);
+        assert_eq!(got, chain_model(n, number), "frame {number}: the model");
+        assert_eq!(got, chain_frame(&mut off, &oh, n, number), "frame {number}");
+    }
+    assert_chain_described_as_written(&grouped, &off);
+    assert_eq!(
+        grouped.pass_names(),
+        ["p", "q", "d"],
+        "a twin runs the members"
+    );
+}
+
+#[test]
+fn twin_a_grouped_chain_is_one_fused_kernel_on_a_twin_that_fuses_and_equals_its_members() {
+    let (mut fused, fh) = chain_on_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    let (mut off, oh) = chain_off_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q", "d"], "the chain is one kernel");
+    assert_eq!(off.pass_names(), ["p", "q", "d"]);
+    for (number, &n) in SIZES.iter().enumerate() {
+        let number = u32::try_from(number).unwrap();
+        assert_eq!(
+            chain_frame(&mut fused, &fh, n, number),
+            chain_frame(&mut off, &oh, n, number),
+            "frame {number}: the fused chain against its members"
+        );
+    }
+    assert_chain_described_as_written(&fused, &off);
+}
+
+#[test]
+fn twin_a_chain_under_fuse_auto_and_a_block_without_fuse_on_stay_as_written_on_a_twin_that_fuses() {
+    let (mut auto, ah) = chain_auto_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    let (mut plain, ph) = chain_plain_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    assert_eq!(auto.pass_names(), ["p", "q", "d"], "no measured bound");
+    assert_eq!(plain.pass_names(), ["p", "q", "d"], "the default is off");
+    assert_eq!(
+        chain_frame(&mut auto, &ah, LEN, 0),
+        chain_frame(&mut plain, &ph, LEN, 0)
+    );
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_grouped_chain_equals_the_unfused_twin_over_every_frame_and_is_described_as_written() {
+    let device = private_device();
+    let (mut grouped, gh) = chain_on_gpu(&device).unwrap();
+    let (mut off, oh) = chain_off_gpu(&device).unwrap();
+    assert_eq!(
+        grouped.pass_names(),
+        ["p+q", "d"],
+        "the GPU runs the chain as one kernel"
+    );
+    assert_eq!(off.pass_names(), ["p", "q", "d"]);
+    let (mut reference, rh) = chain_off_cpu(&Arc::new(CpuDevice::new())).unwrap();
+    for (number, &n) in SIZES.iter().enumerate() {
+        let number = u32::try_from(number).unwrap();
+        let want = chain_frame(&mut reference, &rh, n, number);
+        assert!(want == chain_model(n, number), "frame {number}: reference");
+        assert!(
+            chain_frame(&mut grouped, &gh, n, number) == want,
+            "frame {number}: grouped chain on the GPU against the twin"
+        );
+        assert!(
+            chain_frame(&mut off, &oh, n, number) == want,
+            "frame {number}: fuse(off) on the GPU against the twin"
+        );
+    }
+    assert_chain_described_as_written(&grouped, &reference);
+    assert_chain_described_as_written(&off, &reference);
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_frame_timing_names_a_grouped_chain_and_fuse_off_keeps_two_passes() {
+    let device = private_device();
+    let (grouped, _) = chain_on_gpu(&device).unwrap();
+    let (auto, _) = chain_auto_gpu(&device).unwrap();
+    let (plain, _) = chain_plain_gpu(&device).unwrap();
+    let (off, _) = chain_off_gpu(&device).unwrap();
+    assert_eq!(grouped.pass_names(), ["p+q", "d"]);
+    assert_eq!(auto.pass_names(), ["p", "q", "d"]);
+    assert_eq!(plain.pass_names(), ["p", "q", "d"]);
+    assert_eq!(off.pass_names(), ["p", "q", "d"]);
+}
+
+/// A chain whose consumer also reads another input at another index: `q = p + x[(i + 1) % LEN]`.
+macro_rules! other_index_build {
+    ($name:ident, $device:ty, $($options:tt)*) => {
+        fn $name(device: &Arc<$device>) -> Result<(Batch<$device>, (Stage<u32, D1>, Stage<u32, D1>, Stage<u32, D1>)), Error> {
+            gpu_batch!("shift", on(device); in_flight(1); $($options)* |b| {
+                let x = b.input::<u32>(LEN);
+                let p = gpu_task!(LEN, |i| -> u32 { x[i] * 3u32 });
+                let q = gpu_task!(LEN, |i| -> u32 { p[i] + x[(i + 1u32) % 1000u32] });
+                (x, p, q)
+            })
+        }
+    };
+}
+
+other_index_build!(shift_on_cpu, CpuDevice, fuse(on););
+other_index_build!(shift_off_cpu, CpuDevice, fuse(off););
+other_index_build!(shift_on_gpu, HeadlessDevice, fuse(on););
+
+fn shift_frame<D: BatchDevice>(
+    batch: &mut Batch<D>,
+    h: &(Stage<u32, D1>, Stage<u32, D1>, Stage<u32, D1>),
+) -> (Vec<u32>, Vec<u32>)
+where
+    D::Buffer<u32>: 'static,
+{
+    let x: Vec<u32> = (0..LEN).map(|i| (i * 7 + 3) % 1000).collect();
+    block_on(async {
+        let mut run = batch.begin().await?;
+        run.write(&h.0, &x)?;
+        let (p, q) = (run.ticket(&h.1)?, run.ticket(&h.2)?);
+        let _submitted = run.submit()?;
+        Ok::<_, Error>((p.await?, q.await?))
+    })
+    .unwrap()
+}
+
+fn shift_model() -> (Vec<u32>, Vec<u32>) {
+    let x: Vec<u32> = (0..LEN).map(|i| (i * 7 + 3) % 1000).collect();
+    let p: Vec<u32> = x.iter().map(|x| x * 3).collect();
+    let q = (0..LEN as usize)
+        .map(|i| p[i] + x[(i + 1) % 1000])
+        .collect();
+    (p, q)
+}
+
+#[test]
+fn twin_a_chain_whose_consumer_reads_another_input_at_another_index_is_one_kernel_and_equals_its_members()
+ {
+    let (mut fused, fh) = shift_on_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    let (mut off, oh) = shift_off_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q"]);
+    assert_eq!(off.pass_names(), ["p", "q"]);
+    let got = shift_frame(&mut fused, &fh);
+    assert_eq!(got, shift_model());
+    assert_eq!(got, shift_frame(&mut off, &oh));
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_chain_whose_consumer_reads_another_input_at_another_index_equals_the_model() {
+    let device = private_device();
+    let (mut fused, fh) = shift_on_gpu(&device).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q"], "the GPU ran the chain");
+    assert!(shift_frame(&mut fused, &fh) == shift_model());
+}
+
+/// Eight inputs and a chain over them: the fused kernel would bind ten buffers, past the cap of eight, so the chain stays
+/// two stages and still runs.
+macro_rules! wide_build {
+    ($name:ident, $device:ty) => {
+        fn $name(device: &Arc<$device>) -> Result<(Batch<$device>, Stage<u32, D1>), Error> {
+            gpu_batch!("wide", on(device); in_flight(1); fuse(on); |b| {
+                let s0 = b.input::<u32>(LEN);
+                let s1 = b.input::<u32>(LEN);
+                let s2 = b.input::<u32>(LEN);
+                let s3 = b.input::<u32>(LEN);
+                let s4 = b.input::<u32>(LEN);
+                let s5 = b.input::<u32>(LEN);
+                let s6 = b.input::<u32>(LEN);
+                let p = gpu_task!(LEN, |i| -> u32 {
+                    s0[i] + s1[i] + s2[i] + s3[i] + s4[i] + s5[i] + s6[i]
+                });
+                let q = gpu_task!(LEN, |i| -> u32 { p[i] + s0[i] });
+                q
+            })
+        }
+    };
+}
+
+wide_build!(wide_cpu, CpuDevice);
+wide_build!(wide_gpu, HeadlessDevice);
+
+#[test]
+fn twin_a_chain_over_the_binding_cap_stays_two_stages() {
+    let (batch, _) = wide_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    assert_eq!(batch.pass_names(), ["p", "q"]);
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_chain_over_the_binding_cap_stays_two_stages() {
+    let device = private_device();
+    let (batch, _) = wide_gpu(&device).unwrap();
+    assert_eq!(batch.pass_names(), ["p", "q"]);
+}

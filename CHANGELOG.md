@@ -8,8 +8,8 @@ breaks existing code bumps the minor version, and the promise is described in th
 ## Unreleased
 
 - An error raised while an instance of a generic kernel is expanded (the classifier, the Slang emitter, the descriptor,
-  the twin) now names the instance, its generic kernel and its type map, as the validator's errors do (m14.g1d, D315); the
-  text of every other error, and the Slang, descriptors and artifacts of every kernel, are unchanged.
+  the twin) now names the instance, its generic kernel and its type map, as the validator's errors do (m14.g1d, D315);
+  the text of every other error, and the Slang, descriptors and artifacts of every kernel, are unchanged.
 - A read-only column group in kernels (m14.c1, D314): a parameter `keys: Columns<K>`, with `K` a struct of the module,
   is lowered by the macro to one read-only buffer per field of `K`, named `{param}_{field}` in field order (`keys_hp`,
   `keys_ty`), and read as `let k: K = keys[i];`, `keys[i].field` or `keys.len()` with an index that is a local name, a

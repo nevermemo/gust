@@ -1629,9 +1629,13 @@ pub(crate) struct GpuSuitePin {
 /// Slice m14.g3a1 merged on dev with m14.g1: 749 over 75 became 750 over 76. m14.g1 adds `tests/generic_kernel.rs` (one
 /// GPU test, one `test result:` line); `tests/debug_assert.rs` is `test = false` and counts in no plain run. Measured by
 /// the whole Gpu suite on the merged tree on the RTX 5090 (the Radeon 890M half is owed).
+///
+/// Slice m14.c1 merged on dev: 750 over 76 became 752 over 77. The column group slice adds `tests/column_group.rs` (two
+/// GPU tests, one `test result:` line). Measured by the whole Gpu suite on the merged tree on the RTX 5090 (the Radeon
+/// 890M half is owed).
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 750,
-    result_lines: 76,
+    passed: 752,
+    result_lines: 77,
 };
 
 /// Whether a cargo call of a mode is the one whose output [`GPU_SUITE_PIN`] describes: [`GPU_SUITE_CALL`] in the Gpu

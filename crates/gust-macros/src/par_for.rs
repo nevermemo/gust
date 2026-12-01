@@ -1349,10 +1349,10 @@ impl Plan {
     /// the module meets the portable floor (m11.floor), whose buffers and extent record are counted from the generated
     /// module because the kernel's parameters are the classified bindings.
     fn checked(&self, environment: &Environment) -> syn::Result<(syn::ItemMod, syn::Ident)> {
-        crate::validate::validate_module_in(
-            &GRID,
-            &self.module(&format_ident!("par_for_view"), &VIEW),
-        )?;
+        let view = self.module(&format_ident!("par_for_view"), &VIEW);
+        // This front end never passes through `columns::lower`: refuse a `Columns<..>` here (E0129).
+        crate::expand::columns::refuse_angle(&view)?;
+        crate::validate::validate_module_in(&GRID, &view)?;
         let hash = self.lowered_hash()?;
         let name = format_ident!("{}_{}", PLACEHOLDER, hash);
         let module = self.module(&name, &FINAL);

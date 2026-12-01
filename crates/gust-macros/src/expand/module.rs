@@ -58,11 +58,55 @@ pub(super) struct PendingKernel {
     pub(super) element_assertions: TokenStream,
 }
 
+/// What a caller makes of an error found while one kernel of the module is expanded: the kernel's name and the error
+/// in, the error to report out (m14.g1d). The module form of the expansion hands the instances a generic kernel made
+/// through it, so that the error names the instance; the expansion itself knows nothing of generics.
+pub(super) type KernelErrors<'a> = &'a dyn Fn(&str, syn::Error) -> syn::Error;
+
+/// The hook of a module that has no instances: the error as it is.
+pub(super) fn no_attribution(_kernel: &str, error: syn::Error) -> syn::Error {
+    error
+}
+
 /// [`expand_validated`] for a module whose variants [`variant::lower`] has lowered, with the `plan` it made, and the
 /// route the module carries (`request`, M8): a module routed to the CPU is expanded as the CPU target is, for its own
-/// kernels only.
+/// kernels only. An error raised while one kernel is expanded (its classification, its Slang, its descriptor, its twin
+/// and its records' parameter layouts) goes through `attribution` with that kernel's name; an error of the module as a whole, or raised
+/// once every kernel is walked, comes back as it is.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn expand_validated_with(
+    module: syn::ItemMod,
+    environment: &Environment,
+    profile: Profile,
+    stage: &dyn StageProfile,
+    extra: &TokenStream,
+    identity: Identity,
+    plan: &variant::VariantPlan,
+    request: &routing::Request<'_>,
+    attribution: KernelErrors<'_>,
+) -> syn::Result<TokenStream> {
+    let mut walking: Option<String> = None;
+    expand_kernels(
+        module,
+        environment,
+        profile,
+        stage,
+        extra,
+        identity,
+        plan,
+        request,
+        &mut walking,
+    )
+    .map_err(|error| match &walking {
+        Some(kernel) => attribution(kernel, error),
+        None => error,
+    })
+}
+
+/// The expansion [`expand_validated_with`] wraps. `walking` names the kernel the per-kernel walk is in, and is `None`
+/// outside it, so the wrapper can tell which kernel an error came from.
+#[allow(clippy::too_many_arguments)]
+fn expand_kernels(
     mut module: syn::ItemMod,
     environment: &Environment,
     profile: Profile,
@@ -71,6 +115,7 @@ pub(super) fn expand_validated_with(
     identity: Identity,
     plan: &variant::VariantPlan,
     request: &routing::Request<'_>,
+    walking: &mut Option<String>,
 ) -> syn::Result<TokenStream> {
     // What the classifier and the emitter read: the module with every trait path call written as the method call it
     // lowers to (slice m9.g1). The twin and the typecheck item keep the tokens as the user wrote them.
@@ -194,6 +239,7 @@ pub(super) fn expand_validated_with(
         let syn::Item::Fn(function) = item else {
             continue;
         };
+        *walking = Some(function.sig.ident.unraw().to_string());
         let Some((options, cpu, attribute_facts)) = kernel_attribute_facts(stage, function)? else {
             continue;
         };
@@ -518,6 +564,7 @@ pub(super) fn expand_validated_with(
             element_assertions,
         });
     }
+    *walking = None;
 
     // Every body is built; each kernel now takes the body this build selected. A kernel built for the GPU carries the
     // marker the GPU runtime bounds its typed entry points on; one routed to the CPU does not, so `HeadlessDevice`

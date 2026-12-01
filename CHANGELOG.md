@@ -7,6 +7,9 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- An error raised while an instance of a generic kernel is expanded (the classifier, the Slang emitter, the descriptor,
+  the twin) now names the instance, its generic kernel and its type map, as the validator's errors do (m14.g1d); the
+  text of every other error, and the Slang, descriptors and artifacts of every kernel, are unchanged.
 - Generic kernels by declared instances (m14.g1, D312): `#[kernel(.., instances(place_a(K = KeyA), place_b(K = KeyB)))]
   pub fn place<K: Key + Copy>(..)` becomes one ordinary kernel per instance in `#[gpu_module]`, before validation; each
   instance has its own handle, descriptor, entry point (`gpu_{module}_{name}`), artifact and record, and the Slang of an

@@ -167,7 +167,7 @@ pub(crate) fn expand_in_routed(
     profile: Profile,
     request: &routing::Request<'_>,
 ) -> syn::Result<TokenStream> {
-    let (module, plan, constructors) = prepare_user_module(module, environment)?;
+    let (module, plan, constructors, attribution) = prepare_user_module(module, environment)?;
     expand_validated_with(
         module,
         environment,
@@ -177,6 +177,7 @@ pub(crate) fn expand_in_routed(
         Identity::Module,
         &plan,
         request,
+        &attribution,
     )
 }
 
@@ -189,11 +190,18 @@ pub(crate) fn expand_in_routed(
 /// declared limits (before E0718, m8.f) and the validation. This is the one place a user's module is prepared:
 /// [`expand_in_routed`] and the module form of `#[gpu_fn]` (`map.rs`, which adds its kernels afterwards) both call it.
 /// The free `#[gpu_fn]` function and `par_for!` paths expand a module of their own making, which holds no user
-/// struct, through `expand_validated`.
+/// struct, through `expand_validated`. The last item returned is the hook that names an instance in an error the
+/// expansion raises after the validation (`instances::attribution`, m14.g1d); a module with no instance gets the
+/// identity.
 pub(crate) fn prepare_user_module(
     module: syn::ItemMod,
     environment: &Environment,
-) -> syn::Result<(syn::ItemMod, variant::VariantPlan, TokenStream)> {
+) -> syn::Result<(
+    syn::ItemMod,
+    variant::VariantPlan,
+    TokenStream,
+    instances::Attribution,
+)> {
     let instances::Lowered {
         module,
         kept,
@@ -205,7 +213,12 @@ pub(crate) fn prepare_user_module(
     crate::validate::validate_module_in(&GRID, &module)
         .map_err(|error| instances::name_the_instance(error, &module, &instances))?;
     constructors.extend(kept);
-    Ok((module, plan, constructors))
+    Ok((
+        module,
+        plan,
+        constructors,
+        instances::attribution(instances),
+    ))
 }
 
 /// [`expand_in`] for a module that is already validated: the module's items are expanded as they stand, and `extra`
@@ -251,5 +264,6 @@ pub(crate) fn expand_validated_routed(
         identity,
         &variant::VariantPlan::default(),
         request,
+        &no_attribution,
     )
 }

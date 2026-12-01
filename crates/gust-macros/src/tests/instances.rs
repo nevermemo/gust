@@ -12,7 +12,7 @@ use std::{
 use proc_macro2::TokenStream;
 use quote::ToTokens;
 
-use super::{Lowered, lower, name_the_instance};
+use super::{Lowered, attribution, lower, name_the_instance};
 use crate::{
     diagnostics::{
         Code,
@@ -926,4 +926,86 @@ fn the_refusals_reach_the_user_through_the_whole_expansion() {
     ] {
         assert_code_for(&expansion_error(&source), Code::InstanceList, &source);
     }
+}
+
+/// A generic kernel whose bare `k: K` the validator accepts and the expansion refuses (a kernel takes resources and the
+/// dispatch id only), with the instances `place_a(K = KeyA)` and `place_b(K = KeyB)`.
+fn bare_value_kernel() -> String {
+    module_with(&kernel_of(
+        "workgroup_size(64, 1, 1), instances(place_a(K = KeyA), place_b(K = KeyB))",
+        BOUNDS,
+        "id: SV_DispatchThreadID, k: K, mut keys: RWStructuredBuffer<u32>",
+        "{ let i = id.x; keys[i] = k.key(); }",
+    ))
+}
+
+#[test]
+fn an_error_raised_after_the_validation_in_an_instance_names_the_instance() {
+    let source = bare_value_kernel();
+    let error = expansion_error(&source);
+    assert_code_for(&error, Code::EntryPointParameter, &source);
+    // The first instance the expansion walks is the one it refuses; the suffix is the validator's, so the one reading of
+    // a message is the same before and after the validation.
+    let text = error.to_string();
+    assert!(
+        text.ends_with("(in instance `place_a` of the generic kernel `place`: K = KeyA)"),
+        "{text}"
+    );
+    assert!(!text.contains("place_b"), "{text}");
+    // The caret stays where the error was raised: the type of that instance's own entry of the list.
+    let entry = source.find("place_a(K = KeyA)").unwrap() + "place_a(K = ".len();
+    let before = &source[..entry];
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next().unwrap().chars().count();
+    let start = error.span().start();
+    assert_eq!((start.line, start.column), (line, column), "{text}");
+    // The kernel written by hand has the same error without the suffix.
+    let by_hand = expansion_error(&module_with(
+        "#[kernel(workgroup_size(64, 1, 1))] pub fn place_a(id: SV_DispatchThreadID, k: KeyA, mut keys: RWStructuredBuffer<u32>) { let i = id.x; keys[i] = k.key(); }",
+    ));
+    assert!(!by_hand.to_string().contains("in instance"), "{by_hand}");
+    assert!(text.starts_with(&by_hand.to_string()), "{text} / {by_hand}");
+}
+
+#[test]
+fn the_attribution_names_an_instance_only_and_is_the_identity_without_instances() {
+    let made = lowered(&bare_value_kernel()).unwrap();
+    let raised = || {
+        crate::diagnostics::error(
+            Code::EntryPointParameter,
+            proc_macro2::Ident::new("x", proc_macro2::Span::call_site()),
+            "a message",
+        )
+    };
+    let hook = attribution(made.instances.clone());
+    let named = hook("place_b", raised()).to_string();
+    assert!(
+        named.ends_with("(in instance `place_b` of the generic kernel `place`: K = KeyB)"),
+        "{named}"
+    );
+    // A kernel that is no instance, and an error of no kernel at all, come back as they are.
+    assert_eq!(hook("another", raised()).to_string(), raised().to_string());
+    assert_eq!(hook("place", raised()).to_string(), raised().to_string());
+    assert_eq!(
+        attribution(Vec::new())("place_b", raised()).to_string(),
+        raised().to_string()
+    );
+}
+
+#[test]
+fn a_hand_written_kernel_in_a_module_with_instances_is_reported_without_naming_an_instance() {
+    // The kernel `solo` is walked before the generic one, and the emitter refuses its bare `k: KeyA` (GUST-E0801); the
+    // module also has instances, but the error is not raised while an instance is walked, so no instance is named.
+    let source = module_with(&format!(
+        "#[kernel(workgroup_size(64, 1, 1))] pub fn solo(id: SV_DispatchThreadID, k: KeyA, mut keys: RWStructuredBuffer<u32>) {{ let i = id.x; keys[i] = k.key(); }} {}",
+        generic_kernel(GOOD_LIST, BOUNDS)
+    ));
+    let error = expansion_error(&source);
+    assert_code_for(&error, Code::EntryPointParameter, &source);
+    let text = error.to_string();
+    assert!(!text.contains("in instance"), "{text}");
+    assert!(
+        !text.contains("place_a") && !text.contains("place_b"),
+        "{text}"
+    );
 }

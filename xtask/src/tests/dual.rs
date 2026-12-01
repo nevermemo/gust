@@ -5,11 +5,12 @@ use std::{
 };
 
 use super::{
-    DUAL_DIR, DUAL_RUSTFLAGS, DUAL_TESTS, DualKind, DualMode, DualStep, RUSTFLAGS_VARIABLES,
-    compile_lines, dual_command, dual_dir_under, dual_problems, dual_run_steps, dual_steps,
-    dual_steps_for, explain_check, finished_lines, missing_finished_problem, parse_dual_args,
-    parse_twin_match, precompiled_dual_steps, refuse_preset_rustflags, run_status_lines,
-    rustflags_config_files, target_rustflags_variables, tests_not_ok, twin_run_problems,
+    DUAL_DIR, DUAL_RUSTFLAGS, DUAL_TESTS, DUAL_VERBOSE_VARIABLE, DualKind, DualMode, DualStep,
+    RUSTFLAGS_VARIABLES, compile_lines, dirty_lines, dual_command, dual_command_with,
+    dual_dir_under, dual_problems, dual_run_steps, dual_steps, dual_steps_for, dual_verbose,
+    explain_check, finished_lines, missing_finished_problem, parse_dual_args, parse_twin_match,
+    precompiled_dual_steps, refuse_preset_rustflags, run_status_lines, rustflags_config_files,
+    target_rustflags_variables, tests_not_ok, twin_run_problems,
 };
 use crate::{
     ui::parse_expected,
@@ -1409,4 +1410,122 @@ fn lines_after_cargos_running_line_are_the_examples_own() {
         )
         .is_some()
     );
+}
+
+// ---- the verbose switch (a measurement aid, off by default) ----
+
+/// The environment changes of the real `Command` of `step`, sorted, with a removed variable as `(key, None)`.
+fn envs_of(command: &std::process::Command) -> Vec<(OsString, Option<OsString>)> {
+    let mut envs: Vec<(OsString, Option<OsString>)> = command
+        .get_envs()
+        .map(|(key, value)| (key.to_owned(), value.map(ToOwned::to_owned)))
+        .collect();
+    envs.sort();
+    envs
+}
+
+#[test]
+fn the_verbose_switch_is_on_only_for_exactly_one() {
+    assert_eq!(DUAL_VERBOSE_VARIABLE, "GUST_DUAL_VERBOSE");
+    assert!(!dual_verbose(environment(&[])));
+    assert!(dual_verbose(environment(&[(DUAL_VERBOSE_VARIABLE, "1")])));
+    for other in ["", "0", "true", "11", " 1", "1 ", "yes"] {
+        assert!(
+            !dual_verbose(environment(&[(DUAL_VERBOSE_VARIABLE, other)])),
+            "{other:?}"
+        );
+    }
+}
+
+#[test]
+fn the_verbose_switch_changes_only_cargo_term_verbose_and_never_on_runs_or_tree_steps() {
+    let mut all = steps();
+    all.extend(precompiled_dual_steps("TARGET"));
+    assert!(
+        all.iter()
+            .any(|step| matches!(step.kind, DualKind::Runs { .. }))
+    );
+    assert!(all.iter().any(|step| step.kind == DualKind::Tree));
+    let os = |text: &str| OsString::from(text);
+    for step in &all {
+        let off = envs_of(&dual_command(Path::new("ROOT"), step));
+        // Unset (and any other value of the variable): the command is the one of before the switch existed.
+        assert_eq!(
+            off,
+            envs_of(&dual_command_with(Path::new("ROOT"), step, false))
+        );
+        assert!(
+            off.contains(&(os("CARGO_TERM_VERBOSE"), Some(os("false")))),
+            "{}",
+            step.id
+        );
+        let on = envs_of(&dual_command_with(Path::new("ROOT"), step, true));
+        let quiet_kind = matches!(step.kind, DualKind::Runs { .. } | DualKind::Tree);
+        if quiet_kind {
+            assert_eq!(on, off, "{}", step.id);
+            continue;
+        }
+        let expected: Vec<_> = off
+            .iter()
+            .map(|(key, value)| {
+                if key == "CARGO_TERM_VERBOSE" {
+                    (key.clone(), Some(os("true")))
+                } else {
+                    (key.clone(), value.clone())
+                }
+            })
+            .collect();
+        assert_eq!(on, expected, "{}", step.id);
+        // Quiet stays false, so cargo still prints its status lines.
+        assert!(
+            on.contains(&(os("CARGO_TERM_QUIET"), Some(os("false")))),
+            "{}",
+            step.id
+        );
+    }
+}
+
+const VERBOSE_COLD_STDERR: &str = "       Dirty gust-compute v0.1.0 (/work/crates/gust-compute): the file `src/lib.rs` has changed (3s ago)\n   Compiling gust-compute v0.1.0 (/work/crates/gust-compute)\n     Running `rustc --crate-name gust_compute --edition=2024 src/lib.rs`\n       Fresh libc v0.2.150\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.21s\n     Running `target/dual/debug/vector-add`\n";
+const VERBOSE_WARM_STDERR: &str = "       Fresh libc v0.2.150\n       Fresh gust-compute v0.1.0 (/work/crates/gust-compute)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.31s\n     Running `target/dual/debug/vector-add`\n";
+
+#[test]
+fn run_status_lines_of_a_verbose_stderr_with_fresh_and_dirty_lines_only() {
+    // Fresh and Dirty lines are neither Compiling nor Finished lines: nothing changes meaning.
+    assert!(compile_lines(VERBOSE_WARM_STDERR).is_empty());
+    assert_eq!(
+        run_status_lines(VERBOSE_WARM_STDERR),
+        ["Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.31s"]
+    );
+    assert!(missing_finished_problem("run-x", &run_status_lines(VERBOSE_WARM_STDERR)).is_none());
+}
+
+#[test]
+fn run_status_lines_of_a_verbose_compile_lose_the_finished_line_so_runs_steps_stay_quiet() {
+    // A verbose cargo prints a `Running` line for every rustc call before its `Finished` line, and the extraction stops
+    // at the first `Running` line (the example's own output follows the last): the `Finished` line is lost and the
+    // step is refused. That is why `Runs` steps never get CARGO_TERM_VERBOSE=true (the test above).
+    assert_eq!(
+        run_status_lines(VERBOSE_COLD_STDERR),
+        ["Compiling gust-compute v0.1.0 (/work/crates/gust-compute)"]
+    );
+    assert!(finished_lines(VERBOSE_COLD_STDERR).is_empty());
+    assert!(missing_finished_problem("run-x", &run_status_lines(VERBOSE_COLD_STDERR)).is_some());
+}
+
+#[test]
+fn dirty_lines_are_found_among_running_fresh_and_compiling_lines_through_colors() {
+    assert_eq!(
+        dirty_lines(VERBOSE_COLD_STDERR),
+        [
+            "Dirty gust-compute v0.1.0 (/work/crates/gust-compute): the file `src/lib.rs` has changed (3s ago)"
+        ]
+    );
+    assert!(dirty_lines(VERBOSE_WARM_STDERR).is_empty());
+    assert!(dirty_lines("").is_empty());
+    let coloured = "\u{1b}[1m\u{1b}[33m       Dirty\u{1b}[0m a v0.1.0: the dependency b was rebuilt\n    Fresh b v0.1.0\n";
+    assert_eq!(
+        dirty_lines(coloured),
+        ["Dirty a v0.1.0: the dependency b was rebuilt"]
+    );
+    assert!(dirty_lines("warning: Dirty laundry\n").is_empty());
 }

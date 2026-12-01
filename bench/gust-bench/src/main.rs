@@ -27,6 +27,7 @@
 #[cfg(feature = "gpu")]
 mod adapter;
 mod backend;
+mod chain;
 #[cfg(feature = "cubecl")]
 mod cubecl_backend;
 #[cfg(feature = "slang-runtime")]
@@ -1645,6 +1646,9 @@ fn real_main() -> BenchResult<bool> {
     };
     if command == "fusion" {
         return fusion_command(rest);
+    }
+    if command == "chain" {
+        return chain::main(rest);
     }
     let options = parse(rest)?;
     adapter_only_for_run(command, &options)?;

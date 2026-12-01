@@ -78,8 +78,8 @@ pub(crate) enum Step {
     /// tests of `cargo-gust` and its variant gate (m8.x1), and the adapter tests of `gust-bench` in the Gpu suite (m14.benchgpu).
     Named(&'static NamedTests),
     /// [`DEBUG_GPU_ARGS`] under `GUST_DEBUG=1` (m14.g3b): the `gpu_assert!` tests of `gust-compute-wgpu` on the adapter with
-    /// the debug switch on, each by name, and the run-time report text in the output. The plain Gpu suite runs the
-    /// same file with the switch off.
+    /// the debug switch on, each by name, and the run-time report text in the output. The file is `test = false`, so no
+    /// other step builds it (the shared target never sees the unit with the variable unset).
     DebugGpu,
     /// Prints the adapter the Gpu suite's tests will open (`adapter_info`), so a log names the device it ran on.
     NameAdapter,
@@ -563,6 +563,19 @@ pub(crate) fn run_bench_adapter_tests(root: &Path) -> Result<String, String> {
     Ok(format!(
         "the {} adapter tests of gust-bench passed, each by name\n",
         BENCH_ADAPTER_TESTS.len()
+    ))
+}
+/// How the Full mode of `verify` records the step that runs [`Step::DebugGpu`] (`.ai/VALIDATION.json`).
+pub(crate) const DEBUG_GPU_CHECK: &str = "test --suite Gpu (GUST_DEBUG=1 gpu_assert! tests)";
+
+/// Runs [`Step::DebugGpu`] exactly as the Gpu suite does (the same constants, the same judging of the output), for the
+/// Full mode of `verify`: one place, so the two cannot differ. Full's other cargo calls never build the `debug_assert`
+/// unit (the file is `test = false`), so the variable flips no shared unit.
+pub(crate) fn run_debug_adapter_tests(root: &Path) -> Result<String, String> {
+    Step::DebugGpu.run_in(root, &run_cargo_test_captured_under)?;
+    Ok(format!(
+        "the {} gpu_assert! tests of gust-compute-wgpu passed under GUST_DEBUG=1, each by name\n",
+        DEBUG_GPU_TESTS.len()
     ))
 }
 const BENCH_GPU_ARGV: [&str; BENCH_TEST_HEAD.len() + BENCH_ADAPTER_TESTS.len()] = bench_argv(false);

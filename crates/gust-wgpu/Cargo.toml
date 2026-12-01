@@ -61,11 +61,11 @@ required-features = ["spirv-route"]
 [lints]
 workspace = true
 
-# The `gpu_assert!` debug tests (m14.g3a1): this file reads `GUST_DEBUG` at compile time (every `#[gpu_module]` expansion
-# records it), and only `cargo xtask test --suite Gpu`'s `Step::DebugGpu` (`--test debug_assert`, `GUST_DEBUG=1`) runs it.
-# `test = false` keeps it out of a plain `cargo test -p gust-compute-wgpu` and out of `--all-targets`, so the Gpu suite's
-# other steps never build the unit with the variable unset and the shared target never flips it back and forth;
-# `xtask` clippy names it instead (`DEBUG_ASSERT_CLIPPY`).
+# The `gpu_assert!` debug tests (m14.g3a1): this file reads `GUST_DEBUG` at compile time (every `#[gpu_module]`
+# expansion records it), and only `Step::DebugGpu` (`--test debug_assert`, `GUST_DEBUG=1`; the Gpu suite and the Full
+# mode of `verify`) runs it. `test = false` keeps it out of a plain `cargo test -p gust-compute-wgpu` and out of
+# `--all-targets`, so no other step builds the unit with the variable unset and the shared target never flips it back
+# and forth; `xtask` clippy names it instead (`DEBUG_ASSERT_CLIPPY`).
 [[test]]
 name = "debug_assert"
 path = "tests/debug_assert.rs"

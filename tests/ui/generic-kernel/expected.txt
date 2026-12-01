@@ -2,5 +2,5 @@
 # A macro error is a compile_error!: code none.
 code: none
 file: generic-kernel/src/main.rs
-line: 10
-message: [GUST-E0114] extern GPU functions and generic kernels are not supported
+line: 11
+message: [GUST-E0128] the generic kernel `run` needs the list of its instances on its attribute

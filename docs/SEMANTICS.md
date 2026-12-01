@@ -2294,7 +2294,53 @@ the whole initializer of a `let`, and the type of an untyped `if` is never taken
 (`let x = 1u32; let x = if c { x } else { 2u32 };`) is not refused by the macro: the text declares `x` twice in one
 Slang scope, which slangc refuses (section 9, measured for every `let`; not re-measured for this form).
 
-## 19. `gpu_assert!` and the `GUST_DEBUG=1` build (m14.g3a1, D240)
+## 19. Generic kernels by declared instances (m14.g1, GUST-E0128)
+
+### Accepted
+
+A kernel with type parameters lists its instances on its attribute (`instances(place_a(K = KeyA), place_b(K = KeyB))`),
+each a name and a map from every type parameter to one struct or field-less enum of the module. The bounds are traits
+of the module (GUST-E0125), as for a generic helper. `T` stands as a whole type only: the element type of a `StructuredBuffer` or
+`RWStructuredBuffer` parameter, the type of a `let`, a whole value parameter (`k: T`, which is then judged as the kernel written by hand is) and any other whole type of the body that the rewrite reaches;
+the body uses it through the methods of its bounds. The other options of the attribute apply to every instance.
+
+### Lowering
+
+**Lowering.** Before the module is validated, `#[gpu_module]` replaces the generic kernel by one `#[kernel]` function
+per instance: the same signature and body with each `T` that is a whole type (a single-segment type path) replaced by the
+type of the map. The instance is then the kernel you would have written by hand, byte for byte in the Slang it emits
+(the golden `tests/fixtures/generic_kernel.slang` is compared with the same kernels written by hand), and everything
+after the pass reads ordinary kernels: the validator, the Slang emitter, the descriptor, the typed call, the CPU twin,
+the artifact (key = entry point and Slang, so two instances never share one) and the export record. The generic
+function is also emitted as a private function that nothing calls, `__gpu_typecheck_<name>`, so rustc checks the generic
+source against its bounds alone; a field or an inherent method that no bound gives is a rustc error even when every
+instance type has it. One proof per instance (`let _ = __gpu_typecheck_<name>::<Type>;`) makes rustc check the bounds
+of each instance type. The twin of an instance runs the substituted text, as a hand-written kernel's twin does.
+
+### Differences from Rust and the CPU twin
+
+An instance is a distinct kernel: it has its own handle, descriptor, entry point and artifact, and the generic kernel
+has none, so `place` is not callable and not dispatchable; `place_a` and `place_b` are. Generic code is not
+monomorphised on demand: a type that is not on the list has no kernel. A scalar is not an instance type (a wrapper
+struct is: `pub struct Id { pub v: u32 }`). The body cannot name `T` as a path (`T::f()`), build it (`T { .. }`),
+match on it or pass it to a macro (GUST-E0114): reach it through the bound. An error found by the validator in an
+instance names the instance and its type map; later errors (the classifier, the emitter, the Slang compile, the build script) name the instance's
+own kernel, as for a hand-written one. A generic kernel and its instances have no `#[variant]` and no `requires(..)` in this
+release. A method name that an instance type shares with an inherent method of its own, or with a method of another trait
+it implements, is GUST-E0328 (a module-wide rule): that is what keeps `row.key()` the same method in the generic original
+and in the Slang of each instance.
+
+### Evidence
+
+`crates/gust-macros/src/tests/instances.rs` (refusals, the lowering, golden identity, the per-instance handle, entry
+point, key and record), the fixtures `tests/fixtures/generic_kernel.{rs,slang}` and `tests/ui/generic-kernel*`, and the
+GPU test `crates/gust-wgpu/tests/generic_kernel.rs` (both instances, with different row counts, on the GPU, the twin and a
+host reference); the SPIR-V of both instance entry points, made from the golden by `cargo xtask slangc`, passes
+`cargo xtask spirv-val --target-env vulkan1.2` (structure only, not semantics). The
+Radeon 890M half of the GPU evidence is owed. The instance form here is the row form: it proves the instance mechanism
+for one buffer element per instance, not the layout of a column pool.
+
+## 20. `gpu_assert!` and the `GUST_DEBUG=1` build (m14.g3a1, D240)
 
 `gpu_assert!(condition);` is a debugging statement of a kernel body, first step of the debugging minimum of D240. It has
 two builds, chosen when the module is expanded:
@@ -2313,10 +2359,10 @@ two builds, chosen when the module is expanded:
 
 **What a failure reports.** `GUST-R0003`, the condition as its tokens print (`input [i] < 100u32`, spaced, not the
 source text), the file, line and column of the `gpu_assert!` and the element (`x`, `y`, `z` of the dispatch-thread id).
-The record is exact for the invocations it holds and says
-nothing about order: the buffer holds 16 records, every failure is counted, the counter stops at 2^31 (it never wraps),
-and a host reports the records sorted by site and element, not in the order the GPU reached them. "The first failure" is
-never claimed on the GPU; the CPU twin, which runs the body in element order, stops at the first.
+The record is exact for the invocations it holds and says nothing about order: the buffer holds 16 records, every
+failure is counted, the counter stops at 2^31 (it never wraps), and a host reports the records sorted by site and
+element, not in the order the GPU reached them. "The first failure" is never claimed on the GPU; the CPU twin, which
+runs the body in element order, stops at the first.
 
 **On the twin.** `gpu_assert!(c)` is `assert!(c)` on the host, so the twin panics at the first failing element in
 ascending id. That is a difference of reporting, not of values: the GPU keeps going and reports every failing element up

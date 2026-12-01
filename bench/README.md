@@ -345,8 +345,10 @@ build line of `docs/BENCHMARKS.md`, without it (add `RUSTFLAGS="--cfg gust_dual"
 `gust-compute` refuses a release build that enables `slang-runtime` unless `GUST_PROFILE=dev` is set (the bench
 compiles its kernels at run time), so every cargo command here runs with `GUST_PROFILE=dev`.
 
-Build from a clean tree at the commit you will run, and write the outputs outside the work tree (`OUT` below): a file
-written inside it makes the tree dirty and the run is then not publishable.
+Build from a clean tree at a commit whose covered source equals what you built (the covered paths are listed in the header
+of `bench/gust-bench/build.rs`: `crates`, `bench`, the root `Cargo.toml`, `rust-toolchain.toml`, `.cargo` and
+`tests/fixtures`; a commit that changes only other files, such as the docs, does not matter), and write the outputs outside
+the work tree (`OUT` below): a file written inside it makes the tree dirty and the run is then not publishable.
 
 ```sh
 cd bench
@@ -367,8 +369,11 @@ path comes from an argument. `aggregate` also refuses to mix runs with and witho
 of the Groups and builds section (spirv-route, precompiled, cpu) take the same options; the `cpu` build runs the CPU
 backends only; its sampler has no adapter to map, so every adapter's activity counts (the stricter fallback).
 
-The build script of `gust-bench` (shared by `gust-bench-pre`) embeds the git HEAD at compile time, so build from the
-commit you will run; the binary is `bench/target/release/gust-bench` (`bench/target/` is gitignored).
+The build script of `gust-bench` (shared by `gust-bench-pre`) embeds the git tree id of each covered path at compile
+time (`git rev-parse HEAD:<path>`; the run file records them as `build_source_trees`), so build at a commit whose covered
+source is the one you will run; a docs-only commit after the build neither rebuilds the binary nor blocks a run. The
+binary is `bench/target/release/gust-bench` (`bench/target/` is gitignored). `gust-bench list` prints the embedded ids,
+the ids at HEAD and the provenance blockers that follow, without an adapter.
 
 `--functional` is the CI-safe correctness run: quick sizes, no sampler, a software adapter (lavapipe) allowed, the
 file marked `"functional": true` and never publishable. `cargo xtask check-bench --functional --quick` runs it.
@@ -395,8 +400,9 @@ times and every attempt is in the sidecar. `T_cpu` is not set (no `vmmem` data),
 the walk makes a window not quiet; a window recorded with the WSL service up (no running distribution confirmed) listed
 neither, so whether the walk lists WSL's VM process by name is not established. The judge fails closed on a row it cannot read, an unparsed counter instance and an `invalid` sample
 of a counter that matters. A run that changes the settle (`--settle-secs`), the window (`--window-secs`), the sample
-cap (`--cap-secs`) or the warm-up (`--warmup-secs`), asks for fewer than 30 samples, or whose compiled-in git HEAD
-differs from the run-time HEAD (or either is unknown), or whose build had uncommitted changes to tracked files (or
+cap (`--cap-secs`) or the warm-up (`--warmup-secs`), asks for fewer than 30 samples, or whose compiled-in source-tree
+ids (the covered paths) differ from those of the run-time HEAD (or either is unknown; the run file's commit is the
+run-time one, so a commit that changes no covered path does not matter), or whose build had uncommitted changes in the covered paths, untracked files included (or
 whose build state is unknown), gets a named blocker and is never publishable; a quantity with
 fewer than 5 collected samples blocks its cell. Every cell carries `publishable` with a reason; the run file carries the run-level `publishable`, the
 banner when it is false, its start and end times and the git state at both ends. `aggregate` judges the set (three

@@ -1354,7 +1354,7 @@ pub(crate) fn explanation(area: Option<&str>) -> Result<&'static str, String> {
             "check-cpu: `cargo test --locked` of the examples with a CPU twin (vector-add, polynomial, signal-pipeline, particle-step, typed-pipeline, atomic-counter, staged-graph, component-pool, map-chain, texture-threshold, shape-bench, hash-rng, polar-transform, buffer-handoff, mc-histogram, field-relax, cell-bins, walker-steer, walker-transport, walker-life, event-drain, task-basics, batch-basics), running the non-ignored twin tests against the host references (a package that runs no test fails, and each package's twin tests and derivation-domain guard must be reported `ok` by name); needs neither slangc nor a GPU; a step of the Unit suite"
         }
         "check-dual" => {
-            "check-dual: the dual test build (`--cfg gust_dual`, D26) and its cross-crate proof, with one target directory per build state (<target>/dual with the cfg, <target>/dual-nocfg without it, <target>/dual-native for E5): tests/dual is formatted (`cargo fmt --check`) and passes clippy with -D warnings (the root fmt and CI clippy do not reach that workspace), as do vector-add and polynomial with the cfg (CI's clippy compiles their dual code out); the workspace builds with the cfg; in tests/dual a consumer's test (E1) and production binary (E3) each fail with exactly one E0277 for the missing CPU twin of the dependency `kernel-lib` without the cfg, and with it (E2) the test passes; a production binary that dispatches a module routed to the CPU (E4: `GUST_ROUTE__kernel_lib__physics=cpu`, no cfg) builds and runs on `gust::cpu::CpuDevice`, and the same source without the route fails with exactly one E0277 (E4-control). Without `--check-only` it then runs `cargo run` of vector-add and polynomial with the cfg, which must print the `CPU twin: matches (N elements, max ULP k)` line (polynomial also the twin's time beside run_cpu's), and of vector-add without the cfg, which must not mention the twin; that part needs a Vulkan GPU, and `check-full` runs it; `--check-only` builds those three binaries in the same states first, so `--runs-only` (only the three runs, not combinable with `--check-only`) compiles nothing and prints any `Compiling` line it does see, then cargo's `Finished` line; a run whose cargo prints no `Finished` line fails the step (each step sets CARGO_TERM_QUIET and CARGO_TERM_VERBOSE to false). Refuses to run while RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS or CARGO_BUILD_RUSTFLAGS is set (it delivers the cfg through CARGO_ENCODED_RUSTFLAGS). `--check-only` is the CPU-only mode CI runs; it needs cargo only"
+            "check-dual: the dual test build (`--cfg gust_dual`, D26) and its cross-crate proof, with one target directory per build state (<target>/dual with the cfg, <target>/dual-nocfg without it, <target>/dual-native for E5): tests/dual is formatted (`cargo fmt --check`) and passes clippy with -D warnings (the root fmt and CI clippy do not reach that workspace), as do vector-add and polynomial with the cfg (CI's clippy compiles their dual code out); the workspace builds with the cfg; in tests/dual a consumer's test (E1) and production binary (E3) each fail with exactly one E0277 for the missing CPU twin of the dependency `kernel-lib` without the cfg, and with it (E2) the test passes; a production binary that dispatches a module routed to the CPU (E4: `GUST_ROUTE__kernel_lib__physics=cpu`, no cfg) builds and runs on `gust::cpu::CpuDevice`, and the same source without the route fails with exactly one E0277 (E4-control). Without `--check-only` it then runs `cargo run` of vector-add and polynomial with the cfg, which must print the `CPU twin: matches (N elements, max ULP k)` line (polynomial also the twin's time beside run_cpu's), and of vector-add without the cfg, which must not mention the twin; that part needs a Vulkan GPU, and `check-full` runs it; `--check-only` builds those three binaries in the same states first, so `--runs-only` (only the three runs, not combinable with `--check-only`) compiles nothing and prints any `Compiling` line it does see, then cargo's `Finished` line; a run whose cargo prints no `Finished` line fails the step (each step sets CARGO_TERM_QUIET and CARGO_TERM_VERBOSE to false; `GUST_DUAL_VERBOSE=1` is a measurement aid, off by default, that sets CARGO_TERM_VERBOSE to true on every step but the example runs and the cargo tree step, so cargo's Dirty lines show why a step rebuilds and its Fresh lines what did not; the captured Fail and Routed steps print only Dirty lines). Refuses to run while RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS or CARGO_BUILD_RUSTFLAGS is set (it delivers the cfg through CARGO_ENCODED_RUSTFLAGS). `--check-only` is the CPU-only mode CI runs; it needs cargo only"
         }
         "check-cpu-target" => {
             "check-cpu-target: the production CPU target (D21, D51) on the fixture workspace tests/cpu-target, with cargo only (no slangc, no GPU), in <target>/cpu-target, cpu-target-dual and cpu-target-flip: E-a builds `app` in release under GUST_PROFILE=cpu and runs it (one `CPU target: matches` line per kernel, the `CPU target: map calls match (..)` line of the map case (which includes the parallel map of m7.c) and the `CPU target: par_for calls match (..)` line of the par_for case, each exactly once, the final line); E-b scans that binary for slangc, gust-slang-reflect, wgpu and vulkan (any letter case, with a control string) and reads `cargo tree -e features -p app`; E-c builds and runs it under cpu with --cfg gust_dual; E-d to E-g judge the four refusals on tests/cpu-target/e-*-expected.txt (E-e is the E0080 of gust-wgpu's require_gpu_target); E-h flips the profile cpu, unset, cpu, unset, cpu, unset in one directory; E-i runs cargo test -p kernels under cpu. Stops at the first failing step and names it. The Cpu suite is this command; CI's unit job runs it"
@@ -2362,7 +2362,34 @@ pub(crate) fn tests_not_ok<'a>(stdout: &str, tests: &[&'a str]) -> Vec<&'a str> 
         .collect()
 }
 
+/// The measurement aid `GUST_DUAL_VERBOSE=1` (exactly `1`; unset or any other value leaves everything as it was):
+/// `check-dual` runs its cargo steps, but the `Runs` and `Tree` ones, with `CARGO_TERM_VERBOSE=true`, so that cargo's
+/// `Dirty` lines name the reason a step rebuilds. Off by default.
+pub(crate) const DUAL_VERBOSE_VARIABLE: &str = "GUST_DUAL_VERBOSE";
+
+/// Whether [`DUAL_VERBOSE_VARIABLE`] is exactly `1`.
+pub(crate) fn dual_verbose(lookup: impl Fn(&str) -> Option<OsString>) -> bool {
+    lookup(DUAL_VERBOSE_VARIABLE).is_some_and(|value| value == "1")
+}
+
+/// The `CARGO_TERM_VERBOSE` value of `step`: `true` only under the verbose switch, and never for a
+/// [`DualKind::Runs`] step, whose `Compiling`/`Finished` extraction ([`cargo_lines`]) stops at the first `Running ` line
+/// that a verbose cargo prints for every rustc call, so it would lose the `Finished` line and refuse a good run. A
+/// [`DualKind::Tree`] step builds nothing (no `Dirty` line to see) and its standard output is parsed, so it stays as it was.
+fn verbose_value(step: &DualStep, verbose: bool) -> &'static str {
+    if verbose && !matches!(step.kind, DualKind::Runs { .. } | DualKind::Tree) {
+        "true"
+    } else {
+        "false"
+    }
+}
+
 pub(crate) fn dual_command(root: &Path, step: &DualStep) -> Command {
+    dual_command_with(root, step, false)
+}
+
+/// [`dual_command`], with cargo's verbose output when `verbose` ([`dual_verbose`]) and the step may take it.
+pub(crate) fn dual_command_with(root: &Path, step: &DualStep, verbose: bool) -> Command {
     let mut command = Command::new(cargo_program());
     command
         .args(&step.args)
@@ -2377,7 +2404,7 @@ pub(crate) fn dual_command(root: &Path, step: &DualStep) -> Command {
     // a verbose one prints `Running` lines among them. The environment overrides `term.quiet` and `term.verbose` of
     // any cargo config file.
     command.env("CARGO_TERM_QUIET", "false");
-    command.env("CARGO_TERM_VERBOSE", "false");
+    command.env("CARGO_TERM_VERBOSE", verbose_value(step, verbose));
     // The workspace builds under `dev` whatever the parent has (R4.2); a step's own environment, applied next, may
     // still choose another profile (the strict-plus-dual gate of m4.e2 does).
     set_workspace_profile(&mut command);
@@ -2429,6 +2456,12 @@ pub(crate) fn check_dual(args: &[String]) -> Result<(), String> {
             configs.join("; ")
         );
     }
+    let verbose = dual_verbose(|name| env::var_os(name));
+    if verbose {
+        println!(
+            "note: {DUAL_VERBOSE_VARIABLE}=1: cargo runs verbose (its Dirty lines show why a step rebuilds and its Fresh lines what did not; the captured Fail and Routed steps print only Dirty lines), except the example runs and the cargo tree step, which stay as they were; a measurement aid"
+        );
+    }
     let target_variables = target_rustflags_variables(env::vars_os().map(|(name, _)| name));
     if !target_variables.is_empty() {
         println!(
@@ -2443,14 +2476,14 @@ pub(crate) fn check_dual(args: &[String]) -> Result<(), String> {
     })?;
     for step in dual_steps_for(mode, target_dir) {
         println!("check-dual {}: {}", step.id, step.shown());
-        run_dual_step(&root, &step)?;
+        run_dual_step_with(&root, &step, verbose)?;
     }
     // The strict-plus-dual build of the precompiled fixture (E5 of `check-precompiled`), last: it is the only part
     // here that builds under another profile than `dev`.
     if mode != DualMode::RunsOnly {
         for step in precompiled_dual_steps(target_dir) {
             println!("check-dual {}: {}", step.id, step.shown());
-            run_dual_step(&root, &step)?;
+            run_dual_step_with(&root, &step, verbose)?;
         }
     }
     if mode == DualMode::RunsOnly {
@@ -2508,11 +2541,52 @@ pub(crate) fn dual_problems(
 }
 
 pub(crate) fn run_dual_step(root: &Path, step: &DualStep) -> Result<(), String> {
+    run_dual_step_with(root, step, false)
+}
+
+/// The `Dirty` lines of a verbose cargo's standard error (colors removed, indentation trimmed): why a unit rebuilds.
+pub(crate) fn dirty_lines(stderr: &str) -> Vec<String> {
+    without_colors(stderr)
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("Dirty "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The lines `step` prints for its cargo's `Dirty` lines under the switch: only the steps that capture their standard
+/// error and otherwise print none of it on success (`Fails`, `Routed`) do, and only when `verbose`; the others pass the
+/// whole stderr on (`Build`, `Compiles`, `Passes`) or stay quiet (`Runs`, `Tree`).
+pub(crate) fn dirty_report(step: &DualStep, verbose: bool, stderr: &[u8]) -> Vec<String> {
+    if !verbose || !matches!(step.kind, DualKind::Fails { .. } | DualKind::Routed { .. }) {
+        return Vec::new();
+    }
+    dirty_lines(&String::from_utf8_lossy(stderr))
+        .into_iter()
+        .map(|line| format!("  check-dual {}: {line}", step.id))
+        .collect()
+}
+
+/// Prints [`dirty_report`].
+fn print_dirty_lines(step: &DualStep, verbose: bool, stderr: &[u8]) {
+    for line in dirty_report(step, verbose, stderr) {
+        println!("{line}");
+    }
+}
+
+/// [`run_dual_step`]; with `verbose` ([`dual_verbose`]) every step but the `Runs` and `Tree` ones runs a verbose cargo. The
+/// `Build`, `Compiles` and `Passes` steps pass cargo's whole standard error on (inherited, or printed); the steps that
+/// capture it and print none of it on success (`Fails`, `Routed`) print its `Dirty` lines; `Runs` and `Tree` stay quiet.
+pub(crate) fn run_dual_step_with(
+    root: &Path,
+    step: &DualStep,
+    verbose: bool,
+) -> Result<(), String> {
     let id = step.id;
     let launch = |error: io::Error| format!("check-dual {id}: could not launch cargo: {error}");
     match &step.kind {
         DualKind::Build | DualKind::Compiles => {
-            let status = dual_command(root, step)
+            let status = dual_command_with(root, step, verbose)
                 .stdout(Stdio::inherit())
                 .stderr(Stdio::inherit())
                 .status()
@@ -2529,7 +2603,10 @@ pub(crate) fn run_dual_step(root: &Path, step: &DualStep) -> Result<(), String> 
             Err(format!("check-dual {id}: cargo failed (exit {code})"))
         }
         DualKind::Fails { .. } => {
-            let output = dual_command(root, step).output().map_err(launch)?;
+            let output = dual_command_with(root, step, verbose)
+                .output()
+                .map_err(launch)?;
+            print_dirty_lines(step, verbose, &output.stderr);
             let problems = dual_problems(
                 root,
                 step,
@@ -2547,7 +2624,10 @@ pub(crate) fn run_dual_step(root: &Path, step: &DualStep) -> Result<(), String> 
             ))
         }
         DualKind::Runs { twin, also } => {
-            let output = dual_command(root, step).output().map_err(launch)?;
+            // Never verbose, whatever the switch ([`verbose_value`]).
+            let output = dual_command_with(root, step, verbose)
+                .output()
+                .map_err(launch)?;
             let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
             if !output.status.success() {
                 // What the example printed before it stopped, then its own panic message (an unavailable
@@ -2584,7 +2664,10 @@ pub(crate) fn run_dual_step(root: &Path, step: &DualStep) -> Result<(), String> 
             Err(problems.join("\n"))
         }
         DualKind::Routed { line, .. } => {
-            let output = dual_command(root, step).output().map_err(launch)?;
+            let output = dual_command_with(root, step, verbose)
+                .output()
+                .map_err(launch)?;
+            print_dirty_lines(step, verbose, &output.stderr);
             let problems = routed_run_problems(
                 id,
                 line,
@@ -2598,7 +2681,10 @@ pub(crate) fn run_dual_step(root: &Path, step: &DualStep) -> Result<(), String> 
             Err(problems.join("\n"))
         }
         DualKind::Tree => {
-            let output = dual_command(root, step).output().map_err(launch)?;
+            // Never verbose ([`verbose_value`]).
+            let output = dual_command_with(root, step, verbose)
+                .output()
+                .map_err(launch)?;
             if !output.status.success() {
                 return Err(format!(
                     "check-dual {id}: cargo failed (exit {}):\n{}{}",
@@ -2618,7 +2704,9 @@ pub(crate) fn run_dual_step(root: &Path, step: &DualStep) -> Result<(), String> 
             ))
         }
         DualKind::Passes { tests } => {
-            let output = dual_command(root, step).output().map_err(launch)?;
+            let output = dual_command_with(root, step, verbose)
+                .output()
+                .map_err(launch)?;
             let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
             print!("{stdout}");
             eprint!("{}", String::from_utf8_lossy(&output.stderr));

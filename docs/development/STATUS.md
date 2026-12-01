@@ -1639,6 +1639,33 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
     - m14.benchnits merged: two text nits of m14.benchgpu. The Full suite's not-covered text says that of bench/
       only the adapter tests run, the Full covers text is pinned like the Gpu one, and the pin test's doc comment
       matches what it checks. The new pin was shown to fail when the phrase was dropped. Opus review: ready.
+    - m14.dualvb merged: `GUST_DUAL_VERBOSE=1` makes check-dual's cargo steps verbose (all but the example runs
+      and the cargo tree step) and prints each capturing step's Dirty lines, so a gate log shows why a step
+      rebuilds. Unset or any other value keeps the old environment byte for byte; no verdict reads the extra
+      output. Tests pin the exact switch value and the per-kind environment. Opus review: ready, nits fixed.
+    - m14.bzdiag merged: GUST-E0102's module-item message now names a macro call as a module item next to a
+      nested `mod`, both refused by the item loop's catch-all arm. A regression test fails on the old text.
+      Opus review: ready; three text nits left open (test name, the message's double "and", no fix line for
+      a nested `mod` in DIAGNOSTICS).
+    - m14.doctarget merged (D308): the release doc runs, the merge gate's docs-only step among them, build in
+      `doc` under the target directory, so their removal of GUST_PROFILE no longer makes the next dev build
+      rebuild gust-compute. In a warm lane target a dev build of gust-compute is Fresh after a doc run; the
+      new directory costs one cold doc build. Opus review: ready; the rename to `doc-target` was declined (D308).
+    - m14.benchprov merged (D309): a bench record's provenance is the source-tree identity of the covered paths
+      at the run-time HEAD, read HEAD first; the binary carries a build-time dirty flag that sees untracked
+      files in those paths, and the build script watches `bench` whole in the gate setting. Shown in a scratch
+      tree: a docs-only commit leaves gust-bench Fresh, an untracked file under crates/ marks the build dirty,
+      a new top-level file under bench/ reruns the script. Opus review: two rounds, ready; text nits open.
+    - m14.pfg2h read (D310): the 2^20 host reading on the RTX 5090, six seeds, five pairs: no cost at this
+      resolution (G/U 0.997 to 1.013, U2/U 0.986 to 1.009). `fuse(auto);` stays opt-in until the 890M half.
+    - m14.pfpc0 read (D311, bench only, not merged; pinned binary of the lane): producer-consumer chains on the
+      RTX 5090 read BUILD-M with elision a candidate (light chain of 2 at 2^24 rows: K 0.827, E 0.609; chain of 3:
+      K 0.800, E 0.517). The kept-store chain may be built as an opt-in, default off; the 890M half is owed. A first
+      start was refused at its first call by the coordinator's own quiet-window file before anything was timed;
+      the series was started again from nothing and the refused attempt's records are kept.
+    - m14.g1 merged (D312): generic kernels by declared instances, one ordinary kernel per instance before
+      validation; GUST-E0128; golden identity, spirv-val of both entry points, RTX 5090 exact at 1000 and 777 rows.
+      P5 narrowed (classifier and emitter errors do not name the instance; follow-up m14.g1d). The 890M half is owed.
     - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
       guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
       2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no

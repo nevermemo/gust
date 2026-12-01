@@ -7,6 +7,15 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Generic kernels by declared instances (m14.g1, D312): `#[kernel(.., instances(place_a(K = KeyA), place_b(K = KeyB)))]
+  pub fn place<K: Key + Copy>(..)` becomes one ordinary kernel per instance in `#[gpu_module]`, before validation; each
+  instance has its own handle, descriptor, entry point (`gpu_{module}_{name}`), artifact and record, and the Slang of an
+  instance is the Slang of the kernel written by hand. The generic function is kept as a private function that rustc
+  checks against its bounds. New code GUST-E0128 (instance list); a generic kernel with no list, which was
+  GUST-E0114, is now GUST-E0128. No other kernel's Slang or artifact key changes. Limits: `T` is a whole type (the element of a
+  buffer, a `let` annotation, or a whole value parameter, which the emitter then refuses with GUST-E0801 as it
+  does for the kernel written by hand; no `T::f()`, `T { .. }`, patterns or macros on it), a scalar needs a wrapper struct, no `#[variant]` or
+  `requires(..)` on a generic kernel or its instances. Measured on the RTX 5090 only; Radeon 890M not measured, owed.
 - `fuse(auto);` in `gpu_batch!` (m14.pfg1, D306): an eligible sibling pair runs as one fused kernel only in a
   frame of at least 2^22 rows on a native GPU, else as the two stages written; on wasm32 and the default CPU twin
   it runs as written. `fuse(on);` and the default are unchanged.

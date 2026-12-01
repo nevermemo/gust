@@ -144,7 +144,7 @@ contains no Slang bridge, helper or GPU runtime. A kernel marked `#[kernel(cpu =
 of an element-wise map (`#[gpu_fn]` on a function) run in parallel chunks of the output (see "Current subset").
 `cargo xtask check-cpu-target` is the evidence (the `Cpu` tier).
 
-The debug build (D240, `docs/SEMANTICS.md` section 19). `GUST_DEBUG=1` in the environment of the build turns the
+The debug build (D240, `docs/SEMANTICS.md` section 20). `GUST_DEBUG=1` in the environment of the build turns the
 `gpu_assert!(condition);` statements of a kernel body on: the kernel gets one hidden storage buffer, a failed assert
 records its site and the failing element in it and the invocation carries on, and `HeadlessDevice::take_debug_reports`
 returns what a dispatch recorded (the text starts with `GUST-R0003`). It needs debug assertions (a crate without them

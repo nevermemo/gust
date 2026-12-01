@@ -31,9 +31,13 @@ pub struct AssertSite {
     pub text: String,
 }
 
-/// Whether `mac` is a `gpu_assert!`.
+/// Whether `mac` is a `gpu_assert!`, written bare or by a path ending in its name (`gust::gpu_assert!`, the documented
+/// export).
 pub(crate) fn is_assert(mac: &syn::Macro) -> bool {
-    mac.path.is_ident("gpu_assert")
+    mac.path
+        .segments
+        .last()
+        .is_some_and(|segment| segment.ident == "gpu_assert")
 }
 
 /// The one condition expression of a `gpu_assert!`, or GUST-E0760.

@@ -1,0 +1,6 @@
+# Keys matched against the one error of `cargo check --message-format json` (see barrier-in-if/expected.txt).
+# rustc's own error: the generic function kept for rustc reads a field the bound `Key` does not give.
+code: E0609
+file: generic-kernel-bound/src/main.rs
+line: 27
+message: no field `hp` on type `K`

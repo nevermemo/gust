@@ -217,3 +217,132 @@ pub(crate) fn kernel_attribute_facts(
         },
     )))
 }
+
+/// One entry of `instances(..)` on a generic kernel (slice m14.g1): the name of the instance, which is the handle type
+/// and, through `gpu_{module}_{name}`, the entry point, and the named type map that gives each type parameter of the
+/// kernel its type: `sort_a(K = KeyA)`.
+pub(crate) struct InstanceEntry {
+    /// The instance's name.
+    pub(crate) name: syn::Ident,
+    /// `(type parameter, type)` in the order written. The type is kept as written, so the pass can say what is wrong
+    /// with one that is not a plain name of the module.
+    pub(crate) types: Vec<(syn::Ident, syn::Type)>,
+}
+
+/// What a `#[kernel(..)]` attribute with an `instances(..)` option says.
+pub(crate) struct InstanceAttribute {
+    /// The word `instances`, for the errors that stand at the list.
+    pub(crate) list: syn::Ident,
+    /// The entries, in source order.
+    pub(crate) entries: Vec<InstanceEntry>,
+    /// Every other option as written (`workgroup_size(..)`, `shape = ..`, `cpu = ".."`), which each instance keeps.
+    pub(crate) options: Vec<TokenStream>,
+    /// The word `requires` when the attribute has that option: a generic kernel takes none.
+    pub(crate) requires: Option<syn::Ident>,
+}
+
+impl syn::parse::Parse for InstanceEntry {
+    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+        let name: syn::Ident = input.parse()?;
+        if !input.peek(syn::token::Paren) {
+            return Err(diagnostics::error(
+                Code::InstanceList,
+                &name,
+                format!(
+                    "the instance `{name}` needs a type for each type parameter of the kernel: `{name}(T = Type)`"
+                ),
+            ));
+        }
+        let content;
+        syn::parenthesized!(content in input);
+        let mut types = Vec::new();
+        while !content.is_empty() {
+            let parameter: syn::Ident = content.parse()?;
+            content.parse::<syn::Token![=]>()?;
+            let ty: syn::Type = content.parse()?;
+            types.push((parameter, ty));
+            if content.is_empty() {
+                break;
+            }
+            content.parse::<syn::Token![,]>()?;
+        }
+        Ok(Self { name, types })
+    }
+}
+
+/// Whether the attribute is a list with an `instances(..)` option at its top level; a malformed one is reported by
+/// [`instance_attribute`], a kernel without one is not this pass's business.
+pub(crate) fn names_instances(attribute: &syn::Attribute) -> bool {
+    let syn::Meta::List(list) = &attribute.meta else {
+        return false;
+    };
+    let mut previous_instances = false;
+    for tree in list.tokens.clone() {
+        match &tree {
+            proc_macro2::TokenTree::Ident(ident) => previous_instances = ident == "instances",
+            proc_macro2::TokenTree::Group(group)
+                if previous_instances
+                    && group.delimiter() == proc_macro2::Delimiter::Parenthesis =>
+            {
+                return true;
+            }
+            _ => previous_instances = false,
+        }
+    }
+    false
+}
+
+/// The `instances(..)` option of a `#[kernel(..)]` attribute and the options beside it, or `None` when the attribute
+/// has no such option. Every failure of the list's own form is GUST-E0128.
+pub(crate) fn instance_attribute(
+    attribute: &syn::Attribute,
+) -> syn::Result<Option<InstanceAttribute>> {
+    if !names_instances(attribute) {
+        return Ok(None);
+    }
+    let mut list: Option<(syn::Ident, Vec<InstanceEntry>)> = None;
+    let mut options = Vec::new();
+    let mut requires = None;
+    diagnostics::parse_nested_meta(attribute, Code::InstanceList, |meta| {
+        if meta.path.is_ident("instances") {
+            if list.is_some() {
+                return Err(diagnostics::meta_error(
+                    &meta,
+                    Code::InstanceList,
+                    "duplicate `instances` option: one list names every instance",
+                ));
+            }
+            let word = meta.path.get_ident().cloned().expect("a bare word");
+            let content;
+            syn::parenthesized!(content in meta.input);
+            let entries =
+                syn::punctuated::Punctuated::<InstanceEntry, syn::Token![,]>::parse_terminated(
+                    &content,
+                )?;
+            list = Some((word, entries.into_iter().collect()));
+            return Ok(());
+        }
+        let path = meta.path.clone();
+        if path.is_ident("requires") {
+            requires = path.get_ident().cloned();
+        }
+        if meta.input.peek(syn::token::Paren) {
+            let content;
+            syn::parenthesized!(content in meta.input);
+            let inner: TokenStream = content.parse()?;
+            options.push(quote!(#path(#inner)));
+        } else if meta.input.peek(syn::Token![=]) {
+            let value: syn::Expr = meta.value()?.parse()?;
+            options.push(quote!(#path = #value));
+        } else {
+            options.push(quote!(#path));
+        }
+        Ok(())
+    })?;
+    Ok(list.map(|(list, entries)| InstanceAttribute {
+        list,
+        entries,
+        options,
+        requires,
+    }))
+}

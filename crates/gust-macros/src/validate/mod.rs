@@ -283,7 +283,7 @@ pub(crate) fn validate_module_in(
                 return Err(diagnostics::error(
                     Code::UnsupportedModuleItem,
                     item,
-                    "GPU modules may currently contain only functions, plain structs, field-less enums, traits with methods only, `impl` blocks of those structs and enums, and `const` items of one scalar literal; `static` and `use` items and type aliases are not accepted",
+                    "GPU modules may currently contain only functions, plain structs, field-less enums, traits with methods only, `impl` blocks of those structs and enums, and `const` items of one scalar literal; `static`, `use`, nested `mod` and macro-call items and type aliases are not accepted",
                 ));
             }
         }

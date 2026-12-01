@@ -6790,6 +6790,15 @@ fn the_module_item_message_names_impl_blocks() {
             .expect_err("static");
     assert_code(&error, Code::UnsupportedModuleItem);
     assert!(error.to_string().contains("`impl` blocks"), "{error}");
+    // A macro call and a nested `mod` are module items refused with the same code, and the message names them.
+    for item in ["helper!();", "mod inner {}"] {
+        let source =
+            format!("mod m {{ {item} #[kernel] pub fn run(id: SV_DispatchThreadID) {{}} }}");
+        let error = translate(&source).expect_err(item);
+        assert_code(&error, Code::UnsupportedModuleItem);
+        assert!(error.to_string().contains("macro-call"), "{error}");
+        assert!(error.to_string().contains("nested `mod`"), "{error}");
+    }
 }
 
 #[test]

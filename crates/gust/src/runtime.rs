@@ -461,6 +461,61 @@ impl<T> Index<u32> for Storage<'_, T> {
     }
 }
 
+/// Rust shadow type for a read-only column group, the kernel parameter `keys: Columns<K>` (slice m14.c1).
+///
+/// `#[gpu_module]` lowers the parameter to one read-only buffer per field of `K`, so a kernel the macro builds never
+/// holds a `Columns`. This type exists so that the generic original of a kernel (the one rustc checks against its
+/// trait bounds) has a parameter of that type with the Rust meaning of the group: a slice of whole rows, indexed by a
+/// `u32` to a `K`. It is a row store, an honest stand-in and not the columns' own layout, and nothing builds it on the
+/// CPU twin.
+///
+/// ```
+/// use gust::Columns;
+///
+/// #[derive(Clone, Copy, Debug, PartialEq)]
+/// struct Key {
+///     hp: u32,
+///     ty: u32,
+/// }
+///
+/// let rows = [Key { hp: 1, ty: 2 }, Key { hp: 3, ty: 4 }];
+/// let keys = Columns::new(&rows);
+/// assert_eq!(keys.len(), 2);
+/// assert!(!keys.is_empty());
+/// let k: Key = keys[1];
+/// assert_eq!((k.hp, k.ty), (3, 4));
+/// assert_eq!(keys[0].hp, 1);
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct Columns<'a, T> {
+    rows: &'a [T],
+}
+
+impl<'a, T> Columns<'a, T> {
+    /// Wraps `rows` as the group a generic kernel's original takes.
+    pub const fn new(rows: &'a [T]) -> Self {
+        Self { rows }
+    }
+
+    /// The number of rows. Panics if the slice holds more than `u32::MAX`, which a GPU buffer cannot.
+    pub fn len(&self) -> u32 {
+        u32::try_from(self.rows.len()).expect("GPU buffers are limited to u32::MAX elements")
+    }
+
+    /// Whether the group holds no row.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
+impl<T> Index<u32> for Columns<'_, T> {
+    type Output = T;
+
+    fn index(&self, index: u32) -> &Self::Output {
+        &self.rows[index as usize]
+    }
+}
+
 /// Rust shadow type for Slang's read-write structured buffer.
 ///
 /// ```

@@ -121,6 +121,9 @@ mod batch_tests;
 #[path = "tests/capture.rs"]
 mod capture_tests;
 #[cfg(test)]
+#[path = "tests/column_group.rs"]
+mod column_group_tests;
+#[cfg(test)]
 #[path = "tests/task.rs"]
 mod task_tests;
 

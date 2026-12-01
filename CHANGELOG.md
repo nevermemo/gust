@@ -7,6 +7,17 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- A read-only column group in kernels (m14.c1, D3xx): a parameter `keys: Columns<K>`, with `K` a struct of the module,
+  is lowered by the macro to one read-only buffer per field of `K`, named `{param}_{field}` in field order (`keys_hp`,
+  `keys_ty`), and read as `let k: K = keys[i];`, `keys[i].field` or `keys.len()` with an index that is a local name, a
+  literal or a field path. The lowered kernel is the hand-flattened kernel (same Slang, byte for byte), and a view
+  struct binds exactly the columns it names (the generic form, one body over several view structs, is built on
+  m14.g1 and its tests are owed). A column is a 32-bit scalar, a buffer-layout vector or matrix, or a struct of the
+  module (`bool` and enums are refused). New code GUST-E0129 for the column group errors (a `#[gpu_fn]` parameter is
+  GUST-E0714 and a `par_for!` binding GUST-E0720 as before); new type `gust::Columns<'a, T>` (the Rust shadow of a
+  group: a slice of rows, never built by the twin).
+  Read-only: `RWColumns` is refused. The generated parameter names are permanent surface. Integer columns only were run
+  on the GPU (RTX 5090); the Radeon 890M half is owed.
 - `fuse(auto);` in `gpu_batch!` (m14.pfg1, D306): an eligible sibling pair runs as one fused kernel only in a
   frame of at least 2^22 rows on a native GPU, else as the two stages written; on wasm32 and the default CPU twin
   it runs as written. `fuse(on);` and the default are unchanged.

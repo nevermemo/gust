@@ -126,6 +126,16 @@ codes! {
     /// `bool`, one literal, not generic), or a pattern that is the bare name of one.
     ConstForm = 127 => "GUST-E0127";
 
+    // (E0128 is the instance-list code of slice m14.g1.)
+    /// A column group `Columns<K>` outside its one form: a read-only kernel parameter naming a struct of the module with
+    /// named fields of buffer-element types (a 32-bit scalar, a buffer-layout vector or matrix, a struct of the module;
+    /// not `bool` or an enum), used only as `let k: K = keys[i];`, `keys[i].field` and `keys.len()` with an index that
+    /// is a local name, a literal or a field path. A `Columns` type anywhere else (a helper, closure or method
+    /// parameter, a field, a result, a `let` type, a nested type), `RWColumns`, a clash of a generated buffer name or a
+    /// macro call that names the group (slice m14.c1). Two cases keep the code of their own front end: a `#[gpu_fn]`
+    /// parameter is GUST-E0714 and a `par_for!` binding GUST-E0720.
+    ColumnGroup = 129 => "GUST-E0129";
+
     // E02xx: types.
     /// A primitive type outside the 32-bit scalar subset.
     UnsupportedPrimitive = 201 => "GUST-E0201";
@@ -629,6 +639,21 @@ pub(crate) fn error(code: Code, span: impl ToTokens, message: impl Display) -> s
 /// [`error`] at a bare span, for a location that has no tokens (the macro call site).
 pub(crate) fn error_at(code: Code, span: proc_macro2::Span, message: impl Display) -> syn::Error {
     syn::Error::new(span, format!("[{}] {message}", code.text()))
+}
+
+/// `error` with the message of every error it combines passed through `map`; each part keeps its own span. `map`
+/// extends the text and keeps the code first. For an error that another pass explains further (slice m14.c1: the
+/// portable limit of a kernel that has a column group).
+pub(crate) fn map_messages(error: &syn::Error, map: impl Fn(&str) -> String) -> syn::Error {
+    let mut mapped: Option<syn::Error> = None;
+    for part in error.clone() {
+        let part = syn::Error::new(part.span(), map(&part.to_string()));
+        match &mut mapped {
+            Some(existing) => existing.combine(part),
+            None => mapped = Some(part),
+        }
+    }
+    mapped.expect("a syn::Error holds at least one error")
 }
 
 /// [`error`] for a failure inside `parse_nested_meta`, spanned over the option as
@@ -1496,6 +1521,7 @@ mod tests {
             || file.ends_with("src/batch_ops.rs")
             || file.ends_with("src/tests/manifest.rs")
             || file.ends_with("src/tests/variant.rs")
+            || file.ends_with("src/tests/column_group.rs")
             || file.ends_with("src/tests/subgroup.rs")
             || file.ends_with("src/tests/routes.rs")
             || file.ends_with("src/tests/consts.rs")

@@ -11,6 +11,7 @@
 //! - `capture`: the typed `capture` of a kernel (copy a call's inputs, replay chosen invocations on the twin)
 //! - `artifact_items` and `origin`: artifact checks and source origins
 //! - `artifact`, `map` and `pad`: existing expansions of artifacts, element-wise maps and `#[pad]` structs
+//! - `columns`: the column groups of kernels (`keys: Columns<K>`, one buffer per field), lowered before validation
 //! - `tests`: the unit tests, by concern
 
 use std::{collections::HashMap, path::Path};
@@ -30,6 +31,7 @@ mod artifact;
 mod artifact_items;
 mod build_profile;
 mod capture;
+pub(crate) mod columns;
 mod cpu_twin;
 mod kernel_attributes;
 mod module;
@@ -179,8 +181,10 @@ pub(crate) fn expand_in_routed(
     )
 }
 
-/// The passes a user's module goes through before it is expanded, in their order: the variants become kernels first
-/// (M8, D139), so that every body is validated and lowered like any kernel; the `#[pad]` structs are padded next
+/// The passes a user's module goes through before it is expanded, in their order: the column groups of the kernels
+/// become one buffer per field (m14.c1; the instances of a generic kernel, slice m14.g1, come before them, so that a
+/// group of an instance is lowered as the struct the instance names); the variants become kernels
+/// next (M8, D139), so that every body is validated and lowered like any kernel; the `#[pad]` structs are padded next
 /// (m14.pad, D239), so that the validator, the layout assertions, the `GpuPod` impls and the Slang emitter all read
 /// the padded struct; then the declared limits (before E0718, m8.f) and the validation. This is the one place a user's
 /// module is prepared: [`expand_in_routed`] and the module form of `#[gpu_fn]` (`map.rs`, which adds its kernels
@@ -190,9 +194,11 @@ pub(crate) fn prepare_user_module(
     module: syn::ItemMod,
     environment: &Environment,
 ) -> syn::Result<(syn::ItemMod, variant::VariantPlan, TokenStream)> {
+    let (module, groups) = columns::lower(module)?;
     let (module, plan) = variant::lower(module)?;
     let (module, constructors) = pad::apply(module, &GRID)?;
-    crate::validate::limits::check_declared(&module, environment.manifest_dir.as_deref())?;
+    crate::validate::limits::check_declared(&module, environment.manifest_dir.as_deref())
+        .map_err(|error| groups.annotate_limit(error))?;
     crate::validate::validate_module_in(&GRID, &module)?;
     Ok((module, plan, constructors))
 }

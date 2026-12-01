@@ -6,7 +6,7 @@ use std::{
 
 use super::{
     DUAL_DIR, DUAL_RUSTFLAGS, DUAL_TESTS, DUAL_VERBOSE_VARIABLE, DualKind, DualMode, DualStep,
-    RUSTFLAGS_VARIABLES, compile_lines, dirty_lines, dual_command, dual_command_with,
+    RUSTFLAGS_VARIABLES, compile_lines, dirty_lines, dirty_report, dual_command, dual_command_with,
     dual_dir_under, dual_problems, dual_run_steps, dual_steps, dual_steps_for, dual_verbose,
     explain_check, finished_lines, missing_finished_problem, parse_dual_args, parse_twin_match,
     precompiled_dual_steps, refuse_preset_rustflags, run_status_lines, rustflags_config_files,
@@ -1485,11 +1485,11 @@ fn the_verbose_switch_changes_only_cargo_term_verbose_and_never_on_runs_or_tree_
     }
 }
 
-const VERBOSE_COLD_STDERR: &str = "       Dirty gust-compute v0.1.0 (/work/crates/gust-compute): the file `src/lib.rs` has changed (3s ago)\n   Compiling gust-compute v0.1.0 (/work/crates/gust-compute)\n     Running `rustc --crate-name gust_compute --edition=2024 src/lib.rs`\n       Fresh libc v0.2.150\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.21s\n     Running `target/dual/debug/vector-add`\n";
+const VERBOSE_COLD_STDERR: &str = "       Dirty gust-compute v0.1.0 (/work/crates/gust-compute): the file `src/lib.rs` has changed (1700000003s, 3s after last build at 1700000000s)\n   Compiling gust-compute v0.1.0 (/work/crates/gust-compute)\n     Running `rustc --crate-name gust_compute --edition=2024 src/lib.rs`\n       Fresh libc v0.2.150\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.21s\n     Running `target/dual/debug/vector-add`\n";
 const VERBOSE_WARM_STDERR: &str = "       Fresh libc v0.2.150\n       Fresh gust-compute v0.1.0 (/work/crates/gust-compute)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.31s\n     Running `target/dual/debug/vector-add`\n";
 
 #[test]
-fn run_status_lines_of_a_verbose_stderr_with_fresh_and_dirty_lines_only() {
+fn run_status_lines_of_a_warm_verbose_stderr_keep_the_finished_line() {
     // Fresh and Dirty lines are neither Compiling nor Finished lines: nothing changes meaning.
     assert!(compile_lines(VERBOSE_WARM_STDERR).is_empty());
     assert_eq!(
@@ -1517,7 +1517,7 @@ fn dirty_lines_are_found_among_running_fresh_and_compiling_lines_through_colors(
     assert_eq!(
         dirty_lines(VERBOSE_COLD_STDERR),
         [
-            "Dirty gust-compute v0.1.0 (/work/crates/gust-compute): the file `src/lib.rs` has changed (3s ago)"
+            "Dirty gust-compute v0.1.0 (/work/crates/gust-compute): the file `src/lib.rs` has changed (1700000003s, 3s after last build at 1700000000s)"
         ]
     );
     assert!(dirty_lines(VERBOSE_WARM_STDERR).is_empty());
@@ -1528,4 +1528,39 @@ fn dirty_lines_are_found_among_running_fresh_and_compiling_lines_through_colors(
         ["Dirty a v0.1.0: the dependency b was rebuilt"]
     );
     assert!(dirty_lines("warning: Dirty laundry\n").is_empty());
+}
+
+#[test]
+fn only_the_capturing_steps_print_dirty_lines_and_only_under_the_switch() {
+    let mut all = steps();
+    all.extend(precompiled_dual_steps("TARGET"));
+    let capturing =
+        |step: &DualStep| matches!(step.kind, DualKind::Fails { .. } | DualKind::Routed { .. });
+    assert!(all.iter().any(capturing));
+    assert!(all.iter().any(|step| !capturing(step)));
+    for step in &all {
+        // Off: nothing, whatever cargo printed.
+        assert!(
+            dirty_report(step, false, VERBOSE_COLD_STDERR.as_bytes()).is_empty(),
+            "{}",
+            step.id
+        );
+        let on = dirty_report(step, true, VERBOSE_COLD_STDERR.as_bytes());
+        if capturing(step) {
+            assert_eq!(
+                on,
+                [format!(
+                    "  check-dual {}: Dirty gust-compute v0.1.0 (/work/crates/gust-compute): the file `src/lib.rs` has changed (1700000003s, 3s after last build at 1700000000s)",
+                    step.id
+                )],
+                "{}",
+                step.id
+            );
+            // Nothing to report from a warm run.
+            assert!(dirty_report(step, true, VERBOSE_WARM_STDERR.as_bytes()).is_empty());
+        } else {
+            // The others show their stderr whole (or stay quiet), so nothing is printed twice.
+            assert!(on.is_empty(), "{}", step.id);
+        }
+    }
 }

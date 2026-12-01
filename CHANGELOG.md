@@ -7,6 +7,11 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- `gpu_assert!(condition);` in a kernel body (m14.g3a1, D313): with `GUST_DEBUG` unset it emits nothing (kernel
+  text, content key, goldens and records unchanged); with `GUST_DEBUG=1` a failing invocation records its site and
+  element and runs on, and the host reports `GUST-R0003` lines through `HeadlessDevice::take_debug_reports`. On the
+  CPU twin it is `assert!`. New codes GUST-E0760 to GUST-E0763. Limits: one native dispatch the host waits for, a
+  `grid` kernel, no split variant, no export mode. Measured on the RTX 5090 only; Radeon 890M not measured, owed.
 - Generic kernels by declared instances (m14.g1, D312): `#[kernel(.., instances(place_a(K = KeyA), place_b(K = KeyB)))]
   pub fn place<K: Key + Copy>(..)` becomes one ordinary kernel per instance in `#[gpu_module]`, before validation; each
   instance has its own handle, descriptor, entry point (`gpu_{module}_{name}`), artifact and record, and the Slang of an

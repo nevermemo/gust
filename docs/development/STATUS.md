@@ -1643,6 +1643,10 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       and the cargo tree step) and prints each capturing step's Dirty lines, so a gate log shows why a step
       rebuilds. Unset or any other value keeps the old environment byte for byte; no verdict reads the extra
       output. Tests pin the exact switch value and the per-kind environment. Opus review: ready, nits fixed.
+    - m14.bzdiag merged: GUST-E0102's module-item message now names a macro call as a module item next to a
+      nested `mod`, both refused by the item loop's catch-all arm. A regression test fails on the old text.
+      Opus review: ready; three text nits left open (test name, the message's double "and", no fix line for
+      a nested `mod` in DIAGNOSTICS).
     - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
       guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
       2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no

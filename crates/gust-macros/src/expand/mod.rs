@@ -31,6 +31,7 @@ mod artifact_items;
 mod build_profile;
 mod capture;
 mod cpu_twin;
+pub(crate) mod instances;
 mod kernel_attributes;
 mod module;
 mod origin;
@@ -179,21 +180,31 @@ pub(crate) fn expand_in_routed(
     )
 }
 
-/// The passes a user's module goes through before it is expanded, in their order: the variants become kernels first
-/// (M8, D139), so that every body is validated and lowered like any kernel; the `#[pad]` structs are padded next
-/// (m14.pad, D239), so that the validator, the layout assertions, the `GpuPod` impls and the Slang emitter all read
-/// the padded struct; then the declared limits (before E0718, m8.f) and the validation. This is the one place a user's
-/// module is prepared: [`expand_in_routed`] and the module form of `#[gpu_fn]` (`map.rs`, which adds its kernels
-/// afterwards) both call it. The free `#[gpu_fn]` function and `par_for!` paths expand a module of their own making,
-/// which holds no user struct, through `expand_validated`.
+/// The passes a user's module goes through before it is expanded, in their order: a generic kernel becomes one kernel
+/// per declared instance first (m14.g1), so that the variants, the padding and the validator read the kernels and the
+/// structs each instance reaches, and the generic function itself goes back as a private function for rustc, in the
+/// returned tokens beside the `#[pad]` constructors; the variants become kernels next (M8, D139), so that every body
+/// is validated and lowered like any kernel; the `#[pad]` structs are padded after them (m14.pad, D239), so that the
+/// validator, the layout assertions, the `GpuPod` impls and the Slang emitter all read the padded struct; then the
+/// declared limits (before E0718, m8.f) and the validation. This is the one place a user's module is prepared:
+/// [`expand_in_routed`] and the module form of `#[gpu_fn]` (`map.rs`, which adds its kernels afterwards) both call it.
+/// The free `#[gpu_fn]` function and `par_for!` paths expand a module of their own making, which holds no user
+/// struct, through `expand_validated`.
 pub(crate) fn prepare_user_module(
     module: syn::ItemMod,
     environment: &Environment,
 ) -> syn::Result<(syn::ItemMod, variant::VariantPlan, TokenStream)> {
+    let instances::Lowered {
+        module,
+        kept,
+        instances,
+    } = instances::lower(module)?;
     let (module, plan) = variant::lower(module)?;
-    let (module, constructors) = pad::apply(module, &GRID)?;
+    let (module, mut constructors) = pad::apply(module, &GRID)?;
     crate::validate::limits::check_declared(&module, environment.manifest_dir.as_deref())?;
-    crate::validate::validate_module_in(&GRID, &module)?;
+    crate::validate::validate_module_in(&GRID, &module)
+        .map_err(|error| instances::name_the_instance(error, &module, &instances))?;
+    constructors.extend(kept);
     Ok((module, plan, constructors))
 }
 

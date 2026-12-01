@@ -1651,6 +1651,11 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       `doc` under the target directory, so their removal of GUST_PROFILE no longer makes the next dev build
       rebuild gust-compute. In a warm lane target a dev build of gust-compute is Fresh after a doc run; the
       new directory costs one cold doc build. Opus review: ready; the rename to `doc-target` was declined (D308).
+    - m14.benchprov merged (D309): a bench record's provenance is the source-tree identity of the covered paths
+      at the run-time HEAD, read HEAD first; the binary carries a build-time dirty flag that sees untracked
+      files in those paths, and the build script watches `bench` whole in the gate setting. Shown in a scratch
+      tree: a docs-only commit leaves gust-bench Fresh, an untracked file under crates/ marks the build dirty,
+      a new top-level file under bench/ reruns the script. Opus review: two rounds, ready; text nits open.
     - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
       guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
       2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no

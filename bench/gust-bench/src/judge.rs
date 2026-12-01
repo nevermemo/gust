@@ -40,6 +40,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
+use crate::meta::TreeIds;
+
 /// The version of the thresholds and of the rule they belong to (recorded in every run file and in each rendered
 /// section). Any change to a constant below or to what `judge_window` counts as foreign or unjudgeable raises it.
 pub const THRESHOLDS_VERSION: u32 = 1;
@@ -455,14 +457,71 @@ pub struct RunInputs {
     /// The flags of this run that change the measured method (settle, window, cap, warm-up) away from the defaults,
     /// each as the flag's name.
     pub overrides: Vec<String>,
-    /// The commit the binary was compiled at (`meta::build_head`), `None` when unknown.
-    pub build_head: Option<String>,
-    /// Whether tracked files had uncommitted changes when the binary was compiled (`meta::build_dirty`), `None` when
-    /// unknown.
+    /// The ids of the source trees the binary was compiled from (`meta::build_trees`), `None` when unknown.
+    pub build_trees: Option<TreeIds>,
+    /// The same paths' ids at run-time HEAD (`meta::GitState::source_trees`), `None` when git failed.
+    pub head_trees: Option<TreeIds>,
+    /// Whether the covered paths (untracked files included) had uncommitted changes when the binary was compiled
+    /// (`meta::build_dirty`), `None` when unknown.
     pub build_dirty: Option<bool>,
     pub head: Option<String>,
     pub tree_dirty: Option<bool>,
     pub ancestor_of_origin_main: Option<bool>,
+}
+
+/// The covered paths of `own` that `other` does not hold with the same id, as `path <first 12 characters of the id>`
+/// joined by commas, for the blocker text; every path of `own` when none differs by itself (a list that only lacks a
+/// path or is ordered otherwise).
+fn tree_difference(own: &TreeIds, other: &TreeIds) -> String {
+    let mut parts: Vec<String> = own
+        .iter()
+        .filter(|entry| !other.contains(entry))
+        .map(|(path, id)| format!("{path} {}", id.chars().take(12).collect::<String>()))
+        .collect();
+    if parts.is_empty() {
+        parts = own
+            .iter()
+            .map(|(path, id)| format!("{path} {}", id.chars().take(12).collect::<String>()))
+            .collect();
+    }
+    format!("[{}]", parts.join(", "))
+}
+
+/// The reasons the binary is not the code of the commit a run would name (D309), empty when it is: source-tree identity.
+/// The binary is that code when the covered paths hold the same git tree ids in the binary (`build_trees`) and at
+/// run-time HEAD (`head_trees`); a commit that changes none of them does not matter. Every unknown fails closed, and a
+/// build from a tree with uncommitted changes (`build_dirty`) is code that no commit holds.
+pub fn build_provenance_blockers(
+    build_trees: Option<&TreeIds>,
+    head_trees: Option<&TreeIds>,
+    build_dirty: Option<bool>,
+) -> Vec<String> {
+    let mut reasons = Vec::new();
+    match (build_trees, head_trees) {
+        (None, _) => reasons.push(
+            "cannot tell which source tree the binary was built from (git could not say at build time)"
+                .to_owned(),
+        ),
+        (_, None) => reasons
+            .push("cannot read the source tree ids of HEAD (git failed): cannot compare".to_owned()),
+        (Some(built), Some(now)) if built != now => reasons.push(format!(
+            "the binary was built from source tree {} but HEAD holds {}: rebuild (if cargo reports gust-bench Fresh, touch bench/Cargo.toml)",
+            tree_difference(built, now),
+            tree_difference(now, built)
+        )),
+        _ => {}
+    }
+    match build_dirty {
+        Some(false) => {}
+        Some(true) => reasons.push(
+            "the binary was built from a tree with uncommitted changes: build from a clean tree"
+                .to_owned(),
+        ),
+        None => {
+            reasons.push("cannot tell whether the binary was built from a clean tree".to_owned())
+        }
+    }
+    reasons
 }
 
 /// The reasons no cell of this run can be publishable, from facts known before the first cell. Empty when none.
@@ -518,25 +577,11 @@ pub fn run_blockers(input: &RunInputs) -> Vec<String> {
     if input.head.is_none() {
         reasons.push("cannot read the commit (git failed)".to_owned());
     }
-    match (&input.build_head, &input.head) {
-        (None, _) => reasons.push("cannot tell which commit the binary was built at".to_owned()),
-        (Some(built), Some(now)) if built != now => reasons.push(format!(
-            "the binary was built at {} but HEAD is {}: rebuild at HEAD",
-            built.chars().take(12).collect::<String>(),
-            now.chars().take(12).collect::<String>()
-        )),
-        _ => {}
-    }
-    match input.build_dirty {
-        Some(false) => {}
-        Some(true) => reasons.push(
-            "the binary was built from a tree with uncommitted changes: build from a clean tree"
-                .to_owned(),
-        ),
-        None => {
-            reasons.push("cannot tell whether the binary was built from a clean tree".to_owned())
-        }
-    }
+    reasons.extend(build_provenance_blockers(
+        input.build_trees.as_ref(),
+        input.head_trees.as_ref(),
+        input.build_dirty,
+    ));
     match input.tree_dirty {
         Some(false) => {}
         Some(true) => reasons.push("the tree is not clean (git status --porcelain)".to_owned()),
@@ -1033,6 +1078,21 @@ mod tests {
         );
     }
 
+    /// The ids of two covered paths, as `meta` hands them to the judgement.
+    fn trees() -> TreeIds {
+        vec![
+            ("crates".to_owned(), "a".repeat(40)),
+            ("bench".to_owned(), "b".repeat(40)),
+        ]
+    }
+
+    /// `trees()` with the id of `bench` replaced.
+    fn trees_with_bench(id: char) -> TreeIds {
+        let mut trees = trees();
+        trees[1].1 = id.to_string().repeat(40);
+        trees
+    }
+
     fn clean_inputs() -> RunInputs {
         RunInputs {
             samples: 30,
@@ -1040,7 +1100,8 @@ mod tests {
             release_build: true,
             cargo_profile: "release".to_owned(),
             sampler_enabled: true,
-            build_head: Some("0123456789abcdef".to_owned()),
+            build_trees: Some(trees()),
+            head_trees: Some(trees()),
             build_dirty: Some(false),
             head: Some("0123456789abcdef".to_owned()),
             tree_dirty: Some(false),
@@ -1110,16 +1171,23 @@ mod tests {
                 },
             ),
             (
-                "built at 0123456789ab but HEAD is fedcba987654",
+                "built from source tree [bench bbbbbbbbbbbb] but HEAD holds [bench cccccccccccc]: rebuild",
                 RunInputs {
-                    head: Some("fedcba9876543210".to_owned()),
+                    head_trees: Some(trees_with_bench('c')),
                     ..clean_inputs()
                 },
             ),
             (
-                "which commit the binary was built at",
+                "which source tree the binary was built from",
                 RunInputs {
-                    build_head: None,
+                    build_trees: None,
+                    ..clean_inputs()
+                },
+            ),
+            (
+                "cannot read the source tree ids of HEAD",
+                RunInputs {
+                    head_trees: None,
                     ..clean_inputs()
                 },
             ),
@@ -1241,6 +1309,45 @@ mod tests {
             assert_eq!(reasons.len(), 1, "{needle}: {reasons:?}");
             assert!(reasons[0].contains(needle), "{needle}: {reasons:?}");
         }
+    }
+
+    /// D309: what the binary is checked against is the source tree, not the commit. A HEAD that moved to a commit with
+    /// the same ids (a docs-only commit) is no blocker; any other ids, a path list that is not the same, and an
+    /// unknown on either side are, whatever the commit says.
+    #[test]
+    fn a_new_commit_with_the_same_source_trees_is_no_blocker_and_any_other_trees_are() {
+        let moved = RunInputs {
+            head: Some("fedcba9876543210".to_owned()),
+            ..clean_inputs()
+        };
+        assert_eq!(run_blockers(&moved), Vec::<String>::new());
+        let stale = RunInputs {
+            head_trees: Some(trees_with_bench('c')),
+            ..moved
+        };
+        let reasons = run_blockers(&stale);
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(reasons[0].contains("the binary was built from source tree [bench bbbbbbbbbbbb] but HEAD holds [bench cccccccccccc]: rebuild"));
+        // A binary that embeds fewer paths (an older list) or the same ids in another order is not the same tree.
+        for other in [
+            trees()[..1].to_vec(),
+            trees().into_iter().rev().collect::<TreeIds>(),
+        ] {
+            let reasons = run_blockers(&RunInputs {
+                build_trees: Some(other),
+                ..clean_inputs()
+            });
+            assert_eq!(reasons.len(), 1, "{reasons:?}");
+            assert!(reasons[0].contains("rebuild"), "{reasons:?}");
+        }
+        // Unknown on both sides names the build side; unknown at run time names that.
+        let both = run_blockers(&RunInputs {
+            build_trees: None,
+            head_trees: None,
+            ..clean_inputs()
+        });
+        assert_eq!(both.len(), 1, "{both:?}");
+        assert!(both[0].contains("which source tree the binary was built from"));
     }
 
     fn cell(backend: &str, failed: bool) -> Value {

@@ -492,8 +492,10 @@ renderer.
    A run that is `--quick`, `--functional`, `--cold-only`, `--sizes`, asks for fewer than 30 samples, changes the settle,
    the window, the sample cap or the warm-up (`--settle-secs`, `--window-secs`, `--cap-secs`, `--warmup-secs`), is on a
    software adapter, is in the ablation group or has probe backends is never publishable, each with a named blocker. So
-   is a run whose compiled-in git HEAD differs from its run-time HEAD, or where either is unknown (build from the commit
-   you run). A quantity with fewer than 5 collected samples blocks its cell.
+   is a run whose compiled-in source-tree ids differ from those of its run-time HEAD, or where either is unknown (D309:
+   the ids are the git tree ids of `crates`, `bench`, the root `Cargo.toml`, `rust-toolchain.toml`, `.cargo` and
+   `tests/fixtures`, so a docs-only commit does not invalidate a binary; build at a commit whose covered source you
+   run). A quantity with fewer than 5 collected samples blocks its cell.
 2. Three complete runs of one session (the first start to the last end within 12 hours, distinct seeds), all checks
    passed, no failures, one route, one build, one adapter.
 3. A quiet window before every cell. The harness settles for 3 s, then samples a 2 s window at 4 Hz (8 samples) of the
@@ -699,9 +701,10 @@ No results are filed. Nothing here is publishable until three complete runs of o
 ## Reproducing
 
 From `bench/` (the bench is a workspace of its own; every cargo command there runs with `GUST_PROFILE=dev`; its
-`bench/target/` is gitignored, so the build leaves the tree clean). Build from a clean tree at the commit you will run:
-the binary embeds its build commit and whether tracked files had uncommitted changes then, and a run whose build commit
-differs from the checked-out one, or whose build was dirty (or whose build state is unknown), is not publishable.
+`bench/target/` is gitignored, so the build leaves the tree clean). Build from a clean tree at a commit whose covered source you will run:
+the binary embeds the source-tree ids of the covered paths (D309) and whether they had uncommitted changes then (untracked files included),
+and a run whose embedded ids differ from those of the checked-out commit, or whose build was dirty (or whose build state is
+unknown), is not publishable; the commit the run file names is the run-time one.
 
 ```text
 mkdir -p OUTSIDE_THE_WORK_TREE

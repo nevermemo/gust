@@ -1656,6 +1656,8 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       files in those paths, and the build script watches `bench` whole in the gate setting. Shown in a scratch
       tree: a docs-only commit leaves gust-bench Fresh, an untracked file under crates/ marks the build dirty,
       a new top-level file under bench/ reruns the script. Opus review: two rounds, ready; text nits open.
+    - m14.pfg2h read (D310): the 2^20 host reading on the RTX 5090, six seeds, five pairs: no cost at this
+      resolution (G/U 0.997 to 1.013, U2/U 0.986 to 1.009). `fuse(auto);` stays opt-in until the 890M half.
     - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
       guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
       2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no

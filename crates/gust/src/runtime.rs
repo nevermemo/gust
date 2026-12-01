@@ -485,6 +485,8 @@ impl<T> Index<u32> for Storage<'_, T> {
 /// let k: Key = keys[1];
 /// assert_eq!((k.hp, k.ty), (3, 4));
 /// assert_eq!(keys[0].hp, 1);
+/// let again = keys; // `Columns` is `Copy`: a use does not move it
+/// assert_eq!(again.len() + keys.len(), 4);
 /// ```
 #[derive(Clone, Copy, Debug)]
 pub struct Columns<'a, T> {

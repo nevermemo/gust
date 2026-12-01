@@ -460,6 +460,24 @@ pub enum Error {
         /// The name of the device's adapter.
         adapter: String,
     },
+    /// A kernel built with `GUST_DEBUG=1` (it has a hidden debug buffer) was launched through a path that does not
+    /// bind that buffer: a debug kernel runs through `submit_batch` and the typed calls built on it, as a single
+    /// blocking dispatch (slice m14.g3a1).
+    DebugPath {
+        /// The kernel's `module::name`.
+        kernel: String,
+    },
+    /// A batch of `dispatches` other than one included a kernel built with `GUST_DEBUG=1`: a debug kernel runs as a
+    /// single dispatch in this slice.
+    DebugBatch {
+        /// The number of dispatches in the batch.
+        dispatches: usize,
+    },
+    /// A kernel built with `GUST_DEBUG=1` was launched in a wasm32 build: the debug buffer is read back with a
+    /// blocking wait, which the browser has not.
+    DebugUnsupported,
+    /// The debug buffer a dispatch left behind could not be read; the text says why.
+    DebugReadback(String),
 }
 
 impl fmt::Display for Error {
@@ -819,6 +837,22 @@ impl fmt::Display for Error {
                 formatter,
                 "the device given to `set_default_device` (adapter `{adapter}`) was not opened or adopted with the `{}` capability this build was compiled for; pass `gust::capability::enabled()`",
                 capability.name(),
+            ),
+            Self::DebugPath { kernel } => write!(
+                formatter,
+                "kernel `{kernel}` was built with GUST_DEBUG=1 and has a hidden debug buffer that this launch path does not bind; run it as a single dispatch through `submit_batch` or a typed call",
+            ),
+            Self::DebugBatch { dispatches } => write!(
+                formatter,
+                "a batch of {dispatches} dispatches includes a kernel built with GUST_DEBUG=1; a debug kernel runs as a single dispatch (a batch of exactly one)",
+            ),
+            Self::DebugUnsupported => write!(
+                formatter,
+                "a kernel built with GUST_DEBUG=1 cannot run in a wasm32 build: its debug buffer is read back with a blocking wait",
+            ),
+            Self::DebugReadback(reason) => write!(
+                formatter,
+                "the debug buffer of a GUST_DEBUG=1 dispatch could not be read: {reason}",
             ),
         }
     }

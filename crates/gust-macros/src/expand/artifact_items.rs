@@ -98,12 +98,14 @@ pub(super) fn parameter_records(
         .collect())
 }
 
-/// Reads the two variables that decide what a kernel crate's expansion contains, so that rustc records them as
-/// dependencies of the crate (`option_env!` is tracked) and Cargo re-expands the `#[gpu_module]` module when either one
-/// changes: `GUST_PROFILE` (the profile, D44) and `GUST_EXPORT_DIR` (export mode, D46). The values are not used.
+/// Reads the three variables that decide what a kernel crate's expansion contains, so that rustc records them as
+/// dependencies of the crate (`option_env!` is tracked) and Cargo re-expands the `#[gpu_module]` module when any of them
+/// changes: `GUST_PROFILE` (the profile, D44), `GUST_EXPORT_DIR` (export mode, D46) and `GUST_DEBUG` (the debug build,
+/// m14.g3a1). The values are not used.
 pub(super) fn tracked_environment() -> TokenStream {
     quote! {
         const _: ::core::option::Option<&::core::primitive::str> = ::core::option_env!("GUST_PROFILE");
         const _: ::core::option::Option<&::core::primitive::str> = ::core::option_env!("GUST_EXPORT_DIR");
+        const _: ::core::option::Option<&::core::primitive::str> = ::core::option_env!("GUST_DEBUG");
     }
 }

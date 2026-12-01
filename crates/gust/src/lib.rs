@@ -204,6 +204,7 @@ pub mod batch;
 pub mod capability;
 pub mod capture;
 pub mod cpu;
+pub mod debug;
 mod descriptor;
 mod dispatch;
 mod enum_word;
@@ -281,6 +282,7 @@ pub use texture::{
 
 /// Names automatically imported into every `#[gpu_module]` module.
 pub mod prelude {
+    pub use crate::gpu_assert;
     pub use crate::math::{IVec2, IVec4, Mat2, Mat3, Mat4, UVec2, UVec4, Vec2, Vec3, Vec4};
     pub use crate::texture::{
         R32Float, R32Sint, R32Uint, Rg32Float, Rg32Sint, Rg32Uint, Rgba32Float, Rgba32Sint,

@@ -39,7 +39,8 @@ use crate::{
     diagnostics::{self, Code},
     expand::{ElementReject, Environment, Profile, element_types},
     par_for::{
-        Binding, Kind, Options, Plan, Raw, RawBinding, Scalar, StructElement, parse_options,
+        Binding, Kind, Options, Plan, Raw, RawBinding, Scalar, StructElement,
+        first_gpu_assert_in_closure, gpu_assert_refused, parse_options,
     },
 };
 
@@ -282,6 +283,12 @@ impl Input {
                 ));
             }
         };
+        // The stage's statements become a generated kernel's body, which the validator would accept an assertion in
+        // (m14.g3a1): refuse it here, as `par_for!` does, with the switch on or off. Both stages of a fused pair and
+        // every stage of a `gpu_batch!` come through this function.
+        if let Some(assertion) = first_gpu_assert_in_closure(&closure.body) {
+            return Err(gpu_assert_refused(assertion));
+        }
         let _ = input.parse::<Option<Token![,]>>()?;
         Ok(Self {
             second: None,

@@ -7,8 +7,8 @@ use crate::{
     gpu_jobs::{DEFAULT_GPU_JOBS, run_parallel_gpu_suite, step_label},
     lint::lint,
     process::{
-        require_command, run_cargo_test_captured_under, run_counted, run_counted_tool_free,
-        run_direct, without_colors,
+        require_command, run_cargo_test_captured_env, run_cargo_test_captured_under, run_counted,
+        run_counted_tool_free, run_direct, without_colors,
     },
     ui::check_ui,
     verify::{
@@ -77,6 +77,10 @@ pub(crate) enum Step {
     /// A `cargo test` call with named tests required (`NamedTests`), run in the workspace root: the helper-backed
     /// tests of `cargo-gust` and its variant gate (m8.x1), and the adapter tests of `gust-bench` in the Gpu suite (m14.benchgpu).
     Named(&'static NamedTests),
+    /// [`DEBUG_GPU_ARGS`] under `GUST_DEBUG=1` (m14.g3b): the `gpu_assert!` tests of `gust-compute-wgpu` on the adapter with
+    /// the debug switch on, each by name, and the run-time report text in the output. The file is `test = false`, so no
+    /// other step builds it (the shared target never sees the unit with the variable unset).
+    DebugGpu,
     /// Prints the adapter the Gpu suite's tests will open (`adapter_info`), so a log names the device it ran on.
     NameAdapter,
     /// A tool on `PATH`; a missing tool fails the suite by name.
@@ -178,6 +182,15 @@ const CORE_ARTIFACT_UNIT_TESTS: Step = Step::CountedCargo(&[
     "gust-compute",
     "--lib",
     "artifact::tests::",
+]);
+/// The `gust::debug` tests (the debug buffer's decoding, m14.g3b). Pure: no slangc, no GPU.
+const CORE_DEBUG_TESTS: Step = Step::CountedCargo(&[
+    "test",
+    "--locked",
+    "-p",
+    "gust-compute",
+    "--lib",
+    "debug::tests::",
 ]);
 const CORE_DIAGNOSTICS_TESTS: Step = Step::Cargo(&[
     "test",
@@ -552,6 +565,19 @@ pub(crate) fn run_bench_adapter_tests(root: &Path) -> Result<String, String> {
         BENCH_ADAPTER_TESTS.len()
     ))
 }
+/// How the Full mode of `verify` records the step that runs [`Step::DebugGpu`] (`.ai/VALIDATION.json`).
+pub(crate) const DEBUG_GPU_CHECK: &str = "test --suite Gpu (GUST_DEBUG=1 gpu_assert! tests)";
+
+/// Runs [`Step::DebugGpu`] exactly as the Gpu suite does (the same constants, the same judging of the output), for the
+/// Full mode of `verify`: one place, so the two cannot differ. Full's other cargo calls never build the `debug_assert`
+/// unit (the file is `test = false`), so the variable flips no shared unit.
+pub(crate) fn run_debug_adapter_tests(root: &Path) -> Result<String, String> {
+    Step::DebugGpu.run_in(root, &run_cargo_test_captured_under)?;
+    Ok(format!(
+        "the {} gpu_assert! tests of gust-compute-wgpu passed under GUST_DEBUG=1, each by name\n",
+        DEBUG_GPU_TESTS.len()
+    ))
+}
 const BENCH_GPU_ARGV: [&str; BENCH_TEST_HEAD.len() + BENCH_ADAPTER_TESTS.len()] = bench_argv(false);
 /// Its nested `cargo check` runs without `--locked`, so it relies on [`BENCH_CLIPPY`] having run first on the same lock.
 const BENCH_PRE_CHECK: Step = Step::Cargo(&[
@@ -581,6 +607,31 @@ pub(crate) const DIFFTEST_CARGO_CALLS: [&[&str]; 3] =
 pub(crate) const DIFFTEST_UNIT_STEPS: [Step; 3] = [DIFFTEST_CLIPPY, DIFFTEST_TESTS, DIFFTEST_CPU];
 /// The Gpu tier's differential batch: all eight seeds on the first adapter, and the `short_circuit` GPU test.
 const DIFFTEST_GPU: Step = Step::CheckDifftest(&[]);
+/// The `cargo test` call of [`Step::DebugGpu`]: the `gpu_assert!` tests of `gust-compute-wgpu`, one thread, with the
+/// output of passing tests shown (the report text is in it).
+pub(crate) const DEBUG_GPU_ARGS: [&str; 9] = [
+    "test",
+    "--locked",
+    "-p",
+    "gust-compute-wgpu",
+    "--test",
+    "debug_assert",
+    "--",
+    "--test-threads=1",
+    "--show-output",
+];
+/// The tests of `tests/debug_assert.rs`, each of which must pass under `GUST_DEBUG=1`.
+pub(crate) const DEBUG_GPU_TESTS: [&str; 7] = [
+    "a_failing_assert_reports_its_site_and_element",
+    "a_passing_assert_reports_nothing",
+    "the_cpu_twin_panics_on_a_failing_element_like_assert",
+    "more_failures_than_the_buffer_holds_are_counted_and_the_rest_not_recorded",
+    "a_two_dimensional_launch_reports_x_and_y",
+    "a_debug_kernel_runs_as_a_single_dispatch_only",
+    "the_launch_paths_that_cannot_bind_the_debug_buffer_name_it",
+];
+/// The beginning of the run-time report line a failing assert prints (GUST-R0003): present only if the switch was on.
+pub(crate) const DEBUG_GPU_REPORT_LINE: &str = "GUST-R0003 assertion failed";
 
 const ALL: [Suite; 7] = [
     Suite::Unit,
@@ -625,7 +676,7 @@ impl Suite {
     pub(crate) fn covers(self) -> &'static str {
         match self {
             Self::Unit => {
-                "macro validation and translation tests, xtask tests, lint, docs-check, check-arch, check-ui, check-cpu (the CPU twins of the examples against their host references), the gust::cpu unit tests, the gust::artifact tests (verify_artifact on a real precompiled fixture), the coretests_twin test (the scalar Rust core test cases on the CPU twin against their literals), the uniforms_twin test (the uniforms fixture on the CPU twin against a hand reference), the pixel_twin, textures_twin, parallel, routed_handle (the routed device handle without a GPU runtime) and toolchain test binaries, the doc tests of gust-compute that need no tool (every one but the twelve whose examples launch slangc or the native reflection helper; they run in Slangc) and the adapter-free doc tests of gust-compute-wgpu (its guide and four more; the rest of that crate's doc tests need an adapter and run in Gpu); both doc-test steps run in the environment of the CI job `unit` whatever the machine has: no Slang variable, no reflection helper, no PATH folder with a Slang tool, an empty GUST_SLANG_HOME, and for the wgpu one no Vulkan driver; the tests of cargo-gust that need no helper, clippy and check of gust and gust-wgpu without default features (the slang-runtime off state), the format check and clippy of the fixture workspace tests/precompiled (CI runs them in the job `precompiled`), the format check, clippy, tests of gust-bench (with no Vulkan driver) and `cargo gust check --allow-slang-mismatch` of gust-bench-pre (the unit job has no helper to read the Slang version) in the benchmark workspace bench/ (a workspace of its own),the format check, clippy and tests of the harness crate tests/difftest (a workspace of its own; CI runs them in the job `difftest`, and `--skip-difftest` leaves all but the format check out of the `unit` and `slang` jobs), and the differential batch of seeds 1 to 4 in its CPU-only mode (64 generated kernels: an independent interpreter against the CPU twin, report.json judged by cargo xtask check-difftest); no external tools"
+                "macro validation and translation tests, xtask tests, lint, docs-check, check-arch, check-ui, check-cpu (the CPU twins of the examples against their host references), the gust::cpu unit tests, the gust::artifact tests (verify_artifact on a real precompiled fixture), the gust::debug tests (the debug buffer's decoding), the coretests_twin test (the scalar Rust core test cases on the CPU twin against their literals), the uniforms_twin test (the uniforms fixture on the CPU twin against a hand reference), the pixel_twin, textures_twin, parallel, routed_handle (the routed device handle without a GPU runtime) and toolchain test binaries, the doc tests of gust-compute that need no tool (every one but the twelve whose examples launch slangc or the native reflection helper; they run in Slangc) and the adapter-free doc tests of gust-compute-wgpu (its guide and four more; the rest of that crate's doc tests need an adapter and run in Gpu); both doc-test steps run in the environment of the CI job `unit` whatever the machine has: no Slang variable, no reflection helper, no PATH folder with a Slang tool, an empty GUST_SLANG_HOME, and for the wgpu one no Vulkan driver; the tests of cargo-gust that need no helper, clippy and check of gust and gust-wgpu without default features (the slang-runtime off state), the format check and clippy of the fixture workspace tests/precompiled (CI runs them in the job `precompiled`), the format check, clippy, tests of gust-bench (with no Vulkan driver) and `cargo gust check --allow-slang-mismatch` of gust-bench-pre (the unit job has no helper to read the Slang version) in the benchmark workspace bench/ (a workspace of its own),the format check, clippy and tests of the harness crate tests/difftest (a workspace of its own; CI runs them in the job `difftest`, and `--skip-difftest` leaves all but the format check out of the `unit` and `slang` jobs), and the differential batch of seeds 1 to 4 in its CPU-only mode (64 generated kernels: an independent interpreter against the CPU twin, report.json judged by cargo xtask check-difftest); no external tools"
             }
             Self::Cpu => {
                 "the production CPU target (GUST_PROFILE=cpu) on the fixture tests/cpu-target: the kernels build in release, run on gust::cpu::CpuDevice and equal independent host references; the binary holds no compiler, helper or GPU runtime; gust-wgpu refuses the profile; the cfg(test) and --cfg gust_dual builds keep one impl; the profile flips rebuild correctly; cargo only"
@@ -640,7 +691,7 @@ impl Suite {
                 "the D17 layout gate: native reflection helper, core and wgpu reflection tests, and the naga layout gate (every fixture's WGSL checked by wgpu's naga against the descriptors' layouts)"
             }
             Self::Gpu => {
-                "the adapter named in the log (adapter_info), all gust-wgpu tests (the doc tests of that crate included) on the first Vulkan adapter wgpu finds (their `test result:` lines checked against GPU_SUITE_PIN, as in verify --mode gpu), then all gust-algo tests (the reduce and scan calls, their dispatch counts and the float bound on the adapter; its `gpu::` tests are pinned by name), then the 14 tests of gust-bench that open an adapter (the `gust_gpu` and `wgsl_wgpu` tests of the benchmark workspace bench/, each required ok by name), then the differential batch of all 8 seeds (128 generated kernels: interpreter, CPU twin and GPU compared; report.json judged by cargo xtask check-difftest), the short_circuit GPU test of tests/difftest and the same batch again under GUST_PROFILE=dev+subgroups (judged the same way; every program must report the `subgroups` capability from its own build, and its exported records must be byte for byte those of the `dev` batch). The dev+subgroups batch opens its device with the subgroups capability, so the first Vulkan adapter must offer subgroup operations or the suite fails with MissingCapability"
+                "the adapter named in the log (adapter_info), all gust-wgpu tests (the doc tests of that crate included) on the first Vulkan adapter wgpu finds (their `test result:` lines checked against GPU_SUITE_PIN, as in verify --mode gpu), then all gust-algo tests (the reduce and scan calls, their dispatch counts and the float bound on the adapter; its `gpu::` tests are pinned by name), then the 14 tests of gust-bench that open an adapter (the `gust_gpu` and `wgsl_wgpu` tests of the benchmark workspace bench/, each required ok by name), then `tests/debug_assert.rs` under `GUST_DEBUG=1` (the `gpu_assert!` tests with the switch on, each ok by name and a GUST-R0003 line in the output; the file is `test = false`, so this step is the only one that builds it), then the differential batch of all 8 seeds (128 generated kernels: interpreter, CPU twin and GPU compared; report.json judged by cargo xtask check-difftest), the short_circuit GPU test of tests/difftest and the same batch again under GUST_PROFILE=dev+subgroups (judged the same way; every program must report the `subgroups` capability from its own build, and its exported records must be byte for byte those of the `dev` batch). The dev+subgroups batch opens its device with the subgroups capability, so the first Vulkan adapter must offer subgroup operations or the suite fails with MissingCapability"
             }
             Self::Full => {
                 "the release gate: lint, fmt, clippy, workspace tests, the fmt, clippy and tests of the harness crate tests/difftest, the release-profile Slang tests of the gust library and the release-profile known-mismatch ledger, examples (including `subgroup-reduce`, run under GUST_PROFILE=native+subgroups from its committed artifacts, which also needs an adapter with subgroup operations), the whole Gpu suite again under GUST_PROFILE=dev+subgroups (the pinned gust-wgpu targets, then all of gust-algo, so that its subgroup body runs in the release gate), artifacts and SPIR-V validation, check-dual in full mode, then the whole check-precompiled, the whole check-web (Chrome with a WebGPU adapter; a missing one fails the suite, only `cargo xtask check-full --skip-web` goes without, and records that) and, last, check-difftest (all 8 seeds on the adapter, the short_circuit GPU test and the dev+subgroups batch with its byte compare); the 14 adapter tests of gust-bench run once on the adapter, after the dev+subgroups Gpu pass, through the same list as the Gpu suite; the rest of bench/ (its fmt, clippy and tool-free tests, check-bench) is not run; writes .ai/VALIDATION.json"
@@ -682,6 +733,7 @@ impl Suite {
             Step::CheckCpu,
             CORE_CPU_TESTS,
             CORE_ARTIFACT_UNIT_TESTS,
+            CORE_DEBUG_TESTS,
             CORE_ARTIFACT_TESTS,
             CORE_CORETESTS_TWIN,
             CORE_UNIFORMS_TWIN,
@@ -728,6 +780,7 @@ impl Suite {
                 Step::GpuSuite,
                 Step::AlgoGpuSuite,
                 Step::Named(&BENCH_GPU_TESTS),
+                Step::DebugGpu,
                 DIFFTEST_GPU,
             ],
             Self::Full => vec![Step::Verify(VerifyMode::Full, true)],
@@ -754,6 +807,7 @@ impl Step {
                 Some(profile) => format!("GUST_PROFILE={profile} cargo {}", tests.args.join(" ")),
                 None => format!("cargo {}", tests.args.join(" ")),
             },
+            Self::DebugGpu => format!("GUST_DEBUG=1 cargo {}", DEBUG_GPU_ARGS.join(" ")),
             Self::NameAdapter => format!("name the adapter: cargo {}", ADAPTER_INFO_ARGS.join(" ")),
             Self::RequireTool(tool) => format!("require {tool} on PATH"),
             Self::Lint => "cargo xtask lint".to_owned(),
@@ -822,6 +876,31 @@ impl Step {
                         .profile
                         .map_or_else(String::new, |profile| format!(" (GUST_PROFILE={profile})")),
                     absent.join("`, `")
+                ))
+            }
+            Self::DebugGpu => {
+                let call: Vec<String> =
+                    DEBUG_GPU_ARGS.iter().map(|arg| (*arg).to_owned()).collect();
+                let (_, stdout) =
+                    run_cargo_test_captured_env(&root, &call, &[("GUST_DEBUG", "1")])?;
+                let missing = tests_not_ok(&stdout, &DEBUG_GPU_TESTS);
+                if !missing.is_empty() {
+                    return Err(format!(
+                        "GUST_DEBUG=1 cargo {}: the test(s) `{}` did not run and pass (DEBUG_GPU_TESTS in xtask/src/suite.rs names them)",
+                        call.join(" "),
+                        missing.join("`, `")
+                    ));
+                }
+                let plain = without_colors(&stdout);
+                if plain
+                    .lines()
+                    .any(|line| line.trim().starts_with(DEBUG_GPU_REPORT_LINE))
+                {
+                    return Ok(());
+                }
+                Err(format!(
+                    "GUST_DEBUG=1 cargo {}: the tests passed, but no output line starts `{DEBUG_GPU_REPORT_LINE}`: nothing shows that the switch reached the build",
+                    call.join(" ")
                 ))
             }
             Self::NameAdapter => {

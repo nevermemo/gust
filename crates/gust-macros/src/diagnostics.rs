@@ -125,8 +125,11 @@ codes! {
     /// A module-level `const` outside the accepted form (`const NAME: u32 = 4096;`: one of `u32`, `i32`, `f32` or
     /// `bool`, one literal, not generic), or a pattern that is the bare name of one.
     ConstForm = 127 => "GUST-E0127";
-
-    // (E0128 is the instance-list code of slice m14.g1.)
+    /// An instance list of a generic kernel that is not one of its forms: no `instances(..)` on a generic kernel, one
+    /// on a kernel with no type parameter, a malformed or empty list, a duplicate or clashing instance name, a type
+    /// parameter that is unknown, missing or named twice, a type that is not a struct or enum of the module,
+    /// `#[variant(of = ..)]` of a generic kernel, or `requires(..)` on one (slice m14.g1).
+    InstanceList = 128 => "GUST-E0128";
     /// A column group `Columns<K>` outside its one form: a read-only kernel parameter naming a struct of the module with
     /// named fields of buffer-element types (a 32-bit scalar, a buffer-layout vector or matrix, a struct of the module;
     /// not `bool` or an enum), used only as `let k: K = keys[i];`, `keys[i].field` and `keys.len()` with an index that
@@ -502,6 +505,17 @@ codes! {
     /// module, the `#[gpu_fn]` function or the `par_for!` call.
     GustMetadata = 753 => "GUST-E0753";
 
+    // E0760 to E0763: the debug build, `GUST_DEBUG=1` (m14.g3a1, D240).
+    /// A `gpu_assert!` that is not one expression: no argument, a message or a format string, or a body that does
+    /// not parse as an expression.
+    GpuAssertForm = 760 => "GUST-E0760";
+    /// A `gpu_assert!` outside a kernel body: in a helper function, a method or a closure.
+    GpuAssertPlace = 761 => "GUST-E0761";
+    /// A kernel whose storage buffers leave no binding for the hidden debug buffer of `GUST_DEBUG=1`.
+    DebugBindingBudget = 762 => "GUST-E0762";
+    /// `GUST_DEBUG=1` together with `GUST_EXPORT_DIR`: the export record has no schema for a debug kernel yet.
+    DebugWithExport = 763 => "GUST-E0763";
+
     // E08xx: rejections only the emitter makes, after validation passed.
     /// A kernel parameter that is neither a resource nor the dispatch thread.
     EntryPointParameter = 801 => "GUST-E0801";
@@ -664,6 +678,12 @@ pub(crate) fn meta_error(
     message: impl Display,
 ) -> syn::Error {
     meta.error(format!("[{}] {message}", code.text()))
+}
+
+/// `error` with `suffix` after the message of every error it combines, each at its own span: the code stays first.
+/// For an error found in a kernel an instance list made (slice m14.g1), which then names the instance.
+pub(crate) fn annotate(error: &syn::Error, suffix: &str) -> syn::Error {
+    map_messages(error, |message| format!("{message} {suffix}"))
 }
 
 /// The errors a pass collects while it goes on past the first one, in the order they were found (`syn::Error::combine`
@@ -1526,6 +1546,7 @@ mod tests {
             || file.ends_with("src/tests/routes.rs")
             || file.ends_with("src/tests/consts.rs")
             || file.ends_with("src/tests/pad.rs")
+            || file.ends_with("tests/instances.rs")
             || file.ends_with("src/validate/tests.rs")
             || file.ends_with("src/validate/limits.rs")
             || file.ends_with("src/validate/classify/tests.rs")

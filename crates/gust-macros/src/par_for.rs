@@ -189,6 +189,9 @@ impl Parse for Raw {
             .into_iter()
             .collect();
         let body: syn::Block = input.parse()?;
+        if let Some(assertion) = first_gpu_assert(&body) {
+            return Err(gpu_assert_refused(assertion));
+        }
         if !input.is_empty() {
             return Err(diagnostics::error(
                 Code::ParForForm,
@@ -205,6 +208,42 @@ impl Parse for Raw {
             structs: Vec::new(),
         })
     }
+}
+
+/// The first `gpu_assert!` anywhere in a syntax tree, if there is one (m14.g3b: a debug assertion is a kernel's, and the
+/// kernel of a `par_for!` or a `gpu_task!` is generated; the first stage refuses it).
+struct SeekAssert(Option<syn::Macro>);
+
+impl<'ast> syn::visit::Visit<'ast> for SeekAssert {
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if self.0.is_none() && crate::slang::debug::is_assert(mac) {
+            self.0 = Some(mac.clone());
+        }
+    }
+}
+
+/// The first `gpu_assert!` anywhere in the body of a `par_for!`.
+fn first_gpu_assert(body: &syn::Block) -> Option<syn::Macro> {
+    let mut seek = SeekAssert(None);
+    syn::visit::Visit::visit_block(&mut seek, body);
+    seek.0
+}
+
+/// The first `gpu_assert!` anywhere in the closure body of a `gpu_task!` stage (and so of a `gpu_batch!` stage).
+pub(crate) fn first_gpu_assert_in_closure(body: &syn::Expr) -> Option<syn::Macro> {
+    let mut seek = SeekAssert(None);
+    syn::visit::Visit::visit_expr(&mut seek, body);
+    seek.0
+}
+
+/// GUST-E0761 for a `gpu_assert!` found in a generated kernel's body: the same error with the switch on or off.
+pub(crate) fn gpu_assert_refused(assertion: syn::Macro) -> syn::Error {
+    diagnostics::error(
+        Code::GpuAssertPlace,
+        assertion,
+        "`gpu_assert!` stands in the body of a `#[kernel]` function, not in the body of a `par_for!`, a `gpu_task!` \
+         or a stage of a `gpu_batch!`: write the kernel as a `#[gpu_module]` function to assert in it",
+    )
 }
 
 /// The keyword clauses in front of the loop.

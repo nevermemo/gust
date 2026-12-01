@@ -99,6 +99,29 @@ pub(crate) fn subgroup_operation(call: &syn::ExprCall) -> Option<&'static str> {
         .map(|(operation, _)| *operation)
 }
 
+/// The first call of `expression` that the barrier and uniformity rules govern: `workgroup_barrier` or a subgroup
+/// operation. Those rules walk the syntax tree and do not read the tokens of a macro, so a `gpu_assert!` condition (a
+/// macro the validator parses itself) is checked here instead (m14.g3b): the call is refused there, and no rule has to
+/// see it.
+pub(crate) fn synchronising_call(expression: &syn::Expr) -> Option<&'static str> {
+    struct Seek(Option<&'static str>);
+    impl<'ast> Visit<'ast> for Seek {
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if self.0.is_none() {
+                self.0 = if is_barrier_call(call) {
+                    Some("workgroup_barrier")
+                } else {
+                    subgroup_operation(call)
+                };
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
+    }
+    let mut seek = Seek(None);
+    seek.visit_expr(expression);
+    seek.0
+}
+
 /// Whether `function` calls a subgroup operation anywhere.
 pub(crate) fn has_subgroup_call(function: &syn::ItemFn) -> bool {
     let mut finder = Finder::default();

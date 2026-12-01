@@ -70,6 +70,8 @@ pub(super) struct RestrictedVisitor {
     /// one is GUST-E0330. The names are unique in a function and apart from every other binding (GUST-E0328), so the
     /// set needs no shadowing rules; it is restored at the end of a block.
     pub(super) closures: HashSet<String>,
+    /// Whether the function is a kernel (not a helper, a method or a closure): `gpu_assert!` stands only there.
+    pub(super) in_kernel: bool,
     pub(super) errors: diagnostics::Collector,
 }
 
@@ -104,6 +106,7 @@ impl RestrictedVisitor {
             index_depth: 0,
             len_casts: HashSet::new(),
             closures: HashSet::new(),
+            in_kernel: false,
             errors: diagnostics::Collector::default(),
         }
     }

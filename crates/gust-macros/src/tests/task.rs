@@ -833,3 +833,19 @@ fn a_shape_that_calls_a_function_named_fused_is_not_the_clause() {
     assert!(text.contains("fused (2u32)"), "{text}");
     assert_eq!(scratch.files(".kernel.json").len(), 1);
 }
+
+#[test]
+fn a_gpu_assert_in_a_gpu_task_closure_is_refused_with_the_switch_on_or_off() {
+    // The kernel of a `gpu_task!` is generated, so its closure has no place for a debug assertion (m14.g3a1).
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        for input in [
+            "n, [a: &[f32]], |i| -> f32 { gpu_assert!(a[i] < 10.0); a[i] }",
+            // nested in a block of the body, and in an in-place stage
+            "n, [a: &[f32]], |i| -> f32 { if a[i] > 0.0 { gpu_assert!(a[i] < 10.0); } a[i] }",
+            "&mut data, [data: &mut [f32]], |i| { gpu_assert!(data[i] < 10.0); data[i] = 1.0; }",
+        ] {
+            rejected(input, Code::GpuAssertPlace);
+        }
+    }
+}

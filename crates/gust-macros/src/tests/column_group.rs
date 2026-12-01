@@ -300,8 +300,8 @@ fn field_types_a_buffer_holds_are_accepted() {
     // Each accepted kind of element goes through the whole expansion (the validator and the emitter included), not the
     // pass alone: a 32-bit scalar, a vector and a matrix with a buffer layout, and a struct of the module.
     for field in [
-        "f32", "i32", "u32", "Vec2", "Vec4", "IVec2", "IVec4", "UVec2", "UVec4", "Mat2", "Mat4",
-        "Inner",
+        "f32", "i32", "u32", "float", "int", "uint", "Vec2", "Vec4", "IVec2", "IVec4", "UVec2",
+        "UVec4", "Mat2", "Mat4", "Inner",
     ] {
         let source = format!(
             "mod m {{ pub struct Inner {{ pub a: u32 }} pub struct Row {{ pub v: {field} }} \
@@ -379,7 +379,17 @@ fn only_a_struct_enum_or_trait_named_columns_shadows_the_group_type() {
             "{items}"
         );
     }
-    // A type of the name does, and a path through the crate still spells the group type.
+    // A type of the name does, and a path through the crate still spells the group type: the kernel parameter
+    // `gust::Columns<KeyA>` of a module that declares its own `Columns` is lowered. (Only a first segment `gust` is
+    // recognised: a path through a re-export crate, `#[gpu_module(crate = ..)]`, does not override the module's own
+    // `Columns`.)
+    let (_, groups) = lowered(&module_text(
+        "pub struct Columns { pub n: u32 }",
+        "keys: gust::Columns<KeyA>",
+        "out[id.x] = keys.len();",
+    ))
+    .unwrap();
+    assert_eq!(groups.of("run").len(), 1);
     refused(&module_text(
         "pub struct Columns { pub n: u32 } fn helper(c: gust::Columns<KeyA>) -> u32 { 1u32 }",
         "keys: gust::Columns<KeyA>",
@@ -510,7 +520,9 @@ fn a_type_parameter_that_nothing_replaced_is_refused() {
     let source = "mod m { pub trait Key { fn key(&self) -> u32; } \
         #[kernel(workgroup_size(64, 1, 1))] pub fn run<K: Key>(id: SV_DispatchThreadID, keys: Columns<K>, \
          mut out: RWStructuredBuffer<uint>) { out[id.x] = 1u32; } }";
-    refused(source);
+    // G1's instance pass meets the generic kernel first: no `instances(..)` is GUST-E0128, not E0129.
+    let error = expanded(source).expect_err(source);
+    assert_code_for(&error, Code::InstanceList, source);
 }
 
 #[test]
@@ -862,4 +874,53 @@ fn a_bare_columns_of_the_user_in_a_par_for_body_is_not_a_column_group() {
     )
     .expect_err("the angle spelling of the same body");
     assert!(message.starts_with("[GUST-E0129]"), "{message}");
+}
+
+#[test]
+fn a_generic_kernel_with_a_group_is_gust_e0114_until_the_signature_rule_allows_it() {
+    // The signature rule of m14.g1 lets a bare type parameter stand only in a buffer type, and it fires in the
+    // instance pass, before the column pass: the generic form of a group is not available yet.
+    let source = "mod m { pub trait Key { fn key(&self) -> u32; } \
+        pub struct KeyA { pub hp: u32 } impl Key for KeyA { fn key(&self) -> u32 { self.hp } } \
+        #[kernel(workgroup_size(64, 1, 1), instances(run_a(K = KeyA)))] \
+        pub fn run<K: Key>(id: SV_DispatchThreadID, keys: Columns<K>, mut out: RWStructuredBuffer<uint>) { \
+         out[id.x] = 1u32; } }";
+    let error = expanded(source).expect_err(source);
+    assert_code_for(&error, Code::ExternOrGenericFunction, source);
+}
+
+#[test]
+fn a_macro_that_names_the_group_is_refused_and_the_local_form_is_accepted_with_the_switch_on_and_off()
+ {
+    // `gpu_assert!` (m14.g3a1) cannot name a group: the tokens of a macro are not rewritten.
+    for on in [false, true] {
+        let _switch = crate::slang::debug::force_switch(on);
+        let refused_form = module_text(
+            "",
+            "keys: Columns<KeyA>",
+            "gpu_assert!(keys[id.x].hp < 64u32); out[id.x] = 1u32;",
+        );
+        let error = expanded(&refused_form).expect_err(&refused_form);
+        assert_code_for(&error, Code::ColumnGroup, &refused_form);
+        assert!(
+            error.to_string().contains("names the column group"),
+            "{error}"
+        );
+        let local_form = module_text(
+            "",
+            "keys: Columns<KeyA>",
+            "let hp: u32 = keys[id.x].hp; gpu_assert!(hp < 64u32); out[id.x] = hp;",
+        );
+        expanded(&local_form).unwrap_or_else(|error| panic!("switch {on}: {error}"));
+    }
+}
+
+#[test]
+fn a_bare_columns_path_in_a_body_is_refused_in_a_module() {
+    // The expression rule refuses the bare spelling as the type rule does (module mode): `Columns::new(..)`.
+    refused(&module_text(
+        "",
+        "keys: Columns<KeyA>",
+        "let r = Columns::new(0u32); out[id.x] = keys.len();",
+    ));
 }

@@ -24,6 +24,7 @@
 mod collision_tests;
 pub(crate) mod collisions;
 pub(crate) mod consts;
+pub(crate) mod debug;
 pub(crate) mod div_table;
 pub(crate) mod guards;
 pub(crate) mod mul_table;

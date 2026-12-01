@@ -7,17 +7,33 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- A read-only column group in kernels (m14.c1, D3xx): a parameter `keys: Columns<K>`, with `K` a struct of the module,
+- A read-only column group in kernels (m14.c1, D314): a parameter `keys: Columns<K>`, with `K` a struct of the module,
   is lowered by the macro to one read-only buffer per field of `K`, named `{param}_{field}` in field order (`keys_hp`,
   `keys_ty`), and read as `let k: K = keys[i];`, `keys[i].field` or `keys.len()` with an index that is a local name, a
   literal or a field path. The lowered kernel is the hand-flattened kernel (same Slang, byte for byte), and a view
-  struct binds exactly the columns it names (the generic form, one body over several view structs, is built on
-  m14.g1 and its tests are owed). A column is a 32-bit scalar, a buffer-layout vector or matrix, or a struct of the
-  module (`bool` and enums are refused). New code GUST-E0129 for the column group errors (a `#[gpu_fn]` parameter is
-  GUST-E0714 and a `par_for!` binding GUST-E0720 as before); new type `gust::Columns<'a, T>` (the Rust shadow of a
+  struct binds exactly the columns it names. The generic form (one body over several view structs) is not available
+  yet: `Columns<K>` in a generic kernel is GUST-E0114 until a later round allows it in the signature rule of m14.g1.
+  A column is a 32-bit scalar, a buffer-layout vector or matrix, or a struct of the
+  module (`bool` and enums are refused). A macro that names the group, such as `gpu_assert!(keys[i].hp < 64u32)`, is
+  refused: read the column into a local first. New code GUST-E0129 for the column group errors (a `#[gpu_fn]`
+  parameter is GUST-E0714 and a `par_for!` binding GUST-E0720 as before); new type `gust::Columns<'a, T>` (the Rust shadow of a
   group: a slice of rows, never built by the twin).
   Read-only: `RWColumns` is refused. The generated parameter names are permanent surface. Integer columns only were run
   on the GPU (RTX 5090); the Radeon 890M half is owed.
+- `gpu_assert!(condition);` in a kernel body (m14.g3a1, D313): with `GUST_DEBUG` unset it emits nothing (kernel
+  text, content key, goldens and records unchanged); with `GUST_DEBUG=1` a failing invocation records its site and
+  element and runs on, and the host reports `GUST-R0003` lines through `HeadlessDevice::take_debug_reports`. On the
+  CPU twin it is `assert!`. New codes GUST-E0760 to GUST-E0763. Limits: one native dispatch the host waits for, a
+  `grid` kernel, no split variant, no export mode. Measured on the RTX 5090 only; Radeon 890M not measured, owed.
+- Generic kernels by declared instances (m14.g1, D312): `#[kernel(.., instances(place_a(K = KeyA), place_b(K = KeyB)))]
+  pub fn place<K: Key + Copy>(..)` becomes one ordinary kernel per instance in `#[gpu_module]`, before validation; each
+  instance has its own handle, descriptor, entry point (`gpu_{module}_{name}`), artifact and record, and the Slang of an
+  instance is the Slang of the kernel written by hand. The generic function is kept as a private function that rustc
+  checks against its bounds. New code GUST-E0128 (instance list); a generic kernel with no list, which was
+  GUST-E0114, is now GUST-E0128. No other kernel's Slang or artifact key changes. Limits: `T` is a whole type (the element of a
+  buffer, a `let` annotation, or a whole value parameter, which the emitter then refuses with GUST-E0801 as it
+  does for the kernel written by hand; no `T::f()`, `T { .. }`, patterns or macros on it), a scalar needs a wrapper struct, no `#[variant]` or
+  `requires(..)` on a generic kernel or its instances. Measured on the RTX 5090 only; Radeon 890M not measured, owed.
 - `fuse(auto);` in `gpu_batch!` (m14.pfg1, D306): an eligible sibling pair runs as one fused kernel only in a
   frame of at least 2^22 rows on a native GPU, else as the two stages written; on wasm32 and the default CPU twin
   it runs as written. `fuse(on);` and the default are unchanged.

@@ -154,11 +154,21 @@ pub struct KernelDescriptor {
     /// content key of this descriptor: the variant has a key of its own, from its own text. The derived
     /// `PartialEq`/`Eq` compare it.
     pub split: Option<&'static KernelDescriptor>,
+    /// The debug facts of this kernel (m14.g3a1, D240), or `None`. `Some` only for a kernel built with `GUST_DEBUG=1`
+    /// whose body has a `gpu_assert!`: its `parameters` then end with one hidden storage parameter, `__gust_debug`
+    /// (the binding in [`DebugInfo::binding`](crate::debug::DebugInfo::binding)), which a typed call does not bind
+    /// (it is not one of the call's `N` arguments) and which the host that runs the kernel fills in. `None` for every
+    /// other kernel and for every descriptor built by hand ([`KernelDescriptor::new`]). The derived
+    /// `PartialEq`/`Eq` compare it.
+    pub debug: Option<&'static crate::debug::DebugInfo>,
 }
 
 /// The name of the hidden uniform of a split variant ([`KernelDescriptor::split`]), as its parameter descriptor and its
 /// Slang declaration spell it.
 const LAUNCH_BASE_NAME: &str = "__gust_launch_base";
+
+/// The name of the hidden storage buffer of a debug kernel ([`KernelDescriptor::debug`]).
+const DEBUG_NAME: &str = "__gust_debug";
 
 /// The layout of the hidden uniform of a split variant: a struct of four `u32` (`x`, `y`, `z`, padding), 16 bytes.
 const LAUNCH_BASE_LAYOUT: crate::TypeLayout = {
@@ -433,6 +443,7 @@ impl KernelDescriptor {
             requires: &[],
             target: Target::Gpu,
             split: None,
+            debug: None,
         }
     }
 
@@ -523,6 +534,29 @@ impl KernelDescriptor {
         self
     }
 
+    /// The descriptor with `debug` as its [`debug`](Self::debug). For the `#[gpu_module]` macro and tests.
+    #[doc(hidden)]
+    pub const fn with_debug(mut self, debug: Option<&'static crate::debug::DebugInfo>) -> Self {
+        self.debug = debug;
+        self
+    }
+
+    /// The parameter descriptor of the hidden debug buffer of a kernel built with `GUST_DEBUG=1`, at `binding` of group
+    /// 0. The `#[gpu_module]` macro calls this; support surface, not covered by the stability promise.
+    #[doc(hidden)]
+    pub const fn __gust_debug_parameter(binding: u32) -> ParameterDescriptor {
+        ParameterDescriptor {
+            name: DEBUG_NAME,
+            rust_type: "u32",
+            kind: ParameterKind::Storage,
+            access: Access::ReadWrite,
+            resource_layout: Some(crate::ResourceLayout::storage_v1(
+                crate::TypeLayout::scalar("u32", crate::ScalarKind::U32),
+            )),
+            binding: Some(ResourceBinding { group: 0, binding }),
+        }
+    }
+
     /// The parameter descriptor of the hidden uniform of a split variant, at `binding` of group 0. The `#[gpu_module]`
     /// macro calls this; support surface, not covered by the stability promise.
     #[doc(hidden)]
@@ -572,6 +606,7 @@ impl KernelDescriptor {
             requires,
             target,
             split,
+            debug: None,
         }
     }
 

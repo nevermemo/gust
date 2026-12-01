@@ -10,8 +10,9 @@
 //! views are per kernel.
 //!
 //! The pass runs in [`super::prepare_user_module`] after the instances of a generic kernel (slice m14.g1) and before
-//! [`super::variant::lower`] and [`super::pad::apply`]. The generic form of a group is owed to the tests of the slice
-//! that follows the merge of m14.g1. It lowers the `#[kernel]` and
+//! [`super::variant::lower`] and [`super::pad::apply`]. The generic form of a group (`Columns<K>` in a generic kernel)
+//! is not available yet: the signature rule of m14.g1 (`validate::generics`) refuses `Columns<K>` in a generic kernel
+//! with GUST-E0114 before this pass runs, until a later round allows it there. The pass lowers the `#[kernel]` and
 //! `#[variant]` functions of a module and refuses every other place a `Columns<..>` type could stand (GUST-E0129), so
 //! that no `Columns` type ever reaches the validator, where it would read as a value parameter. The generated names are
 //! host-visible (descriptor, typed call order), so the naming rule is permanent surface.
@@ -307,7 +308,7 @@ impl Leftover<'_> {
                 span,
                 "`Columns<K>` is a kernel parameter and nothing else: it is lowered to one buffer per field of `K` in a \
                  `#[kernel]` or `#[variant]` function, and cannot be a helper, closure or method parameter, a \
-                 `#[gpu_fn]` parameter, a field, a result, a `let` type, a call path (`Columns::<K>::new(..)`) or \
+                 field, a result, a `let` type, a call path (`Columns::<K>::new(..)`) or \
                  nested in another type; read the columns in the kernel and pass the values on",
             ),
         });
@@ -330,14 +331,15 @@ impl<'ast> Visit<'ast> for Leftover<'_> {
         }
     }
 
-    /// An expression path that carries the group type's arguments (`Columns::<K>::new(..)`): not a type path, so the
-    /// type rule does not see it.
+    /// An expression path that carries the group type's arguments (`Columns::<K>::new(..)`), or, in module mode, names
+    /// it with none (`Columns::new(..)`): not a type path, so the type rule does not see it.
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
         if self.error.is_none() {
             let spelled = path.path.segments.iter().find_map(|segment| {
-                matches!(segment.arguments, syn::PathArguments::AngleBracketed(_))
-                    .then(|| spelling_of(&segment.ident, &path.path, self.context))
-                    .flatten()
+                (!self.angle_only
+                    || matches!(segment.arguments, syn::PathArguments::AngleBracketed(_)))
+                .then(|| spelling_of(&segment.ident, &path.path, self.context))
+                .flatten()
             });
             if let Some(which) = spelled {
                 self.refuse_spelling(which, path);

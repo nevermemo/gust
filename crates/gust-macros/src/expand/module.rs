@@ -23,6 +23,9 @@ pub(super) struct BuiltBody {
     /// The split variant of the body (m11.g4a): `Some` for every body of a `grid` kernel built for the GPU; only the
     /// selected body's is in the descriptor.
     pub(super) split: Option<SplitBody>,
+    /// The debug facts of a `GUST_DEBUG=1` kernel with a `gpu_assert!` (m14.g3a1): the hidden binding, the file the
+    /// sites are recorded under and the sites.
+    pub(super) debug: Option<(u32, String, Vec<crate::slang::debug::AssertSite>)>,
     /// The renamed function (`__gpu_typecheck_*`), for the proof that a variant has its kernel's signature.
     pub(super) typecheck: syn::Ident,
 }
@@ -283,6 +286,33 @@ pub(super) fn expand_validated_with(
         let reported = reported_file(original_kernel, environment);
         let source_origin = source_origin(reported.as_deref(), manifest_dir, &emitted.lines);
         let slang_source = emitted.source;
+        // The `GUST_DEBUG=1` build of a kernel with a `gpu_assert!` (m14.g3a1): its Slang declares one more buffer after
+        // the kernel's own bindings, and the descriptor says so. The export record has no schema for it yet, so export
+        // mode refuses it, and a debug kernel has no split variant (a launch past the device's limit is refused).
+        let debug_sites = emitted.sites;
+        if !debug_sites.is_empty() && export_mode {
+            return Err(diagnostics::error(
+                Code::DebugWithExport,
+                &function.sig,
+                "`GUST_DEBUG=1` and `GUST_EXPORT_DIR` together: the export record has no layout for the hidden debug \
+                 buffer yet, so a kernel with a `gpu_assert!` cannot be exported: build without `GUST_DEBUG` to export",
+            ));
+        }
+        let debug_binding = if debug_sites.is_empty() {
+            None
+        } else {
+            let facts = parameter_facts(stage, &function.sig.inputs)?;
+            let binding = u32::try_from(facts.iter().filter(|fact| fact.binding.is_some()).count())
+                .expect("a kernel has fewer than 2^32 parameters");
+            let declared = format!(
+                "[[vk::binding({binding}, 0)]] RWStructuredBuffer<Atomic<uint>> __gust_debug;"
+            );
+            assert!(
+                slang_source.contains(&declared),
+                "internal error: the debug buffer's binding differs from the descriptor's"
+            );
+            Some(binding)
+        };
         // The artifact pair of a key as this build sees it: a CPU build looks at no artifact: nothing is embedded and
         // nothing is tracked. Nor does a build look at the artifact of a body it does not use: only the selected body is
         // in the crate (M8, D139). Export mode is how `cargo gust build` writes the missing half, and it expands this
@@ -297,7 +327,11 @@ pub(super) fn expand_validated_with(
         // build that selects another body finds the split artifact of that one (m11.psplit-a, D209); outside export
         // mode only the selected body emits one. Only the selected body's is embedded. It has a key of its own, from
         // its own text, and the pair under that key is its artifact.
-        let split = if !cpu_target && shape == Shape::Grid && (is_selected || export_mode) {
+        let split = if !cpu_target
+            && shape == Shape::Grid
+            && debug_binding.is_none()
+            && (is_selected || export_mode)
+        {
             let facts = parameter_facts(stage, &function.sig.inputs)?;
             let binding = u32::try_from(facts.iter().filter(|fact| fact.binding.is_some()).count())
                 .expect("a kernel has fewer than 2^32 parameters");
@@ -465,6 +499,15 @@ pub(super) fn expand_validated_with(
             strict_artifact,
             export_error,
             split,
+            debug: debug_binding.map(|binding| {
+                let recorded = reported
+                    .as_deref()
+                    .map(|reported| {
+                        origin::recorded_path(reported, manifest_dir.and_then(Path::to_str))
+                    })
+                    .unwrap_or_default();
+                (binding, recorded, debug_sites)
+            }),
             typecheck: typecheck_name.clone(),
         });
         if owner.is_some() {
@@ -642,10 +685,88 @@ pub(super) fn expand_validated_with(
             }
             None => (TokenStream::new(), quote!(::core::option::Option::None)),
         };
+        // The debug facts of a `GUST_DEBUG=1` kernel (m14.g3a1): the hidden parameter ends the descriptor's parameters,
+        // and a constant of its own holds the binding and the assert sites for the descriptor to borrow.
+        let debug_ident = format_ident!("__GUST_DEBUG_{}", name);
+        let (debug_item, parameters_tokens, debug_chain) = match &body.debug {
+            Some((binding, recorded, debug_sites)) => {
+                let sites = debug_sites.iter().enumerate().map(|(id, site)| {
+                    let id = id as u32;
+                    let (line, column, text) = (site.line, site.column, &site.text);
+                    quote! {
+                        ::gust::debug::DebugSite {
+                            id: #id,
+                            file: #recorded,
+                            line: #line,
+                            column: #column,
+                            text: #text,
+                        }
+                    }
+                });
+                (
+                    quote! {
+                        #[doc(hidden)]
+                        #[allow(non_upper_case_globals)]
+                        const #debug_ident: ::gust::debug::DebugInfo = ::gust::debug::DebugInfo {
+                            binding: #binding,
+                            sites: &[#(#sites),*],
+                        };
+                        // `GUST_DEBUG=1` is a debug build's switch: the buffer's checks and the host's reading of it
+                        // belong to `debug_assertions`, so a build without them refuses it (design 3.3).
+                        const _: () = ::core::assert!(
+                            ::core::cfg!(debug_assertions),
+                            "GUST_DEBUG=1 builds a kernel with a gpu_assert! and needs debug assertions: build with a \
+                             profile that has debug-assertions = true, or unset GUST_DEBUG"
+                        );
+                    },
+                    quote! {
+                        &[
+                            #(#params_ident[#parameter_indices],)*
+                            ::gust::KernelDescriptor::__gust_debug_parameter(#binding)
+                        ]
+                    },
+                    quote!(.with_debug(::core::option::Option::Some(&#debug_ident))),
+                )
+            }
+            None => (
+                TokenStream::new(),
+                quote!(&#params_ident),
+                TokenStream::new(),
+            ),
+        };
+        // `KernelDescriptor` is `#[non_exhaustive]`, so the expansion cannot write a literal; the hidden macro takes the
+        // same named fields and builds the descriptor (see its documentation).
+        let descriptor_value = quote! {
+            ::gust::__gust_descriptor! {
+                module: #module_name,
+                name: stringify!(#name),
+                entry_point: #entry_point,
+                shape: #shape_path,
+                compatible_shapes: &[#(#compatible_shapes),*],
+                workgroup_size: [#x, #y, #z],
+                parameters: #parameters_tokens,
+                slang_source: #slang_source,
+                source: #source_origin,
+                artifacts: #artifacts,
+                // The selected body: `""` and no capability for the portable one. The target is the module's
+                // route (m8.r1): the CPU for a CPU-routed module and for the `cpu` profile, else the GPU.
+                variant: #variant,
+                requires: &[#(#requires),*],
+                target: #target_path,
+                split: #split_field,
+            }
+        };
+        let descriptor_value = if debug_chain.is_empty() {
+            descriptor_value
+        } else {
+            quote!((#descriptor_value) #debug_chain)
+        };
         generated.push(quote! {
             #params_item
 
             #split_item
+
+            #debug_item
 
             #[doc = #handle_doc]
             #[allow(non_camel_case_types)]
@@ -658,26 +779,7 @@ pub(super) fn expand_validated_with(
             }
 
             impl ::gust::Kernel for #name {
-                // `KernelDescriptor` is `#[non_exhaustive]`, so the expansion cannot write a literal; the hidden
-                // macro takes the same named fields and builds the descriptor (see its documentation).
-                const DESCRIPTOR: ::gust::KernelDescriptor = ::gust::__gust_descriptor! {
-                    module: #module_name,
-                    name: stringify!(#name),
-                    entry_point: #entry_point,
-                    shape: #shape_path,
-                    compatible_shapes: &[#(#compatible_shapes),*],
-                    workgroup_size: [#x, #y, #z],
-                    parameters: &#params_ident,
-                    slang_source: #slang_source,
-                    source: #source_origin,
-                    artifacts: #artifacts,
-                    // The selected body: `""` and no capability for the portable one. The target is the module's
-                    // route (m8.r1): the CPU for a CPU-routed module and for the `cpu` profile, else the GPU.
-                    variant: #variant,
-                    requires: &[#(#requires),*],
-                    target: #target_path,
-                    split: #split_field,
-                };
+                const DESCRIPTOR: ::gust::KernelDescriptor = #descriptor_value;
             }
 
             #gpu_marker

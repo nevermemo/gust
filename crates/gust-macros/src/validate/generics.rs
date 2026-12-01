@@ -168,6 +168,63 @@ pub(crate) fn check_signature(
     traits: &Traits,
     items: &[syn::Item],
 ) -> syn::Result<()> {
+    let declared = check_list(signature, traits, items, true)?;
+    let mut scan = Scan {
+        declared: &declared,
+        nesting: 0,
+        kernel: false,
+        errors: diagnostics::Collector::default(),
+    };
+    for argument in &signature.inputs {
+        if let syn::FnArg::Typed(argument) = argument {
+            scan.visit_type(&argument.ty);
+        }
+    }
+    scan.visit_return_type(&signature.output);
+    scan.visit_block(block);
+    scan.errors.finish()
+}
+
+/// Checks the generic list of a kernel that an instance list monomorphises (slice m14.g1, P1 and P3 of the ruling) and
+/// returns the names of its type parameters, in order. The list is judged as a helper's is (bounds, names, no
+/// lifetimes, constants or defaults), except that no parameter has to be the type of a parameter (the instance list
+/// fixes the type, so nothing is inferred), and `T` may also be the element type of a `StructuredBuffer` or an
+/// `RWStructuredBuffer` parameter. In the signature and the body `T` stands as a whole type only, and a path through
+/// it (`T::f()`, `T { .. }`, `T::Item`), a closure or a macro call that names it is refused (GUST-E0114): the rewrite
+/// of the instance lowers single-segment type paths only.
+pub(crate) fn check_kernel_signature(
+    signature: &syn::Signature,
+    block: &syn::Block,
+    traits: &Traits,
+    items: &[syn::Item],
+) -> syn::Result<Vec<String>> {
+    let declared = check_list(signature, traits, items, false)?;
+    let mut scan = Scan {
+        declared: &declared,
+        nesting: 0,
+        kernel: true,
+        errors: diagnostics::Collector::default(),
+    };
+    for argument in &signature.inputs {
+        if let syn::FnArg::Typed(argument) = argument {
+            scan.visit_parameter(&argument.ty);
+        }
+    }
+    scan.visit_return_type(&signature.output);
+    scan.visit_block(block);
+    scan.errors.finish()?;
+    Ok(declared)
+}
+
+/// The checks of a generic list: parameters, bounds and `where` predicates. `inferred` is true for a helper, whose type
+/// arguments are inferred from its arguments, so each parameter must be the whole type of one of them (GUST-E0123).
+/// Returns the names of the type parameters.
+fn check_list(
+    signature: &syn::Signature,
+    traits: &Traits,
+    items: &[syn::Item],
+    inferred: bool,
+) -> syn::Result<Vec<String>> {
     let generics = &signature.generics;
     let taken = item_names(items);
     let mut declared: Vec<String> = Vec::new();
@@ -241,10 +298,11 @@ pub(crate) fn check_signature(
     }
     // Every type parameter is the whole type of some parameter, so the call infers it (rustc and slangc agree on that).
     for name in &declared {
-        let fixed = signature.inputs.iter().any(|argument| match argument {
-            syn::FnArg::Typed(argument) => is_bare(&argument.ty, name),
-            syn::FnArg::Receiver(_) => false,
-        });
+        let fixed = !inferred
+            || signature.inputs.iter().any(|argument| match argument {
+                syn::FnArg::Typed(argument) => is_bare(&argument.ty, name),
+                syn::FnArg::Receiver(_) => false,
+            });
         if !fixed {
             return Err(diagnostics::error(
                 Code::TurbofishOnGenericCall,
@@ -273,19 +331,7 @@ pub(crate) fn check_signature(
             ));
         }
     }
-    let mut scan = Scan {
-        declared: &declared,
-        nesting: 0,
-        errors: diagnostics::Collector::default(),
-    };
-    for argument in &signature.inputs {
-        if let syn::FnArg::Typed(argument) = argument {
-            scan.visit_type(&argument.ty);
-        }
-    }
-    scan.visit_return_type(&signature.output);
-    scan.visit_block(block);
-    scan.errors.finish()
+    Ok(declared)
 }
 
 /// Why a type parameter cannot be called `name`, or `None`.
@@ -386,13 +432,54 @@ struct Scan<'a> {
     declared: &'a [String],
     /// How many compound types (arrays, tuples, references, paths with arguments) enclose the type being visited.
     nesting: usize,
+    /// Whether the function is a kernel that an instance list monomorphises (slice m14.g1): its buffer parameters may
+    /// take `T` as the element type, and the body may not reach `T` any way but as a whole type (`T::f()`, `T { .. }`,
+    /// a macro call that names it), because the rewrite of an instance lowers single-segment type paths only.
+    kernel: bool,
     errors: diagnostics::Collector,
 }
 
-impl Scan<'_> {
+impl<'ast> Scan<'_> {
     fn names(&self, ident: &syn::Ident) -> bool {
         let name = ident.unraw().to_string();
         self.declared.contains(&name)
+    }
+
+    /// Whether `path` starts with a type parameter and goes on (`T::f`) or is `T` followed by nothing in a struct form.
+    fn starts_with_declared(&self, path: &syn::Path) -> bool {
+        path.segments
+            .first()
+            .is_some_and(|first| self.names(&first.ident))
+    }
+
+    /// A parameter type of a kernel: `T` may be the element type of a `StructuredBuffer` or `RWStructuredBuffer`
+    /// (P1); every other position is judged by [`Visit::visit_type`].
+    fn visit_parameter(&mut self, ty: &'ast syn::Type) {
+        if let syn::Type::Path(path) = ty
+            && path.qself.is_none()
+            && path.path.segments.len() == 1
+            && let Some(last) = path.path.segments.last()
+            && matches!(
+                last.ident.unraw().to_string().as_str(),
+                "StructuredBuffer" | "RWStructuredBuffer"
+            )
+            && let syn::PathArguments::AngleBracketed(arguments) = &last.arguments
+        {
+            for argument in &arguments.args {
+                let bare = matches!(
+                    argument,
+                    syn::GenericArgument::Type(element)
+                        if self.declared.iter().any(|name| is_bare(element, name))
+                );
+                if !bare {
+                    self.nesting += 1;
+                    self.visit_generic_argument(argument);
+                    self.nesting -= 1;
+                }
+            }
+            return;
+        }
+        self.visit_type(ty);
     }
 }
 
@@ -447,6 +534,77 @@ impl<'ast> Visit<'ast> for Scan<'_> {
                 Code::ExternOrGenericFunction,
                 closure,
                 "a closure in a generic function cannot name the type parameter: the closure becomes a function of its own in the Slang text, with no generic list; give the closure concrete types or call a generic helper from it",
+            ));
+        }
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        if self.kernel
+            && path.qself.is_none()
+            && path.path.segments.len() > 1
+            && self.starts_with_declared(&path.path)
+        {
+            self.errors.push(diagnostics::error(
+                Code::ExternOrGenericFunction,
+                path,
+                "a path through a type parameter (`T::f()`) is not part of the dialect for a generic kernel: the instance \
+                 rewrite lowers types only; call a method on a value of the type (`value.f()`)",
+            ));
+            return;
+        }
+        visit::visit_expr_path(self, path);
+    }
+
+    fn visit_expr_struct(&mut self, literal: &'ast syn::ExprStruct) {
+        if self.kernel && self.starts_with_declared(&literal.path) {
+            self.errors.push(diagnostics::error(
+                Code::ExternOrGenericFunction,
+                literal,
+                "a struct literal of a type parameter (`T { .. }`) is not part of the dialect for a generic kernel: a \
+                 value of `T` comes from a buffer element; write the literal in a trait method",
+            ));
+            return;
+        }
+        visit::visit_expr_struct(self, literal);
+    }
+
+    fn visit_pat_struct(&mut self, pattern: &'ast syn::PatStruct) {
+        if self.kernel && self.starts_with_declared(&pattern.path) {
+            self.errors.push(diagnostics::error(
+                Code::ExternOrGenericFunction,
+                pattern,
+                "a pattern of a type parameter (`T { .. }`) is not part of the dialect for a generic kernel",
+            ));
+            return;
+        }
+        visit::visit_pat_struct(self, pattern);
+    }
+
+    fn visit_pat_tuple_struct(&mut self, pattern: &'ast syn::PatTupleStruct) {
+        if self.kernel && self.starts_with_declared(&pattern.path) {
+            self.errors.push(diagnostics::error(
+                Code::ExternOrGenericFunction,
+                pattern,
+                "a pattern of a type parameter (`T(..)`) is not part of the dialect for a generic kernel",
+            ));
+            return;
+        }
+        visit::visit_pat_tuple_struct(self, pattern);
+    }
+
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        if self.kernel
+            && call
+                .tokens
+                .clone()
+                .into_iter()
+                .any(|tree| mentions_declared(&tree, self.declared))
+        {
+            self.errors.push(diagnostics::error(
+                Code::ExternOrGenericFunction,
+                call,
+                "a macro call in a generic kernel cannot name the type parameter: the instance rewrite does not read \
+                 inside a macro call; name the type outside the macro",
             ));
         }
     }

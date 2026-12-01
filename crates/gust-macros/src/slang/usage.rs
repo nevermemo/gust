@@ -53,6 +53,33 @@ impl Usage {
 }
 
 impl<'ast> Visit<'ast> for Usage {
+    /// The condition of a `gpu_assert!` is code only when the debug switch is on (m14.g3a1): with it off the assert
+    /// emits nothing and so asks for no helper.
+    fn visit_stmt_macro(&mut self, item: &'ast syn::StmtMacro) {
+        if super::debug::is_assert(&item.mac)
+            && super::debug::switch_on()
+            && let Ok(condition) = super::debug::parse_assert(&item.mac)
+        {
+            // The parsed condition is a local, so a walk of its own (the visitor borrows nothing it keeps) is merged in.
+            let mut inner = Self::default();
+            inner.visit_expr(&condition);
+            self.not |= inner.not;
+            self.xor |= inner.xor;
+            self.fract |= inner.fract;
+            self.option |= inner.option;
+            self.result |= inner.result;
+            self.div |= inner.div;
+            self.rem |= inner.rem;
+            self.round |= inner.round;
+            self.signum |= inner.signum;
+            self.rem_euclid |= inner.rem_euclid;
+            self.hypot |= inner.hypot;
+            self.pow |= inner.pow;
+            self.subgroups.extend(inner.subgroups);
+            self.atomic_buffers.extend(inner.atomic_buffers);
+        }
+    }
+
     fn visit_expr_unary(&mut self, expression: &'ast syn::ExprUnary) {
         self.not |= matches!(expression.op, syn::UnOp::Not(_));
         syn::visit::visit_expr_unary(self, expression);

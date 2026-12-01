@@ -56,7 +56,9 @@
 //! store); a handle's length and rank (the extent key compensates); a split launch (a launch past the device limit
 //! runs as pieces from a split variant with a key of its own, so a fused kernel needs its own split artifact, and a
 //! split breaks the sharing of bind groups); device storage-buffer limits above [`MAX_BUFFERS`]; float contraction
-//! across the old stage boundary; run-time sizes (a resize changes the count of groups, not the legality).
+//! across the old stage boundary (a chain carries a value across that boundary: f32 chains were read equal to the
+//! stages as written on the RTX 5090 only, for the tested shapes, and nothing is promised on another adapter, driver
+//! or compiler); run-time sizes (a resize changes the count of groups, not the legality).
 //!
 //! # Where the facts go
 //!
@@ -866,6 +868,13 @@ pub(crate) fn offered(first: &Stage, second: &Stage) -> bool {
 /// over it.
 pub(crate) fn depends(first: &Stage, second: &Stage) -> bool {
     !dependencies(first, second).is_empty()
+}
+
+/// Whether the pair is a chain candidate: the second stage depends on the first and no hazard has an `Any` side. The
+/// grouping asks it of a pair blocked for its buffer count, so a consumer that reads the first result at another index
+/// (no chain) gets no `binding cap` line.
+pub(crate) fn chain_candidate(first: &Stage, second: &Stage) -> bool {
+    depends(first, second) && hazard_block(first, second).is_none()
 }
 
 /// What [`diagnose`] says about one pair.

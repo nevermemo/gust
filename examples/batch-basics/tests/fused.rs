@@ -911,3 +911,163 @@ fn gpu_an_f32_chain_with_a_product_then_add_equals_the_unfused_batch_bit_for_bit
     let (mut tp, tph) = float_chain_plain_cpu(&Arc::new(CpuDevice::new())).unwrap();
     assert!(float_chain_frame(&mut tf, &tfh) == float_chain_frame(&mut tp, &tph));
 }
+
+/// More f32 chain shapes, read on the built kernel (the user's `fuse(on);`), each against the same block with
+/// `fuse(off);`: the producer ends in a product `p = x * y` and the consumer is `p - z` or `p * w + z`; each shape is
+/// written in the macro arm of its own.
+type FloatShape = ([Stage<f32, D1>; 4], Stage<f32, D1>, Stage<f32, D1>);
+
+/// One arm per shape: the consumer is written in the arm itself, so every name in it comes from one macro expansion.
+macro_rules! define_float_shape_builds {
+    (diff, $fused:ident, $plain:ident, $device:ty) => {
+        fn $fused(device: &Arc<$device>) -> Result<(Batch<$device>, FloatShape), Error> {
+            gpu_batch!("float shape", on(device); in_flight(1); fuse(on); |b| {
+                let x = b.input::<f32>(LEN);
+                let y = b.input::<f32>(LEN);
+                let z = b.input::<f32>(LEN);
+                let w = b.input::<f32>(LEN);
+                let p = gpu_task!(LEN, |i| -> f32 { x[i] * y[i] });
+                let q = gpu_task!(LEN, |i| -> f32 { p[i] - z[i] });
+                ([x, y, z, w], p, q)
+            })
+        }
+
+        fn $plain(device: &Arc<$device>) -> Result<(Batch<$device>, FloatShape), Error> {
+            gpu_batch!("float shape", on(device); in_flight(1); fuse(off); |b| {
+                let x = b.input::<f32>(LEN);
+                let y = b.input::<f32>(LEN);
+                let z = b.input::<f32>(LEN);
+                let w = b.input::<f32>(LEN);
+                let p = gpu_task!(LEN, |i| -> f32 { x[i] * y[i] });
+                let q = gpu_task!(LEN, |i| -> f32 { p[i] - z[i] });
+                ([x, y, z, w], p, q)
+            })
+        }
+    };
+    (madd, $fused:ident, $plain:ident, $device:ty) => {
+        fn $fused(device: &Arc<$device>) -> Result<(Batch<$device>, FloatShape), Error> {
+            gpu_batch!("float shape", on(device); in_flight(1); fuse(on); |b| {
+                let x = b.input::<f32>(LEN);
+                let y = b.input::<f32>(LEN);
+                let z = b.input::<f32>(LEN);
+                let w = b.input::<f32>(LEN);
+                let p = gpu_task!(LEN, |i| -> f32 { x[i] * y[i] });
+                let q = gpu_task!(LEN, |i| -> f32 { p[i] * w[i] + z[i] });
+                ([x, y, z, w], p, q)
+            })
+        }
+
+        fn $plain(device: &Arc<$device>) -> Result<(Batch<$device>, FloatShape), Error> {
+            gpu_batch!("float shape", on(device); in_flight(1); fuse(off); |b| {
+                let x = b.input::<f32>(LEN);
+                let y = b.input::<f32>(LEN);
+                let z = b.input::<f32>(LEN);
+                let w = b.input::<f32>(LEN);
+                let p = gpu_task!(LEN, |i| -> f32 { x[i] * y[i] });
+                let q = gpu_task!(LEN, |i| -> f32 { p[i] * w[i] + z[i] });
+                ([x, y, z, w], p, q)
+            })
+        }
+    };
+}
+
+define_float_shape_builds!(diff, diff_fused_cpu, diff_plain_cpu, CpuDevice);
+define_float_shape_builds!(diff, diff_fused_gpu, diff_plain_gpu, HeadlessDevice);
+define_float_shape_builds!(madd, madd_fused_cpu, madd_plain_cpu, CpuDevice);
+define_float_shape_builds!(madd, madd_fused_gpu, madd_plain_gpu, HeadlessDevice);
+
+fn float_shape_columns() -> [Vec<f32>; 4] {
+    [0u32, 1, 2, 3].map(|k| {
+        (0..LEN)
+            .map(|i| ((i * (k + 3) + 11 * k) % 997) as f32 * 0.0137 - 3.1)
+            .collect()
+    })
+}
+
+fn float_shape_frame<D: BatchDevice>(batch: &mut Batch<D>, h: &FloatShape) -> (Vec<u32>, Vec<u32>)
+where
+    D::Buffer<f32>: 'static,
+{
+    let columns = float_shape_columns();
+    block_on(async {
+        let mut run = batch.begin().await?;
+        for (handle, column) in h.0.iter().zip(&columns) {
+            run.write(handle, column)?;
+        }
+        let (p, q) = (run.ticket(&h.1)?, run.ticket(&h.2)?);
+        let _submitted = run.submit()?;
+        let bits = |values: Vec<f32>| values.into_iter().map(f32::to_bits).collect::<Vec<u32>>();
+        Ok::<_, Error>((bits(p.await?), bits(q.await?)))
+    })
+    .unwrap()
+}
+
+/// Rows where a contracted multiply-add rounds differently from the two operations: the shape is not vacuous.
+fn float_shape_differing(subtract: bool) -> usize {
+    let [x, y, z, w] = float_shape_columns();
+    (0..LEN as usize)
+        .filter(|&i| {
+            if subtract {
+                x[i].mul_add(y[i], -z[i]) != x[i] * y[i] - z[i]
+            } else {
+                (x[i] * y[i]).mul_add(w[i], z[i]) != (x[i] * y[i]) * w[i] + z[i]
+            }
+        })
+        .count()
+}
+
+#[test]
+fn twin_f32_chains_with_a_difference_and_a_product_then_add_equal_their_members_and_are_not_vacuous()
+ {
+    for (shape, subtract) in [("p - z", true), ("p * w + z", false)] {
+        let differing = float_shape_differing(subtract);
+        assert!(
+            differing > 50,
+            "{shape}: {differing} rows of {LEN} round differently"
+        );
+    }
+    let twin = Arc::new(CpuDevice::new().fusing());
+    let plain_twin = Arc::new(CpuDevice::new());
+    let (mut fused, fh) = diff_fused_cpu(&twin).unwrap();
+    let (mut plain, ph) = diff_plain_cpu(&plain_twin).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q"], "p - z");
+    assert!(
+        float_shape_frame(&mut fused, &fh) == float_shape_frame(&mut plain, &ph),
+        "twin, p - z: fused chain against its members, bit for bit"
+    );
+    let (mut fused, fh) = madd_fused_cpu(&twin).unwrap();
+    let (mut plain, ph) = madd_plain_cpu(&plain_twin).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q"], "p * w + z");
+    assert!(
+        float_shape_frame(&mut fused, &fh) == float_shape_frame(&mut plain, &ph),
+        "twin, p * w + z: fused chain against its members, bit for bit"
+    );
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_f32_chains_with_a_difference_and_a_product_then_add_equal_the_unfused_batch_bit_for_bit() {
+    // The built kernel on the adapter, for the tested shapes: the claim of CHANGELOG and SEMANTICS reads these. A compiler
+    // or driver that starts contracting the product across the old stage boundary fails here.
+    let device = private_device();
+    let (mut fused, fh) = diff_fused_gpu(&device).unwrap();
+    let (mut plain, ph) = diff_plain_gpu(&device).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q"], "p - z: the GPU ran the chain");
+    assert_eq!(plain.pass_names(), ["p", "q"]);
+    assert!(
+        float_shape_frame(&mut fused, &fh) == float_shape_frame(&mut plain, &ph),
+        "GPU, p - z: fused chain against unfused, bit for bit"
+    );
+    let (mut fused, fh) = madd_fused_gpu(&device).unwrap();
+    let (mut plain, ph) = madd_plain_gpu(&device).unwrap();
+    assert_eq!(
+        fused.pass_names(),
+        ["p+q"],
+        "p * w + z: the GPU ran the chain"
+    );
+    assert_eq!(plain.pass_names(), ["p", "q"]);
+    assert!(
+        float_shape_frame(&mut fused, &fh) == float_shape_frame(&mut plain, &ph),
+        "GPU, p * w + z: fused chain against unfused, bit for bit"
+    );
+}

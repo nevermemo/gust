@@ -550,12 +550,46 @@ fn a_chain_that_reads_its_producer_at_another_index_or_a_producer_that_is_no_sca
          let c = gpu_task!(N, |i| -> u32 {{ a[i + 1u32] }});"
     ));
     assert_eq!(lets(&shifted), ["a", "c"]);
-    // The producer's element is a `u64`: refused by name.
+    // The producer's element is a `u64`: the stage's own check refuses it, and the pair says so (a decision line).
     let wide = read(&format!(
         "{SRC} let a = gpu_task!(N, |i| -> u64 {{ 1u64 }});
          let c = gpu_task!(N, |i| -> u32 {{ a[i] as u32 }});"
     ));
     assert_eq!(lets(&wide), ["a", "c"], "{:?}", lines(&wide));
+    let decision = lines(&wide);
+    assert_eq!(decision.len(), 1, "{decision:?}");
+    assert!(
+        decision[0].starts_with("  not fused: ")
+            && decision[0].contains("a buffer cannot hold")
+            && decision[0].ends_with("(a->c)"),
+        "{decision:?}"
+    );
+}
+
+#[test]
+fn a_consumer_that_reads_its_producer_at_another_index_over_the_binding_cap_has_no_line() {
+    // Seven inputs make the pair nine buffers once `a` and `c` are counted, but `c` reads `a[i + 1u32]`:
+    // that is no chain, so the report must not say `binding cap` (review S1).
+    let inputs: String = (0..7)
+        .map(|n| format!("let s{n} = b.input::<u32>(N);"))
+        .collect();
+    let sum = (0..7)
+        .map(|n| format!("s{n}[i]"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    for options in ["fuse(on);", "fuse(auto);"] {
+        let read = read_with(
+            &format!(
+                "{inputs} let a = gpu_task!(N, |i| -> u32 {{ {sum} }});
+                 let c = gpu_task!(N, |i| -> u32 {{ a[i + 1u32] }});"
+            ),
+            options,
+            Vec::new(),
+        )
+        .expect("a block");
+        assert_eq!(lets(&read), ["a", "c"], "{options}");
+        assert!(read.decisions.is_empty(), "{options}: {:?}", lines(&read));
+    }
 }
 
 #[test]

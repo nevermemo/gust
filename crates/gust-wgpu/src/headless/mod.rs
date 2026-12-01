@@ -87,6 +87,8 @@ pub struct HeadlessDevice {
     /// How many queue submissions GUST itself has made on this device (`HeadlessDevice::gust_submissions`). Only
     /// `HeadlessDevice::submit_counted` adds to it, and every `queue.submit` of this crate goes through that.
     pub(crate) submissions: AtomicU64,
+    /// What the `GUST_DEBUG=1` dispatches of this device reported, oldest first (`HeadlessDevice::take_debug_reports`).
+    pub(crate) debug_reports: Mutex<Vec<gust::debug::DebugReport>>,
     /// The route each kernel's pipeline was built from, in build order (`HeadlessDevice::route_events`).
     #[cfg(all(feature = "spirv-route", not(target_arch = "wasm32")))]
     pub(crate) route_events: Mutex<Vec<RouteEvent>>,

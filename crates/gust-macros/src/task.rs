@@ -39,7 +39,8 @@ use crate::{
     diagnostics::{self, Code},
     expand::{ElementReject, Environment, Profile, element_types},
     par_for::{
-        Binding, Kind, Options, Plan, Raw, RawBinding, Scalar, StructElement, parse_options,
+        Binding, Kind, Options, Plan, Raw, RawBinding, Scalar, StructElement,
+        first_gpu_assert_in_closure, gpu_assert_refused, parse_options,
     },
 };
 
@@ -293,6 +294,12 @@ impl Input {
                 ));
             }
         };
+        // The stage's statements become a generated kernel's body, which the validator would accept an assertion in
+        // (m14.g3a1): refuse it here, as `par_for!` does, with the switch on or off. Both stages of a fused pair and
+        // every stage of a `gpu_batch!` come through this function.
+        if let Some(assertion) = first_gpu_assert_in_closure(&closure.body) {
+            return Err(gpu_assert_refused(assertion));
+        }
         let _ = input.parse::<Option<Token![,]>>()?;
         Ok(Self {
             second: None,
@@ -756,6 +763,24 @@ impl TaskPlan {
                 }
             }
             let local = format_ident!("par_for_chain_{}", producer);
+            // The local's name belongs to the chain: a binding of that name in either body would be assigned or read in
+            // its place, a wrong result and no error (review S4). Refused by name, before the rewrite.
+            let body_tokens = |stmts: &[syn::Stmt], tail: &syn::Expr| {
+                let mut tokens = TokenStream::new();
+                for stmt in stmts {
+                    stmt.to_tokens(&mut tokens);
+                }
+                tail.to_tokens(&mut tokens);
+                tokens
+            };
+            if mentions_name(body_tokens(&first.stmts, &tail_a), &local.to_string())
+                || mentions_name(body_tokens(&second_stmts, &tail_b), &local.to_string())
+            {
+                return refuse(&format!(
+                    "`{local}` is the name the fused kernel gives the first result's value in a chain: a binding of that \
+                     name in either stage is refused"
+                ));
+            }
             let mut reads = ChainReads {
                 producer: producer.clone(),
                 axis: axis_b.as_ref().map(|axis| axis.unraw().to_string()),
@@ -4393,7 +4418,11 @@ fn prepare_chain(first: &Plan, second: &mut Plan) -> syn::Result<()> {
             return refuse(&format!(
                 "a chain is fused for a `u32`, `i32` or `f32` first result, and `{}` is not one (a struct, an enum or a \
                  vector element is not offered)",
-                other.unwrap_or("a stage with no result")
+                other
+                    .map(|host| host
+                        .trim_start_matches("::core::primitive::")
+                        .trim_start_matches("super::"))
+                    .unwrap_or("a stage with no result")
             ));
         }
     };

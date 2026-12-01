@@ -15,8 +15,8 @@ use crate::{
     process::{TestTotals, sum_test_results},
     validation::AdapterRecord,
     verify::{
-        ALGO_GPU_CALL, ALGO_GPU_TESTS, GPU_SUITE_CALL, GPU_SUITE_PIN, GPU_TARGET_PINS,
-        RELEASE_SLANG_TESTS, VerifyMode, adapter_line, algo_profile_call,
+        ALGO_GPU_CALL, ALGO_GPU_TESTS, DEBUG_ASSERT_CLIPPY, GPU_SUITE_CALL, GPU_SUITE_PIN,
+        GPU_TARGET_PINS, RELEASE_SLANG_TESTS, VerifyMode, adapter_line, algo_profile_call,
         cargo_calls as mode_cargo_calls, check_gpu_suite_counts, example_run_args, judges_algo_gpu,
         run_gpu_profile_suite, run_gpu_target,
     },
@@ -68,7 +68,7 @@ const TOOL_FREE_WGPU_DOC: Step = Step::ToolFreeCargo {
     hide_vulkan: true,
 };
 
-const UNIT: [Step; 32] = [
+const UNIT: [Step; 33] = [
     Step::Cargo(&["test", "--locked", "-p", "gust-compute-macros"]),
     Step::Cargo(&["test", "--locked", "-p", "xtask"]),
     Step::Lint,
@@ -91,6 +91,14 @@ const UNIT: [Step; 32] = [
         "gust-compute",
         "--lib",
         "artifact::tests::",
+    ]),
+    Step::CountedCargo(&[
+        "test",
+        "--locked",
+        "-p",
+        "gust-compute",
+        "--lib",
+        "debug::tests::",
     ]),
     Step::Cargo(&[
         "test",
@@ -908,6 +916,7 @@ fn the_other_tiers_alias_existing_commands() {
             Step::GpuSuite,
             Step::AlgoGpuSuite,
             Step::Named(&super::BENCH_GPU_TESTS),
+            Step::DebugGpu,
             Step::CheckDifftest(&[])
         ]
     );
@@ -1027,6 +1036,7 @@ fn cargo_calls(step: Step) -> Vec<Vec<String>> {
         Step::AlgoGpuSuite => vec![owned(&ALGO_GPU_CALL)],
         Step::Named(tests) => vec![owned(tests.args)],
         // `adapter_info` is a `cargo run` of an example; its call is `ADAPTER_INFO_ARGS`, pinned in verify.
+        Step::DebugGpu => vec![owned(&super::DEBUG_GPU_ARGS)],
         Step::NameAdapter => Vec::new(),
         Step::CheckCpu => CPU_TESTS.iter().map(|args| owned(args)).collect(),
         // The calls of `check-cpu-target` are listed by its own data (and pinned by its own tests).
@@ -3229,5 +3239,47 @@ fn the_bench_adapter_tests_are_one_list_that_the_unit_step_skips_and_the_gpu_sui
         Suite::Full
             .covers()
             .contains("14 adapter tests of gust-bench")
+    );
+}
+
+#[test]
+fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
+    // This step is the only builder of the `debug_assert` unit, always with the switch on (m14.g3a1). The file is
+    // `test = false` in the manifest, so the plain steps (`cargo test -p gust-compute-wgpu`, also Fast mode) never
+    // build it with the variable unset, and the shared target never flips the unit between the two states.
+    let manifest = include_str!("../../../crates/gust-wgpu/Cargo.toml").replace("\r\n", "\n");
+    assert!(
+        manifest.contains(
+            "[[test]]\nname = \"debug_assert\"\npath = \"tests/debug_assert.rs\"\ntest = false\n"
+        ),
+        "crates/gust-wgpu/Cargo.toml must declare debug_assert with test = false"
+    );
+    assert!(!GPU_SUITE_CALL.contains(&"debug_assert"));
+    assert!(!GPU_SUITE_CALL.contains(&"--all-targets"));
+    assert!(!ALGO_GPU_CALL.contains(&"debug_assert"));
+    // `--all-targets` skips a `test = false` target, so one clippy call names it: Smoke and Full modes (and, by the same
+    // constant, `check-lints`).
+    let named = DEBUG_ASSERT_CLIPPY.map(str::to_owned).to_vec();
+    for mode in [VerifyMode::Smoke, VerifyMode::Full] {
+        assert!(mode_cargo_calls(mode).contains(&named), "{mode:?}");
+    }
+    assert_eq!(
+        named.join(" "),
+        "clippy --locked -p gust-compute-wgpu --test debug_assert -- -D warnings"
+    );
+    assert_eq!(
+        Step::DebugGpu.label(),
+        "GUST_DEBUG=1 cargo test --locked -p gust-compute-wgpu --test debug_assert -- --test-threads=1 --show-output"
+    );
+    assert!(Suite::Gpu.steps().contains(&Step::DebugGpu));
+    assert!(!Suite::Unit.steps().contains(&Step::DebugGpu));
+    // The names are the test file's, every test of it.
+    let source = include_str!("../../../crates/gust-wgpu/tests/debug_assert.rs");
+    for name in super::DEBUG_GPU_TESTS {
+        assert!(source.contains(&format!("fn {name}(")), "{name}");
+    }
+    assert_eq!(
+        source.matches("#[test]").count(),
+        super::DEBUG_GPU_TESTS.len()
     );
 }

@@ -2074,7 +2074,7 @@ fn group_siblings(
             let chain = match finding.as_ref().map(|finding| &finding.outcome) {
                 Some(fusion::Outcome::Chain { in_place: false }) => Some(false),
                 Some(fusion::Outcome::Blocked(fusion::Block::Buffers(_)))
-                    if fusion::depends(one, two) =>
+                    if fusion::chain_candidate(one, two) =>
                 {
                     Some(true)
                 }

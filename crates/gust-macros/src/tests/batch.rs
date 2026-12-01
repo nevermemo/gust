@@ -1979,3 +1979,20 @@ fn a_deferred_writer_is_one_dimensional_counted_or_not() {
         assert_rendered_code(&text, Code::BatchDeferForm);
     }
 }
+
+#[test]
+fn a_gpu_assert_in_a_stage_of_a_batch_is_refused_with_the_switch_on_or_off() {
+    // A stage of a `gpu_batch!` is a `gpu_task!` with the hidden clause; its closure is a generated kernel's body
+    // (m14.g3a1), so the stage refuses the assertion (GUST-E0761) in a free stage and in the second stage of a fused pair.
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        stage_rejected(
+            "batch(b, \"s\"); n, [h: Stage<f32>], |i| -> f32 { gpu_assert!(h[i] < 1.0); h[i] }",
+            Code::GpuAssertPlace,
+        );
+        stage_rejected(
+            "batch(b, \"a\"); fused(\"c\"); N, [src: Stage<u32>], |i| -> u32 { src[i] }, N, [src: Stage<u32>], |i| -> u32 { gpu_assert!(src[i] > 3u32); src[i] }",
+            Code::GpuAssertPlace,
+        );
+    }
+}

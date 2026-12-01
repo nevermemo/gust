@@ -756,7 +756,7 @@ fn gpu_a_chain_whose_consumer_reads_another_input_at_another_index_equals_the_mo
     assert!(shift_frame(&mut fused, &fh) == shift_model());
 }
 
-/// Eight inputs and a chain over them: the fused kernel would bind ten buffers, past the cap of eight, so the chain stays
+/// Seven inputs and a chain over them: the fused kernel would bind nine buffers, past the cap of eight, so the chain stays
 /// two stages and still runs.
 macro_rules! wide_build {
     ($name:ident, $device:ty) => {
@@ -794,4 +794,243 @@ fn gpu_a_chain_over_the_binding_cap_stays_two_stages() {
     let device = private_device();
     let (batch, _) = wide_gpu(&device).unwrap();
     assert_eq!(batch.pass_names(), ["p", "q"]);
+}
+
+// ---- the repository's chain: a `u32` producer with a param, a struct result gathered at the producer's value ----
+
+/// The rows of the block: not a multiple of any workgroup size, every field distinct per index.
+const REV_ROWS: u32 = 1001;
+
+fn rev_rows() -> Vec<Row> {
+    (0..REV_ROWS)
+        .map(|i| Row {
+            life: i as f32 * 0.25 + 0.5,
+            flags: i * 7 + 1,
+            tag: i * 13 + 2,
+        })
+        .collect()
+}
+
+/// The inputs, the reversal `rev`, its gather `g` and the scatter of the rows to `rev[i]` (the one reader of the kept
+/// store after a fused chain).
+type RevHandles = (
+    Stage<Row, D1>,
+    Stage<u32, D1>,
+    Stage<Row, D1>,
+    Stage<Row, D1>,
+);
+
+macro_rules! rev_build {
+    ($name:ident, $device:ty, $($options:tt)*) => {
+        fn $name(device: &Arc<$device>) -> Result<(Batch<$device>, RevHandles), Error> {
+            gpu_batch!("rev", on(device); in_flight(1); $($options)* |b| {
+                let rows = b.input::<Row>(REV_ROWS);
+                let last = b.param::<u32>(REV_ROWS - 1);
+                let rev = gpu_task!(REV_ROWS, |i| -> u32 { last.get() - i });
+                let g = gpu_task!(REV_ROWS, |i| -> Row { rows[rev[i]] });
+                let scattered = b.input::<Row>(REV_ROWS);
+                #[allow(clippy::let_unit_value)]
+                let _scatter = gpu_task!(REV_ROWS, scatter(&mut scattered), |i| { scattered[rev[i]] = rows[i]; });
+                (rows, rev, g, scattered)
+            })
+        }
+    };
+}
+
+rev_build!(rev_on_cpu, CpuDevice, fuse(on););
+rev_build!(rev_off_cpu, CpuDevice, fuse(off););
+rev_build!(rev_on_gpu, HeadlessDevice, fuse(on););
+rev_build!(rev_off_gpu, HeadlessDevice, fuse(off););
+
+type RevOut = (Vec<u32>, Vec<Row>, Vec<Row>);
+
+fn rev_frame<D: BatchDevice>(batch: &mut Batch<D>, h: &RevHandles) -> RevOut
+where
+    D::Buffer<u32>: 'static,
+    D::Buffer<Row>: 'static,
+{
+    let input = rev_rows();
+    block_on(async {
+        let mut run = batch.begin().await?;
+        run.write(&h.0, &input)?;
+        let (rev, g, scattered) = (run.ticket(&h.1)?, run.ticket(&h.2)?, run.ticket(&h.3)?);
+        let _submitted = run.submit()?;
+        Ok::<_, Error>((rev.await?, g.await?, scattered.await?))
+    })
+    .unwrap()
+}
+
+/// Whole buffers, the `f32` by its bits.
+fn rev_bits(out: &RevOut) -> (Vec<u32>, Vec<(u32, u32, u32)>, Vec<(u32, u32, u32)>) {
+    let bits = |rows: &[Row]| -> Vec<(u32, u32, u32)> {
+        rows.iter()
+            .map(|row| (row.life.to_bits(), row.flags, row.tag))
+            .collect()
+    };
+    (out.0.clone(), bits(&out.1), bits(&out.2))
+}
+
+/// The host loops: `rev[i] = n - 1 - i`, `g[i] = rows[n - 1 - i]`, `scattered[n - 1 - i] = rows[i]`; so the fused and the
+/// unfused answers are not two equal wrong ones.
+fn assert_rev_model(out: &RevOut) {
+    let rows = rev_rows();
+    let last = (REV_ROWS - 1) as usize;
+    assert_eq!(out.0.len(), rows.len());
+    for i in 0..rows.len() {
+        assert_eq!(out.0[i] as usize, last - i, "rev[{i}]");
+        assert!(
+            out.1[i].life.to_bits() == rows[last - i].life.to_bits()
+                && out.1[i].flags == rows[last - i].flags
+                && out.1[i].tag == rows[last - i].tag,
+            "g[{i}]"
+        );
+        assert!(
+            out.2[last - i].life.to_bits() == rows[i].life.to_bits()
+                && out.2[last - i].flags == rows[i].flags
+                && out.2[last - i].tag == rows[i].tag,
+            "scattered[{}]",
+            last - i
+        );
+    }
+}
+
+/// The fused block is `rev+g` then the scatter; as written it is three passes.
+fn assert_rev_passes<A: BatchDevice, B: BatchDevice>(fused: &Batch<A>, off: &Batch<B>) {
+    let fused: Vec<String> = fused
+        .pass_names()
+        .into_iter()
+        .map(|n| n.to_string())
+        .collect();
+    let off: Vec<String> = off
+        .pass_names()
+        .into_iter()
+        .map(|n| n.to_string())
+        .collect();
+    assert_eq!(off.len(), 3, "as written: {off:?}");
+    assert_eq!(&off[..2], ["rev", "g"], "as written: {off:?}");
+    assert_eq!(fused.len(), off.len() - 1, "one pass fewer: {fused:?}");
+    assert_eq!(fused[0], "rev+g", "{fused:?}");
+    assert_eq!(fused[1], off[2], "the scatter stays: {fused:?}");
+}
+
+#[test]
+fn twin_a_gather_chain_over_a_struct_result_is_one_kernel_and_equals_the_block_as_written() {
+    let (mut fused, fh) = rev_on_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    let (mut off, oh) = rev_off_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    assert_rev_passes(&fused, &off);
+    let got = rev_frame(&mut fused, &fh);
+    assert_rev_model(&got);
+    assert_eq!(rev_bits(&got), rev_bits(&rev_frame(&mut off, &oh)));
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_gather_chain_over_a_struct_result_equals_the_block_as_written_and_the_twin() {
+    let device = private_device();
+    let (mut fused, fh) = rev_on_gpu(&device).unwrap();
+    let (mut off, oh) = rev_off_gpu(&device).unwrap();
+    let (mut reference, rh) = rev_off_cpu(&Arc::new(CpuDevice::new())).unwrap();
+    assert_rev_passes(&fused, &off);
+    let want = rev_frame(&mut reference, &rh);
+    assert_rev_model(&want);
+    let (got, written) = (rev_frame(&mut fused, &fh), rev_frame(&mut off, &oh));
+    assert_rev_model(&got);
+    assert!(
+        rev_bits(&got) == rev_bits(&written),
+        "the fused chain on the GPU against the block as written on the GPU"
+    );
+    assert!(
+        rev_bits(&got) == rev_bits(&want),
+        "the fused chain on the GPU against the twin"
+    );
+}
+
+// ---- an `i32` chain with negative values (the allow-list's second scalar) ----
+
+type SignedHandles = (
+    Stage<i32, D1>,
+    Stage<i32, D1>,
+    Stage<i32, D1>,
+    Stage<i32, D1>,
+);
+
+macro_rules! signed_build {
+    ($name:ident, $device:ty, $($options:tt)*) => {
+        fn $name(device: &Arc<$device>) -> Result<(Batch<$device>, SignedHandles), Error> {
+            gpu_batch!("signed", on(device); in_flight(1); $($options)* |b| {
+                let x = b.input::<i32>(LEN);
+                let y = b.input::<i32>(LEN);
+                let p = gpu_task!(LEN, |i| -> i32 { x[i] - y[i] - 500i32 });
+                let q = gpu_task!(LEN, |i| -> i32 { p[i] * 3i32 + y[i] });
+                (x, y, p, q)
+            })
+        }
+    };
+}
+
+signed_build!(signed_on_cpu, CpuDevice, fuse(on););
+signed_build!(signed_off_cpu, CpuDevice, fuse(off););
+signed_build!(signed_on_gpu, HeadlessDevice, fuse(on););
+signed_build!(signed_off_gpu, HeadlessDevice, fuse(off););
+
+fn signed_columns() -> (Vec<i32>, Vec<i32>) {
+    let x = (0..LEN as i32).map(|i| (i * 7 + 3) % 400).collect();
+    let y = (0..LEN as i32).map(|i| (i * 11 + 5) % 300 - 150).collect();
+    (x, y)
+}
+
+fn signed_frame<D: BatchDevice>(batch: &mut Batch<D>, h: &SignedHandles) -> (Vec<i32>, Vec<i32>)
+where
+    D::Buffer<i32>: 'static,
+{
+    let (x, y) = signed_columns();
+    block_on(async {
+        let mut run = batch.begin().await?;
+        run.write(&h.0, &x)?;
+        run.write(&h.1, &y)?;
+        let (p, q) = (run.ticket(&h.2)?, run.ticket(&h.3)?);
+        let _submitted = run.submit()?;
+        Ok::<_, Error>((p.await?, q.await?))
+    })
+    .unwrap()
+}
+
+fn signed_model() -> (Vec<i32>, Vec<i32>) {
+    let (x, y) = signed_columns();
+    let p: Vec<i32> = x.iter().zip(&y).map(|(x, y)| x - y - 500).collect();
+    let q = p.iter().zip(&y).map(|(p, y)| p * 3 + y).collect();
+    (p, q)
+}
+
+#[test]
+fn twin_an_i32_chain_with_negative_values_is_one_kernel_and_equals_its_members() {
+    let (mut fused, fh) = signed_on_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    let (mut off, oh) = signed_off_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q"]);
+    assert_eq!(off.pass_names(), ["p", "q"]);
+    let got = signed_frame(&mut fused, &fh);
+    assert_eq!(got, signed_model());
+    assert!(got.0.iter().any(|v| *v < 0) && got.1.iter().any(|v| *v < 0));
+    assert_eq!(got, signed_frame(&mut off, &oh));
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_an_i32_chain_with_negative_values_equals_the_unfused_batch_and_the_twin() {
+    let device = private_device();
+    let (mut fused, fh) = signed_on_gpu(&device).unwrap();
+    let (mut off, oh) = signed_off_gpu(&device).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q"], "the GPU ran the chain");
+    assert_eq!(off.pass_names(), ["p", "q"]);
+    let (mut reference, rh) = signed_off_cpu(&Arc::new(CpuDevice::new())).unwrap();
+    let want = signed_frame(&mut reference, &rh);
+    assert!(want == signed_model(), "the twin against the model");
+    assert!(
+        signed_frame(&mut fused, &fh) == want,
+        "the fused i32 chain on the GPU against the twin"
+    );
+    assert!(
+        signed_frame(&mut off, &oh) == want,
+        "fuse(off) on the GPU against the twin"
+    );
 }

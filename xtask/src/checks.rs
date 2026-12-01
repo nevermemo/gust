@@ -22,7 +22,7 @@ use crate::{
     },
     ui::{Expectation, judge, parse_expected},
     validation::compact_validation_summary,
-    verify::{VerifyMode, prepare_helper, verify},
+    verify::{DEBUG_ASSERT_CLIPPY, VerifyMode, prepare_helper, verify},
     workspace::{
         EXAMPLES, NO_EXPORT_EXAMPLES, cargo_target_dir, changed_paths, workspace_root,
         workspace_test_args,
@@ -688,6 +688,7 @@ pub(crate) const CPU_REQUIRED_TESTS: &[(&str, &[&str])] = &[
             "twin_a_pair_over_a_shared_row_input_runs_the_fused_kernel_and_equals_its_members",
             "twin_the_fused_chain_on_the_cpu_equals_its_members_over_whole_buffers",
             "twin_an_f32_chain_equals_its_members_bit_for_bit_and_the_shape_is_not_vacuous",
+            "twin_f32_chains_with_a_difference_and_a_product_then_add_equal_their_members_and_are_not_vacuous",
             // `tests/grouped.rs`: pairs the block fuses by itself (pf.sib M, slice 2).
             "twin_a_grouped_pair_equals_the_block_with_fuse_off_and_describes_the_stages_as_written",
             "twin_a_grouped_pair_is_one_fused_kernel_on_a_twin_that_fuses_and_equals_its_members",
@@ -699,6 +700,8 @@ pub(crate) const CPU_REQUIRED_TESTS: &[(&str, &[&str])] = &[
             "twin_a_chain_under_fuse_auto_and_a_block_without_fuse_on_stay_as_written_on_a_twin_that_fuses",
             "twin_a_chain_whose_consumer_reads_another_input_at_another_index_is_one_kernel_and_equals_its_members",
             "twin_a_chain_over_the_binding_cap_stays_two_stages",
+            "twin_a_gather_chain_over_a_struct_result_is_one_kernel_and_equals_the_block_as_written",
+            "twin_an_i32_chain_with_negative_values_is_one_kernel_and_equals_its_members",
             // `tests/guarded.rs`: pairs `fuse(auto);` guards by the frame's rows (m14.pfg1, slice G1).
             "twin_auto_runs_the_stages_as_written_on_the_default_twin_and_one_kernel_on_a_twin_that_fuses",
             "twin_a_deferred_target_read_by_an_auto_pair_reports_the_places_of_the_stages_as_written",
@@ -985,8 +988,9 @@ pub(crate) fn check_format() -> Result<(), String> {
 }
 
 pub(crate) fn check_lints() -> Result<(), String> {
+    let root = workspace_root()?;
     run_direct(
-        &workspace_root()?,
+        &root,
         "cargo",
         &[
             "clippy",
@@ -997,7 +1001,9 @@ pub(crate) fn check_lints() -> Result<(), String> {
             "-D",
             "warnings",
         ],
-    )
+    )?;
+    // `tests/debug_assert.rs` is `test = false`, which `--all-targets` skips (m14.g3a1).
+    run_direct(&root, "cargo", &DEBUG_ASSERT_CLIPPY)
 }
 
 pub(crate) fn check_changed() -> Result<(), String> {

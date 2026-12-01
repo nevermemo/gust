@@ -1,0 +1,6 @@
+# Keys matched against the one error of `cargo check --message-format json` (see batch-enum-copy-mismatch/expected.txt):
+# the constant assertion that the expansion of a kernel with a `gpu_assert!` adds.
+code: E0080
+file: debug-without-assertions/src/main.rs
+line: 5
+message: GUST_DEBUG=1 builds a kernel with a gpu_assert! and needs debug assertions

@@ -1,10 +1,11 @@
 use super::{
-    FULL_GPU_PROFILE, FULL_GPU_PROFILE_CHECK, RELEASE_LEDGER_TEST, RELEASE_LEDGER_TESTS,
-    RELEASE_ONLY_CPU_TEST, RELEASE_ONLY_SLANG_TEST, RELEASE_ONLY_TESTS, RELEASE_SLANG_TESTS,
-    STRICT_PORTABLE_PROFILE, STRICT_SUBGROUPS_PACKAGE, STRICT_SUBGROUPS_PROFILE, VerifyMode,
-    cargo_calls, check_counted_call, check_gpu_target_profile, check_ledger, counts_tests,
-    example_run_args, strict_subgroups_args, strict_subgroups_portable_args,
-    strict_subgroups_problems, strict_subgroups_recompile_args, strict_subgroups_test_args,
+    DEBUG_ASSERT_CLIPPY, FULL_GPU_PROFILE, FULL_GPU_PROFILE_CHECK, RELEASE_LEDGER_TEST,
+    RELEASE_LEDGER_TESTS, RELEASE_ONLY_CPU_TEST, RELEASE_ONLY_SLANG_TEST, RELEASE_ONLY_TESTS,
+    RELEASE_SLANG_TESTS, STRICT_PORTABLE_PROFILE, STRICT_SUBGROUPS_PACKAGE,
+    STRICT_SUBGROUPS_PROFILE, VerifyMode, cargo_calls, check_counted_call,
+    check_gpu_target_profile, check_ledger, counts_tests, example_run_args, strict_subgroups_args,
+    strict_subgroups_portable_args, strict_subgroups_problems, strict_subgroups_recompile_args,
+    strict_subgroups_test_args,
 };
 use crate::workspace::{EXAMPLES, SMOKE_EXAMPLES, workspace_test_args};
 
@@ -49,7 +50,12 @@ fn example_runs(examples: &[&str]) -> Vec<Vec<String>> {
 #[test]
 fn the_full_gate_is_fmt_clippy_workspace_tests_release_slang_and_ledger_tests_examples_and_runs_in_order()
  {
-    let mut expected = vec![owned(&FMT), owned(&CLIPPY), workspace_test_args()];
+    let mut expected = vec![
+        owned(&FMT),
+        owned(&CLIPPY),
+        owned(&DEBUG_ASSERT_CLIPPY),
+        workspace_test_args(),
+    ];
     // The harness crate (tests/difftest) is a workspace of its own: its fmt, clippy and tests (m5.c2, fix round 2).
     expected.push(owned(&[
         "fmt",
@@ -165,7 +171,12 @@ fn the_other_modes_keep_their_cargo_calls() {
     );
     let algo = owned(&["test", "--locked", "-p", "gust-algo"]);
     assert_eq!(cargo_calls(VerifyMode::Gpu), [wgpu, algo]);
-    let mut smoke = vec![owned(&FMT), owned(&CLIPPY), workspace_test_args()];
+    let mut smoke = vec![
+        owned(&FMT),
+        owned(&CLIPPY),
+        owned(&DEBUG_ASSERT_CLIPPY),
+        workspace_test_args(),
+    ];
     smoke.extend(example_runs(SMOKE_EXAMPLES));
     assert_eq!(cargo_calls(VerifyMode::Smoke), smoke);
     let mut examples = example_tests();
@@ -637,6 +648,56 @@ fn the_full_mode_runs_the_bench_adapter_tests_once_after_the_profile_gpu_pass() 
             !cargo_calls(mode)
                 .iter()
                 .any(|call| call.iter().any(|arg| arg == "bench/Cargo.toml")),
+            "{mode:?}"
+        );
+    }
+}
+
+/// The Full mode also runs the `gpu_assert!` tests under `GUST_DEBUG=1` (m14.g3a1) as one recorded step, right after the
+/// bench adapter tests in the same Full-only branch and before `check-dual`, through the suite's own function. No cargo
+/// call of any mode names the `debug_assert` file (it is `test = false`), so the variable flips no shared unit.
+/// Hermetic: it reads the source, no GPU.
+#[test]
+fn the_full_mode_runs_the_debug_adapter_tests_once_after_the_bench_adapter_tests() {
+    use crate::suite::{DEBUG_GPU_CHECK, DEBUG_GPU_TESTS};
+    assert_eq!(DEBUG_GPU_TESTS.len(), 7);
+    assert!(DEBUG_GPU_CHECK.contains("GUST_DEBUG=1"));
+    let source = include_str!("../verify.rs").replace("\r\n", "\n");
+    let body = &source[source.find("fn verify_inner(").expect("verify_inner")..];
+    let body = &body[..body.find("\n}\n").expect("its end")];
+    let bench_record = body
+        .find("report_check(checks, BENCH_GPU_CHECK, outcome)?;")
+        .expect("the bench step");
+    let debug = body
+        .find("run_debug_adapter_tests(root)")
+        .expect("the Full mode must run the debug adapter tests");
+    let record = body
+        .find("report_check(checks, DEBUG_GPU_CHECK, outcome)?;")
+        .expect("recorded under its name");
+    let dual = body.find("if runs_check_dual(mode) {").unwrap();
+    assert!(bench_record < debug && debug < record && record < dual);
+    let open = body[..debug]
+        .rfind("if mode == VerifyMode::Full {")
+        .expect("an `if mode == VerifyMode::Full` branch");
+    assert!(
+        !body[open..debug].contains("\n    }\n"),
+        "the branch closes before the step"
+    );
+    assert_eq!(source.matches("run_debug_adapter_tests(root)").count(), 1);
+    let suite = include_str!("../suite.rs").replace("\r\n", "\n");
+    let function = &suite[suite
+        .find("pub(crate) fn run_debug_adapter_tests(")
+        .expect("the function")..];
+    let function = &function[..function.find("\n}\n").expect("its end")];
+    assert!(function.contains("Step::DebugGpu.run_in("));
+    // No cargo call of any mode but the clippy check unit names the file: only the step itself builds the test unit,
+    // always with the switch on.
+    for mode in ALL_MODES {
+        assert!(
+            cargo_calls(mode)
+                .iter()
+                .filter(|call| call.iter().any(|arg| arg == "debug_assert"))
+                .all(|call| call == &owned(&DEBUG_ASSERT_CLIPPY)),
             "{mode:?}"
         );
     }

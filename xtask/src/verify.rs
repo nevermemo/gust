@@ -26,7 +26,10 @@ use crate::{
     reflect::{BuildOptions, build_slang_reflect},
     release::check_release_report,
     shader::{compile_golden_spirv, copy_logical_note},
-    suite::{BENCH_GPU_CHECK, DIFFTEST_CARGO_CALLS, run_bench_adapter_tests},
+    suite::{
+        BENCH_GPU_CHECK, DEBUG_GPU_CHECK, DIFFTEST_CARGO_CALLS, run_bench_adapter_tests,
+        run_debug_adapter_tests,
+    },
     time::now_utc,
     ui::check_ui,
     validation::{AdapterRecord, ArtifactRecord, GitStamp, RunInfo, sha256_hex, write_validation},
@@ -517,6 +520,10 @@ fn verify_inner(
         // Full runs the Gpu tier on one adapter, so they run once, here, as one recorded step.
         let outcome = run_bench_adapter_tests(root).map_err(|error| vec![error]);
         report_check(checks, BENCH_GPU_CHECK, outcome)?;
+        // The `gpu_assert!` tests under `GUST_DEBUG=1` (m14.g3a1), the Gpu suite's own step: without it the release gate
+        // would never run the debug build on the adapter. Nothing else builds that unit, so the variable flips nothing.
+        let outcome = run_debug_adapter_tests(root).map_err(|error| vec![error]);
+        report_check(checks, DEBUG_GPU_CHECK, outcome)?;
     }
     if runs_check_dual(mode) {
         // The dual build and the example runs with the CPU twin (D26): its cargo calls are its own, with their own
@@ -1015,6 +1022,21 @@ pub(crate) const RELEASE_LEDGER_TESTS: [&str; 6] = [
     "a_kernel_without_storage_parameters_runs_on_the_twin",
 ];
 
+/// The clippy call for `crates/gust-wgpu/tests/debug_assert.rs`. The file is declared `test = false` in the crate's
+/// manifest (so the plain Gpu step never builds it with the switch off, m14.g3a1), and `--all-targets` selects only
+/// targets with `test = true`; this call names it, so the workspace clippy call before it does not leave it unlinted.
+pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 9] = [
+    "clippy",
+    "--locked",
+    "-p",
+    "gust-compute-wgpu",
+    "--test",
+    "debug_assert",
+    "--",
+    "-D",
+    "warnings",
+];
+
 /// Every cargo call a mode makes after its prerequisite checks, in order, as the arguments
 /// after `cargo`. `verify_inner` runs exactly this list, so a test of it is a test of the mode:
 /// the Full mode is the release gate and must not lose a step unnoticed.
@@ -1037,6 +1059,7 @@ pub(crate) fn cargo_calls(mode: VerifyMode) -> Vec<Vec<String>> {
             "-D",
             "warnings",
         ]));
+        calls.push(owned(&DEBUG_ASSERT_CLIPPY));
     }
     match mode {
         VerifyMode::Fast => {
@@ -1602,9 +1625,13 @@ pub(crate) struct GpuSuitePin {
 /// to the existing `tests/fetch.rs` (the contended cell in 64-wide workgroups, the signed cell, the list push, the
 /// twin's own order, the emitted WGSL), so the one `test result:` line of that file is unchanged. Updated by count, not
 /// from a full Gpu suite run.
+///
+/// Slice m14.g3a1 merged on dev with m14.g1: 749 over 75 became 750 over 76. m14.g1 adds `tests/generic_kernel.rs` (one
+/// GPU test, one `test result:` line); `tests/debug_assert.rs` is `test = false` and counts in no plain run. Measured by
+/// the whole Gpu suite on the merged tree on the RTX 5090 (the Radeon 890M half is owed).
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 749,
-    result_lines: 75,
+    passed: 750,
+    result_lines: 76,
 };
 
 /// Whether a cargo call of a mode is the one whose output [`GPU_SUITE_PIN`] describes: [`GPU_SUITE_CALL`] in the Gpu

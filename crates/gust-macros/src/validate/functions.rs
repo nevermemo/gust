@@ -135,19 +135,22 @@ pub(super) fn validate_function(
         ));
     }
     // A generic helper or inherent method was judged by `generics::check_signature` before the call (slice m9.g2); a
-    // generic kernel or closure is not accepted.
+    // generic closure is not accepted, and a generic kernel is one only where it was lowered to its instances before
+    // validation (`expand::instances`, slice m14.g1): a kernel that reaches this point with type parameters is a
+    // generated kernel or a validation that did not run the pass.
     if function.sig.abi.is_some()
         || ((is_kernel || closure) && !function.sig.generics.params.is_empty())
     {
         return Err(diagnostics::error(
             Code::ExternOrGenericFunction,
             &function.sig,
-            "extern GPU functions and generic kernels are not supported: a generic is a helper function or an inherent method with trait bounds, and kernels are concrete",
+            "extern GPU functions and generic kernels are not supported: a generic is a helper function or an inherent method with trait bounds, and kernels are concrete; a kernel of a `#[gpu_module]` module takes type parameters with an instance list on its attribute (`#[kernel(instances(name(T = Type)))]`, GUST-E0128)",
         ));
     }
 
     let mut visitor = RestrictedVisitor::new(function_names.clone(), result_helpers.clone());
     visitor.methods = methods.clone();
+    visitor.in_kernel = is_kernel && !closure;
     if let Some(owner) = owner {
         visitor.self_struct = Some(owner.name.to_owned());
         visitor.owner_fields = owner.fields.clone();

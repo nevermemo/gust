@@ -852,6 +852,10 @@ where
         .parameters
         .iter()
         .filter(|parameter| BindingKind::of(parameter.kind).is_some())
+        // The hidden debug buffer of a `GUST_DEBUG=1` kernel is the GPU host's, not an argument of a call.
+        .filter(|parameter| {
+            !matches!((kernel.debug, parameter.binding), (Some(debug), Some(binding)) if binding.binding == debug.binding)
+        })
         .collect();
     // `Run<K, N>` makes a mismatch unreachable (`Call::new` asserts `N` equals the storage, uniform and texture
     // parameter count at compile time); a hand-built `Call` cannot differ either. The assertion documents that the zip

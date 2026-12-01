@@ -352,6 +352,7 @@ const EXAMPLE_GPU_TESTS: &[(&str, &[&str])] = &[
             "gpu_a_fused_chain_past_the_dispatch_limit_equals_the_unfused_batch",
             "gpu_a_device_limited_below_the_fused_chain_count_runs_the_members",
             "gpu_an_f32_chain_with_a_product_then_add_equals_the_unfused_batch_bit_for_bit",
+            "gpu_f32_chains_with_a_difference_and_a_product_then_add_equal_the_unfused_batch_bit_for_bit",
             // `tests/grouped.rs`: pairs grouped by `gpu_batch!` itself (pf.sib M, slice 2).
             "gpu_a_grouped_pair_equals_the_unfused_twin_over_every_frame_and_is_described_as_written",
             "gpu_frame_timing_names_a_grouped_pair_and_fuse_off_keeps_two_passes",
@@ -361,6 +362,8 @@ const EXAMPLE_GPU_TESTS: &[(&str, &[&str])] = &[
             "gpu_frame_timing_names_a_grouped_chain_and_fuse_off_keeps_two_passes",
             "gpu_a_chain_whose_consumer_reads_another_input_at_another_index_equals_the_model",
             "gpu_a_chain_over_the_binding_cap_stays_two_stages",
+            "gpu_a_gather_chain_over_a_struct_result_equals_the_block_as_written_and_the_twin",
+            "gpu_an_i32_chain_with_negative_values_equals_the_unfused_batch_and_the_twin",
             // `tests/guarded.rs`: pairs `fuse(auto);` guards by the frame's rows (m14.pfg1, slice G1).
             "gpu_a_guarded_pair_is_two_passes_below_the_bound_and_one_at_and_above_it",
             "gpu_a_set_across_the_bound_up_and_down_with_two_frames_in_flight_is_exact_and_one_submission",

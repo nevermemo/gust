@@ -1,22 +1,23 @@
 use std::{
     collections::BTreeSet,
+    env,
     ffi::OsString,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use super::{
     DOCS_RS_DEFAULT_TARGET, DependencyKind, DocDebt, DocMessage, HELLO_DIR, HELLO_OUTPUT, Member,
     NightlyPlan, NightlyVerdict, Options, PackageSpec, RegistryCleanup, Run, WorkDir,
-    caret_satisfied, clean_registry_src, consumer_lock_problems, dep_info_entries, doc_messages,
-    doc_problems, docsrs_request, docsrs_runs, dry_run_problems, existing_crate_lines,
-    finish_outcome, fixture_dependency_problems, has_nightly, helper_choice, metadata_problems,
-    nightly_failure, nightly_verdict, package_allows, package_files, package_problems, parse_args,
-    parse_metadata, patch_config_arguments, patched_manifest, r1_command, r5_libraries,
-    r5_nightly_plan, r8_command, readme_blocks, readme_problems, recipe_ran, registry_entries,
-    registry_target, required_file_problems, section_value, size_problems, target_dep_info_entries,
-    unused_library_patches, verify_problems,
+    caret_satisfied, clean_registry_src, consumer_lock_problems, dep_info_entries, doc_command,
+    doc_messages, doc_problems, doc_target_dir, docsrs_request, docsrs_runs, dry_run_problems,
+    existing_crate_lines, finish_outcome, fixture_dependency_problems, has_nightly, helper_choice,
+    metadata_problems, nightly_failure, nightly_verdict, package_allows, package_files,
+    package_problems, parse_args, parse_metadata, patch_config_arguments, patched_manifest,
+    r1_command, r5_libraries, r5_nightly_plan, r8_command, readme_blocks, readme_problems,
+    recipe_ran, registry_entries, registry_target, required_file_problems, section_value,
+    size_problems, target_dep_info_entries, unused_library_patches, verify_problems,
 };
 use crate::workspace::workspace_root;
 
@@ -1169,6 +1170,58 @@ fn r1_and_r8_build_into_a_target_directory_inside_the_work_directory() {
         assert_eq!(command.get_current_dir(), Some(root.as_path()));
     }
     assert_eq!(args_of(&publish)[1], "--dry-run");
+}
+
+#[test]
+fn every_r5_doc_run_builds_in_the_doc_directory_of_the_target_directory() {
+    // The doc runs remove `GUST_PROFILE`; in the main target that flips the fingerprint of the build script of
+    // `crates/gust` for the next dev build.
+    let root = Path::new("ROOT");
+    assert_eq!(
+        doc_target_dir(root, None),
+        Path::new("ROOT").join("target").join("doc")
+    );
+    assert_eq!(
+        doc_target_dir(root, Some(std::ffi::OsStr::new(""))),
+        Path::new("ROOT").join("target").join("doc")
+    );
+    assert_eq!(
+        doc_target_dir(root, Some(std::ffi::OsStr::new("/t"))),
+        Path::new("/t").join("doc")
+    );
+    let work = scratch("doc-work");
+    let run = Run {
+        root,
+        cargo: OsString::from("cargo"),
+        work: &work,
+        check_only: true,
+        helper: None,
+    };
+    let wanted = doc_target_dir(root, env::var_os("CARGO_TARGET_DIR").as_deref());
+    // The stable run and a nightly run with a target: the same directory, no profile variable.
+    for (args, flags) in [
+        (strings(&["doc", "--no-deps"]), ""),
+        (
+            strings(&["+nightly", "doc", "--target", "wasm32-unknown-unknown"]),
+            "--cfg docsrs",
+        ),
+    ] {
+        let command = doc_command(&run, &OsString::from("cargo"), &args, flags);
+        assert_eq!(
+            env_of(&command, "CARGO_TARGET_DIR"),
+            Some(wanted.clone().into_os_string())
+        );
+        assert_eq!(
+            env_of(&command, "RUSTDOCFLAGS"),
+            Some(OsString::from(flags))
+        );
+        let profile = command
+            .get_envs()
+            .find(|(key, _)| *key == std::ffi::OsStr::new(crate::process::PROFILE_VARIABLE))
+            .expect("the profile variable is named on the command");
+        assert_eq!(profile.1, None, "the profile variable is removed");
+        assert_eq!(args_of(&command), args);
+    }
 }
 
 fn packages(items: &[&str]) -> BTreeSet<String> {

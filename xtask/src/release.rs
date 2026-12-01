@@ -2016,13 +2016,36 @@ fn doc_run(
     } else {
         run.cargo.clone()
     };
-    let mut command = run.command(&program, run.root);
-    command
-        .args(&args)
-        .env("RUSTDOCFLAGS", flags)
-        .env_remove("CARGO_ENCODED_RUSTDOCFLAGS");
+    let command = doc_command(run, &program, &args, flags);
     let output = run.step("R5", &format!("{label}: cargo {}", args.join(" ")), command)?;
     Ok(doc_messages(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The command of one `cargo doc` run of R5: no `GUST_PROFILE` (see [`Run::command`]), `flags` as the only rustdoc
+/// flags, and the target directory of [`doc_target_dir`].
+fn doc_command(run: &Run, program: &OsString, args: &[String], flags: &str) -> Command {
+    let mut command = run.command(program, run.root);
+    command
+        .args(args)
+        .env("RUSTDOCFLAGS", flags)
+        .env_remove("CARGO_ENCODED_RUSTDOCFLAGS")
+        .env(
+            "CARGO_TARGET_DIR",
+            doc_target_dir(run.root, env::var_os("CARGO_TARGET_DIR").as_deref()),
+        );
+    command
+}
+
+/// The one target directory of every `cargo doc` of R5: `doc` inside the target directory cargo would use otherwise
+/// (`CARGO_TARGET_DIR` when set and not empty, else `<root>/target`), the same rule as `ui_target_dir`. The doc runs
+/// remove `GUST_PROFILE`, and `crates/gust/build.rs` reruns when that variable changes; in the shared target the next
+/// dev build reran the build script and rebuilt `gust-compute` and what depends on it.
+pub(crate) fn doc_target_dir(root: &Path, variable: Option<&std::ffi::OsStr>) -> PathBuf {
+    match variable {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
+        _ => root.join("target"),
+    }
+    .join("doc")
 }
 
 /// Reads the rustup listings and decides the nightly part of R5 ([`r5_nightly_plan`]). The full run calls it before R1

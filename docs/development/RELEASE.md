@@ -56,6 +56,8 @@ says are publishable, so it needs no edit when a package is renamed.
   features and `--cfg docsrs`, once for each target the docs.rs metadata names (`x86_64-unknown-linux-gnu` when it
   names none; `gust-compute-wgpu` adds `wasm32-unknown-unknown`). The full run fails when the nightly toolchain or a
   target is missing and says how to install it; `--check-only` runs the host only and skips a missing nightly.
+  Every one of these `cargo doc` runs builds in `doc` under the target directory (`CARGO_TARGET_DIR`, else `target`), so
+  that removing `GUST_PROFILE` for them does not make the next dev build rerun the build script of `gust`.
 - R6: each `.crate` file under 2 MiB.
 - R7: the README recipe ("Install from crates.io") built word for word from the unpacked `.crate` files, plus a
   `cargo install` of the unpacked `cargo-gust`. The full mode also runs `cargo gust build`, builds the release form

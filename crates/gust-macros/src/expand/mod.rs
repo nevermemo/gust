@@ -11,6 +11,7 @@
 //! - `capture`: the typed `capture` of a kernel (copy a call's inputs, replay chosen invocations on the twin)
 //! - `artifact_items` and `origin`: artifact checks and source origins
 //! - `artifact`, `map` and `pad`: existing expansions of artifacts, element-wise maps and `#[pad]` structs
+//! - `columns`: the column groups of kernels (`keys: Columns<K>`, one buffer per field), lowered before validation
 //! - `tests`: the unit tests, by concern
 
 use std::{collections::HashMap, path::Path};
@@ -30,6 +31,7 @@ mod artifact;
 mod artifact_items;
 mod build_profile;
 mod capture;
+pub(crate) mod columns;
 mod cpu_twin;
 pub(crate) mod instances;
 mod kernel_attributes;
@@ -167,7 +169,7 @@ pub(crate) fn expand_in_routed(
     profile: Profile,
     request: &routing::Request<'_>,
 ) -> syn::Result<TokenStream> {
-    let (module, plan, constructors) = prepare_user_module(module, environment)?;
+    let (module, plan, constructors, attribution) = prepare_user_module(module, environment)?;
     expand_validated_with(
         module,
         environment,
@@ -177,35 +179,53 @@ pub(crate) fn expand_in_routed(
         Identity::Module,
         &plan,
         request,
+        &attribution,
     )
 }
 
 /// The passes a user's module goes through before it is expanded, in their order: a generic kernel becomes one kernel
 /// per declared instance first (m14.g1), so that the variants, the padding and the validator read the kernels and the
 /// structs each instance reaches, and the generic function itself goes back as a private function for rustc, in the
-/// returned tokens beside the `#[pad]` constructors; the variants become kernels next (M8, D139), so that every body
-/// is validated and lowered like any kernel; the `#[pad]` structs are padded after them (m14.pad, D239), so that the
+/// returned tokens beside the `#[pad]` constructors; the column groups of the kernels become one buffer per field next
+/// (m14.c1), after the instances, so that the pass reads the kernels the instances made (the generic form of a group,
+/// `Columns<K>` in a generic kernel, is not available yet: the signature rule of m14.g1 refuses it with GUST-E0114
+/// before this pass runs, until a later round allows it); the variants become kernels next (M8, D139), so that every
+/// body is validated and lowered like any kernel; the `#[pad]` structs are padded after them (m14.pad, D239), so that the
 /// validator, the layout assertions, the `GpuPod` impls and the Slang emitter all read the padded struct; then the
 /// declared limits (before E0718, m8.f) and the validation. This is the one place a user's module is prepared:
 /// [`expand_in_routed`] and the module form of `#[gpu_fn]` (`map.rs`, which adds its kernels afterwards) both call it.
 /// The free `#[gpu_fn]` function and `par_for!` paths expand a module of their own making, which holds no user
-/// struct, through `expand_validated`.
+/// struct, through `expand_validated`. The last item returned is the hook that names an instance in an error the
+/// expansion raises after the validation (`instances::attribution`, m14.g1d); a module with no instance gets the
+/// identity.
 pub(crate) fn prepare_user_module(
     module: syn::ItemMod,
     environment: &Environment,
-) -> syn::Result<(syn::ItemMod, variant::VariantPlan, TokenStream)> {
+) -> syn::Result<(
+    syn::ItemMod,
+    variant::VariantPlan,
+    TokenStream,
+    instances::Attribution,
+)> {
     let instances::Lowered {
         module,
         kept,
         instances,
     } = instances::lower(module)?;
+    let (module, groups) = columns::lower(module)?;
     let (module, plan) = variant::lower(module)?;
     let (module, mut constructors) = pad::apply(module, &GRID)?;
-    crate::validate::limits::check_declared(&module, environment.manifest_dir.as_deref())?;
+    crate::validate::limits::check_declared(&module, environment.manifest_dir.as_deref())
+        .map_err(|error| groups.annotate_limit(error))?;
     crate::validate::validate_module_in(&GRID, &module)
         .map_err(|error| instances::name_the_instance(error, &module, &instances))?;
     constructors.extend(kept);
-    Ok((module, plan, constructors))
+    Ok((
+        module,
+        plan,
+        constructors,
+        instances::attribution(instances),
+    ))
 }
 
 /// [`expand_in`] for a module that is already validated: the module's items are expanded as they stand, and `extra`
@@ -251,5 +271,6 @@ pub(crate) fn expand_validated_routed(
         identity,
         &variant::VariantPlan::default(),
         request,
+        &no_attribution,
     )
 }

@@ -2331,9 +2331,17 @@ An instance is a distinct kernel: it has its own handle, descriptor, entry point
 has none, so `place` is not callable and not dispatchable; `place_a` and `place_b` are. Generic code is not
 monomorphised on demand: a type that is not on the list has no kernel. A scalar is not an instance type (a wrapper
 struct is: `pub struct Id { pub v: u32 }`). The body cannot name `T` as a path (`T::f()`), build it (`T { .. }`),
-match on it or pass it to a macro (GUST-E0114): reach it through the bound. An error found by the validator in an
-instance names the instance and its type map; later errors (the classifier, the emitter, the Slang compile, the build script) name the instance's
-own kernel, as for a hand-written one. A generic kernel and its instances have no `#[variant]` and no `requires(..)` in this
+match on it or pass it to a macro (GUST-E0114): reach it through the bound. An error found in an
+instance names the instance, its generic kernel and its type map, whether the validator finds it or it is raised while the
+kernel is expanded (the classifier, the emitter, the descriptor, the twin, the records' parameter layouts). An error that the
+expansion writes into the generated code instead of returning it (a half artifact pair GUST-E0711, a failed record write GUST-E0712,
+the package name GUST-E0713), and rustc's own errors on the generated items, is reported as for any kernel, as is an error of the module as a whole
+(raised before or after the walk of its kernels), of the Slang compiler
+or of the build script. An error raised before the validation is named by neither path: the column groups of section 21
+are lowered after the instances and before the validation, so an error of that pass (GUST-E0129) names no instance, and a
+generic kernel with a `Columns<K>` parameter is refused with GUST-E0114 by the signature rule before that pass runs. The
+debug errors of section 20 (GUST-E0760 to GUST-E0763) name the instance in a generic kernel, found by the validator or by the walk. An
+error raised in a helper or a struct that several kernels share names whichever kernel was walked first. A generic kernel and its instances have no `#[variant]` and no `requires(..)` in this
 release. A method name that an instance type shares with an inherent method of its own, or with a method of another trait
 it implements, is GUST-E0328 (a module-wide rule): that is what keeps `row.key()` the same method in the generic original
 and in the Slang of each instance.
@@ -2341,7 +2349,7 @@ and in the Slang of each instance.
 ### Evidence
 
 `crates/gust-macros/src/tests/instances.rs` (refusals, the lowering, golden identity, the per-instance handle, entry
-point, key and record), the fixtures `tests/fixtures/generic_kernel.{rs,slang}` and `tests/ui/generic-kernel*`, and the
+point, key and record, and the instance named in an error raised after the validation, with its caret), the fixtures `tests/fixtures/generic_kernel.{rs,slang}` and `tests/ui/generic-kernel*`, and the
 GPU test `crates/gust-wgpu/tests/generic_kernel.rs` (both instances, with different row counts, on the GPU, the twin and a
 host reference); the SPIR-V of both instance entry points, made from the golden by `cargo xtask slangc`, passes
 `cargo xtask spirv-val --target-env vulkan1.2` (structure only, not semantics). The
@@ -2385,7 +2393,8 @@ refuses a kernel with an assert (GUST-E0763) until its record has a layout. A fa
 `gpu_assert!` stands in the kernel body (GUST-E0761), and the generated kernel of a `par_for!`, a `gpu_task!` or a stage
 of a `gpu_batch!` has no place for one either (GUST-E0761, with the switch on or off). A pixel kernel with an assert is
 refused by the shape classifier as GUST-E0723 in both builds; the emitter keeps its own refusal (GUST-E0761) as a
-defence, which no source reaches through `#[gpu_module]`.
+defence, which no source reaches through `#[gpu_module]`. In an instance of a generic kernel (section 19) each of these
+errors names the instance, its generic kernel and its type map.
 
 **A condition with a side effect.** The condition is meant to be a pure test. If it has an effect (an atomic call, or a
 block that assigns a local, as in `gpu_assert!({ x += 1; x < 4u32 })`), the twin runs it always (`assert!` evaluates its
@@ -2393,3 +2402,86 @@ condition), the GPU build with the switch off never runs it, and the GPU build w
 result then differs from the twin's in the same build, and the two GPU builds differ from each other. This slice does
 not refuse it; D39 allows a documented difference, and this is that documentation. Write the effect as a statement
 before the assert and test the value it left.
+
+## 21. Column groups (m14.c1, D314)
+
+### Accepted
+
+A kernel parameter `keys: Columns<K>` is a read-only group of columns, where `K` is a struct of the module with named
+fields. The macro lowers it before the module is validated, so everything after it (the validator, the Slang, the
+descriptor, the typed call and the CPU twin) sees an ordinary kernel with several read-only buffers. The group is read
+three ways: `let k: K = keys[i];` (the annotation is required), `keys[i].f` for one column, and `keys.len()`, the length
+of the first column. The index is a local name, an integer literal or a field path of names (`id.x`), because it is
+written once per column and the pass cannot introduce a temporary. A kernel may take several groups, and a `#[variant]`
+body takes them as its kernel does. A field type is a 32-bit scalar (`f32`, `i32`, `u32`), a vector or matrix with a
+buffer layout, or a struct of the module; a `bool` and an enum are not buffer elements, so a flag or an enum is its
+integer in a `u32` field, decoded in the kernel (a struct of the module whose own fields are wrong stays refused by the
+module's own codes). The group is read-only: a column that a kernel writes is that column's own
+`RWStructuredBuffer` parameter.
+
+**The view.** `K` is a view: it names the columns this kernel reads, not the whole pool, and views are per kernel. One
+pool read by two kernels that need different columns has two view structs (a kernel that needs only liveness takes a
+struct with that one field and binds one buffer). A bound column that the kernel never reads is accepted and costs a
+buffer binding; whether a driver drops its loads is not assumed.
+
+**The naming rule (permanent surface).** The parameter becomes one `StructuredBuffer<F>` per field, in field order, in
+the position of the parameter, named `{param}_{field}`: `keys: Columns<KeyA>` over `KeyA { hp, ty }` is `keys_hp` then
+`keys_ty`. These are the parameter names of the descriptor and the order of the typed call and of the bindings, so the
+rule does not change without a new decision. A generated name that equals another parameter, an item of the module or
+any name written in the kernel is refused (`GUST-E0129`), and so is a rename that would make two groups meet.
+
+### Lowering
+
+**Lowering.** `let k: KeyA = keys[i];` is `let k: KeyA = KeyA { hp: keys_hp[i], ty: keys_ty[i] };` (a struct literal
+stands only as a `let` initializer or the right side of an assignment, which is why a whole row is read only in the
+annotated `let`), `keys[i].hp` is `keys_hp[i]` and `keys.len()` is `keys_hp.len()`. The emitted Slang of a kernel with a
+group is byte for byte the Slang of the hand-flattened kernel (golden `tests/fixtures/column_group.slang`, the pairs in
+`tests/fixtures/column_group.rs`). The CPU twin runs the lowered text over one `Storage` per field; the
+`gust::Columns<'a, T>` shadow type (a slice of rows, indexed by a `u32`) exists for the generic original of a kernel
+that rustc checks against its bounds, and no twin builds it. Under `limits = "portable"` the lowered kernel counts one
+storage buffer per column against the floor of eight (`GUST-E0746`), and the message names the kernel and the group.
+
+### Differences from Rust and the CPU twin
+
+The layout: the host binds one buffer per column, where the Rust shadow of the group is a slice of rows. Integer
+columns give the same values on both targets; edge cases follow D39.
+
+**The host binds every column of a group with the same length.** `keys.len()` reads the length of the first column, and a
+whole-row read indexes every column at the same index; nothing checks that the buffers have one length (the typed call
+does not know the group). Columns of unequal length are a CPU/GPU difference and a D39 limitation: with a later column
+shorter than the first, the CPU twin panics on the out-of-range `Storage` index, and the GPU reads under its own
+out-of-range rules. The Rust shadow (one slice, one length) cannot show the case. No check is added.
+
+### Refused, with codes
+
+Every column-group error is `GUST-E0129` except two, where the rule of another front end fires first (a struct
+field's own errors and the portable limit, `GUST-E0746`, keep their codes), and the generic form below. `#[gpu_module]`
+lowers the group; `par_for!`, `gpu_task!` and the free `#[gpu_fn]`, which build a module of their own, refuse the
+angle-bracket spelling `Columns<..>` / `RWColumns<..>` (a closure parameter or a `let` type in their bodies). The two
+exceptions: a `Columns<..>` parameter of a `#[gpu_fn]`, the free function and the function inside a `#[gpu_module]`
+alike, is `GUST-E0714` (the signature rule runs before the pass), and a `par_for!` binding `[keys: Columns<K>]` is
+`GUST-E0720` (its binding list).
+
+The `GUST-E0129` errors: a `Columns` type anywhere but a kernel parameter (a call path that carries the type's
+arguments, `Columns::<K>::new(..)`, included), `RWColumns`, a view that is not a plain struct of the module with
+buffer-element fields (a `bool` or an enum field is refused), any use of the group in the body other than the three
+forms, a write through it, an index that is not a local, a literal or a field path (an index that names the group
+itself included), a binding that shadows the group (the pattern of the row read included), a macro call that names the
+group, and a clash of a generated name.
+
+**A macro that names the group is refused.** The tokens of a macro call are not rewritten, so
+`gpu_assert!(keys[i].hp < 64u32)` in a kernel with a group is `GUST-E0129`. Read the column into a local first, then
+assert on the local: `let hp: u32 = keys[i].hp; gpu_assert!(hp < 64u32);`. The local form is accepted with
+`GUST_DEBUG` on and off (section 20).
+
+**The generic form is not available yet.** `Columns<K>` in a generic kernel (one with `instances(..)`, section 19) is
+`GUST-E0114`: the signature rule of m14.g1 lets a bare type parameter stand only inside `StructuredBuffer` and
+`RWStructuredBuffer`, and it fires before the column pass. A later round allows `Columns` in that rule. Until then write
+one non-generic kernel per view struct.
+
+### Evidence
+
+Tests: the macro tests in `crates/gust-macros/src/tests/column_group.rs` (the lowering, token and Slang identity with the
+hand-flattened kernels, every refusal), the fixture `tests/fixtures/column_group.rs` and its golden, the descriptor
+check and the GPU test `crates/gust-wgpu/tests/column_group.rs` (bit-identical to the CPU twin, integer keys), and the UI
+fixtures `column-group-ok` and `column-group-refused`. The Radeon 890M half is owed: nothing here ran on it.

@@ -177,7 +177,8 @@ kernel. Measured on the RTX 5090 only, with hand-written kernels (the kernel the
 light chain of two stages (`u32`) ran at 0.83 of the GPU time of the stages as written at 2^24 rows and 0.53 at 1024
 rows, and a heavy one (64 loop steps in each stage) at 0.98 at 2^24 rows; the Radeon 890M was not measured, so chains
 have no default and no row bound. For `f32`, the tests compare the fused kernel with the stages as written bit for bit
-on the RTX 5090; a chain over `f32` is not a promise of that equality on another adapter.
+for the tested shapes on the RTX 5090 with slangc 2026.22.1, and a chain over `f32` is not a promise of that equality
+on another adapter, driver or compiler; slice 2 reads `f32` again.
 
 The names that frame timing gives the passes of one batch can differ between two of its frames. A pair that
 `fuse(auto);` guards is the pass `a+c` in a frame whose launch has at least the bound and the passes `a` and `c`

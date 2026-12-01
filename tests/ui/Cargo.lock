@@ -775,6 +775,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "column-group-ok"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
+name = "column-group-refused"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
 name = "continue-in-barrier-loop"
 version = "0.0.0"
 dependencies = [
@@ -942,6 +956,13 @@ dependencies = [
 
 [[package]]
 name = "generic-kernel-bound"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
+name = "generic-kernel-instance-naming"
 version = "0.0.0"
 dependencies = [
  "gust-compute",

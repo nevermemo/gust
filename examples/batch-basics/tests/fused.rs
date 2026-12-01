@@ -1007,6 +1007,8 @@ fn float_shape_differing(subtract: bool) -> usize {
     let [x, y, z, w] = float_shape_columns();
     (0..LEN as usize)
         .filter(|&i| {
+            // `p - z`: the contraction crosses the old boundary, `fma(x, y, -z)` (the product is in the producer).
+            // `p * w + z`: the contraction is inside the consumer, `fma(p, w, z)`, which either kernel may make.
             if subtract {
                 x[i].mul_add(y[i], -z[i]) != x[i] * y[i] - z[i]
             } else {

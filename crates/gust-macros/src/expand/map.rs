@@ -310,6 +310,7 @@ pub(crate) fn expand_module_in_routed(
         Identity::Module,
         &prepared.plan,
         request,
+        &prepared.attribution,
     )
 }
 
@@ -319,6 +320,8 @@ struct Prepared {
     plan: super::variant::VariantPlan,
     /// The `#[pad]` constructors and the host modules, emitted inside the module.
     extra: TokenStream,
+    /// Names an instance in an error raised while a kernel of the module is expanded (m14.g1d).
+    attribution: super::instances::Attribution,
 }
 
 /// The steps of [`expand_module_in_routed`] before the expansion itself; tests read the Slang of the kernels from it.
@@ -366,7 +369,8 @@ fn prepare_module(
         }
         signatures.push(signature);
     }
-    let (mut module, plan, mut extra) = super::prepare_user_module(module, environment)?;
+    let (mut module, plan, mut extra, attribution) =
+        super::prepare_user_module(module, environment)?;
     for (function, signature) in functions.iter().zip(&signatures) {
         let kernel = kernel_function(signature);
         let probe: syn::ItemMod = syn::parse_quote!(mod __gust_probe { #kernel });
@@ -386,6 +390,7 @@ fn prepare_module(
         module,
         plan,
         extra,
+        attribution,
     })
 }
 
@@ -637,6 +642,8 @@ fn validate(function: &syn::ItemFn) -> syn::Result<()> {
             #function
         }
     };
+    // This front end never passes through `columns::lower`: refuse a `Columns<..>` in the body here (E0129).
+    super::columns::refuse_angle(&module)?;
     crate::validate::validate_module_in(&GRID, &module)
 }
 

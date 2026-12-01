@@ -486,13 +486,18 @@ impl VisitMut for ChainReads<'_> {
     }
 }
 
+/// The first token that names the identifier `name`, at any depth of grouping.
+fn find_name(tokens: TokenStream, name: &str) -> Option<proc_macro2::Ident> {
+    tokens.into_iter().find_map(|tree| match tree {
+        proc_macro2::TokenTree::Ident(ident) => (ident.unraw() == name).then_some(ident),
+        proc_macro2::TokenTree::Group(group) => find_name(group.stream(), name),
+        _ => None,
+    })
+}
+
 /// Whether the tokens name the identifier `name`, at any depth of grouping.
 fn mentions_name(tokens: TokenStream, name: &str) -> bool {
-    tokens.into_iter().any(|tree| match tree {
-        proc_macro2::TokenTree::Ident(ident) => ident.unraw() == name,
-        proc_macro2::TokenTree::Group(group) => mentions_name(group.stream(), name),
-        _ => false,
-    })
+    find_name(tokens, name).is_some()
 }
 
 /// What a stage of a batch captures: handles of the block (flat views of its buffers), parameters, and host scalars.
@@ -773,12 +778,16 @@ impl TaskPlan {
                 tail.to_tokens(&mut tokens);
                 tokens
             };
-            if mentions_name(body_tokens(&first.stmts, &tail_a), &local.to_string())
-                || mentions_name(body_tokens(&second_stmts, &tail_b), &local.to_string())
+            let local_name = local.to_string();
+            if let Some(found) = find_name(body_tokens(&first.stmts, &tail_a), &local_name)
+                .or_else(|| find_name(body_tokens(&second_stmts, &tail_b), &local_name))
             {
-                return refuse(&format!(
-                    "`{local}` is the name the fused kernel gives the first result's value in a chain: a binding of that \
-                     name in either stage is refused"
+                return Err(batch_form(
+                    &found,
+                    format!(
+                        "`{local}` is the name the fused kernel gives the first result's value in a chain: a mention of \
+                         that name in either stage is refused"
+                    ),
                 ));
             }
             let mut reads = ChainReads {

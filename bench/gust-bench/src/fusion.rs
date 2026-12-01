@@ -18,7 +18,7 @@
 //!
 //! Form W (slice 2) is the whole `frames` batch of `examples/web-batch-frames` and the whole `rows` batch of
 //! `tests/precompiled/app`, written as a user writes them with `gpu_batch!`, at 1000 rows: arm F is the
-//! batch with `fuse(on);` (the grouping on), arm U the batch as written, U2 a second copy of U. Since the chain pair (m14.pfcm)
+//! batch with `fuse(on);` (the grouping on), arm U the batch as written, U2 a second copy of U. Since the chain pair (m14.pfcm),
 //! arm F of the rows batch also groups `rev` with `gathered` into one kernel (three passes); readings taken before it
 //! measured four passes there, and the frames batch is unchanged. `--cells w` runs those two
 //! cells alone.
@@ -495,7 +495,7 @@ fn whole_frames_gpu(
 }
 
 /// The whole `rows` batch of `tests/precompiled/app` (`life` + `next`, then the reversal, the gather and the scatter), on
-/// any device, with the same two arms. Since the chain pair (m14.pfcm) arm F also groups `rev` with `gathered` (three passes);
+/// any device, with the same two arms. Since the chain pair (m14.pfcm), arm F also groups `rev` with `gathered` (three passes);
 /// readings before it measured four.
 fn whole_rows_gpu(
     device: &Arc<HeadlessDevice>,
@@ -624,7 +624,7 @@ fn whole_frames_cpu(
 
 #[cfg(gust_dual)]
 /// The whole `rows` batch of `tests/precompiled/app` (`life` + `next`, then the reversal, the gather and the scatter), on
-/// any device, with the same two arms. Since the chain pair (m14.pfcm) arm F also groups `rev` with `gathered` (three passes);
+/// any device, with the same two arms. Since the chain pair (m14.pfcm), arm F also groups `rev` with `gathered` (three passes);
 /// readings before it measured four.
 fn whole_rows_cpu(
     device: &Arc<CpuDevice>,

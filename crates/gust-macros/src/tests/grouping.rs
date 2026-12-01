@@ -533,6 +533,26 @@ fn a_chain_under_fuse_auto_stays_as_written_and_says_why() {
 }
 
 #[test]
+fn a_chain_whose_stage_mentions_the_chain_local_stays_as_written_and_says_why_under_fuse_on() {
+    // The first stage binds the name the fused kernel would give the first value (review S4): under `fuse(on);` the
+    // refusal reaches the user as a report line, and the pair stays as written.
+    let read = read(&format!(
+        "{SRC} let a = gpu_task!(N, |i| -> u32 {{ let mut par_for_chain_a = src[i]; par_for_chain_a += 1u32; \
+         par_for_chain_a }});
+         let c = gpu_task!(N, |i| -> u32 {{ a[i] * 2u32 }});"
+    ));
+    assert_eq!(lets(&read), ["a", "c"], "{:?}", lines(&read));
+    let decision = lines(&read);
+    assert_eq!(decision.len(), 1, "{decision:?}");
+    assert!(
+        decision[0].starts_with("  not fused: ")
+            && decision[0].contains("par_for_chain_a")
+            && decision[0].ends_with("(a->c)"),
+        "{decision:?}"
+    );
+}
+
+#[test]
 fn a_chain_whose_consumer_reads_another_input_at_another_index_is_still_one_kernel() {
     let read = read(&format!(
         "{SRC} let x = b.input::<u32>(N); let a = gpu_task!(N, |i| -> u32 {{ src[i] + 1u32 }});

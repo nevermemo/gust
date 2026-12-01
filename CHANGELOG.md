@@ -7,6 +7,19 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed: `fuse(on);` in `gpu_batch!` now also groups a chain (m14.pfcm, D316). An adjacent pair of free stages where
+  the second reads the first one's result at its own index, with a `u32`, `i32` or `f32` first result, runs as one
+  kernel that keeps the first value in a register and still stores it; the first result stays a result. A block that had
+  such a pair gets a new fused kernel and, under a strict profile, needs its artifact (`cargo gust build`).
+  `fuse(auto);` keeps a chain as written and says why in `cargo gust fusion` (a chain has no measured bound);
+  `fuse(off);` and a block with no clause are unchanged. Measured on the RTX 5090 only, by hand-written kernels (the
+  light chain of two stages at 2^24 rows read 0.83 of the as-written GPU time, 0.53 at 1024 rows); the built kernel has
+  no reading yet, and the Radeon 890M is not measured, so chains have no default and no row bound. For an `f32` chain
+  the fused kernel was read equal to the stages as written, bit for bit, on the RTX 5090 (slangc 2026.22.1) for the
+  tested shapes (`p + z`, `p - z` and `p * w + z` over a producer that ends in a product); that is not promised on
+  another adapter, driver or compiler, and slice 2, which drops the kept store, must read `f32` again. In this
+  repository the W-rows cell of `gust-bench` (`fusion`, Form W) now runs `rev` and `gathered` as one kernel in its
+  `fuse(on);` arm: three passes where earlier readings (D299, D307) measured four. Its W-frames cell is unchanged.
 - An error raised while an instance of a generic kernel is expanded (the classifier, the Slang emitter, the descriptor,
   the twin) now names the instance, its generic kernel and its type map, as the validator's errors do (m14.g1d, D315);
   the text of every other error, and the Slang, descriptors and artifacts of every kernel, are unchanged.

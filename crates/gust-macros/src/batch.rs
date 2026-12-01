@@ -2026,7 +2026,9 @@ fn plain_stage_let(statement: &syn::Stmt) -> Option<&syn::Ident> {
 /// of the hidden fused clause, which keeps both stages' kernels for a device that does not fuse and for the limit
 /// fallback. A pair is offered when it has no dependency and reads exactly the same buffers ([`fusion::offered`]); an
 /// offered pair that is not fused says why ([`fusion::Decision`]: another index, the cap, the launch shape, the
-/// kernel's own checks). A disjoint pair, a partly shared pair and a chain are not offered and have no decision.
+/// kernel's own checks). A disjoint pair and a partly shared pair are not offered and have no decision. A chain of two free
+/// stages is grouped under `fuse(on);` as a pair of the hidden clause `fused("<b>", chain)` (m14.pfcm), and under
+/// `fuse(auto);` stays as written with a decision that says so.
 fn group_siblings(
     stmts: &mut Vec<syn::Stmt>,
     rewriter: &Rewriter,
@@ -2064,6 +2066,48 @@ fn group_siblings(
                 continue;
             }
             let (one, two) = (&stages[first_site.summary], &stages[second_site.summary]);
+            let finding = fusion::adjacent_finding(stages, first_site.summary);
+            // A chain (m14.pfcm): the second stage reads the first one's result, every read at its own index. Under
+            // `fuse(on);` it is one fused kernel that keeps the first value in a local; under `fuse(auto);` it stays as
+            // written, because no row bound was measured for a chain. A chain blocked by its launch shape or its extent
+            // has no line, as before; one over the binding cap says so.
+            let chain = match finding.as_ref().map(|finding| &finding.outcome) {
+                Some(fusion::Outcome::Chain { in_place: false }) => Some(false),
+                Some(fusion::Outcome::Blocked(fusion::Block::Buffers(_)))
+                    if fusion::chain_candidate(one, two) =>
+                {
+                    Some(true)
+                }
+                _ => None,
+            };
+            if let Some(over_cap) = chain {
+                let (a, b) = (first.unraw().to_string(), second.unraw().to_string());
+                let tokens = {
+                    let (builder, enums) = (&rewriter.builder, &rewriter.enums);
+                    let (body_a, body_b) = (&first_site.body, &second_site.body);
+                    quote!(batch(#builder, #a); fused(#b, chain); #enums #body_a, #body_b)
+                };
+                let refusal = if over_cap {
+                    Some("binding cap".to_owned())
+                } else if auto {
+                    Some("a chain has no measured bound".to_owned())
+                } else if a == b {
+                    Some("the two stages have one name".to_owned())
+                } else {
+                    fusion_check(tokens.clone(), environment).err()
+                };
+                if refusal.is_none() {
+                    fused.push((pair[0], syn::parse_quote!((#first, #second)), tokens));
+                }
+                decisions.push(fusion::Decision {
+                    first: one.name.clone(),
+                    second: two.name.clone(),
+                    refusal,
+                    auto,
+                    chain: true,
+                });
+                continue;
+            }
             if !fusion::offered(one, two) {
                 continue;
             }
@@ -2106,6 +2150,7 @@ fn group_siblings(
                 second: two.name.clone(),
                 refusal,
                 auto,
+                chain: false,
             });
         }
     }

@@ -99,12 +99,20 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   counted, in place, scatter or atomic, not under a block, an `if` or a `match`) into one kernel with two results when
   the analysis of `cargo gust fusion` calls them siblings over the same inputs: both read every input of the other,
   none at an index that is not its own, with one launch shape, and the fused kernel binds at most the 8 storage
-  buffers of a default device (every input and both results). A run is taken left to right in pairs that do not
+  buffers of a default device (every input and both results). Under `fuse(on);` only, a chain is grouped the same
+  way: the second stage reads the first one's result by its name and every such read is at its own index, and the
+  first result's element is `u32`, `i32` or `f32`. The kernel keeps the first stage's value in a local of its own,
+  stores it to the first result as before, and the second stage takes its reads of that result from the local; the first
+  result stays a result (returned, read by a ticket or by a later stage). `fuse(auto);` keeps a chain as written (its
+  report line says a chain has no measured bound). A run is taken left to right in pairs that do not
   overlap, so the third stage of a run of three stays alone and a refused pair does not move the pairs after it.
   Nothing a pair reads or writes differs from the two stages: the twin runs each stage as written (the twin that fuses
   is a hidden test helper), so a fused pair is compared with the twin over whole buffers like any two stages, the
   floats under the rule of section 4, and `Batch::stages()`, `Batch::report()` and every error name the stages as
-  written (only frame timing calls the pass `a+c`). A device whose storage-buffer limit is below the fused kernel's
+  written (only frame timing calls the pass `a+c`). For an f32 chain that means: equal bit for bit to the stages as
+  written as read on the RTX 5090 (slangc 2026.22.1) for the tested shapes (`p + z`, `p - z` and `p * w + z` over a
+  producer that ends in a product), and not promised on another adapter, driver or compiler; it is read again if the
+  kept store is dropped. A device whose storage-buffer limit is below the fused kernel's
   count runs the two stages. Grouping is opt-in: a block without `fuse(on);`, or with `fuse(off);` (the default
   written out), keeps every stage separate. A block that says `fuse(auto);` groups the same pairs, and a frame runs
   such a pair as the one kernel only when its launch has at least the device's row bound (4 194 304 rows on a native

@@ -743,6 +743,181 @@ fn a_loop_variable_that_is_the_other_stages_handle_is_refused() {
     assert!(scratch.files(".slang").is_empty());
 }
 
+// ---- a fused chain (m14.pfcm): the second stage reads the first one's result at its own index ----
+
+const CHAIN: &str = "batch(b, \"a\"); fused(\"c\", chain); n, [x: Stage<u32>, y: Stage<u32>], |i| -> u32 { x[i] + y[i] * 2u32 }, \
+                     n, [a: Stage<u32>, y: Stage<u32>], |j| -> u32 { a[j] * y[j] }";
+
+#[test]
+fn a_fused_chain_exports_the_fused_kernel_its_split_and_both_members() {
+    let scratch = Scratch::new("chain");
+    let text = expand(CHAIN, &scratch, 1, Profile::Other);
+    assert!(!failed(&text), "{text}");
+    assert_eq!(scratch.files(".kernel.json").len(), 3, "{text}");
+    // Every body (the fused kernel and the two members) has a split record of its own, `split_of` its key.
+    let every = scratch.every_file(".kernel.json");
+    assert_eq!(every.len(), 6, "{every:?}");
+    let mut owners: Vec<String> = every
+        .iter()
+        .filter(|name| scratch.is_split(name))
+        .map(|name| {
+            let record = scratch.read(name);
+            let at = record.find("\"split_of\": \"").expect(&record) + "\"split_of\": \"".len();
+            record[at..at + 16].to_owned()
+        })
+        .collect();
+    owners.sort();
+    let mut bodies = keys_of(&scratch);
+    bodies.sort();
+    assert_eq!(owners, bodies, "the splits name the three bodies");
+    assert_eq!(text.matches("mod __gust_pf_").count(), 3, "{text}");
+    for part in [
+        "b . fuses (& < __gust_pf_",
+        "finish_pair",
+        "par_for_chain_a",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+}
+
+#[test]
+fn the_fused_chain_kernel_stores_both_results_and_binds_the_producer_as_a_result_not_a_view() {
+    let scratch = Scratch::new("chain-slang");
+    let text = expand(CHAIN, &scratch, 1, Profile::Other);
+    assert!(!failed(&text), "{text}");
+    let slang = fused_slang(&scratch);
+    for buffer in ["__gust_task_out", "__gust_task_out2"] {
+        assert!(
+            slang.contains(&format!("RWStructuredBuffer<uint> {buffer}")),
+            "{buffer}: {slang}"
+        );
+    }
+    // The first value is stored and kept in a local; the second stage reads the local, not a buffer named like the
+    // producer.
+    assert!(slang.contains("par_for_chain_a"), "{slang}");
+    assert!(
+        !slang.contains("StructuredBuffer<uint> a"),
+        "no view of the producer: {slang}"
+    );
+    assert!(
+        !slang.contains("a[j]") && !slang.contains("a[i]"),
+        "{slang}"
+    );
+    assert_eq!(
+        slang.matches("StructuredBuffer<uint> y").count(),
+        1,
+        "{slang}"
+    );
+}
+
+#[test]
+fn a_hand_written_chain_clause_names_the_first_stage_or_is_a_compile_error() {
+    let first = "[x: Stage<u32>, y: Stage<u32>], |i| -> u32 { x[i] + y[i] }";
+    for (what, second) in [
+        (
+            "no read of the producer by its name",
+            "[x: Stage<u32>], |i| -> u32 { x[i] }",
+        ),
+        (
+            "a read of the producer at another index",
+            "[a: Stage<u32>], |i| -> u32 { a[i + 1u32] }",
+        ),
+        (
+            "a rebinding of the producer",
+            "[a: Stage<u32>], |i| -> u32 { let a = 3u32; a + a }",
+        ),
+    ] {
+        let input = format!("batch(b, \"a\"); fused(\"c\", chain); n, {first}, n, {second}");
+        let scratch = Scratch::new("chain-refused");
+        let text = expand(&input, &scratch, 1, Profile::Other);
+        assert!(failed(&text), "{what}: {input}\n{text}");
+        assert!(scratch.files(".slang").is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn a_chain_over_a_struct_element_is_refused_by_name() {
+    let input = "batch(b, \"a\"); fused(\"c\", chain); enums { pub struct Row { pub life: f32, pub flags: u32 } } \
+                 n, [x: Stage<u32>], |i| -> Row { Row { life: 1.0f32, flags: x[i] } }, \
+                 n, [a: Stage<Row>], |i| -> u32 { a[i].flags }";
+    let scratch = Scratch::new("chain-struct");
+    let text = expand(input, &scratch, 1, Profile::Other);
+    assert!(failed(&text), "{text}");
+    assert!(text.contains("a chain is fused for a"), "{text}");
+    assert!(
+        text.contains("and `Row` is not one"),
+        "the type as the user wrote it: {text}"
+    );
+}
+
+#[test]
+fn an_i32_chain_exports_a_signed_local_and_signed_buffers() {
+    let input = "batch(b, \"a\"); fused(\"c\", chain); n, [x: Stage<i32>, y: Stage<i32>], |i| -> i32 { x[i] - y[i] }, \
+                 n, [a: Stage<i32>, y: Stage<i32>], |j| -> i32 { a[j] * y[j] }";
+    let scratch = Scratch::new("chain-i32");
+    let text = expand(input, &scratch, 1, Profile::Other);
+    assert!(!failed(&text), "{text}");
+    let slang = fused_slang(&scratch);
+    assert!(slang.contains("par_for_chain_a"), "{slang}");
+    for buffer in ["__gust_task_out", "__gust_task_out2"] {
+        assert!(
+            slang.contains(&format!("RWStructuredBuffer<int> {buffer}")),
+            "{buffer}: {slang}"
+        );
+    }
+    assert!(
+        slang.contains("var par_for_chain_a = int(0);"),
+        "the local is a signed zero: {slang}"
+    );
+}
+
+#[test]
+fn a_user_binding_named_like_the_chain_local_is_refused_in_either_stage() {
+    for (what, first, second) in [
+        (
+            "the first stage",
+            "[x: Stage<u32>], |i| -> u32 { let mut par_for_chain_a = x[i]; par_for_chain_a += 1u32; par_for_chain_a }",
+            "[a: Stage<u32>], |j| -> u32 { a[j] * 2u32 }",
+        ),
+        (
+            "the second stage",
+            "[x: Stage<u32>], |i| -> u32 { x[i] + 1u32 }",
+            "[a: Stage<u32>], |j| -> u32 { let par_for_chain_a = 7u32; a[j] + par_for_chain_a }",
+        ),
+    ] {
+        let input = format!("batch(b, \"a\"); fused(\"c\", chain); n, {first}, n, {second}");
+        let scratch = Scratch::new("chain-local-name");
+        let text = expand(&input, &scratch, 1, Profile::Other);
+        assert!(failed(&text), "{what}: {text}");
+        assert!(text.contains("par_for_chain_a"), "{what}: {text}");
+        assert!(text.contains("is refused"), "{what}: {text}");
+        assert!(scratch.files(".slang").is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn the_members_of_a_fused_chain_keep_the_keys_they_have_alone() {
+    let scratch = Scratch::new("chain-members");
+    let text = expand(CHAIN, &scratch, 1, Profile::Other);
+    assert!(!failed(&text), "{text}");
+    let fused = keys_of(&scratch);
+    assert_eq!(fused.len(), 3, "{fused:?}");
+    for alone in [
+        "batch(b, \"a\"); n, [x: Stage<u32>, y: Stage<u32>], |i| -> u32 { x[i] + y[i] * 2u32 }",
+        "batch(b, \"c\"); n, [a: Stage<u32>, y: Stage<u32>], |j| -> u32 { a[j] * y[j] }",
+    ] {
+        let solo = Scratch::new("chain-solo");
+        let text = expand(alone, &solo, 1, Profile::Other);
+        assert!(!failed(&text), "{text}");
+        let keys = keys_of(&solo);
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        assert!(
+            fused.contains(&keys[0]),
+            "the stage alone ({alone}) is not among the chain expansion's kernels: {fused:?}"
+        );
+    }
+}
+
 /// The `key` of each exported kernel record of an expansion.
 fn keys_of(scratch: &Scratch) -> Vec<String> {
     scratch

@@ -492,6 +492,17 @@ codes! {
     /// module, the `#[gpu_fn]` function or the `par_for!` call.
     GustMetadata = 753 => "GUST-E0753";
 
+    // E0760 to E0763: the debug build, `GUST_DEBUG=1` (m14.g3a1, D240).
+    /// A `gpu_assert!` that is not one expression: no argument, a message or a format string, or a body that does
+    /// not parse as an expression.
+    GpuAssertForm = 760 => "GUST-E0760";
+    /// A `gpu_assert!` outside a kernel body: in a helper function, a method or a closure.
+    GpuAssertPlace = 761 => "GUST-E0761";
+    /// A kernel whose storage buffers leave no binding for the hidden debug buffer of `GUST_DEBUG=1`.
+    DebugBindingBudget = 762 => "GUST-E0762";
+    /// `GUST_DEBUG=1` together with `GUST_EXPORT_DIR`: the export record has no schema for a debug kernel yet.
+    DebugWithExport = 763 => "GUST-E0763";
+
     // E08xx: rejections only the emitter makes, after validation passed.
     /// A kernel parameter that is neither a resource nor the dispatch thread.
     EntryPointParameter = 801 => "GUST-E0801";

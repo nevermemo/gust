@@ -602,6 +602,43 @@ mod pixel {
     }
 
     #[test]
+    fn the_pixel_emitter_refuses_a_gpu_assert_with_the_switch_on_only() {
+        // m14.g3a1: unreachable through `#[gpu_module]` (the classifier refuses a `pixel` kernel with the macro first,
+        // GUST-E0723), so the emitter's own refusal, GUST-E0761, is driven here the way the other pixel tests drive
+        // the stage: with the profile handed to `emit_kernel_in` directly.
+        let module: syn::ItemMod = parse_str(
+            "mod m { #[kernel] pub fn paint(id: SV_DispatchThreadID, input: StructuredBuffer<u32>, \
+             mut out: RWStructuredBuffer<u32>) { gpu_assert!(input[id.x] < 10u32); out[id.x] = input[id.x]; } }",
+        )
+        .unwrap();
+        validate_module(&module).unwrap();
+        let syn::Item::Fn(function) = &module.content.as_ref().unwrap().1[0] else {
+            panic!("the kernel is the first item");
+        };
+        let options = || KernelOptions {
+            workgroup_size: PIXEL.options().default_workgroup,
+        };
+        {
+            let _forced = crate::slang::debug::force_switch(true);
+            let Err(error) = emit_kernel_in(&PIXEL, &module, function, options()) else {
+                panic!("a pixel kernel has no debug buffer");
+            };
+            crate::diagnostics::testing::assert_code(
+                &error,
+                crate::diagnostics::Code::GpuAssertPlace,
+            );
+        }
+        let _forced = crate::slang::debug::force_switch(false);
+        let emitted = emit_kernel_in(&PIXEL, &module, function, options())
+            .expect("with the switch off the assert emits nothing");
+        assert!(
+            !emitted.source.contains("__gust_debug"),
+            "{}",
+            emitted.source
+        );
+    }
+
+    #[test]
     fn kernels_of_the_pixel_fixture_match_the_golden() {
         assert_golden(
             &emitted_fixture(),

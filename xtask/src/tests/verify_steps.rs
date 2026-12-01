@@ -1,10 +1,11 @@
 use super::{
-    FULL_GPU_PROFILE, FULL_GPU_PROFILE_CHECK, RELEASE_LEDGER_TEST, RELEASE_LEDGER_TESTS,
-    RELEASE_ONLY_CPU_TEST, RELEASE_ONLY_SLANG_TEST, RELEASE_ONLY_TESTS, RELEASE_SLANG_TESTS,
-    STRICT_PORTABLE_PROFILE, STRICT_SUBGROUPS_PACKAGE, STRICT_SUBGROUPS_PROFILE, VerifyMode,
-    cargo_calls, check_counted_call, check_gpu_target_profile, check_ledger, counts_tests,
-    example_run_args, strict_subgroups_args, strict_subgroups_portable_args,
-    strict_subgroups_problems, strict_subgroups_recompile_args, strict_subgroups_test_args,
+    DEBUG_ASSERT_CLIPPY, FULL_GPU_PROFILE, FULL_GPU_PROFILE_CHECK, RELEASE_LEDGER_TEST,
+    RELEASE_LEDGER_TESTS, RELEASE_ONLY_CPU_TEST, RELEASE_ONLY_SLANG_TEST, RELEASE_ONLY_TESTS,
+    RELEASE_SLANG_TESTS, STRICT_PORTABLE_PROFILE, STRICT_SUBGROUPS_PACKAGE,
+    STRICT_SUBGROUPS_PROFILE, VerifyMode, cargo_calls, check_counted_call,
+    check_gpu_target_profile, check_ledger, counts_tests, example_run_args, strict_subgroups_args,
+    strict_subgroups_portable_args, strict_subgroups_problems, strict_subgroups_recompile_args,
+    strict_subgroups_test_args,
 };
 use crate::workspace::{EXAMPLES, SMOKE_EXAMPLES, workspace_test_args};
 
@@ -49,7 +50,12 @@ fn example_runs(examples: &[&str]) -> Vec<Vec<String>> {
 #[test]
 fn the_full_gate_is_fmt_clippy_workspace_tests_release_slang_and_ledger_tests_examples_and_runs_in_order()
  {
-    let mut expected = vec![owned(&FMT), owned(&CLIPPY), workspace_test_args()];
+    let mut expected = vec![
+        owned(&FMT),
+        owned(&CLIPPY),
+        owned(&DEBUG_ASSERT_CLIPPY),
+        workspace_test_args(),
+    ];
     // The harness crate (tests/difftest) is a workspace of its own: its fmt, clippy and tests (m5.c2, fix round 2).
     expected.push(owned(&[
         "fmt",
@@ -165,7 +171,12 @@ fn the_other_modes_keep_their_cargo_calls() {
     );
     let algo = owned(&["test", "--locked", "-p", "gust-algo"]);
     assert_eq!(cargo_calls(VerifyMode::Gpu), [wgpu, algo]);
-    let mut smoke = vec![owned(&FMT), owned(&CLIPPY), workspace_test_args()];
+    let mut smoke = vec![
+        owned(&FMT),
+        owned(&CLIPPY),
+        owned(&DEBUG_ASSERT_CLIPPY),
+        workspace_test_args(),
+    ];
     smoke.extend(example_runs(SMOKE_EXAMPLES));
     assert_eq!(cargo_calls(VerifyMode::Smoke), smoke);
     let mut examples = example_tests();

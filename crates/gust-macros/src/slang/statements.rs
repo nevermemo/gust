@@ -24,12 +24,18 @@ pub(super) fn emit_statements(
     indent: usize,
     return_tail: bool,
 ) -> syn::Result<()> {
-    for (index, statement) in statements.iter().enumerate() {
+    // A `gpu_assert!` with the debug switch off is not there at all (m14.g3a1): no text, no record, and the statements
+    // around it keep the indices and the tail they would have without it.
+    let kept: Vec<&syn::Stmt> = statements
+        .iter()
+        .filter(|statement| super::debug::scope_open() || !super::debug::is_assert_stmt(statement))
+        .collect();
+    for (index, statement) in kept.iter().copied().enumerate() {
         // A closure binding emits nothing: its body was hoisted before the owner, and a call names the hoisted function.
         if matches!(statement, syn::Stmt::Local(local) if closure_binding(local).is_some()) {
             continue;
         }
-        let is_tail = return_tail && index + 1 == statements.len();
+        let is_tail = return_tail && index + 1 == kept.len();
         // One record per statement, opened before and closed after the text it
         // lowers to, so nested statements land inside their parent's range.
         let record = table.begin(output, statement.span());
@@ -321,6 +327,10 @@ fn emit_statement(
                 item,
                 "items inside Slang functions are not supported",
             ));
+        }
+        // `gpu_assert!` (m14.g3a1): a closed `if` under `GUST_DEBUG=1`, nothing otherwise.
+        syn::Stmt::Macro(item) if super::debug::is_assert(&item.mac) => {
+            super::debug::emit_assert(output, table, item, indent)?;
         }
         syn::Stmt::Macro(item) => {
             return Err(diagnostics::error(

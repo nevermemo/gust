@@ -410,6 +410,36 @@ pub(crate) fn emit_kernel_in(
         derived_ids: &derived_ids,
         next_binding: binding,
     };
+    // The debug buffer of `GUST_DEBUG=1` (m14.g3a1): declared only for a kernel with an assert, after the kernel's own
+    // bindings. The switch off emits nothing of it.
+    let debug_scope = if super::debug::count_asserts(&kernel.block) > 0 && super::debug::switch_on()
+    {
+        if stage.slang_stage() != "compute" {
+            return Err(diagnostics::error(
+                Code::GpuAssertPlace,
+                &kernel.sig,
+                "`gpu_assert!` is available in a `grid` kernel only: a pixel kernel has no debug buffer",
+            ));
+        }
+        let max_storage_buffers = crate::validate::limits::max_storage_buffers();
+        if resources.len() >= max_storage_buffers {
+            return Err(diagnostics::error(
+                Code::DebugBindingBudget,
+                &kernel.sig,
+                format!(
+                    "`GUST_DEBUG=1` adds one storage buffer to a kernel with a `gpu_assert!`, and this kernel already \
+                     has {} of the {max_storage_buffers} that `max_storage_buffers_per_shader_stage` allows: remove a \
+                     buffer or build without `GUST_DEBUG`",
+                    resources.len()
+                ),
+            ));
+        }
+        output.push_str(&super::debug::declarations(facts.next_binding));
+        facts.next_binding += 1;
+        Some(super::debug::DebugScope::enter(facts.invocation))
+    } else {
+        None
+    };
     // The resources the shape declares beside the kernel's own take the next binding slots, in order.
     for extra in stage.extra_bindings(&facts) {
         output.push_str(&extra.declaration);
@@ -450,6 +480,9 @@ pub(crate) fn emit_kernel_in(
     let _arrays = ArrayScope::enter(kernel_arrays);
     let _closures = ClosureScope::enter(&kernel.block);
     emit_statements(&mut output, &mut table, &kernel.block.stmts, 1, false)?;
+    let sites = debug_scope
+        .map(super::debug::DebugScope::finish)
+        .unwrap_or_default();
     output.push_str(&stage.epilogue(&facts));
     writeln!(output, "}}").unwrap();
     let mut records = table.records;
@@ -475,6 +508,7 @@ pub(crate) fn emit_kernel_in(
     Ok(EmittedKernel {
         source: output,
         lines: records,
+        sites,
     })
 }
 

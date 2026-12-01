@@ -1015,6 +1015,21 @@ pub(crate) const RELEASE_LEDGER_TESTS: [&str; 6] = [
     "a_kernel_without_storage_parameters_runs_on_the_twin",
 ];
 
+/// The clippy call for `crates/gust-wgpu/tests/debug_assert.rs`. The file is declared `test = false` in the crate's
+/// manifest (so the plain Gpu step never builds it with the switch off, m14.g3a1), and `--all-targets` selects only
+/// targets with `test = true`; this call names it, so the workspace clippy call before it does not leave it unlinted.
+pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 9] = [
+    "clippy",
+    "--locked",
+    "-p",
+    "gust-compute-wgpu",
+    "--test",
+    "debug_assert",
+    "--",
+    "-D",
+    "warnings",
+];
+
 /// Every cargo call a mode makes after its prerequisite checks, in order, as the arguments
 /// after `cargo`. `verify_inner` runs exactly this list, so a test of it is a test of the mode:
 /// the Full mode is the release gate and must not lose a step unnoticed.
@@ -1037,6 +1052,7 @@ pub(crate) fn cargo_calls(mode: VerifyMode) -> Vec<Vec<String>> {
             "-D",
             "warnings",
         ]));
+        calls.push(owned(&DEBUG_ASSERT_CLIPPY));
     }
     match mode {
         VerifyMode::Fast => {

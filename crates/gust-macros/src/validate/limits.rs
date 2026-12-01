@@ -61,6 +61,12 @@ const STORAGE_TEXTURES: usize = 7;
 const SAMPLERS: usize = 8;
 const WORKGROUP_MEMORY: usize = 9;
 
+/// `max_storage_buffers_per_shader_stage` of the portable floor: the buffers a kernel can bind (m14.g3b: the one number
+/// the debug buffer's budget reads).
+pub(crate) const fn max_storage_buffers() -> usize {
+    FLOOR[STORAGE_BUFFERS].max as usize
+}
+
 /// The floor, in the order the check reports a violation (the order of `check_kernel_limits` in `gust-compute-wgpu`,
 /// with the workgroup memory last). A copy of `gust::limits::PORTABLE`.
 const FLOOR: [Limit; 10] = [

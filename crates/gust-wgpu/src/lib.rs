@@ -89,6 +89,7 @@ mod capture;
 mod check;
 mod compile;
 mod completion;
+mod debug;
 mod device;
 mod dispatch;
 mod encode;

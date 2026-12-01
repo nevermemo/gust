@@ -616,6 +616,24 @@ fn a_dialect_error_in_the_body_is_reported_at_the_body() {
 }
 
 #[test]
+fn a_gpu_assert_in_a_par_for_body_is_refused_with_the_switch_on_or_off() {
+    // The kernel of a `par_for!` is generated, so the first stage has no place for a debug assertion (m14.g3b).
+    let input = "i in 0..n, [a: &[f32], out: &mut [f32]] {\n    gpu_assert!(a[i] < 10.0);\n    out[i] = a[i];\n}";
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        let (message, line) = error_line(input);
+        assert!(message.contains(Code::GpuAssertPlace.text()), "{message}");
+        assert_eq!(line, 2, "{message}");
+        rejected(input, Profile::Other, Code::GpuAssertPlace);
+    }
+    // Nested in a block of the body, too.
+    let nested = "i in 0..n, [a: &[f32], out: &mut [f32]] {\n    if a[i] > 0.0 {\n        gpu_assert!(a[i] < 10.0);\n    }\n    out[i] = a[i];\n}";
+    let (message, line) = error_line(nested);
+    assert!(message.contains(Code::GpuAssertPlace.text()), "{message}");
+    assert_eq!(line, 3, "{message}");
+}
+
+#[test]
 fn the_names_in_front_of_the_body_cannot_be_reserved_ones() {
     let (message, _) = error_line("i in 0..n, [__gust_a: &[f32]] { }");
     assert!(message.contains(Code::ReservedPrefix.text()), "{message}");

@@ -2294,3 +2294,48 @@ the whole initializer of a `let`, and the type of an untyped `if` is never taken
 (`let x = 1u32; let x = if c { x } else { 2u32 };`) is not refused by the macro: the text declares `x` twice in one
 Slang scope, which slangc refuses (section 9, measured for every `let`; not re-measured for this form).
 
+## 19. `gpu_assert!` and the `GUST_DEBUG=1` build (m14.g3a1, D240)
+
+`gpu_assert!(condition);` is a debugging statement of a kernel body, first step of the debugging minimum of D240. It has
+two builds, chosen when the module is expanded:
+
+- **`GUST_DEBUG` unset (or not `1`): nothing.** The statement emits no Slang, no binding and no table line: the text of a
+  kernel is byte for byte the text of the same kernel without the assert, so its content key, every golden and every
+  export record are what they were (record schemas 1 to 6 are unchanged). The condition is still validated as an ordinary
+  expression of the body, so the validation is the same with the switch on and off. What only the switch-on build checks
+  is in the limits below: GUST-E0762 (no binding left), GUST-E0763 (export mode), the debug-assertions requirement, and
+  any error of the Slang emitter in the condition, which an emitted-away assert never reaches.
+- **`GUST_DEBUG=1`: record, then run unchanged.** The kernel gets one more storage buffer, `__gust_debug`, as its last
+  parameter, after its own bindings, and each assert lowers to `if (!(condition)) { record }`: a closed `if` with no
+  exit. An invocation that fails the assert writes one fault record (the site number and its dispatch-thread id) and
+  carries on with the next statement, so everything the kernel writes is what it writes without the assert. The build
+  needs debug assertions: a crate without them fails to compile when it has a kernel with an assert.
+
+**What a failure reports.** `GUST-R0003`, the condition as its tokens print (`input [i] < 100u32`, spaced, not the
+source text), the file, line and column of the `gpu_assert!` and the element (`x`, `y`, `z` of the dispatch-thread id).
+The record is exact for the invocations it holds and says
+nothing about order: the buffer holds 16 records, every failure is counted, the counter stops at 2^31 (it never wraps),
+and a host reports the records sorted by site and element, not in the order the GPU reached them. "The first failure" is
+never claimed on the GPU; the CPU twin, which runs the body in element order, stops at the first.
+
+**On the twin.** `gpu_assert!(c)` is `assert!(c)` on the host, so the twin panics at the first failing element in
+ascending id. That is a difference of reporting, not of values: the GPU keeps going and reports every failing element up
+to the capacity. Under `GUST_DEBUG=1` the twin is unchanged.
+
+**Limits of this slice.** A kernel built with `GUST_DEBUG=1` runs as one dispatch that the host waits for, on a native
+device (`HeadlessDevice::submit_batch` binds a leased buffer, waits, reads and decodes it; a batch of several
+dispatches, a wasm32 build and every other launch path refuse it with a named error). It has no split variant, so a
+launch past the device's per-dimension workgroup limit is refused as for any kernel without one. A `grid` kernel only; a
+kernel that already has eight storage buffers is refused (GUST-E0762) because the buffer would be the ninth; export mode
+refuses a kernel with an assert (GUST-E0763) until its record has a layout. A fault in a helper is not reported:
+`gpu_assert!` stands in the kernel body (GUST-E0761), and the generated kernel of a `par_for!`, a `gpu_task!` or a stage
+of a `gpu_batch!` has no place for one either (GUST-E0761, with the switch on or off). A pixel kernel with an assert is
+refused by the shape classifier as GUST-E0723 in both builds; the emitter keeps its own refusal (GUST-E0761) as a
+defence, which no source reaches through `#[gpu_module]`.
+
+**A condition with a side effect.** The condition is meant to be a pure test. If it has an effect (an atomic call, or a
+block that assigns a local, as in `gpu_assert!({ x += 1; x < 4u32 })`), the twin runs it always (`assert!` evaluates its
+condition), the GPU build with the switch off never runs it, and the GPU build with the switch on runs it. The GPU
+result then differs from the twin's in the same build, and the two GPU builds differ from each other. This slice does
+not refuse it; D39 allows a documented difference, and this is that documentation. Write the effect as a statement
+before the assert and test the value it left.

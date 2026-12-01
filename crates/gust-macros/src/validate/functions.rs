@@ -148,6 +148,7 @@ pub(super) fn validate_function(
 
     let mut visitor = RestrictedVisitor::new(function_names.clone(), result_helpers.clone());
     visitor.methods = methods.clone();
+    visitor.in_kernel = is_kernel && !closure;
     if let Some(owner) = owner {
         visitor.self_struct = Some(owner.name.to_owned());
         visitor.owner_fields = owner.fields.clone();

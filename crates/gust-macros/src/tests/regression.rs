@@ -11347,3 +11347,194 @@ fn a_user_name_like_fma_is_renamed_and_the_mul_add_call_stays_the_intrinsic() {
     );
     assert_eq!(count_unprefixed(&text, "fma("), 1, "{text}");
 }
+
+// --- `gpu_assert!` and the `GUST_DEBUG=1` switch (m14.g3a1, D240) ---
+
+/// A kernel with one assert, on line 5, column 5.
+const ASSERT_KERNEL: &str = "mod m {\n#[kernel]\npub fn run(id: SV_DispatchThreadID, values: StructuredBuffer<u32>, mut out: RWStructuredBuffer<u32>) {\n    let i = id.x;\n    gpu_assert!(values[i] < 10u32);\n    out[i] = values[i];\n}\n}";
+/// The same kernel without the assert.
+const NO_ASSERT_KERNEL: &str = "mod m {\n#[kernel]\npub fn run(id: SV_DispatchThreadID, values: StructuredBuffer<u32>, mut out: RWStructuredBuffer<u32>) {\n    let i = id.x;\n    out[i] = values[i];\n}\n}";
+
+#[test]
+fn gpu_assert_with_the_switch_off_is_the_kernel_without_it() {
+    let _off = crate::slang::debug::force_switch(false);
+    let with = translate_with_lines(ASSERT_KERNEL).unwrap();
+    let without = translate_with_lines(NO_ASSERT_KERNEL).unwrap();
+    assert_eq!(
+        with.source, without.source,
+        "the Slang is byte for byte the same"
+    );
+    assert!(!with.source.contains("__gust_debug"));
+    assert!(with.sites.is_empty());
+    // The statement after the assert keeps its record: the lines map to the Rust lines of the kernel with the assert,
+    // which are the same up to the line the assert took.
+    assert_eq!(with.lines.len(), without.lines.len());
+    // A statement that is last and a tail: the assert leaves no gap in the statement indices either.
+    let tail = "mod m {\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    out[id.x] = 1u32;\n    gpu_assert!(id.x < 100u32);\n}\n}";
+    let tail_without = "mod m {\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    out[id.x] = 1u32;\n}\n}";
+    assert_eq!(translate(tail).unwrap(), translate(tail_without).unwrap());
+}
+
+#[test]
+fn gpu_assert_with_the_switch_on_declares_the_buffer_and_lowers_to_a_closed_if() {
+    let _on = crate::slang::debug::force_switch(true);
+    let emitted = translate_with_lines(ASSERT_KERNEL).unwrap_or_else(|error| panic!("{error}"));
+    let text = &emitted.source;
+    // Two bindings of the kernel, so the debug buffer is binding 2.
+    assert!(
+        text.contains("[[vk::binding(2, 0)]] RWStructuredBuffer<Atomic<uint>> __gust_debug;"),
+        "{text}"
+    );
+    assert!(
+        text.contains("void __gust_debug_fault(uint site, uint3 element)"),
+        "{text}"
+    );
+    assert!(text.contains("if (!("), "{text}");
+    assert!(text.contains("__gust_debug_fault(0u, id);"), "{text}");
+    assert_eq!(emitted.sites.len(), 1);
+    let site = &emitted.sites[0];
+    assert_eq!((site.line, site.column), (5, 5));
+    assert_eq!(site.text.replace(' ', ""), "values[i]<10u32");
+    // The statement after the assert is still emitted: record, then run unchanged.
+    assert!(text.contains("out[i] = values[i];"), "{text}");
+    // The line table still maps every statement.
+    assert!(!emitted.lines.is_empty());
+}
+
+#[test]
+fn a_kernel_without_an_assert_is_the_same_with_the_switch_on() {
+    let off = {
+        let _off = crate::slang::debug::force_switch(false);
+        translate_with_lines(NO_ASSERT_KERNEL).unwrap()
+    };
+    let _on = crate::slang::debug::force_switch(true);
+    let on = translate_with_lines(NO_ASSERT_KERNEL).unwrap();
+    assert_eq!(off.source, on.source);
+    assert!(on.sites.is_empty());
+}
+
+#[test]
+fn gpu_assert_takes_exactly_one_expression() {
+    for body in [
+        "gpu_assert!();",
+        "gpu_assert!(values[i] < 10u32, \"message\");",
+        "gpu_assert!(values[i] < 10u32,);",
+        "gpu_assert!(values[i] <);",
+    ] {
+        let source = format!(
+            "mod m {{\n#[kernel]\npub fn run(id: SV_DispatchThreadID, values: StructuredBuffer<u32>) {{\n    let i = id.x;\n    {body}\n}}\n}}"
+        );
+        assert_rejected(&source, Code::GpuAssertForm);
+    }
+}
+
+#[test]
+fn gpu_assert_stands_in_a_kernel_body_only() {
+    let helper = "mod m {\nfn check(x: u32) {\n    gpu_assert!(x < 10u32);\n}\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    check(id.x);\n    out[id.x] = 1u32;\n}\n}";
+    assert_rejected(helper, Code::GpuAssertPlace);
+    // The condition is judged like any other expression of the body, with the switch off too.
+    let bad = "mod m {\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    gpu_assert!(Vec::new().is_empty());\n    out[id.x] = 1u32;\n}\n}";
+    let _off = crate::slang::debug::force_switch(false);
+    assert_rejected(bad, Code::UnsupportedMethod);
+}
+
+#[test]
+fn a_debug_kernel_with_eight_storage_buffers_has_no_binding_left() {
+    let params = (0..8)
+        .map(|n| format!("b{n}: StructuredBuffer<u32>"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        "mod m {{\n#[kernel]\npub fn run(id: SV_DispatchThreadID, {params}) {{\n    gpu_assert!(b0[id.x] < 10u32);\n}}\n}}"
+    );
+    {
+        let _off = crate::slang::debug::force_switch(false);
+        translate(&source)
+            .unwrap_or_else(|error| panic!("the switch off is not bound by the budget: {error}"));
+    }
+    let _on = crate::slang::debug::force_switch(true);
+    assert_rejected(&source, Code::DebugBindingBudget);
+}
+
+#[test]
+fn the_debug_build_is_refused_in_export_mode_and_costs_nothing_without_an_assert() {
+    use crate::expand::{Environment, Profile, expand_in};
+    let environment = |export: Option<&str>| Environment {
+        manifest_dir: None,
+        export_dir: export.map(std::path::PathBuf::from),
+        package: Some("demo".to_owned()),
+        reported_file: None,
+    };
+    let module =
+        || -> syn::ItemMod { crate::diagnostics::testing::parse_str(ASSERT_KERNEL).unwrap() };
+    let _on = crate::slang::debug::force_switch(true);
+    let error = expand_in(module(), &environment(Some("records")), Profile::Other)
+        .expect_err("export mode");
+    assert_code(&error, Code::DebugWithExport);
+    // Outside export mode the expansion carries the debug facts, the hidden parameter and the debug-assertions check.
+    let expanded = expand_in(module(), &environment(None), Profile::Other)
+        .unwrap()
+        .to_string();
+    for needle in [
+        "__gust_debug_parameter",
+        "with_debug",
+        "debug_assertions",
+        "DebugSite",
+    ] {
+        assert!(
+            expanded.contains(needle),
+            "{needle} is missing from the expansion"
+        );
+    }
+    drop(_on);
+    // Switch off: none of it.
+    let _off = crate::slang::debug::force_switch(false);
+    let plain = expand_in(module(), &environment(None), Profile::Other)
+        .unwrap()
+        .to_string();
+    assert!(!plain.contains("__gust_debug"), "{plain}");
+    assert!(!plain.contains("with_debug"), "{plain}");
+}
+
+#[test]
+fn gpu_assert_is_refused_in_a_closure_a_method_and_a_pixel_kernel() {
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        let closure = with_kernel(
+            "",
+            "let f = |x: u32| -> u32 { gpu_assert!(x < 10u32); x }; out[id.x] = f(id.x);",
+        );
+        assert_rejected(&closure, Code::GpuAssertPlace);
+        let method = with_kernel(
+            "pub struct S { pub n: u32 } impl S { fn check(&self) { gpu_assert!(self.n < 10u32); } }",
+            "out[id.x] = id.x;",
+        );
+        assert_rejected(&method, Code::GpuAssertPlace);
+    }
+    // A pixel kernel has no debug buffer. The shape classifier knows no rule for the macro, so it keeps such a kernel
+    // `grid`-only: a `pixel` pin is refused as E0723, with the switch on or off (the E0761 branch of the emitter is
+    // the defence behind that, reached by no source today).
+    let body = "gpu_assert!(input[id.x] < 1.0f32); out[id.x] = input[id.x];";
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        assert_rendered_code(&expanded_pixel_kernel(body), Code::ShapeExcluded);
+    }
+}
+
+#[test]
+fn a_gpu_assert_condition_cannot_hold_a_barrier_or_a_subgroup_call() {
+    // The barrier and uniformity rules read the syntax tree, not a macro's tokens, so the condition is refused.
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        for condition in [
+            "subgroup_all(id.x < 4u32)",
+            "{ workgroup_barrier(); true }",
+            "id.x < 2u32 && subgroup_any(id.x < 1u32)",
+        ] {
+            let source = format!(
+                "mod m {{ #[kernel(requires(subgroups))] pub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<uint>) {{ if id.x < 8u32 {{ gpu_assert!({condition}); }} out[id.x] = 1u32; }} }}"
+            );
+            assert_rejected(&source, Code::GpuAssertForm);
+        }
+    }
+}

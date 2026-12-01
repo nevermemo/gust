@@ -9,16 +9,16 @@
 //!
 //! The WGSL set (the test names its size and fails on drift):
 //!
-//! - 31 of the 34 Slang goldens of `tests/fixtures/*.slang`; `variant.slang` and `subgroup.slang` are macro-only, and
+//! - 33 of the 38 Slang goldens of `tests/fixtures/*.slang`; `variant.slang` and `subgroup.slang` are macro-only, and
 //!   `par_for.slang` (slice m7.p) is filtered out, because the module of a `par_for!` kernel stands inside the block of
 //!   its call, so no descriptor can be named from here (its ten kernels run in `tests/par_for.rs`). The test
 //!   `the_goldens_are_the_fixtures_directory` pins the file list against the directory, and the fixture `.rs` list
 //!   with it. Each golden is split at its `// ==== kernel <name> ====` markers where it has them, and each
 //!   `[shader("compute")]` or `[shader("fragment")]` entry of each section is compiled to WGSL with the `slangc` command
 //!   line (the stage of its shape) through
-//!   `gust::slang::compile_source_as`: 124 entries. The descriptor of an entry comes from the fixture's Rust source,
+//!   `gust::slang::compile_source_as`: 138 entries. The descriptor of an entry comes from the fixture's Rust source,
 //!   included below the way the other test files include it;
-//! - every fixture kernel, 134 in all (the 124 above and the 10 that no golden holds: `atomics.slang` keeps only the
+//! - every fixture kernel, 148 in all (the 138 above and the 10 that no golden holds: `atomics.slang` keeps only the
 //!   first of the ten kernels of `atomics.rs`, and `numeric.slang` only the first of the two of `numeric.rs`),
 //!   compiled from its descriptor's own Slang through the native reflection helper, `gust::reflect::compile_reflected`.
 //!   That is the route `HeadlessDevice` takes at run time, so these are the bytes a device is handed when it compiles
@@ -96,6 +96,11 @@ fixture!(
 );
 fixture!(f_atomics, atomics, "../../../tests/fixtures/atomics.rs");
 fixture!(f_closures, closures, "../../../tests/fixtures/closures.rs");
+fixture!(
+    f_column_group,
+    column_group,
+    "../../../tests/fixtures/column_group.rs"
+);
 fixture!(f_compact, compact, "../../../tests/fixtures/compact.rs");
 fixture!(
     f_coretests,
@@ -148,6 +153,11 @@ fixture!(
 );
 fixture!(f_textures, textures, "../../../tests/fixtures/textures.rs");
 fixture!(f_generics, generics, "../../../tests/fixtures/generics.rs");
+fixture!(
+    f_generic_kernel,
+    generic_kernel,
+    "../../../tests/fixtures/generic_kernel.rs"
+);
 fixture!(f_traits, traits, "../../../tests/fixtures/traits.rs");
 fixture!(f_tuples, tuples, "../../../tests/fixtures/tuples.rs");
 fixture!(f_uniforms, uniforms, "../../../tests/fixtures/uniforms.rs");
@@ -167,7 +177,7 @@ struct Golden {
     kernels: &'static [KernelDescriptor],
 }
 
-fn goldens() -> [Golden; 31] {
+fn goldens() -> [Golden; 33] {
     [
         Golden {
             file: "arrays.slang",
@@ -194,6 +204,12 @@ fn goldens() -> [Golden; 31] {
             kernels: f_closures::KERNELS,
         },
         Golden {
+            file: "column_group.slang",
+            text: include_str!("../../../tests/fixtures/column_group.slang"),
+            entries: 8,
+            kernels: f_column_group::KERNELS,
+        },
+        Golden {
             file: "compact.slang",
             text: include_str!("../../../tests/fixtures/compact.slang"),
             entries: 5,
@@ -216,6 +232,12 @@ fn goldens() -> [Golden; 31] {
             text: include_str!("../../../tests/fixtures/generics.slang"),
             entries: 1,
             kernels: f_generics::KERNELS,
+        },
+        Golden {
+            file: "generic_kernel.slang",
+            text: include_str!("../../../tests/fixtures/generic_kernel.slang"),
+            entries: 2,
+            kernels: f_generic_kernel::KERNELS,
         },
         Golden {
             file: "fetch.slang",
@@ -903,8 +925,8 @@ fn compare_kernel(kernel: &KernelDescriptor, module: &Module) -> Vec<String> {
     problems
 }
 
-/// The compute and fragment entries the thirty-one goldens hold in all (pinned per golden in [`goldens`]).
-const GOLDEN_ENTRIES: usize = 128;
+/// The compute and fragment entries the thirty-three goldens hold in all (pinned per golden in [`goldens`]).
+const GOLDEN_ENTRIES: usize = 138;
 
 /// The fixture kernels that no golden holds: the macro's golden test keeps only the first kernel of `atomics.rs`
 /// (`atomics.slang` has one entry for the ten kernels of the module) and of `numeric.rs` (one of two).

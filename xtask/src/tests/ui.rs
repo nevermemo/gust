@@ -1851,6 +1851,9 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
             "batch-struct-ok",
             "batch-struct-op-operand",
             "batch-struct-other-crate",
+            "debug-without-assertions",
+            "gpu-assert-budget",
+            "gpu-assert-ok",
             "map-bool-for-u32",
             "map-ok",
             "map-struct-bool-field",
@@ -1896,7 +1899,7 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
 /// The fixture crates under tests/ui, by name. `discover_cases` takes whatever directories exist, so
 /// deleting a fixture (with its `members` entry) would leave `check-ui` green; this list is the pin.
 /// Adding or removing a fixture changes it deliberately, in the same change as the fixture.
-const PINNED_FIXTURES: [&str; 356] = [
+const PINNED_FIXTURES: [&str; 363] = [
     "array-barrier",
     "array-buffer-len",
     "array-const-len",
@@ -1991,7 +1994,10 @@ const PINNED_FIXTURES: [&str; 356] = [
     "closure-reserved-name",
     "closure-untyped",
     "closure-value",
+    "column-group-ok",
+    "column-group-refused",
     "continue-in-barrier-loop",
+    "debug-without-assertions",
     "enum-cast-type",
     "enum-data-variant",
     "enum-discriminant",
@@ -2015,6 +2021,10 @@ const PINNED_FIXTURES: [&str; 356] = [
     "generic-trait-method",
     "generic-turbofish",
     "generic-unbounded",
+    "gpu-assert-budget",
+    "gpu-assert-form",
+    "gpu-assert-in-helper",
+    "gpu-assert-ok",
     "gpu-enum-data-variant",
     "gpu-enum-discriminant",
     "gpu-enum-generic",

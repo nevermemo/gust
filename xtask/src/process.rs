@@ -433,6 +433,20 @@ pub(crate) fn cargo_test_command(profile: Option<&str>) -> Command {
     command
 }
 
+/// [`run_cargo_test_captured_under`] with more variables set on the child (m14.g3b: the Gpu suite's `GUST_DEBUG=1`
+/// run of the `debug_assert` test file).
+pub(crate) fn run_cargo_test_captured_env(
+    root: &Path,
+    args: &[String],
+    env: &[(&str, &str)],
+) -> Result<(TestTotals, String), String> {
+    let mut command = cargo_test_command(None);
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    run_cargo_test_command(command, root, args)
+}
+
 /// [`run_cargo_test_captured`] with the `GUST_PROFILE` of the child replaced by `profile` when it is `Some` (m8.w2:
 /// `cargo xtask test --suite Gpu --profile dev+subgroups --test <target>`); see [`cargo_test_command`].
 pub(crate) fn run_cargo_test_captured_under(

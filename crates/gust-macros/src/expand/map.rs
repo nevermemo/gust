@@ -642,6 +642,8 @@ fn validate(function: &syn::ItemFn) -> syn::Result<()> {
             #function
         }
     };
+    // This front end never passes through `columns::lower`: refuse a `Columns<..>` in the body here (E0129).
+    super::columns::refuse_angle(&module)?;
     crate::validate::validate_module_in(&GRID, &module)
 }
 

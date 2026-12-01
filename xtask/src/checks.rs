@@ -22,7 +22,7 @@ use crate::{
     },
     ui::{Expectation, judge, parse_expected},
     validation::compact_validation_summary,
-    verify::{VerifyMode, prepare_helper, verify},
+    verify::{DEBUG_ASSERT_CLIPPY, VerifyMode, prepare_helper, verify},
     workspace::{
         EXAMPLES, NO_EXPORT_EXAMPLES, cargo_target_dir, changed_paths, workspace_root,
         workspace_test_args,
@@ -978,8 +978,9 @@ pub(crate) fn check_format() -> Result<(), String> {
 }
 
 pub(crate) fn check_lints() -> Result<(), String> {
+    let root = workspace_root()?;
     run_direct(
-        &workspace_root()?,
+        &root,
         "cargo",
         &[
             "clippy",
@@ -990,7 +991,9 @@ pub(crate) fn check_lints() -> Result<(), String> {
             "-D",
             "warnings",
         ],
-    )
+    )?;
+    // `tests/debug_assert.rs` is `test = false`, which `--all-targets` skips (m14.g3a1).
+    run_direct(&root, "cargo", &DEBUG_ASSERT_CLIPPY)
 }
 
 pub(crate) fn check_changed() -> Result<(), String> {

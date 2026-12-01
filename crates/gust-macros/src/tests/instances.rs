@@ -1009,3 +1009,152 @@ fn a_hand_written_kernel_in_a_module_with_instances_is_reported_without_naming_a
         "{text}"
     );
 }
+
+// ---- `gpu_assert!` in a generic kernel (m14.g3a1 with m14.g1) ----
+
+/// The generic kernel with a `gpu_assert!` on its own line, over several lines so the site's line is checkable.
+fn asserting_generic_kernel() -> String {
+    let body = "{\n        let i = id.x;\n        if i < rows.len() {\n            let row: K = rows[i];\n            gpu_assert!(row.live());\n            if row.live() { keys[i] = row.key(); } else { keys[i] = 4294967295u32; }\n        }\n    }";
+    module_with(&format!(
+        "#[kernel({GOOD_LIST})] pub fn place{BOUNDS}({PARAMETERS}) {body}"
+    ))
+}
+
+/// Every kernel of `module`, emitted: its name, Slang text and assert sites.
+fn emitted_kernels(
+    module: &syn::ItemMod,
+) -> Vec<(String, String, Vec<crate::slang::debug::AssertSite>)> {
+    module
+        .content
+        .as_ref()
+        .unwrap()
+        .1
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Fn(function) => kernel_options(function)
+                .unwrap()
+                .map(|options| (function, options)),
+            _ => None,
+        })
+        .map(|(function, options)| {
+            let emitted = emit_kernel(module, function, options).unwrap();
+            (
+                function.sig.ident.to_string(),
+                emitted.source.replace("\r\n", "\n"),
+                emitted.sites,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_gpu_assert_in_a_generic_kernel_is_per_instance_when_on_and_gone_when_off() {
+    let source = asserting_generic_kernel();
+    let line = source
+        .lines()
+        .position(|text| text.contains("gpu_assert!"))
+        .unwrap()
+        + 1;
+    // Switch on: each instance declares its own debug buffer and carries one site, at the line of the assert.
+    {
+        let _on = crate::slang::debug::force_switch(true);
+        let made = lowered(&source).unwrap();
+        validate_module(&made.module).unwrap();
+        let kernels = emitted_kernels(&made.module);
+        assert_eq!(kernels.len(), 2);
+        for (name, text, sites) in &kernels {
+            assert_eq!(text.matches("__gust_debug;").count(), 1, "{name}:\n{text}");
+            assert_eq!(sites.len(), 1, "{name}");
+            assert_eq!(sites[0].line as usize, line, "{name}");
+        }
+        assert_eq!(kernels[0].0, "place_a");
+        assert_eq!(kernels[1].0, "place_b");
+        // Through the whole expansion: the hidden parameter and `with_debug` are made for each instance.
+        let expanded = expand_in(
+            parse_str(&source).unwrap(),
+            &Environment {
+                manifest_dir: None,
+                export_dir: None,
+                package: Some("demo".to_owned()),
+                reported_file: None,
+            },
+            Profile::Other,
+        )
+        .unwrap()
+        .to_string();
+        assert!(expanded.matches("with_debug").count() >= 2, "{expanded}");
+    }
+    // Switch off: both instances are the kernels written by hand without the assert, byte for byte.
+    let _off = crate::slang::debug::force_switch(false);
+    let made = lowered(&source).unwrap();
+    validate_module(&made.module).unwrap();
+    // `BODY` types the row `K`; the hand-written kernels name the instance type instead.
+    let hand = module_with(&format!(
+        "#[kernel(workgroup_size(64, 1, 1))] pub fn place_a(id: SV_DispatchThreadID, rows: StructuredBuffer<KeyA>, mut keys: RWStructuredBuffer<u32>) {} \
+         #[kernel(workgroup_size(64, 1, 1))] pub fn place_b(id: SV_DispatchThreadID, rows: StructuredBuffer<KeyB>, mut keys: RWStructuredBuffer<u32>) {}",
+        BODY.replace("row: K =", "row: KeyA ="),
+        BODY.replace("row: K =", "row: KeyB ="),
+    ));
+    let hand: syn::ItemMod = parse_str(&hand).unwrap();
+    validate_module(&hand).unwrap();
+    let generic_text: Vec<(String, String)> = emitted_kernels(&made.module)
+        .into_iter()
+        .map(|(name, text, sites)| {
+            assert!(sites.is_empty(), "{name}");
+            assert!(!text.contains("__gust_debug"), "{name}:\n{text}");
+            (name, text)
+        })
+        .collect();
+    let hand_text: Vec<(String, String)> = emitted_kernels(&hand)
+        .into_iter()
+        .map(|(name, text, _)| (name, text))
+        .collect();
+    assert_eq!(generic_text, hand_text);
+}
+
+#[test]
+fn a_gpu_assert_written_with_the_path_of_its_export_is_the_same_statement() {
+    let bare = "mod m {\n#[kernel]\npub fn run(id: SV_DispatchThreadID, values: StructuredBuffer<u32>, mut out: RWStructuredBuffer<u32>) {\n    gpu_assert!(values[id.x] < 10u32);\n    out[id.x] = values[id.x];\n}\n}";
+    let path = bare.replace("gpu_assert!", "gust::gpu_assert!");
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        let module = |text: &str| -> syn::ItemMod { parse_str(text).unwrap() };
+        let (bare, path) = (module(bare), module(&path));
+        validate_module(&bare).unwrap();
+        validate_module(&path).unwrap();
+        let [(_, bare_text, bare_sites)] = &emitted_kernels(&bare)[..] else {
+            panic!("one kernel")
+        };
+        let [(_, path_text, path_sites)] = &emitted_kernels(&path)[..] else {
+            panic!("one kernel")
+        };
+        assert_eq!(bare_text, path_text, "switch {switch}");
+        assert_eq!(bare_sites.len(), path_sites.len());
+    }
+}
+
+#[test]
+fn a_debug_error_raised_while_an_instance_is_walked_names_the_instance() {
+    // GUST_DEBUG=1 with an export directory is GUST-E0763, raised by the walk of the first kernel that has an assert, so
+    // it is named like any error of that walk (m14.g1d with m14.g3a1). The error of the instance is the one reported.
+    let _on = crate::slang::debug::force_switch(true);
+    let source = asserting_generic_kernel();
+    let error = expand_in(
+        parse_str(&source).unwrap(),
+        &Environment {
+            manifest_dir: None,
+            export_dir: Some(PathBuf::from("exports")),
+            package: Some("demo".to_owned()),
+            reported_file: None,
+        },
+        Profile::Other,
+    )
+    .expect_err(&source);
+    assert_code_for(&error, Code::DebugWithExport, &source);
+    let text = error.to_string();
+    assert!(
+        text.ends_with("(in instance `place_a` of the generic kernel `place`: K = KeyA)"),
+        "{text}"
+    );
+    assert!(!text.contains("place_b"), "{text}");
+}

@@ -204,6 +204,7 @@ pub mod batch;
 pub mod capability;
 pub mod capture;
 pub mod cpu;
+pub mod debug;
 mod descriptor;
 mod dispatch;
 mod enum_word;
@@ -265,7 +266,7 @@ pub use reflect::{
 #[doc(hidden)]
 pub use runtime::ScatterMarks;
 pub use runtime::{
-    ConstantBuffer, GroupId, Invocation, LocalId, RWStructuredBuffer, SV_DispatchThreadID,
+    Columns, ConstantBuffer, GroupId, Invocation, LocalId, RWStructuredBuffer, SV_DispatchThreadID,
     SV_GroupID, SV_GroupThreadID, ScatterMut, Storage, StorageMut, StructuredBuffer,
     SubgroupInteger, SubgroupScalar, UVec3, Uniform, Workgroup, atomic_add,
     atomic_compare_exchange, atomic_exchange, atomic_max, atomic_min, float, int, subgroup_add,
@@ -281,19 +282,21 @@ pub use texture::{
 
 /// Names automatically imported into every `#[gpu_module]` module.
 pub mod prelude {
+    pub use crate::gpu_assert;
     pub use crate::math::{IVec2, IVec4, Mat2, Mat3, Mat4, UVec2, UVec4, Vec2, Vec3, Vec4};
     pub use crate::texture::{
         R32Float, R32Sint, R32Uint, Rg32Float, Rg32Sint, Rg32Uint, Rgba32Float, Rgba32Sint,
         Rgba32Uint, Sampler, StorageTexture2D, Texture2D, WriteTexture2D,
     };
     pub use crate::{
-        ConstantBuffer, GroupId, Invocation, LocalId, RWStructuredBuffer, SV_DispatchThreadID,
-        SV_GroupID, SV_GroupThreadID, ScatterMut, Storage, StorageMut, StructuredBuffer, UVec3,
-        Uniform, Workgroup, atomic_add, atomic_compare_exchange, atomic_exchange, atomic_max,
-        atomic_min, float, int, subgroup_add, subgroup_all, subgroup_and, subgroup_any,
-        subgroup_ballot, subgroup_broadcast, subgroup_broadcast_first, subgroup_count,
-        subgroup_elect, subgroup_exclusive_add, subgroup_exclusive_mul, subgroup_inclusive_add,
-        subgroup_inclusive_mul, subgroup_lane, subgroup_max, subgroup_min, subgroup_mul,
-        subgroup_or, subgroup_shuffle, subgroup_size, subgroup_xor, uint, workgroup_barrier,
+        Columns, ConstantBuffer, GroupId, Invocation, LocalId, RWStructuredBuffer,
+        SV_DispatchThreadID, SV_GroupID, SV_GroupThreadID, ScatterMut, Storage, StorageMut,
+        StructuredBuffer, UVec3, Uniform, Workgroup, atomic_add, atomic_compare_exchange,
+        atomic_exchange, atomic_max, atomic_min, float, int, subgroup_add, subgroup_all,
+        subgroup_and, subgroup_any, subgroup_ballot, subgroup_broadcast, subgroup_broadcast_first,
+        subgroup_count, subgroup_elect, subgroup_exclusive_add, subgroup_exclusive_mul,
+        subgroup_inclusive_add, subgroup_inclusive_mul, subgroup_lane, subgroup_max, subgroup_min,
+        subgroup_mul, subgroup_or, subgroup_shuffle, subgroup_size, subgroup_xor, uint,
+        workgroup_barrier,
     };
 }

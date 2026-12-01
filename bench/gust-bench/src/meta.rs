@@ -101,10 +101,21 @@ fn commit() -> String {
     }
 }
 
+// The covered paths (`COVERED_PATHS`), one list for `build.rs` and for this file (D309).
+include!("../build_paths.rs");
+
+/// The git tree (or blob) id of each covered path, in the order of `COVERED_PATHS` as `build.rs` embeds them and as
+/// `git rev-parse <head>:<path>` answers at run time (D309).
+pub type TreeIds = Vec<(String, String)>;
+
 /// What git says about the source tree this binary is run from (plan 2.4 item 1). Every field is `None` when git cannot
 /// say: the judgement treats that as "not publishable", never as a pass.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitState {
+    /// `git rev-parse <head>:<path>` for every covered path (`<head>` is the `head` below, read first), `None` when any
+    /// call failed or answered nothing. Not a field of the run file's `source` objects; the judgement compares it with
+    /// the ids embedded in the binary.
+    pub source_trees: Option<TreeIds>,
     /// `git rev-parse HEAD`, the full id.
     pub head: Option<String>,
     /// Whether `git status --porcelain --untracked-files=all` lists anything (a user setting such as
@@ -133,8 +144,26 @@ pub type GitCall<'a> = dyn Fn(&[&str]) -> Option<(i32, String)> + 'a;
 /// Reads the state through `git`.
 pub fn git_state_with(git: &GitCall<'_>) -> GitState {
     let ok = |args: &[&str]| git(args).filter(|(code, _)| *code == 0).map(|(_, out)| out);
+    // HEAD is read once, first, and the tree ids are asked of that commit by its id (`<sha>:<path>`, not `HEAD:<path>`),
+    // so the ids and the recorded head are always the same commit even if HEAD moves between the calls; a later move
+    // is caught by the end-of-run read (`source_change`).
+    let head = ok(&["rev-parse", "HEAD"]).filter(|id| !id.is_empty());
+    let source_trees = head
+        .as_deref()
+        .filter(|head| is_object_id(head))
+        .and_then(|head| {
+            COVERED_PATHS
+                .iter()
+                .map(|path| {
+                    ok(&["rev-parse", &format!("{head}:{path}")])
+                        .filter(|id| is_object_id(id))
+                        .map(|id| ((*path).to_owned(), id))
+                })
+                .collect()
+        });
     GitState {
-        head: ok(&["rev-parse", "HEAD"]).filter(|id| !id.is_empty()),
+        source_trees,
+        head,
         dirty: ok(&["status", "--porcelain", "--untracked-files=all"]).map(|out| !out.is_empty()),
         origin_main: ok(&["rev-parse", "origin/main"]).filter(|id| !id.is_empty()),
         ancestor_of_origin_main: git(&["merge-base", "--is-ancestor", "HEAD", "origin/main"])
@@ -146,16 +175,46 @@ pub fn git_state_with(git: &GitCall<'_>) -> GitState {
     }
 }
 
-/// The commit this binary was compiled at (`build.rs`), `None` when git could not say. A run whose HEAD differs is not
-/// publishable: the binary is not the code of the commit it would be labelled with.
-pub fn build_head() -> Option<String> {
-    option_env!("GUST_BENCH_BUILD_HEAD")
-        .filter(|head| !head.is_empty())
-        .map(str::to_owned)
+/// A git object id as the judgement takes it: hexadecimal and not empty.
+fn is_object_id(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Whether tracked files had uncommitted changes when this binary was compiled (`build.rs`), `None` when git could not
-/// say. A run whose build was dirty is not publishable: the binary is code that no commit holds.
+/// The source tree this binary was compiled from (`build.rs`): the id of each covered path at the build's HEAD, `None`
+/// when git could not say. A run whose HEAD holds other ids is not publishable: the binary is not the code of the
+/// commit it would be labelled with.
+pub fn build_trees() -> Option<TreeIds> {
+    build_trees_from(option_env!("GUST_BENCH_BUILD_TREES"))
+}
+
+/// The meaning of the `GUST_BENCH_BUILD_TREES` value, `path=id;path=id;...`: `None` when it is unset or empty, when an
+/// entry has no `=`, no path or an id that is empty or not hexadecimal (the build script writes an empty id for a path
+/// git could not answer for), never a partial list.
+pub fn build_trees_from(value: Option<&str>) -> Option<TreeIds> {
+    let ids: Option<TreeIds> = value?
+        .split(';')
+        .map(|entry| {
+            let (path, id) = entry.split_once('=')?;
+            (!path.is_empty() && is_object_id(id)).then(|| (path.to_owned(), id.to_owned()))
+        })
+        .collect();
+    ids.filter(|ids| !ids.is_empty())
+}
+
+/// The embedded ids as the run file's `build_source_trees` field: an object from path to id, `null` when unknown.
+pub fn build_trees_json() -> Value {
+    build_trees().map_or(Value::Null, |ids| {
+        Value::Object(
+            ids.into_iter()
+                .map(|(path, id)| (path, json!(id)))
+                .collect(),
+        )
+    })
+}
+
+/// Whether the covered paths had uncommitted changes (untracked files included) when this binary was compiled
+/// (`build.rs`), `None` when git could not say. A run whose build was dirty is not publishable: the binary is code that
+/// no commit holds.
 pub fn build_dirty() -> Option<bool> {
     build_dirty_from(option_env!("GUST_BENCH_BUILD_DIRTY"))
 }
@@ -195,10 +254,13 @@ pub fn git_state() -> GitState {
 }
 
 /// Whether the source moved between two reads of [`git_state`] (a run starts and ends with one each): a different
-/// HEAD, or a tree that is not clean at the end. `None` when it did not.
+/// HEAD, other covered source-tree ids, or a tree that is not clean at the end. `None` when it did not.
 pub fn source_change(start: &GitState, end: &GitState) -> Option<String> {
     if start.head != end.head {
         return Some("HEAD moved during the run".to_owned());
+    }
+    if start.source_trees != end.source_trees {
+        return Some("the covered source trees changed during the run".to_owned());
     }
     (end.dirty != Some(false)).then(|| "the tree was not clean at the end of the run".to_owned())
 }
@@ -553,6 +615,231 @@ mod tests {
         assert_ne!(build_profile(), "unknown");
     }
 
+    /// Pins the wiring `build.rs` (prints the variable) to `option_env!`: a missing or partial list would make every run
+    /// non-publishable.
+    #[test]
+    fn the_build_script_supplies_the_source_tree_ids_of_every_covered_path() {
+        let embedded = build_trees().expect("the build script embeds the ids when git can answer");
+        assert_eq!(
+            embedded
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .collect::<Vec<_>>(),
+            COVERED_PATHS
+        );
+        assert_eq!(
+            build_trees_json().as_object().unwrap().len(),
+            COVERED_PATHS.len()
+        );
+    }
+
+    #[test]
+    fn the_embedded_source_trees_are_all_or_nothing() {
+        let id = |c: char| c.to_string().repeat(40);
+        let good = format!("crates={};bench={}", id('a'), id('b'));
+        assert_eq!(
+            build_trees_from(Some(&good)),
+            Some(vec![
+                ("crates".to_owned(), id('a')),
+                ("bench".to_owned(), id('b'))
+            ])
+        );
+        // Unset, empty, an empty id (git could not answer for that path), a missing `=`, a missing path and an id that
+        // is not hexadecimal are all unknown: never a partial list.
+        for bad in [
+            None,
+            Some(""),
+            Some(&format!("crates={};bench=", id('a'))[..]),
+            Some("crates"),
+            Some(&format!("={}", id('a'))[..]),
+            Some("crates=zz"),
+        ] {
+            assert_eq!(build_trees_from(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn one_failed_tree_call_makes_the_run_time_ids_unknown() {
+        let head = "cd".repeat(20);
+        let state = git_state_with(&|args| match args {
+            ["rev-parse", "HEAD"] => Some((0, head.clone())),
+            ["rev-parse", spec] if spec.ends_with(":bench") => Some((128, String::new())),
+            ["rev-parse", spec] if spec.contains(':') => Some((0, "ab".repeat(20))),
+            _ => None,
+        });
+        assert_eq!(state.source_trees, None);
+        assert_eq!(state.head.as_deref(), Some(head.as_str()));
+        let empty = git_state_with(&|args| match args {
+            ["rev-parse", "HEAD"] => Some((0, head.clone())),
+            ["rev-parse", spec] if spec.contains(':') => Some((0, String::new())),
+            _ => None,
+        });
+        assert_eq!(empty.source_trees, None);
+        // No HEAD, no ids: there is no commit to ask.
+        let headless = git_state_with(&|args| match args {
+            ["rev-parse", spec] if spec.contains(':') => Some((0, "ab".repeat(20))),
+            _ => None,
+        });
+        assert_eq!(headless.source_trees, None);
+    }
+
+    /// M1 (D309): HEAD is read first and every tree id is asked of that sha, so ids of another commit can never be
+    /// recorded beside this head, even if HEAD moves between the calls.
+    #[test]
+    fn the_run_time_ids_are_those_of_the_head_that_was_read() {
+        let calls = std::cell::RefCell::new(Vec::<String>::new());
+        let head_reads = std::cell::Cell::new(0);
+        let (a, b) = ("a1".repeat(20), "b2".repeat(20));
+        // HEAD answers A the first time and B afterwards (it moved); a commit answers with its own ids.
+        let state = git_state_with(&|args| {
+            calls.borrow_mut().push(args.join(" "));
+            match args {
+                ["rev-parse", "HEAD"] => {
+                    head_reads.set(head_reads.get() + 1);
+                    Some((
+                        0,
+                        if head_reads.get() == 1 {
+                            a.clone()
+                        } else {
+                            b.clone()
+                        },
+                    ))
+                }
+                ["rev-parse", spec] if spec.starts_with("HEAD:") => {
+                    // A `HEAD:<path>` question would be answered by whichever commit HEAD names now: the mutant.
+                    Some((0, "ee".repeat(20)))
+                }
+                ["rev-parse", spec] => {
+                    let (sha, _) = spec.split_once(':')?;
+                    let tag = if sha == a { "a1" } else { "b2" };
+                    Some((0, tag.repeat(20)))
+                }
+                _ => None,
+            }
+        });
+        assert_eq!(state.head.as_deref(), Some(a.as_str()));
+        let trees = state.source_trees.expect("the ids of the first head");
+        assert!(trees.iter().all(|(_, id)| *id == a), "{trees:?}");
+        assert_eq!(head_reads.get(), 1, "HEAD is read once");
+        let calls = calls.into_inner();
+        assert_eq!(calls[0], "rev-parse HEAD", "HEAD comes before any tree id");
+        assert!(
+            calls[1..=COVERED_PATHS.len()]
+                .iter()
+                .all(|call| call.starts_with(&format!("rev-parse {a}:"))),
+            "{calls:?}"
+        );
+    }
+
+    /// One list, used three times (D309): the paths the build script watches, the paths whose ids it embeds and the
+    /// paths whose ids are read at run time all come from `COVERED_PATHS`. A path hashed but not watched gives a stale
+    /// id (false refusals); watched but not hashed gives a hole.
+    #[test]
+    fn the_watched_the_embedded_and_the_run_time_paths_are_one_list() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
+        // The gate case (a target directory outside the tree) and the in-tree case (`bench/target`).
+        let outside = std::env::temp_dir();
+        let inside = root.join("bench").join("target");
+        assert!(!build_script::is_inside(&outside, &root.join("bench")));
+        assert!(build_script::is_inside(
+            &root.join("bench"),
+            &root.join("bench")
+        ));
+        let new_entry = root.join("bench").join("a-new-top-level-entry.md");
+        for (out_dir, whole) in [(&outside, true), (&inside, false)] {
+            let watched = build_script::rerun_paths(&root, out_dir);
+            for covered in COVERED_PATHS {
+                assert!(
+                    watched
+                        .iter()
+                        .any(|path| path.starts_with(root.join(covered))),
+                    "`{covered}` is hashed but not watched"
+                );
+            }
+            for path in &watched {
+                assert!(
+                    COVERED_PATHS
+                        .iter()
+                        .any(|covered| path.starts_with(root.join(covered))),
+                    "{path:?} is watched but not hashed"
+                );
+                assert!(
+                    !path.starts_with(root.join("bench").join("target")),
+                    "{path:?}: every build writes to bench/target"
+                );
+            }
+            // A top-level entry that appears in `bench` after the build changes the id of `bench`: with a target
+            // directory outside the tree it must be watched (as part of the whole directory); in-tree it cannot be
+            // (the blocker text names `touch bench/Cargo.toml`).
+            assert_eq!(
+                watched.iter().any(|path| new_entry.starts_with(path)),
+                whole,
+                "{out_dir:?}"
+            );
+            assert_eq!(watched.contains(&root.join("bench")), whole, "{out_dir:?}");
+        }
+        // The same on a tree of its own: an entry added after the build, in the gate case.
+        let fake = std::env::temp_dir().join(format!("gust-bench-watch-{}", std::process::id()));
+        std::fs::create_dir_all(fake.join("bench").join("target")).unwrap();
+        std::fs::write(fake.join("bench").join("old.rs"), "").unwrap();
+        let before = build_script::rerun_paths(&fake, &outside);
+        let in_tree = build_script::rerun_paths(&fake, &fake.join("bench").join("target"));
+        std::fs::write(fake.join("bench").join("new.md"), "").unwrap();
+        let hashed_but_unwatched = !before
+            .iter()
+            .any(|path| fake.join("bench").join("new.md").starts_with(path));
+        let in_tree_unwatched = !in_tree
+            .iter()
+            .any(|path| fake.join("bench").join("new.md").starts_with(path));
+        std::fs::remove_dir_all(&fake).unwrap();
+        assert!(
+            !hashed_but_unwatched,
+            "an entry added after the build is not watched"
+        );
+        assert!(
+            in_tree_unwatched,
+            "the in-tree target keeps the entry-by-entry watch"
+        );
+        // The build's dirty check: the covered paths only, each top-anchored, untracked files included.
+        let status = build_script::dirty_status_args();
+        assert_eq!(
+            status[..4],
+            ["status", "--porcelain", "--untracked-files=all", "--"]
+        );
+        assert_eq!(
+            status[4..],
+            COVERED_PATHS.map(|path| format!(":(top){path}"))
+        );
+        let value = build_script::tree_ids_value(&|args| Some(format!("{:040x}", args[1].len())));
+        let embedded = build_trees_from(Some(&value)).unwrap();
+        assert_eq!(
+            embedded
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .collect::<Vec<_>>(),
+            COVERED_PATHS
+        );
+        let asked = std::cell::RefCell::new(Vec::new());
+        git_state_with(&|args| {
+            if let ["rev-parse", spec] = args {
+                asked.borrow_mut().push((*spec).to_owned());
+                return Some((0, "ab".repeat(20)));
+            }
+            None
+        });
+        let head = "ab".repeat(20);
+        let asked: Vec<String> = asked
+            .into_inner()
+            .into_iter()
+            .filter_map(|spec| spec.strip_prefix(&format!("{head}:")).map(str::to_owned))
+            .collect();
+        assert_eq!(asked, COVERED_PATHS);
+        // The build script's own list is the same constant.
+        assert_eq!(build_script::COVERED_PATHS, COVERED_PATHS);
+    }
+
     #[test]
     fn the_build_dirty_flag_is_unknown_unless_the_build_said_one_way_or_the_other() {
         assert_eq!(build_dirty_from(Some("0")), Some(false));
@@ -571,6 +858,9 @@ mod tests {
     ) -> GitState {
         git_state_with(&|args| match args {
             ["rev-parse", "HEAD"] => head.map(|(c, o)| (c, o.to_owned())),
+            ["rev-parse", spec] if spec.contains(':') => {
+                head.map(|(c, _)| (c, format!("{:040x}", spec.len())))
+            }
             ["status", "--porcelain", "--untracked-files=all"] => {
                 status.map(|(c, o)| (c, o.to_owned()))
             }
@@ -595,6 +885,16 @@ mod tests {
         assert_eq!(clean.dirty, Some(false));
         assert_eq!(clean.origin_main.as_deref(), Some("fedcba9876543210fedc"));
         assert_eq!(clean.ancestor_of_origin_main, Some(true));
+        // The run-time source tree is one `git rev-parse HEAD:<path>` per covered path, in the order of the list.
+        let trees = clean.source_trees.as_ref().unwrap();
+        assert_eq!(
+            trees
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .collect::<Vec<_>>(),
+            COVERED_PATHS
+        );
+        assert!(trees.iter().all(|(_, id)| id.len() == 40));
         // Anything in `git status --porcelain` is dirty; exit 1 of merge-base is "not an ancestor"; exit 128 (no
         // origin/main) and a git that cannot run are unknown, never yes.
         let dirty = git_says(
@@ -610,6 +910,7 @@ mod tests {
         assert_eq!(
             unknown,
             GitState {
+                source_trees: None,
                 head: None,
                 dirty: None,
                 origin_main: None,
@@ -643,6 +944,18 @@ mod tests {
                 .contains("not clean")
         );
         assert!(source_change(&at("a", Some(false)), &at("a", None)).is_some());
+        // The covered ids are compared too: the same head with other ids (or ids that became unknown) is a change.
+        let with = |ids: Option<&str>| GitState {
+            source_trees: ids.map(|id| vec![("crates".to_owned(), id.to_owned())]),
+            ..at("a", Some(false))
+        };
+        assert_eq!(source_change(&with(Some("1")), &with(Some("1"))), None);
+        assert!(
+            source_change(&with(Some("1")), &with(Some("2")))
+                .unwrap()
+                .contains("source trees")
+        );
+        assert!(source_change(&with(Some("1")), &with(None)).is_some());
     }
 
     #[test]
@@ -673,6 +986,7 @@ mod tests {
             "wgsl",
             json!({ "name": "Test GPU", "backend": "Vulkan", "driver": "555.55", "driver_info": "driver 1" }),
             &GitState {
+                source_trees: None,
                 head: Some("0123456789abcdef".to_owned()),
                 dirty: Some(true),
                 origin_main: Some("fedcba".to_owned()),

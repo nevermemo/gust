@@ -723,6 +723,9 @@ impl RunRecord {
                 "ended_unix_s": self.ended_unix_s,
             },
             "source": { "start": git(&self.git_start), "end": git(&self.git_end) },
+            // The source-tree ids the binary was built from (`build.rs`, D309), `null` when unknown: what the judgement
+            // compared with `git rev-parse HEAD:<path>` of the covered paths. Additive; the commit is `source`'s.
+            "build_source_trees": meta::build_trees_json(),
             "thresholds": judge::THRESHOLDS.json(),
             "sampler": self.sampler,
             "meta": self.machine,
@@ -1035,7 +1038,8 @@ fn run_inputs(
     }
     judge::RunInputs {
         overrides,
-        build_head: meta::build_head(),
+        build_trees: meta::build_trees(),
+        head_trees: git.source_trees.clone(),
         build_dirty: meta::build_dirty(),
         functional: options.functional,
         quick: options.quick,
@@ -1614,6 +1618,32 @@ fn list() {
     println!("GUST profile: {}", gust::profile::NAME);
     println!("cargo profile: {}", meta::build_profile());
     println!("gust_dual (CPU twin built in): {}", cfg!(gust_dual));
+    // The build half of the publishable judgement, with no adapter and no run (D309).
+    let built = meta::build_trees();
+    let head = meta::git_state().source_trees;
+    let dirty = meta::build_dirty();
+    println!("source trees built from: {}", trees_text(built.as_ref()));
+    println!("source trees at HEAD: {}", trees_text(head.as_ref()));
+    println!("build was dirty: {dirty:?}");
+    let blockers = judge::build_provenance_blockers(built.as_ref(), head.as_ref(), dirty);
+    if blockers.is_empty() {
+        println!("build provenance blockers: none");
+    } else {
+        println!("build provenance blockers: {}", blockers.join("; "));
+    }
+}
+
+/// Covered paths and the first 12 characters of their ids, or `unknown`.
+fn trees_text(trees: Option<&meta::TreeIds>) -> String {
+    trees.map_or_else(
+        || "unknown".to_owned(),
+        |ids| {
+            ids.iter()
+                .map(|(path, id)| format!("{path} {}", id.chars().take(12).collect::<String>()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        },
+    )
 }
 
 /// `--adapter` belongs to `run`: `profile` and `trace` open their own devices on the default adapter, so they refuse it
@@ -1914,6 +1944,7 @@ mod tests {
         let config = build_config(&options, Group::Publishable);
         let timing = run_timing(&options);
         let git = meta::GitState {
+            source_trees: None,
             head: Some("0123456789abcdef".to_owned()),
             dirty: Some(false),
             origin_main: None,
@@ -2044,6 +2075,14 @@ mod tests {
         assert_eq!(document["banner"], "shared machine, not publishable");
         assert_eq!(document["route"], "wgsl");
         assert_eq!(document["build"]["commit"], "abc");
+        // The embedded source-tree ids are a field of their own, next to `source`; nothing of `source` moved.
+        assert_eq!(
+            document["build_source_trees"],
+            meta::build_trees_json(),
+            "additive field"
+        );
+        assert!(document["source"]["start"]["head"].is_null());
+        assert!(document["source"]["start"].get("source_trees").is_none());
         assert_eq!(document["adapter"]["name"], "A");
         assert_eq!(document["config"]["samples"], 5);
         assert_eq!(document["group"], "publishable");

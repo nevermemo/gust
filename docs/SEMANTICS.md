@@ -109,12 +109,18 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   stores it to the first result as before, and the second stage takes its reads of that result from the local; the first
   result stays a result (returned, read by a ticket or by a later stage). When nothing after the pair mentions the first
   stage's name, in code or in a string literal that holds the name as a word (the macro scans the tokens of every later
-  statement and of the block's tail, and `include!` counts as a mention), the kernel does not store
-  the first value at all and the report line says `first result not stored`; the first buffer is still allocated and
-  bound, and the member fallback still runs both stages. A `u32` or `i32` chain only: an `f32` chain keeps its store,
-  because without it the compiler contracted the product across the stage boundary (read as built on the RTX 5090,
-  slangc 2026.22.1: 288 of 1000 rows differed for a sum, 268 for a difference, none for a multiply-add). Not measured
-  as built: no timing of the elided kernel exists. The twin runs both stages as written, so it still computes the first
+  statement and of the block's tail, and `include!` counts as a mention; an `include!` under another name or inside
+  another macro, or a name that a proc macro builds, is not seen: rustc refuses the block, or an earlier binding of
+  that name is read), the kernel does not store the first value at all and the report line says
+  `first result not stored`; the first buffer is still allocated and bound, and the member fallback still runs both
+  stages. A `u32` or `i32` chain only: an `f32` chain keeps its store, because without it the compiler contracted the
+  product across the stage boundary (read as built on the RTX 5090, slangc 2026.22.1: 288 of 1000 rows differed for a
+  sum, 268 for a difference, none for a multiply-add). Measured as built, on the RTX 5090 only, `u32` columns: at 2^24
+  rows the GPU time of a light pair with the store dropped read 0.73 of the same pair with the store kept (seeds 0.714
+  to 0.742) and 0.62 of the block as written; for a pair of 64-step stages it read 0.99 of the kept form and 0.97 of
+  the block as written, which is the limit of the saving when the stages do real work. This is GPU time of the pass;
+  the frame's host time read the same in the bench at that size, and at 1024 rows the two fused forms read alike. Not
+  measured on the Radeon 890M. The twin runs both stages as written, so it still computes the first
   result. A chain whose first result is named after the pair runs as one kernel that still stores both results.
   Measured as built, on the RTX 5090 only, `u32` columns: at 2^24 rows the fused pair's GPU time of that kept form read
   0.84 of the block as

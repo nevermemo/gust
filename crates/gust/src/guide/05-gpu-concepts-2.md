@@ -173,21 +173,25 @@ everything you read, as a sibling pair is, and the same limits apply (the 8 stor
 artifact of its own for the fused kernel). `fuse(auto);` keeps a chain as written, because a chain has no measured
 bound for the row count: `cargo gust fusion` prints `not fused: a chain has no measured bound (a->b)`, and a fused
 chain prints `fused chain: a->b`. A block that had such a pair under `fuse(on);` before this change gets a new fused
-kernel. Measured on the RTX 5090 only, with hand-written kernels (the kernel the macro builds has no reading yet): a
-light chain of two stages (`u32`) ran at 0.83 of the GPU time of the stages as written at 2^24 rows and 0.53 at 1024
-rows, and a heavy one (64 loop steps in each stage) at 0.98 at 2^24 rows; the Radeon 890M was not measured, so chains
-have no default and no row bound. For `f32`, the tests compare the fused kernel with the stages as written bit for bit
-for the tested shapes on the RTX 5090 with slangc 2026.22.1, and a chain over `f32` is not a promise of that equality
-on another adapter, driver or compiler.
+kernel. Measured as built, on the RTX 5090 only, `u32` columns, GPU time of the pass: at 2^24 rows a light chain of
+two stages read 0.84 of the stages as written (seeds 0.826 to 0.851) and a heavy one (64 loop steps in each stage)
+read 0.98; the Radeon 890M was not measured, so chains have no default and no row bound. For `f32`, the tests compare
+the fused kernel with the stages as written bit for bit for the tested shapes on the RTX 5090 with slangc 2026.22.1,
+and a chain over `f32` is not a promise of that equality on another adapter, driver or compiler.
 
-When nothing after the pair mentions the first stage's name, in code or in a string literal (`"{a}"` counts), and the
-chain is `u32` or `i32`, the fused kernel does not store the first value: `cargo gust fusion` prints
+When nothing after the pair mentions the first stage's name, in code or in a string literal (`"{a}"` counts; an
+`include!` counts too, but one under another name or inside another macro, or a name that a proc macro builds, is not
+seen, and rustc refuses the block or an earlier binding of that name is read), and the chain is `u32` or `i32`, the
+fused kernel does not store the first value: `cargo gust fusion` prints
 `fused chain: a->b, first result not stored`. The first buffer is still allocated and bound, and a device that cannot
 run the fused kernel still runs both stages. A block that returns the first result or reads it in a later statement is
 expanded as before. An elided block gets a different fused kernel from the one it had, so under the strict profile it
-needs `cargo gust build` again. An `f32` chain keeps its store: without it the
-compiler may contract the product across the stage boundary (288 of 1000 rows differed in a test on the RTX 5090), so
-that form is refused. The saving of the dropped store is not measured as built.
+needs `cargo gust build` again. An `f32` chain keeps its store: without it the compiler may contract the product
+across the stage boundary (288 of 1000 rows differed in a test on the RTX 5090), so that form is refused. Measured as
+built on the RTX 5090 only, `u32` columns, GPU time of the pass: at 2^24 rows a light pair with the store dropped read
+0.73 of the same pair with the store kept and 0.62 of the stages as written; a pair of 64-step stages read 0.99 and
+0.97, so stages that do real work save little. The Radeon 890M was not measured, and there is no default and no row
+bound.
 
 The names that frame timing gives the passes of one batch can differ between two of its frames. A pair that
 `fuse(auto);` guards is the pass `a+c` in a frame whose launch has at least the bound and the passes `a` and `c`

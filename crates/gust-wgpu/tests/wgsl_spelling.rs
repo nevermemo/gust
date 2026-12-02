@@ -65,7 +65,8 @@ mod wgsl_tmpl {
             out[1] = flag(both(u < 7u32, s > -1));
             out[2] = flag(both(u < 8u32, s >= 1));
             out[3] = flag(both(u < 9u32, s >= 2));
-            // `^` on two comparisons goes through `__gust_xor(a, b)`, a call as well.
+            // `^` on two comparisons is the plain `(a) ^ (b)` (Slang writes `!=` in WGSL): no list, so no template
+            // list to misread, which the values below check.
             out[4] = flag((u < 3u32) ^ (s > -2));
             out[5] = flag((u < 10u32) ^ (s > -3));
             out[6] = flag((u < 11u32) ^ (s >= 3));

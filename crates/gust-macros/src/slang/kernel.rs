@@ -91,37 +91,8 @@ pub(crate) fn emit_kernel_in(
         writeln!(output, "uint __gust_not(uint value) {{ return ~value; }}\n").unwrap();
     }
 
-    // Rust `^` is logical xor on `bool` and bitwise xor on integers, but WGSL defines `^` only on integers, so a
-    // `bool ^` forwarded verbatim fails at shader creation. Overload resolution picks the right body for each use.
-    // The `_assign` forms take the place by `inout`, so `place ^= value` evaluates the place once.
-    if used.xor {
-        writeln!(
-            output,
-            "bool __gust_xor(bool a, bool b) {{ return a != b; }}"
-        )
-        .unwrap();
-        writeln!(output, "int __gust_xor(int a, int b) {{ return a ^ b; }}").unwrap();
-        writeln!(
-            output,
-            "uint __gust_xor(uint a, uint b) {{ return a ^ b; }}"
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "void __gust_xor_assign(inout bool a, bool b) {{ a = a != b; }}"
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "void __gust_xor_assign(inout int a, int b) {{ a = a ^ b; }}"
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "void __gust_xor_assign(inout uint a, uint b) {{ a = a ^ b; }}\n"
-        )
-        .unwrap();
-    }
+    // Rust `^` and `^=` are emitted as they are (m14.xorrm): Slang 2026.22 writes a `bool ^` as `!=` in its
+    // WGSL (the fix of Slang PR 14324), so no helper is needed for the `bool` case any more.
 
     // WGSL reads `name < .. >` as a template list, and slangc drops the parentheses around a comparison that is an
     // argument, so `f(a < b, c > d)` reaches WGSL with the same text and fails to parse. An identity call keeps

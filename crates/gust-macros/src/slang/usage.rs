@@ -14,8 +14,6 @@ use super::types::emit_ident;
 pub(super) struct Usage {
     /// A unary `!`: Slang overloads Rust's boolean and bitwise `!` (`__gust_not`).
     pub(super) not: bool,
-    /// A `^` or `^=` (`__gust_xor`).
-    pub(super) xor: bool,
     /// A `.fract()`.
     pub(super) fract: bool,
     /// Any Option feature; both generic helpers are then emitted.
@@ -64,7 +62,6 @@ impl<'ast> Visit<'ast> for Usage {
             let mut inner = Self::default();
             inner.visit_expr(&condition);
             self.not |= inner.not;
-            self.xor |= inner.xor;
             self.fract |= inner.fract;
             self.option |= inner.option;
             self.result |= inner.result;
@@ -86,10 +83,6 @@ impl<'ast> Visit<'ast> for Usage {
     }
 
     fn visit_expr_binary(&mut self, expression: &'ast syn::ExprBinary) {
-        self.xor |= matches!(
-            expression.op,
-            syn::BinOp::BitXor(_) | syn::BinOp::BitXorAssign(_)
-        );
         match division_helper(expression) {
             Some(("div", _)) => self.div = true,
             Some(_) => self.rem = true,

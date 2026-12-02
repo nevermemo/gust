@@ -7,6 +7,11 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed: `^` and `^=` are emitted as the plain operators, and the `__gust_xor` and `__gust_xor_assign` helpers are
+  gone, because the pinned Slang (2026.22.1) writes `^` on `bool` as `!=` in its WGSL. Every kernel of a module that uses `^` or `^=`
+  anywhere (a helper function counts) is a few lines smaller and its generated Slang text changes, so its content key
+  changes: run `cargo gust build` again under the strict profile to refresh the committed precompiled artifacts. A
+  `bool ^` needs slangc 2026.22 or newer; the release/0.1 line (2026.20) keeps the helpers (m14.xorrm, D333). The fused chain kernels' text changes too, after the readings of D320 and D332, which timed the kernels with the helper; no timing is claimed for the new text.
 - A `fuse(on);` chain of `u32` or `i32` stages drops the store of the first result when nothing after the pair
   mentions it in code or in a string literal (m14.pfcm2). Such a block gets a different fused kernel, so under the
   strict profile it needs `cargo gust build` again. The report line reads `fused chain: a->b, first result not stored`;

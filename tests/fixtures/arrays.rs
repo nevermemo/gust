@@ -113,7 +113,7 @@ mod arrays {
         [v, v + 1u32, v + 2u32]
     }
 
-    // Compound assignment on an element of a parameter: `-=` and `<<=` are plain operators, `/=`, `%=` and `^=` with a
+    // Compound assignment on an element of a parameter: `-=`, `<<=` and `^=` are plain operators, `/=` and `%=` with a
     // divisor that is not a literal go through the `inout` helpers. The result weighs the five elements apart.
     fn ops(mut x: [u32; 5], d: u32) -> u32 {
         x[0] -= d;

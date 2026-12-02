@@ -73,15 +73,6 @@ pub(super) fn emit_expression(expression: &syn::Expr) -> syn::Result<String> {
         syn::Expr::Cast(cast) if is_usize_type(&cast.ty) => {
             format!("uint({})", emit_expression(&cast.expr)?)
         }
-        syn::Expr::Binary(binary) if matches!(binary.op, syn::BinOp::BitXor(_)) => format!(
-            "__gust_xor({})",
-            emit_list([binary.left.as_ref(), binary.right.as_ref()].into_iter())?.join(", ")
-        ),
-        syn::Expr::Binary(binary) if matches!(binary.op, syn::BinOp::BitXorAssign(_)) => format!(
-            "__gust_xor_assign({}, {})",
-            emit_expression(&binary.left)?,
-            emit_expression(&binary.right)?
-        ),
         // `/`, `%`, `/=` and `%=` with a divisor that is not a literal go through `__gust_div` and `__gust_rem`.
         syn::Expr::Binary(binary) if division_helper(binary).is_some() => {
             let (name, assign) = division_helper(binary).expect("guarded by the match arm");

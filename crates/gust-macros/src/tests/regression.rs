@@ -4057,10 +4057,10 @@ fn build_directory_failures_carry_their_codes() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// `^` and `^=` lower to the `__gust_xor` overload helpers, because WGSL has no `^` on `bool`. The helpers exist
-/// only in a module that uses the operator, and every other bitwise operator on `bool` stays a plain operator.
+/// `^` and `^=` are emitted as they are (m14.xorrm): Slang's WGSL writes a `bool ^` as `!=`, so no `__gust_xor`
+/// helper exists for any operand type, and every other bitwise operator on `bool` stays a plain operator.
 #[test]
-fn bool_xor_lowers_to_overload_helpers() {
+fn xor_lowers_to_the_plain_operator() {
     let source = translate(
         "mod m { #[kernel] fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<uint>) {
             let a: bool = out[0] != 0u32;
@@ -4072,54 +4072,34 @@ fn bool_xor_lowers_to_overload_helpers() {
         } }",
     )
     .unwrap();
-    for helper in [
-        "bool __gust_xor(bool a, bool b) { return a != b; }",
-        "int __gust_xor(int a, int b) { return a ^ b; }",
-        "uint __gust_xor(uint a, uint b) { return a ^ b; }",
-        "void __gust_xor_assign(inout bool a, bool b) { a = a != b; }",
-        "void __gust_xor_assign(inout int a, int b) { a = a ^ b; }",
-        "void __gust_xor_assign(inout uint a, uint b) { a = a ^ b; }",
-    ] {
-        assert!(source.contains(helper), "missing {helper}\n{source}");
-    }
-    assert!(source.contains("__gust_xor(a, true)"), "{source}");
-    assert!(source.contains("__gust_xor_assign(b, a);"), "{source}");
-    assert!(source.contains("__gust_xor(out[2], uint(3))"), "{source}");
-    assert!(
-        source.contains("__gust_xor_assign(out[3], out[4]);"),
-        "{source}"
-    );
+    assert!(source.contains("(a ^ true)"), "{source}");
+    assert!(source.contains("(b ^= a);"), "{source}");
+    assert!(source.contains("(out[2] ^ uint(3))"), "{source}");
+    assert!(source.contains("(out[3] ^= out[4]);"), "{source}");
     assert!(source.contains("((a & b) | a)"), "{source}");
-    // A raw `^` must not survive: WGSL rejects it on `bool`.
-    let body = source
-        .split("void gpu_m_run")
-        .nth(1)
-        .expect("kernel function emitted");
-    assert!(!body.contains(" ^ ") && !body.contains(" ^= "), "{source}");
+    assert!(!source.contains("__gust_xor"), "{source}");
 
-    let without = translate(
-        "mod m { #[kernel] fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<uint>) {
-            out[0] = out[1] & out[2] | 4u32;
-        } }",
-    )
-    .unwrap();
-    assert!(!without.contains("__gust_xor"), "{without}");
-
-    // The module's only `^` is in a helper, and the helpers must still be emitted.
-    let helper_only = translate(
-        "mod m {
-            fn mix(x: bool, y: bool) -> bool { x ^ y }
-            #[kernel] fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<uint>) {
-                if mix(true, false) { out[0] = 1u32; }
-            }
-        }",
-    )
-    .unwrap();
-    assert!(
-        helper_only.contains("bool __gust_xor(bool a, bool b) { return a != b; }"),
-        "{helper_only}"
-    );
-    assert!(helper_only.contains("__gust_xor(x, y)"), "{helper_only}");
+    // One module per operand type: no helper in the text, and the operator is where the source put it. The macro sees
+    // syntax and not types, so the text is the same for the three; the loop pins that no type brings a helper back.
+    for (ty, one, two) in [
+        ("bool", "true", "false"),
+        ("int", "1i32", "2i32"),
+        ("uint", "1u32", "2u32"),
+    ] {
+        let typed = translate(&format!(
+            "mod m {{
+                fn mix(x: {ty}, y: {ty}) -> {ty} {{ let mut r: {ty} = x ^ y; r ^= {two}; r }}
+                #[kernel] fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<uint>) {{
+                    let v: {ty} = mix({one}, {two});
+                    out[0] = out[1];
+                }}
+            }}"
+        ))
+        .unwrap();
+        assert!(!typed.contains("__gust_xor"), "{ty}: {typed}");
+        assert!(typed.contains("(x ^ y)"), "{ty}: {typed}");
+        assert!(typed.contains("(r ^= "), "{ty}: {typed}");
+    }
 }
 
 /// A kernel body in a module that has the `both` helper, translated for the `__gust_keep` tests.
@@ -4143,7 +4123,8 @@ fn keep_module(body: &str) -> String {
 
 /// WGSL reads `name < .. >` as a template list and slangc drops the parentheses around a comparison argument, so a
 /// `<` comparison that is followed by another element of the same list goes through the gated `__gust_keep` helper
-/// (naga's lexer and the fx.wgsl probes). The call arguments, the operands of `^` and the array elements are the lists.
+/// (naga's lexer and the fx.wgsl probes). The call arguments and the array elements are the lists; the operands of `^`
+/// are not (a `^` has no comma, and the comparison stays inside its own parentheses).
 #[test]
 fn less_than_list_elements_go_through_keep() {
     let source = keep_module(
@@ -4165,12 +4146,13 @@ fn less_than_list_elements_go_through_keep() {
         "both(__gust_keep((a < b)), (c > d))",
         "both(__gust_keep(((a < b))), (c >= d))",
         "all3(t, __gust_keep((a < b)), (c > d))",
-        "__gust_xor(__gust_keep(((a < b))), ((c > d)))",
         // The inner list is wrapped as well: its `<` is followed by `t`.
         "both(both(__gust_keep((a < b)), t), (c > d))",
     ] {
         assert!(source.contains(wrapped), "missing {wrapped}\n{source}");
     }
+    // The operands of `^` are not a list: the comparison stays in its own parentheses, with no `__gust_keep`.
+    assert!(source.contains("(((a < b)) ^ ((c > d)))"), "{source}");
     // A `&&` ends a candidate, so it is not a list element that is a `<`.
     assert!(source.contains("both(((a < b) && t), (c > d))"), "{source}");
     // A `<` after a `&&` or `||` stays pending until a later `>`, so the whole element is wrapped.
@@ -4214,7 +4196,7 @@ fn keep_is_not_added_where_the_list_cannot_misparse() {
         "both((a <= b), (c > d))",
         "both((a > b), t)",
         "all3(t, (c > d), (a < b))",
-        "__gust_xor(((a >= b)), ((c <= d)))",
+        "(((a >= b)) ^ ((c <= d)))",
     ] {
         assert!(source.contains(plain), "missing {plain}\n{source}");
     }
@@ -4275,11 +4257,6 @@ fn keep_helper_is_defined_for_each_list_kind() {
             "out[1] = plain(a < 3u32, a > 1u32);",
             "plain(__gust_keep(",
         ),
-        (
-            "xor operands",
-            "if (a < 3u32) ^ (a > 1u32) { out[1] = a; }",
-            "__gust_xor(__gust_keep(",
-        ),
     ] {
         let extra = "pub fn again(&self, a: uint) -> uint { Self::make(a < 3u32, a > 1u32) }";
         let source = module(if kind.starts_with("Self") { extra } else { "" }, body);
@@ -4329,17 +4306,11 @@ fn keep_helper_is_gated_on_use() {
         }",
     )
     .unwrap();
+    // `^` on two comparisons is no list (m14.xorrm): it asks for no keep helper and no xor helper.
+    assert!(!helper_only.contains("__gust_keep"), "{helper_only}");
+    assert!(!helper_only.contains("__gust_xor"), "{helper_only}");
     assert!(
-        helper_only.contains("bool __gust_keep(bool value) { return value; }"),
-        "{helper_only}"
-    );
-    assert!(
-        helper_only.contains("__gust_xor(__gust_keep(((a < b))), ((c > d)))"),
-        "{helper_only}"
-    );
-    // `^` on two comparisons wants both the xor helpers and the keep helper, in that order.
-    assert!(
-        helper_only.find("bool __gust_xor(") < helper_only.find("bool __gust_keep("),
+        helper_only.contains("(((a < b)) ^ ((c > d)))"),
         "{helper_only}"
     );
 

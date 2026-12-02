@@ -52,8 +52,8 @@
 //!
 //! # What the macro does not see
 //!
-//! `expose`, `Batch::view` and tickets (so every output is still stored: a fused chain saves the reload, not the
-//! store); a handle's length and rank (the extent key compensates); a split launch (a launch past the device limit
+//! `expose`, `Batch::view` and tickets (a fused chain saves the reload; it saves the store only where nothing names
+//! the first result after the pair, see "The grouping"); a handle's length and rank (the extent key compensates); a split launch (a launch past the device limit
 //! runs as pieces from a split variant with a key of its own, so a fused kernel needs its own split artifact, and a
 //! split breaks the sharing of bind groups); device storage-buffer limits above [`MAX_BUFFERS`]; float contraction
 //! across the old stage boundary (a chain carries a value across that boundary: f32 chains were read equal to the
@@ -79,8 +79,12 @@
 //! [`Report::with_decisions`] adds to the report's text; a pair the analysis does not offer has no decision.
 //!
 //! A *chain* of two free stages ([`Outcome::Chain`] with no in-place member) is grouped too (m14.pfcm), under `fuse(on);`
-//! only: the fused kernel keeps the first stage's value in a local, stores it to the first result as before, and the
-//! second stage reads the local where it read the first result at its own index. Under `fuse(auto);` a chain stays as
+//! only: the fused kernel keeps the first stage's value in a local, stores it to the first result, and the second
+//! stage reads the local where it read the first result at its own index. When the identifier of the first stage appears
+//! in no token after the pair (no later statement, at any depth, and not the block's tail) the store is dropped too
+//! (m14.pfcm2, the hidden clause `elide`): the first buffer stays allocated and bound but is never written, and the pair's
+//! pattern is `(_, b)`, so rustc refuses a mention the scan missed. The scan is by name and conservative: a later
+//! unrelated binding of the same name keeps the store. Under `fuse(auto);` a chain stays as
 //! written (no row bound was measured for it) and says so; a chain over [`MAX_BUFFERS`] says `binding cap`; a chain
 //! blocked by its launch shape or extent has no decision, as before.
 
@@ -993,6 +997,8 @@ pub(crate) struct Decision {
     pub(crate) auto: bool,
     /// The pair is a chain (m14.pfcm): the second stage reads the first one's result at its own index.
     pub(crate) chain: bool,
+    /// The chain's first result is not stored by the fused kernel (m14.pfcm2): nothing names it after the pair.
+    pub(crate) elided: bool,
 }
 
 impl Decision {
@@ -1002,6 +1008,7 @@ impl Decision {
         if self.chain {
             let pair = format!("{}->{}", self.first, self.second);
             return match &self.refusal {
+                None if self.elided => format!("  fused chain: {pair}, first result not stored"),
                 None => format!("  fused chain: {pair}"),
                 Some(reason) => format!("  not fused: {reason} ({pair})"),
             };

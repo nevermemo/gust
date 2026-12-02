@@ -178,7 +178,14 @@ light chain of two stages (`u32`) ran at 0.83 of the GPU time of the stages as w
 rows, and a heavy one (64 loop steps in each stage) at 0.98 at 2^24 rows; the Radeon 890M was not measured, so chains
 have no default and no row bound. For `f32`, the tests compare the fused kernel with the stages as written bit for bit
 for the tested shapes on the RTX 5090 with slangc 2026.22.1, and a chain over `f32` is not a promise of that equality
-on another adapter, driver or compiler; slice 2 reads `f32` again.
+on another adapter, driver or compiler.
+
+When nothing after the pair mentions the first stage's name, and the chain is `u32` or `i32`, the fused kernel does not
+store the first value: `cargo gust fusion` prints `fused chain: a->b, first result not stored`. The first buffer is
+still allocated and bound, and a device that cannot run the fused kernel still runs both stages. A block that returns
+the first result or reads it in a later statement is expanded as before. An `f32` chain keeps its store: without it the
+compiler may contract the product across the stage boundary (288 of 1000 rows differed in a test on the RTX 5090), so
+that form is refused. The saving of the dropped store is not measured as built.
 
 The names that frame timing gives the passes of one batch can differ between two of its frames. A pair that
 `fuse(auto);` guards is the pass `a+c` in a frame whose launch has at least the bound and the passes `a` and `c`

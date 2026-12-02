@@ -69,6 +69,11 @@ pub(crate) struct BatchClause {
     /// its own index, and the kernel keeps the first stage's value in a local instead of binding the first result as a
     /// read view of the second. Only the grouping of `fuse(on);` writes it; `auto` and `chain` are not written together.
     pub(crate) chain: bool,
+    /// The hidden clause `fused("<name>", elide);` (m14.pfcm2): a chain whose first result nothing reads after the pair;
+    /// the kernel keeps the first value in the local and does not store it (the first buffer stays allocated and bound).
+    /// Implies `chain`. Only the grouping of `fuse(on);` writes it. The word asserts what only the grouping checks (that
+    /// nothing reads the first result later): a hand-written use can read zeros.
+    pub(crate) elide: bool,
     /// The builder of the block (`b` of `|b| { .. }`).
     pub(crate) builder: syn::Ident,
     /// The name of the stage's `let`; `None` for a stage that no `let` names.
@@ -164,6 +169,7 @@ fn parse_batch_clause(input: ParseStream) -> syn::Result<Option<BatchClause>> {
     let mut second = None;
     let mut auto = false;
     let mut chain = false;
+    let mut elide = false;
     if input
         .cursor()
         .ident()
@@ -180,10 +186,13 @@ fn parse_batch_clause(input: ParseStream) -> syn::Result<Option<BatchClause>> {
                 auto = true;
             } else if word == "chain" {
                 chain = true;
+            } else if word == "elide" {
+                chain = true;
+                elide = true;
             } else {
                 return Err(batch_form(
                     &keyword,
-                    "the hidden `fused(..)` clause takes the second stage's name and, optionally, the word `auto` or `chain`",
+                    "the hidden `fused(..)` clause takes the second stage's name and, optionally, the word `auto`, `chain` or `elide`",
                 ));
             }
         }
@@ -232,6 +241,7 @@ fn parse_batch_clause(input: ParseStream) -> syn::Result<Option<BatchClause>> {
         second,
         auto,
         chain,
+        elide,
         enums,
         structs,
         sync,
@@ -248,6 +258,7 @@ impl Parse for Input {
                 second: None,
                 auto: false,
                 chain: clause.chain,
+                elide: clause.elide,
                 enums: clause.enums.clone(),
                 structs: clause.structs.clone(),
                 sync: false,
@@ -420,6 +431,8 @@ struct Second {
 struct ChainLocal {
     name: syn::Ident,
     zero: syn::Expr,
+    /// Whether the kernel stores the local to the first result (false for the hidden clause `elide`).
+    stored: bool,
 }
 
 /// The first stage of a chain, as the second stage's plan learns it before the pair is fused ([`prepare_chain`]): the
@@ -428,6 +441,8 @@ struct ChainLocal {
 struct ChainLink {
     producer: String,
     element: ChainElement,
+    /// Whether the fused kernel stores the first result (false for the hidden clause `elide`).
+    stored: bool,
 }
 
 /// The elements a chain is offered for: the allow-list of the proxy ruling (`u32` and `i32`, and `f32` after the f32
@@ -498,6 +513,20 @@ fn find_name(tokens: TokenStream, name: &str) -> Option<proc_macro2::Ident> {
 /// Whether the tokens name the identifier `name`, at any depth of grouping.
 fn mentions_name(tokens: TokenStream, name: &str) -> bool {
     find_name(tokens, name).is_some()
+}
+
+/// Whether the identifier `name` (unraw) appears in any token of the statements or of the tail, at any depth of grouping:
+/// the grouping's scan for "something names the first result of a chain after the pair" (m14.pfcm2). By name, so a later
+/// unrelated binding of the same name counts: that keeps a store, never drops one.
+pub(crate) fn names_after(name: &str, stmts: &[syn::Stmt], tail: Option<&syn::Expr>) -> bool {
+    let mut tokens = TokenStream::new();
+    for statement in stmts {
+        statement.to_tokens(&mut tokens);
+    }
+    if let Some(tail) = tail {
+        tail.to_tokens(&mut tokens);
+    }
+    mentions_name(tokens, name)
 }
 
 /// What a stage of a batch captures: handles of the block (flat views of its buffers), parameters, and host scalars.
@@ -819,6 +848,7 @@ impl TaskPlan {
             chain = Some(ChainLocal {
                 name: local,
                 zero: link.element.zero(),
+                stored: link.stored,
             });
         }
         for view in b.views {
@@ -915,7 +945,9 @@ impl TaskPlan {
                     let mut #local = #zero;
                 ));
                 first_block.push(syn::parse_quote!(#local = #tail;));
-                first_block.push(syn::parse_quote!(#out[#gid.x] = #local;));
+                if chain.stored {
+                    first_block.push(syn::parse_quote!(#out[#gid.x] = #local;));
+                }
             } else {
                 first_block.push(syn::parse_quote!(#out[#gid.x] = #tail;));
             }
@@ -1038,6 +1070,15 @@ impl TaskPlan {
         }
     }
 
+    /// Whether this is a fused chain whose kernel does not store the first result (the hidden clause `elide`): the first
+    /// result is still a parameter of the kernel, bound read-write, that the body never touches.
+    pub(crate) fn unstored_output(&self) -> bool {
+        self.second
+            .as_ref()
+            .and_then(|second| second.chain.as_ref())
+            .is_some_and(|chain| !chain.stored)
+    }
+
     /// Whether `name` is a scatter target of this stage (an atomic target is a plain buffer, not a `ScatterMut`).
     pub(crate) fn is_scatter(&self, name: &syn::Ident) -> bool {
         !self.atomic && self.deferred.is_none() && self.scatter.iter().any(|target| target == name)
@@ -1061,7 +1102,9 @@ impl TaskPlan {
     /// attribute, which no pass reads, which is no part of the Slang and which the module expansion removes from the
     /// kernel it keeps); `None` for a stage that is not a stage of a batch. `buffers` are the stage's bindings with the
     /// name the kernel gives each: the result buffer is written at the own index, and any other buffer is what the
-    /// stage's facts say.
+    /// stage's facts say. An elided chain (m14.pfcm2) keeps this record for its first result: the kernel no longer
+    /// writes it, so the record claims a write that does not happen (a conservative superset; the record schema is
+    /// unchanged).
     pub(crate) fn reach_marker(&self, buffers: &[(syn::Ident, syn::Ident)]) -> Option<String> {
         let batch = self.batch.as_ref()?;
         let entries: Vec<(String, crate::fusion::Access)> = buffers
@@ -4252,10 +4295,12 @@ fn expand_input(
         .expect("a fused clause is a clause of a batch");
     let auto = parsed.batch.as_ref().is_some_and(|clause| clause.auto);
     let chain = parsed.batch.as_ref().is_some_and(|clause| clause.chain);
+    let elide = parsed.batch.as_ref().is_some_and(|clause| clause.elide);
     let fused = fused_plan(
         plan_of(parsed.clone(), profile)?,
         plan_of((*second).clone(), profile)?,
         chain,
+        elide,
     )?;
     let (fused_items, fused_value, fused_module) = fused.expand_parts(environment, call_line)?;
     let names = [&parsed, &*second].map(|member| {
@@ -4375,9 +4420,10 @@ pub(crate) fn check_fused(input: TokenStream, environment: &Environment) -> Resu
         return Err("the pair is not written as a fused clause".to_owned());
     };
     let chain = parsed.batch.as_ref().is_some_and(|clause| clause.chain);
+    let elide = parsed.batch.as_ref().is_some_and(|clause| clause.elide);
     let first = plan_of(parsed, Profile::Other).map_err(reason)?;
     let second = plan_of(*second, Profile::Other).map_err(reason)?;
-    fused_plan(first, second, chain)
+    fused_plan(first, second, chain, elide)
         .and_then(|fused| fused.check_storage(environment))
         .map_err(reason)
 }
@@ -4392,9 +4438,9 @@ fn handle_ident(name: &str) -> syn::Ident {
 
 /// [`Plan::fused`] of the two plans of a pair. A chain (the hidden clause `fused("<name>", chain);`) first has its second
 /// plan told which stage it reads from a local ([`prepare_chain`]).
-fn fused_plan(first: Plan, mut second: Plan, chain: bool) -> syn::Result<Plan> {
+fn fused_plan(first: Plan, mut second: Plan, chain: bool, elide: bool) -> syn::Result<Plan> {
     if chain {
-        prepare_chain(&first, &mut second)?;
+        prepare_chain(&first, &mut second, !elide)?;
     }
     Plan::fused(first, second)
 }
@@ -4403,7 +4449,7 @@ fn fused_plan(first: Plan, mut second: Plan, chain: bool) -> syn::Result<Plan> {
 /// is a `u32`, `i32` or `f32`, and the second stage binds that handle as a read view of the same element. The second
 /// plan then drops that binding (the first result is the fused kernel's own, not a buffer it reads) and carries the link
 /// ([`TaskPlan::fused`] rewrites the second stage's reads).
-fn prepare_chain(first: &Plan, second: &mut Plan) -> syn::Result<()> {
+fn prepare_chain(first: &Plan, second: &mut Plan, stored: bool) -> syn::Result<()> {
     let Some(a) = first.task.as_ref().and_then(|task| task.batch.as_ref()) else {
         unreachable!("a fused member is a stage of a batch")
     };
@@ -4435,6 +4481,13 @@ fn prepare_chain(first: &Plan, second: &mut Plan) -> syn::Result<()> {
             ));
         }
     };
+    if !stored && element == ChainElement::F32 {
+        // Read on the RTX 5090 (m14.pfcm2): with the store gone the product has one use, and the compiler contracts it
+        // into the consumer's sum across the old stage boundary (hundreds of rows of 1000 differ in the bits).
+        return refuse(
+            "the store of an f32 chain is kept: without it the fused kernel may contract across the stage boundary",
+        );
+    }
     let read = second
         .bindings
         .iter()
@@ -4457,7 +4510,11 @@ fn prepare_chain(first: &Plan, second: &mut Plan) -> syn::Result<()> {
     let Some(b) = second.task.as_mut().and_then(|task| task.batch.as_mut()) else {
         unreachable!("a fused member is a stage of a batch")
     };
-    b.chain = Some(ChainLink { producer, element });
+    b.chain = Some(ChainLink {
+        producer,
+        element,
+        stored,
+    });
     Ok(())
 }
 

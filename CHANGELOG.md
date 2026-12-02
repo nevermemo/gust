@@ -7,6 +7,12 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- A `fuse(on);` chain of `u32` or `i32` stages drops the store of the first result when nothing after the pair
+  mentions it (m14.pfcm2). The report line reads `fused chain: a->b, first result not stored`; the first buffer is
+  still allocated and bound and the member fallback still works. A block that returns or later reads the first result
+  expands as before. An `f32` chain keeps its store: without it the fused kernel contracted across the stage boundary
+  on the RTX 5090 (288 of 1000 rows differed for a sum). Not timed as built.
+
 - Internal tooling (m14.gsp1, D321): `cargo xtask check-cpu` builds the test binaries of all its packages in one
   cargo call before the counted runs.
 - Added the `chain` command to `gust-bench` and read the built `fuse(on);` chain with it (m14.pfcm1b, D320). Measured

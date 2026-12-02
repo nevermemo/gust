@@ -109,7 +109,14 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   way: the second stage reads the first one's result by its name and every such read is at its own index, and the
   first result's element is `u32`, `i32` or `f32`. The kernel keeps the first stage's value in a local of its own,
   stores it to the first result as before, and the second stage takes its reads of that result from the local; the first
-  result stays a result (returned, read by a ticket or by a later stage). Under `fuse(on);` a chain of two free stages,
+  result stays a result (returned, read by a ticket or by a later stage). When nothing after the pair mentions the first
+  stage's name (the macro scans the tokens of every later statement and of the block's tail), the kernel does not store
+  the first value at all and the report line says `first result not stored`; the first buffer is still allocated and
+  bound, and the member fallback still runs both stages. A `u32` or `i32` chain only: an `f32` chain keeps its store,
+  because without it the compiler may contract the product across the stage boundary (read as built on the RTX 5090,
+  slangc 2026.22.1: 288 of 1000 rows differed for a sum, 268 for a difference, none for a multiply-add), so the word
+  for `f32` is "refused". Not measured as built: no timing of the elided kernel exists. The twin runs both stages as
+  written, so it still computes the first result. Under `fuse(on);` a chain of two free stages,
   where the second reads the first's result at its own index, runs as one kernel that still stores both results.
   Measured as built, on the RTX 5090 only, `u32` columns: at 2^24 rows the fused pair's GPU time read 0.84 of the block as
   written for a light pair (seeds 0.826 to 0.851) and 0.98 for a pair of 64-step stages. This is GPU time of the pass;
@@ -122,8 +129,8 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   floats under the rule of section 4, and `Batch::stages()`, `Batch::report()` and every error name the stages as
   written (only frame timing calls the pass `a+c`). For an f32 chain that means: equal bit for bit to the stages as
   written as read on the RTX 5090 (slangc 2026.22.1) for the tested shapes (`p + z`, `p - z` and `p * w + z` over a
-  producer that ends in a product), and not promised on another adapter, driver or compiler; it is read again if the
-  kept store is dropped. A device whose storage-buffer limit is below the fused kernel's
+  producer that ends in a product), and not promised on another adapter, driver or compiler; the
+  store is kept for `f32` for that reason. A device whose storage-buffer limit is below the fused kernel's
   count runs the two stages. Grouping is opt-in: a block without `fuse(on);`, or with `fuse(off);` (the default
   written out), keeps every stage separate. A block that says `fuse(auto);` groups the same pairs, and a frame runs
   such a pair as the one kernel only when its launch has at least the device's row bound (4 194 304 rows on a native

@@ -1034,3 +1034,656 @@ fn gpu_an_i32_chain_with_negative_values_equals_the_unfused_batch_and_the_twin()
         "fuse(off) on the GPU against the twin"
     );
 }
+
+// ---- m14.pfcm2: a chain whose first result nothing names after the pair does not store it ----
+
+/// The inputs, the size and the consumer's result: the first stage `p` is neither returned nor read again.
+type ElideHandles = (Param<u32>, Stage<u32, D1>, Stage<u32, D1>, Stage<u32, D1>);
+
+macro_rules! elide_build {
+    ($name:ident, $device:ty, $($options:tt)*) => {
+        fn $name(device: &Arc<$device>) -> Result<(Batch<$device>, ElideHandles), Error> {
+            gpu_batch!("chain", on(device); in_flight(1); $($options)* |b| {
+                let size = b.param::<u32>(LEN);
+                let x = b.input::<u32>(&size);
+                let y = b.input::<u32>(&size);
+                let p = gpu_task!(&size, |i| -> u32 { x[i] + y[i] * 2u32 });
+                let q = gpu_task!(&size, |i| -> u32 { p[i] * y[i] + 1u32 });
+                (size, x, y, q)
+            })
+        }
+    };
+}
+
+elide_build!(elide_on_cpu, CpuDevice, fuse(on););
+elide_build!(elide_off_cpu, CpuDevice, fuse(off););
+elide_build!(elide_on_gpu, HeadlessDevice, fuse(on););
+elide_build!(elide_off_gpu, HeadlessDevice, fuse(off););
+
+/// The same chain, and a later stage `d` that reads `p` (not returned): the store is kept.
+type LaterHandles = (
+    Param<u32>,
+    Stage<u32, D1>,
+    Stage<u32, D1>,
+    Stage<u32, D1>,
+    Stage<u32, D1>,
+);
+
+macro_rules! later_build {
+    ($name:ident, $device:ty, $($options:tt)*) => {
+        fn $name(device: &Arc<$device>) -> Result<(Batch<$device>, LaterHandles), Error> {
+            gpu_batch!("chain", on(device); in_flight(1); $($options)* |b| {
+                let size = b.param::<u32>(LEN);
+                let x = b.input::<u32>(&size);
+                let y = b.input::<u32>(&size);
+                let p = gpu_task!(&size, |i| -> u32 { x[i] + y[i] * 2u32 });
+                let q = gpu_task!(&size, |i| -> u32 { p[i] * y[i] + 1u32 });
+                let d = gpu_task!(&size, |i| -> u32 { p[i] + q[i] });
+                (size, x, y, q, d)
+            })
+        }
+    };
+}
+
+later_build!(later_on_cpu, CpuDevice, fuse(on););
+later_build!(later_off_cpu, CpuDevice, fuse(off););
+later_build!(later_on_gpu, HeadlessDevice, fuse(on););
+
+/// The same chain with `p` returned and read by nothing else: the store is kept.
+macro_rules! returned_build {
+    ($name:ident, $device:ty, $($options:tt)*) => {
+        fn $name(device: &Arc<$device>) -> Result<(Batch<$device>, LaterHandles), Error> {
+            gpu_batch!("chain", on(device); in_flight(1); $($options)* |b| {
+                let size = b.param::<u32>(LEN);
+                let x = b.input::<u32>(&size);
+                let y = b.input::<u32>(&size);
+                let p = gpu_task!(&size, |i| -> u32 { x[i] + y[i] * 2u32 });
+                let q = gpu_task!(&size, |i| -> u32 { p[i] * y[i] + 1u32 });
+                (size, x, y, p, q)
+            })
+        }
+    };
+}
+
+returned_build!(returned_on_cpu, CpuDevice, fuse(on););
+returned_build!(returned_on_gpu, HeadlessDevice, fuse(on););
+
+/// The frames of the elided tests: the first size, a size that is no multiple of the workgroup, none at all, the first
+/// again, and the resize of `SIZES`.
+const ELIDE_SIZES: [u32; 9] = [LEN, 257, 0, LEN, LEN, 257, 4096, 4096, 31];
+
+/// One frame: the tickets named by `read` (indices into the batch's handles, as written by each block).
+fn elide_frame<D: BatchDevice>(
+    batch: &mut Batch<D>,
+    sizes: (&Param<u32>, &Stage<u32, D1>, &Stage<u32, D1>),
+    results: &[&Stage<u32, D1>],
+    n: u32,
+    number: u32,
+) -> Vec<Vec<u32>>
+where
+    D::Buffer<u32>: 'static,
+{
+    let (x, y) = inputs(n, number);
+    block_on(async {
+        let mut run = batch.begin().await?;
+        run.set(sizes.0, n)?;
+        run.write(sizes.1, &x)?;
+        run.write(sizes.2, &y)?;
+        let tickets = results
+            .iter()
+            .map(|handle| run.ticket(handle))
+            .collect::<Result<Vec<_>, _>>()?;
+        let _submitted = run.submit()?;
+        let mut out = Vec::new();
+        for ticket in tickets {
+            out.push(ticket.await?);
+        }
+        Ok::<_, Error>(out)
+    })
+    .unwrap()
+}
+
+fn elide_q<D: BatchDevice>(batch: &mut Batch<D>, h: &ElideHandles, n: u32, number: u32) -> Vec<u32>
+where
+    D::Buffer<u32>: 'static,
+{
+    elide_frame(batch, (&h.0, &h.1, &h.2), &[&h.3], n, number).remove(0)
+}
+
+#[test]
+fn twin_an_elided_chain_equals_the_block_with_fuse_off_over_every_frame() {
+    let (mut fused, fh) = elide_on_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    let (mut off, oh) = elide_off_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    let (mut plain, ph) = elide_on_cpu(&Arc::new(CpuDevice::new())).unwrap();
+    assert_eq!(
+        fused.pass_names(),
+        ["p+q"],
+        "one kernel on a twin that fuses"
+    );
+    assert_eq!(off.pass_names(), ["p", "q"]);
+    assert_eq!(
+        plain.pass_names(),
+        ["p", "q"],
+        "the default twin runs the members"
+    );
+    for (number, &n) in ELIDE_SIZES.iter().enumerate() {
+        let number = u32::try_from(number).unwrap();
+        let want = chain_model(n, number).1;
+        let got = elide_q(&mut fused, &fh, n, number);
+        assert_eq!(got, want, "frame {number} at {n} rows: the host loop");
+        assert_eq!(
+            got,
+            elide_q(&mut off, &oh, n, number),
+            "frame {number}: fuse(off)"
+        );
+        assert_eq!(
+            got,
+            elide_q(&mut plain, &ph, n, number),
+            "frame {number}: the default twin"
+        );
+    }
+    // The stages as written, however the block was built.
+    assert_eq!(fused.stages(), off.stages());
+    assert_eq!(fused.report(), off.report());
+    let names: Vec<String> = fused.stages().into_iter().map(|stage| stage.name).collect();
+    assert_eq!(names, ["p", "q"]);
+}
+
+#[test]
+fn twin_a_chain_read_by_a_later_stage_keeps_its_store() {
+    let (mut fused, fh) = later_on_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    let (mut off, oh) = later_off_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q", "d"]);
+    for (number, &n) in ELIDE_SIZES.iter().enumerate() {
+        let number = u32::try_from(number).unwrap();
+        let ((q, d), (want_q, want_d)) = (
+            {
+                let mut out = elide_frame(
+                    &mut fused,
+                    (&fh.0, &fh.1, &fh.2),
+                    &[&fh.3, &fh.4],
+                    n,
+                    number,
+                );
+                (out.remove(0), out.remove(0))
+            },
+            {
+                let (_, q, d) = chain_model(n, number);
+                (q, d)
+            },
+        );
+        assert_eq!(q, want_q, "frame {number}: q");
+        assert_eq!(d, want_d, "frame {number}: d reads the first result");
+        let mut written = elide_frame(&mut off, (&oh.0, &oh.1, &oh.2), &[&oh.3, &oh.4], n, number);
+        assert_eq!(d, written.remove(1), "frame {number}: fuse(off)");
+        if n >= 100 {
+            // Not zeros: a dropped store would make `d` equal `q`.
+            assert!(d.iter().zip(&q).any(|(d, q)| d != q), "frame {number}");
+        }
+    }
+}
+
+#[test]
+fn twin_a_chain_whose_first_result_is_returned_stays_readable() {
+    let (mut fused, fh) = returned_on_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q"]);
+    for (number, &n) in ELIDE_SIZES.iter().enumerate() {
+        let number = u32::try_from(number).unwrap();
+        let out = elide_frame(
+            &mut fused,
+            (&fh.0, &fh.1, &fh.2),
+            &[&fh.3, &fh.4],
+            n,
+            number,
+        );
+        let (want_p, want_q, _) = chain_model(n, number);
+        assert_eq!(out[0], want_p, "frame {number}: the returned first result");
+        assert_eq!(out[1], want_q, "frame {number}: q");
+    }
+}
+
+type ElideSigned = (Stage<i32, D1>, Stage<i32, D1>, Stage<i32, D1>);
+
+macro_rules! signed_elide_build {
+    ($name:ident, $device:ty, $($options:tt)*) => {
+        fn $name(device: &Arc<$device>) -> Result<(Batch<$device>, ElideSigned), Error> {
+            gpu_batch!("signed", on(device); in_flight(1); $($options)* |b| {
+                let x = b.input::<i32>(LEN);
+                let y = b.input::<i32>(LEN);
+                let p = gpu_task!(LEN, |i| -> i32 { x[i] - y[i] - 500i32 });
+                let q = gpu_task!(LEN, |i| -> i32 { p[i] * 3i32 + y[i] });
+                (x, y, q)
+            })
+        }
+    };
+}
+
+signed_elide_build!(signed_elide_on_cpu, CpuDevice, fuse(on););
+signed_elide_build!(signed_elide_off_cpu, CpuDevice, fuse(off););
+signed_elide_build!(signed_elide_on_gpu, HeadlessDevice, fuse(on););
+signed_elide_build!(signed_elide_off_gpu, HeadlessDevice, fuse(off););
+
+fn signed_elide_frame<D: BatchDevice>(batch: &mut Batch<D>, h: &ElideSigned) -> Vec<i32>
+where
+    D::Buffer<i32>: 'static,
+{
+    let (x, y) = signed_columns();
+    block_on(async {
+        let mut run = batch.begin().await?;
+        run.write(&h.0, &x)?;
+        run.write(&h.1, &y)?;
+        let q = run.ticket(&h.2)?;
+        let _submitted = run.submit()?;
+        q.await
+    })
+    .unwrap()
+}
+
+#[test]
+fn twin_an_elided_i32_chain_with_negative_values_equals_the_block_with_fuse_off() {
+    let (mut fused, fh) = signed_elide_on_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    let (mut off, oh) = signed_elide_off_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q"]);
+    let got = signed_elide_frame(&mut fused, &fh);
+    assert_eq!(got, signed_model().1);
+    assert!(got.iter().any(|v| *v < 0));
+    assert_eq!(got, signed_elide_frame(&mut off, &oh));
+}
+
+/// The repository's gather chain without its scatter: `rev` is read by nothing after the pair, `g` is returned.
+type ElideRev = (Stage<Row, D1>, Stage<Row, D1>);
+
+macro_rules! rev_elide_build {
+    ($name:ident, $device:ty, $($options:tt)*) => {
+        fn $name(device: &Arc<$device>) -> Result<(Batch<$device>, ElideRev), Error> {
+            gpu_batch!("rev", on(device); in_flight(1); $($options)* |b| {
+                let rows = b.input::<Row>(REV_ROWS);
+                let last = b.param::<u32>(REV_ROWS - 1);
+                let rev = gpu_task!(REV_ROWS, |i| -> u32 { last.get() - i });
+                let g = gpu_task!(REV_ROWS, |i| -> Row { rows[rev[i]] });
+                (rows, g)
+            })
+        }
+    };
+}
+
+rev_elide_build!(rev_elide_on_cpu, CpuDevice, fuse(on););
+rev_elide_build!(rev_elide_off_cpu, CpuDevice, fuse(off););
+rev_elide_build!(rev_elide_on_gpu, HeadlessDevice, fuse(on););
+rev_elide_build!(rev_elide_off_gpu, HeadlessDevice, fuse(off););
+
+fn rev_elide_frame<D: BatchDevice>(batch: &mut Batch<D>, h: &ElideRev) -> Vec<(u32, u32, u32)>
+where
+    D::Buffer<Row>: 'static,
+{
+    let input = rev_rows();
+    block_on(async {
+        let mut run = batch.begin().await?;
+        run.write(&h.0, &input)?;
+        let g = run.ticket(&h.1)?;
+        let _submitted = run.submit()?;
+        Ok::<_, Error>(
+            g.await?
+                .iter()
+                .map(|row| (row.life.to_bits(), row.flags, row.tag))
+                .collect(),
+        )
+    })
+    .unwrap()
+}
+
+fn rev_elide_model() -> Vec<(u32, u32, u32)> {
+    let rows = rev_rows();
+    let last = (REV_ROWS - 1) as usize;
+    (0..rows.len())
+        .map(|i| {
+            let row = &rows[last - i];
+            (row.life.to_bits(), row.flags, row.tag)
+        })
+        .collect()
+}
+
+#[test]
+fn twin_an_elided_gather_chain_with_a_struct_result_equals_the_block_with_fuse_off() {
+    let (mut fused, fh) = rev_elide_on_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    let (mut off, oh) = rev_elide_off_cpu(&Arc::new(CpuDevice::new().fusing())).unwrap();
+    assert_eq!(fused.pass_names(), ["rev+g"]);
+    let got = rev_elide_frame(&mut fused, &fh);
+    assert_eq!(got, rev_elide_model());
+    assert_eq!(got, rev_elide_frame(&mut off, &oh));
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_an_elided_chain_equals_the_unfused_batch_and_the_twin_over_every_frame() {
+    let device = private_device();
+    let (mut fused, fh) = elide_on_gpu(&device).unwrap();
+    let (mut off, oh) = elide_off_gpu(&device).unwrap();
+    assert_eq!(
+        fused.pass_names(),
+        ["p+q"],
+        "the GPU runs the chain as one kernel"
+    );
+    assert_eq!(off.pass_names(), ["p", "q"]);
+    let (mut reference, rh) = elide_off_cpu(&Arc::new(CpuDevice::new())).unwrap();
+    for (number, &n) in ELIDE_SIZES.iter().enumerate() {
+        let number = u32::try_from(number).unwrap();
+        let want = elide_q(&mut reference, &rh, n, number);
+        assert!(
+            want == chain_model(n, number).1,
+            "frame {number}: reference"
+        );
+        assert!(
+            elide_q(&mut fused, &fh, n, number) == want,
+            "frame {number}: elided against the twin"
+        );
+        assert!(
+            elide_q(&mut off, &oh, n, number) == want,
+            "frame {number}: fuse(off) against the twin"
+        );
+    }
+    assert_eq!(fused.stages(), reference.stages());
+    assert_eq!(fused.report(), reference.report());
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_an_elided_chain_past_the_dispatch_limit_equals_the_unfused_batch() {
+    // 2^24 rows at 256 per workgroup is 65536 workgroups, one past the per-dimension limit: the launch takes the split
+    // variant of the elided kernel.
+    let device = private_device();
+    let (mut fused, fh) = elide_on_gpu(&device).unwrap();
+    let (mut off, oh) = elide_off_gpu(&device).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q"]);
+    let n = 1u32 << 24;
+    let got = elide_q(&mut fused, &fh, n, 0);
+    assert!(got == chain_model(n, 0).1, "2^24 rows: against the model");
+    assert!(
+        got == elide_q(&mut off, &oh, n, 0),
+        "2^24 rows: elided against unfused"
+    );
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_device_limited_below_the_fused_count_runs_the_members_of_an_elided_chain() {
+    // The members bind three buffers each; the elided kernel binds four (two inputs and the two results).
+    let opened = HeadlessDevice::new().expect("a GPU adapter is required");
+    let with = |buffers: u32| {
+        let mut limits = opened.limits().clone();
+        limits.max_storage_buffers_per_shader_stage = buffers;
+        Arc::new(
+            HeadlessDevice::new()
+                .expect("a GPU adapter is required")
+                .with_limits(limits)
+                .expect("a lowered limit is accepted"),
+        )
+    };
+    let (mut fused, fh) = elide_on_gpu(&with(3)).unwrap();
+    assert_eq!(
+        fused.pass_names(),
+        ["p", "q"],
+        "the members, not the elided kernel"
+    );
+    for (number, &n) in SIZES.iter().enumerate() {
+        let number = u32::try_from(number).unwrap();
+        assert!(
+            elide_q(&mut fused, &fh, n, number) == chain_model(n, number).1,
+            "frame {number}: the members' result"
+        );
+    }
+    let (roomy, _) = elide_on_gpu(&with(4)).unwrap();
+    assert_eq!(roomy.pass_names(), ["p+q"]);
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_chain_read_by_a_later_stage_keeps_its_store() {
+    let device = private_device();
+    let (mut fused, fh) = later_on_gpu(&device).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q", "d"]);
+    for (number, &n) in SIZES.iter().enumerate() {
+        let number = u32::try_from(number).unwrap();
+        let out = elide_frame(
+            &mut fused,
+            (&fh.0, &fh.1, &fh.2),
+            &[&fh.3, &fh.4],
+            n,
+            number,
+        );
+        let (_, want_q, want_d) = chain_model(n, number);
+        assert!(out[0] == want_q, "frame {number}: q");
+        assert!(
+            out[1] == want_d,
+            "frame {number}: d, which reads the first result"
+        );
+    }
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_returned_first_result_of_a_chain_is_stored() {
+    let device = private_device();
+    let (mut fused, fh) = returned_on_gpu(&device).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q"]);
+    let out = elide_frame(&mut fused, (&fh.0, &fh.1, &fh.2), &[&fh.3, &fh.4], LEN, 3);
+    let (want_p, want_q, _) = chain_model(LEN, 3);
+    assert!(out[0] == want_p, "the returned first result");
+    assert!(out[1] == want_q, "q");
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_an_elided_i32_chain_with_negative_values_equals_the_unfused_batch() {
+    let device = private_device();
+    let (mut fused, fh) = signed_elide_on_gpu(&device).unwrap();
+    let (mut off, oh) = signed_elide_off_gpu(&device).unwrap();
+    assert_eq!(fused.pass_names(), ["p+q"]);
+    let (mut reference, rh) = signed_elide_off_cpu(&Arc::new(CpuDevice::new())).unwrap();
+    let want = signed_elide_frame(&mut reference, &rh);
+    assert!(want == signed_model().1, "the twin against the model");
+    assert!(
+        signed_elide_frame(&mut fused, &fh) == want,
+        "elided i32 on the GPU against the twin"
+    );
+    assert!(
+        signed_elide_frame(&mut off, &oh) == want,
+        "fuse(off) on the GPU against the twin"
+    );
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_an_elided_gather_chain_with_a_struct_result_equals_the_unfused_batch() {
+    let device = private_device();
+    let (mut fused, fh) = rev_elide_on_gpu(&device).unwrap();
+    let (mut off, oh) = rev_elide_off_gpu(&device).unwrap();
+    assert_eq!(fused.pass_names(), ["rev+g"]);
+    let got = rev_elide_frame(&mut fused, &fh);
+    assert!(got == rev_elide_model(), "against the host loop");
+    assert!(
+        got == rev_elide_frame(&mut off, &oh),
+        "against the block as written"
+    );
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_frame_timing_names_an_elided_chain_as_one_pass() {
+    let device = private_device();
+    let (elided, _) = elide_on_gpu(&device).unwrap();
+    let (off, _) = elide_off_gpu(&device).unwrap();
+    assert_eq!(elided.pass_names(), ["p+q"]);
+    assert_eq!(off.pass_names(), ["p", "q"]);
+}
+
+// ---- f32: the chain's first result is a product, the consumer a sum, a difference or a multiply-add ----
+//
+// The f32 word of m14.pfcm2 is "refused": a hand-written elided kernel and the one `fuse(on);` built (this block before
+// the macro refused the word for f32) differed from the block as written in 288 rows (`p + z`) and 268 rows (`p - z`)
+// of 1000 on the RTX 5090, the product contracted into the consumer's operation; `p * w + z` was equal. So the macro
+// keeps the store of an f32 chain, and these tests pin that: no later reader, `p` not returned, yet the pass keeps
+// its store and the results equal the block as written bit for bit.
+
+type ElideFloat = ([Stage<f32, D1>; 4], Stage<f32, D1>);
+
+macro_rules! float_elide_build {
+    (sum, $name:ident, $device:ty, $($option:tt)*) => {
+        // An f32 chain keeps its store, so `p` is bound and nothing reads it after the pair.
+        #[allow(unused_variables)]
+        fn $name(device: &Arc<$device>) -> Result<(Batch<$device>, ElideFloat), Error> {
+            gpu_batch!("float elide", on(device); in_flight(1); $($option)* |b| {
+                let x = b.input::<f32>(LEN);
+                let y = b.input::<f32>(LEN);
+                let z = b.input::<f32>(LEN);
+                let w = b.input::<f32>(LEN);
+                let p = gpu_task!(LEN, |i| -> f32 { x[i] * y[i] });
+                let q = gpu_task!(LEN, |i| -> f32 { p[i] + z[i] });
+                ([x, y, z, w], q)
+            })
+        }
+    };
+    (diff, $name:ident, $device:ty, $($option:tt)*) => {
+        // An f32 chain keeps its store, so `p` is bound and nothing reads it after the pair.
+        #[allow(unused_variables)]
+        fn $name(device: &Arc<$device>) -> Result<(Batch<$device>, ElideFloat), Error> {
+            gpu_batch!("float elide", on(device); in_flight(1); $($option)* |b| {
+                let x = b.input::<f32>(LEN);
+                let y = b.input::<f32>(LEN);
+                let z = b.input::<f32>(LEN);
+                let w = b.input::<f32>(LEN);
+                let p = gpu_task!(LEN, |i| -> f32 { x[i] * y[i] });
+                let q = gpu_task!(LEN, |i| -> f32 { p[i] - z[i] });
+                ([x, y, z, w], q)
+            })
+        }
+    };
+    (madd, $name:ident, $device:ty, $($option:tt)*) => {
+        // An f32 chain keeps its store, so `p` is bound and nothing reads it after the pair.
+        #[allow(unused_variables)]
+        fn $name(device: &Arc<$device>) -> Result<(Batch<$device>, ElideFloat), Error> {
+            gpu_batch!("float elide", on(device); in_flight(1); $($option)* |b| {
+                let x = b.input::<f32>(LEN);
+                let y = b.input::<f32>(LEN);
+                let z = b.input::<f32>(LEN);
+                let w = b.input::<f32>(LEN);
+                let p = gpu_task!(LEN, |i| -> f32 { x[i] * y[i] });
+                let q = gpu_task!(LEN, |i| -> f32 { p[i] * w[i] + z[i] });
+                ([x, y, z, w], q)
+            })
+        }
+    };
+}
+float_elide_build!(sum, sum_on_cpu, CpuDevice, fuse(on););
+float_elide_build!(sum, sum_off_cpu, CpuDevice, fuse(off););
+float_elide_build!(sum, sum_on_gpu, HeadlessDevice, fuse(on););
+float_elide_build!(sum, sum_off_gpu, HeadlessDevice, fuse(off););
+float_elide_build!(diff, diff_on_cpu, CpuDevice, fuse(on););
+float_elide_build!(diff, diff_off_cpu, CpuDevice, fuse(off););
+float_elide_build!(diff, diff_on_gpu, HeadlessDevice, fuse(on););
+float_elide_build!(diff, diff_off_gpu, HeadlessDevice, fuse(off););
+float_elide_build!(madd, madd_on_cpu, CpuDevice, fuse(on););
+float_elide_build!(madd, madd_off_cpu, CpuDevice, fuse(off););
+float_elide_build!(madd, madd_on_gpu, HeadlessDevice, fuse(on););
+float_elide_build!(madd, madd_off_gpu, HeadlessDevice, fuse(off););
+
+fn float_elide_columns() -> [Vec<f32>; 4] {
+    [0u32, 1, 2, 3].map(|k| {
+        (0..LEN)
+            .map(|i| ((i * (k + 3) + 11 * k) % 997) as f32 * 0.0137 - 3.1)
+            .collect()
+    })
+}
+
+fn float_elide_frame<D: BatchDevice>(batch: &mut Batch<D>, h: &ElideFloat) -> Vec<u32>
+where
+    D::Buffer<f32>: 'static,
+{
+    let columns = float_elide_columns();
+    block_on(async {
+        let mut run = batch.begin().await?;
+        for (handle, column) in h.0.iter().zip(&columns) {
+            run.write(handle, column)?;
+        }
+        let q = run.ticket(&h.1)?;
+        let _submitted = run.submit()?;
+        Ok::<_, Error>(q.await?.into_iter().map(f32::to_bits).collect::<Vec<u32>>())
+    })
+    .unwrap()
+}
+
+/// Rows where a contracted multiply-add rounds differently from the two operations: the shape is not vacuous.
+fn float_elide_differing(shape: &str) -> usize {
+    let [x, y, z, w] = float_elide_columns();
+    (0..LEN as usize)
+        .filter(|&i| match shape {
+            "sum" => x[i].mul_add(y[i], z[i]) != x[i] * y[i] + z[i],
+            "diff" => x[i].mul_add(y[i], -z[i]) != x[i] * y[i] - z[i],
+            _ => (x[i] * y[i]).mul_add(w[i], z[i]) != (x[i] * y[i]) * w[i] + z[i],
+        })
+        .count()
+}
+
+#[test]
+fn twin_an_f32_chain_with_no_later_reader_keeps_its_store_and_equals_the_block_with_fuse_off_bit_for_bit()
+ {
+    for shape in ["sum", "diff", "madd"] {
+        let differing = float_elide_differing(shape);
+        assert!(
+            differing > 50,
+            "{shape}: {differing} rows of {LEN} round differently"
+        );
+    }
+    let twin = Arc::new(CpuDevice::new().fusing());
+    macro_rules! shape {
+        ($label:literal, $on:ident, $off:ident) => {{
+            let (mut fused, fh) = $on(&twin).unwrap();
+            let (mut off, oh) = $off(&twin).unwrap();
+            assert_eq!(fused.pass_names(), ["p+q"], $label);
+            assert!(
+                float_elide_frame(&mut fused, &fh) == float_elide_frame(&mut off, &oh),
+                "twin, {}: fused chain against its members, bit for bit",
+                $label
+            );
+        }};
+    }
+    shape!("p + z", sum_on_cpu, sum_off_cpu);
+    shape!("p - z", diff_on_cpu, diff_off_cpu);
+    shape!("p * w + z", madd_on_cpu, madd_off_cpu);
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_an_f32_chain_with_no_later_reader_keeps_its_store_and_equals_the_unfused_batch_bit_for_bit()
+{
+    let device = private_device();
+    let mut failures: Vec<String> = Vec::new();
+    macro_rules! shape {
+        ($label:literal, $on:ident, $off:ident) => {{
+            let (mut fused, fh) = $on(&device).unwrap();
+            let (mut off, oh) = $off(&device).unwrap();
+            assert_eq!(
+                fused.pass_names(),
+                ["p+q"],
+                "{}: the GPU ran the chain",
+                $label
+            );
+            let (got, want) = (
+                float_elide_frame(&mut fused, &fh),
+                float_elide_frame(&mut off, &oh),
+            );
+            let differing = got.iter().zip(&want).filter(|(a, b)| a != b).count();
+            println!("elided f32, {}: {differing} rows differ", $label);
+            if got != want {
+                failures.push(format!("{}: {differing} rows differ", $label));
+            }
+        }};
+    }
+    shape!("p + z", sum_on_gpu, sum_off_gpu);
+    shape!("p - z", diff_on_gpu, diff_off_gpu);
+    shape!("p * w + z", madd_on_gpu, madd_off_gpu);
+    assert!(
+        failures.is_empty(),
+        "GPU: fused chain against unfused, bit for bit: {failures:?}"
+    );
+}

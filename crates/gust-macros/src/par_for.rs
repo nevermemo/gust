@@ -752,8 +752,13 @@ impl Plan {
         let pads = (0..(4 - words % 4) % 4).map(|index| format_ident!("{}{}", names.pad, index));
         let parameters = self.buffers().map(|(name, mutable, element, _)| {
             let element = &element.kernel;
+            // An elided chain (m14.pfcm2): the first result is bound and never touched by the body.
+            let unstored = *name == crate::task::OUT
+                && self.task.as_ref().is_some_and(|task| task.unstored_output());
             let name = self.kernel_name(name, names);
-            if mutable
+            if unstored {
+                quote!(#[allow(unused_variables, unused_mut)] mut #name: RWStructuredBuffer<#element>)
+            } else if mutable
                 && self
                     .task
                     .as_ref()

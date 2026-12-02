@@ -1024,3 +1024,163 @@ fn a_gpu_assert_in_a_gpu_task_closure_is_refused_with_the_switch_on_or_off() {
         }
     }
 }
+
+// ---- an elided chain (m14.pfcm2): the first result is a bound parameter that the kernel never stores ----
+
+const ELIDE: &str = "batch(b, \"a\"); fused(\"c\", elide); n, [x: Stage<u32>, y: Stage<u32>], |i| -> u32 { x[i] + y[i] * 2u32 }, \
+                     n, [a: Stage<u32>, y: Stage<u32>], |j| -> u32 { a[j] * y[j] }";
+
+/// The reach markers of an expansion, each up to its closing quote, in order.
+fn reach_markers(text: &str) -> Vec<String> {
+    text.match_indices("__gust_reach:")
+        .map(|(at, _)| text[at..].split('"').next().unwrap_or("").to_owned())
+        .collect()
+}
+
+/// The module names of an expansion, in order of first appearance.
+fn module_names(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for (at, _) in text.match_indices("mod __gust_pf_") {
+        let name: String = text[at + 4..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+#[test]
+fn the_elided_chain_kernel_does_not_store_the_first_result_and_still_binds_it() {
+    let scratch = Scratch::new("elide-slang");
+    let text = expand(ELIDE, &scratch, 1, Profile::Other);
+    assert!(!failed(&text), "{text}");
+    let slang = fused_slang(&scratch);
+    // The second result is stored, the first is not, and its parameter is still declared read-write.
+    assert!(slang.contains("__gust_task_out2["), "{slang}");
+    assert!(!slang.contains("__gust_task_out["), "{slang}");
+    assert!(
+        slang.contains("RWStructuredBuffer<uint> __gust_task_out;")
+            || slang.contains("RWStructuredBuffer<uint> __gust_task_out,")
+            || slang.contains("RWStructuredBuffer<uint> __gust_task_out)"),
+        "{slang}"
+    );
+    assert!(slang.contains("par_for_chain_a"), "{slang}");
+    // The binding count is the kept pair's.
+    let kept = CHAIN.parse().expect("tokens");
+    let elided = ELIDE.parse().expect("tokens");
+    let environment = environment(&Scratch::new("elide-count"));
+    assert_eq!(
+        crate::task::check_fused(elided, &environment),
+        crate::task::check_fused(kept, &environment)
+    );
+    // The reach record still says the first result is written at the own index (a conservative superset).
+    let kept_scratch = Scratch::new("elide-kept");
+    let kept_text = expand(CHAIN, &kept_scratch, 1, Profile::Other);
+    assert_eq!(reach_markers(&text), reach_markers(&kept_text));
+    // The Rust body of the elided kernel holds one store fewer.
+    assert_eq!(
+        kept_text.matches("__gust_task_out [").count(),
+        text.matches("__gust_task_out [").count() + 1,
+        "{text}"
+    );
+}
+
+#[test]
+fn the_elided_kernel_is_the_kept_kernel_minus_one_statement() {
+    let (kept_scratch, elide_scratch) = (Scratch::new("elide-a"), Scratch::new("elide-b"));
+    assert!(!failed(&expand(CHAIN, &kept_scratch, 1, Profile::Other)));
+    assert!(!failed(&expand(ELIDE, &elide_scratch, 1, Profile::Other)));
+    let (kept, elided) = (fused_slang(&kept_scratch), fused_slang(&elide_scratch));
+    // The lines that name the module differ by its hash.
+    let named = |line: &&str| !line.contains("__gust_pf_");
+    let mut only_kept: Vec<&str> = kept.lines().filter(named).collect();
+    for line in elided.lines().filter(named) {
+        let at = only_kept
+            .iter()
+            .position(|other| *other == line)
+            .unwrap_or_else(|| panic!("an elided line the kept kernel lacks: {line}\n{kept}"));
+        only_kept.remove(at);
+    }
+    assert_eq!(only_kept.len(), 1, "{only_kept:?}");
+    assert!(only_kept[0].contains("__gust_task_out["), "{only_kept:?}");
+}
+
+#[test]
+fn the_elided_kernel_has_an_identity_of_its_own_and_the_members_keep_theirs() {
+    let (kept, elided) = (
+        expand(CHAIN, &Scratch::new("id-a"), 1, Profile::Other),
+        expand(ELIDE, &Scratch::new("id-b"), 1, Profile::Other),
+    );
+    let (kept, elided) = (module_names(&kept), module_names(&elided));
+    assert_eq!((kept.len(), elided.len()), (3, 3), "{kept:?} {elided:?}");
+    let shared = kept.iter().filter(|name| elided.contains(name)).count();
+    assert_eq!(shared, 2, "the two members only: {kept:?} {elided:?}");
+}
+
+#[test]
+fn an_elided_chain_exports_the_fused_kernel_its_split_and_both_members() {
+    let scratch = Scratch::new("elide-export");
+    let text = expand(ELIDE, &scratch, 1, Profile::Other);
+    assert!(!failed(&text), "{text}");
+    assert_eq!(scratch.files(".kernel.json").len(), 3, "{text}");
+    assert_eq!(scratch.every_file(".kernel.json").len(), 6);
+    assert_eq!(text.matches("mod __gust_pf_").count(), 3, "{text}");
+    for part in [
+        "b . fuses (& < __gust_pf_",
+        "finish_pair",
+        "par_for_chain_a",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+}
+
+#[test]
+fn a_hand_written_elide_clause_takes_every_refusal_of_a_chain_clause() {
+    let first = "[x: Stage<u32>, y: Stage<u32>], |i| -> u32 { x[i] + y[i] }";
+    for (what, second) in [
+        (
+            "no read of the producer by its name",
+            "[x: Stage<u32>], |i| -> u32 { x[i] }",
+        ),
+        (
+            "a read of the producer at another index",
+            "[a: Stage<u32>], |i| -> u32 { a[i + 1u32] }",
+        ),
+        (
+            "a rebinding of the producer",
+            "[a: Stage<u32>], |i| -> u32 { let a = 3u32; a + a }",
+        ),
+        (
+            "a mention of the chain local",
+            "[a: Stage<u32>], |i| -> u32 { let par_for_chain_a = 1u32; a[i] + par_for_chain_a }",
+        ),
+    ] {
+        let input = format!("batch(b, \"a\"); fused(\"c\", elide); n, {first}, n, {second}");
+        let scratch = Scratch::new("elide-refused");
+        let text = expand(&input, &scratch, 1, Profile::Other);
+        assert!(failed(&text), "{what}: {input}\n{text}");
+        assert!(scratch.files(".slang").is_empty(), "{what}");
+    }
+    let input = "batch(b, \"a\"); fused(\"c\", elide); enums { pub struct Row { pub life: f32, pub flags: u32 } } \
+                 n, [x: Stage<u32>], |i| -> Row { Row { life: 1.0f32, flags: x[i] } }, \
+                 n, [a: Stage<Row>], |i| -> u32 { a[i].flags }";
+    let scratch = Scratch::new("elide-struct");
+    let text = expand(input, &scratch, 1, Profile::Other);
+    assert!(failed(&text), "{text}");
+}
+
+#[test]
+fn an_elide_clause_over_two_siblings_is_refused() {
+    let input = "batch(b, \"a\"); fused(\"c\", elide); n, [x: Stage<u32>, y: Stage<u32>], |i| -> u32 { x[i] + y[i] }, \
+                 n, [x: Stage<u32>, y: Stage<u32>], |i| -> u32 { x[i] * y[i] }";
+    let scratch = Scratch::new("elide-siblings");
+    let text = expand(input, &scratch, 1, Profile::Other);
+    assert!(failed(&text), "{text}");
+    assert!(
+        text.contains("does not read the first one's result"),
+        "{text}"
+    );
+}

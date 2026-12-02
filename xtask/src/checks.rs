@@ -709,6 +709,12 @@ pub(crate) const CPU_REQUIRED_TESTS: &[(&str, &[&str])] = &[
             "twin_a_chain_over_the_binding_cap_stays_two_stages",
             "twin_a_gather_chain_over_a_struct_result_is_one_kernel_and_equals_the_block_as_written",
             "twin_an_i32_chain_with_negative_values_is_one_kernel_and_equals_its_members",
+            "twin_an_elided_chain_equals_the_block_with_fuse_off_over_every_frame",
+            "twin_a_chain_read_by_a_later_stage_keeps_its_store",
+            "twin_a_chain_whose_first_result_is_returned_stays_readable",
+            "twin_an_elided_i32_chain_with_negative_values_equals_the_block_with_fuse_off",
+            "twin_an_elided_gather_chain_with_a_struct_result_equals_the_block_with_fuse_off",
+            "twin_an_f32_chain_with_no_later_reader_keeps_its_store_and_equals_the_block_with_fuse_off_bit_for_bit",
             // `tests/guarded.rs`: pairs `fuse(auto);` guards by the frame's rows (m14.pfg1, slice G1).
             "twin_auto_runs_the_stages_as_written_on_the_default_twin_and_one_kernel_on_a_twin_that_fuses",
             "twin_a_deferred_target_read_by_an_auto_pair_reports_the_places_of_the_stages_as_written",

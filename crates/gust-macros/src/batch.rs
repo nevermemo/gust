@@ -1929,9 +1929,13 @@ fn expand(
         return Err(error);
     }
     let decisions = match fuse {
-        Some(mode @ (Fuse::On | Fuse::Auto)) => {
-            group_siblings(&mut stmts, &rewriter, environment, mode == Fuse::Auto)
-        }
+        Some(mode @ (Fuse::On | Fuse::Auto)) => group_siblings(
+            &mut stmts,
+            &rewriter,
+            environment,
+            mode == Fuse::Auto,
+            tail.as_ref(),
+        ),
         _ => Vec::new(),
     };
     #[cfg(test)]
@@ -2028,12 +2032,15 @@ fn plain_stage_let(statement: &syn::Stmt) -> Option<&syn::Ident> {
 /// offered pair that is not fused says why ([`fusion::Decision`]: another index, the cap, the launch shape, the
 /// kernel's own checks). A disjoint pair and a partly shared pair are not offered and have no decision. A chain of two free
 /// stages is grouped under `fuse(on);` as a pair of the hidden clause `fused("<b>", chain)` (m14.pfcm), and under
-/// `fuse(auto);` stays as written with a decision that says so.
+/// `fuse(auto);` stays as written with a decision that says so. A chain whose first stage's name is in no token after the
+/// pair (no later statement and not the tail) is written with the word `elide` and the pattern `(_, b)`: its kernel does
+/// not store the first result (m14.pfcm2).
 fn group_siblings(
     stmts: &mut Vec<syn::Stmt>,
     rewriter: &Rewriter,
     environment: &Environment,
     auto: bool,
+    tail: Option<&syn::Expr>,
 ) -> Vec<fusion::Decision> {
     let stages = &rewriter.summaries;
     let member = |index: usize| -> Option<(&syn::Ident, &Site)> {
@@ -2082,11 +2089,14 @@ fn group_siblings(
             };
             if let Some(over_cap) = chain {
                 let (a, b) = (first.unraw().to_string(), second.unraw().to_string());
-                let tokens = {
+                // The pair's tokens with the word `chain` (the first result is stored) or `elide` (it is not).
+                let written = |word: TokenStream| {
                     let (builder, enums) = (&rewriter.builder, &rewriter.enums);
                     let (body_a, body_b) = (&first_site.body, &second_site.body);
-                    quote!(batch(#builder, #a); fused(#b, chain); #enums #body_a, #body_b)
+                    quote!(batch(#builder, #a); fused(#b, #word); #enums #body_a, #body_b)
                 };
+                let tokens = written(quote!(chain));
+                let mut elided = None;
                 let refusal = if over_cap {
                     Some("binding cap".to_owned())
                 } else if auto {
@@ -2094,10 +2104,28 @@ fn group_siblings(
                 } else if a == b {
                     Some("the two stages have one name".to_owned())
                 } else {
-                    fusion_check(tokens.clone(), environment).err()
+                    // m14.pfcm2: the first result is not stored when its name is in no token after the pair. A refused
+                    // elided form falls back to the kept one, never to a new refusal.
+                    if !crate::task::names_after(&a, &stmts[pair[1] + 1..], tail) {
+                        let tokens = written(quote!(elide));
+                        if fusion_check(tokens.clone(), environment).is_ok() {
+                            elided = Some(tokens);
+                        }
+                    }
+                    if elided.is_some() {
+                        None
+                    } else {
+                        fusion_check(tokens.clone(), environment).err()
+                    }
                 };
+                let was_elided = refusal.is_none() && elided.is_some();
                 if refusal.is_none() {
-                    fused.push((pair[0], syn::parse_quote!((#first, #second)), tokens));
+                    match elided {
+                        Some(tokens) => {
+                            fused.push((pair[0], syn::parse_quote!((_, #second)), tokens));
+                        }
+                        None => fused.push((pair[0], syn::parse_quote!((#first, #second)), tokens)),
+                    }
                 }
                 decisions.push(fusion::Decision {
                     first: one.name.clone(),
@@ -2105,6 +2133,7 @@ fn group_siblings(
                     refusal,
                     auto,
                     chain: true,
+                    elided: was_elided,
                 });
                 continue;
             }
@@ -2151,6 +2180,7 @@ fn group_siblings(
                 refusal,
                 auto,
                 chain: false,
+                elided: false,
             });
         }
     }

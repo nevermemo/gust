@@ -188,11 +188,11 @@ pub(crate) fn check_signature(
 /// Checks the generic list of a kernel that an instance list monomorphises (slice m14.g1, P1 and P3 of the ruling) and
 /// returns the names of its type parameters, in order. The list is judged as a helper's is (bounds, names, no
 /// lifetimes, constants or defaults), except that no parameter has to be the type of a parameter (the instance list
-/// fixes the type, so nothing is inferred), and `T` may also be the view of a read-only `Columns<T>` group (slice
-/// m14.c1g) or the element type of a `StructuredBuffer` or an
-/// `RWStructuredBuffer` parameter. In the signature and the body `T` stands as a whole type only, and a path through
-/// it (`T::f()`, `T { .. }`, `T::Item`), a closure or a macro call that names it is refused (GUST-E0114): the rewrite
-/// of the instance lowers single-segment type paths only.
+/// fixes the type, so nothing is inferred), and `T` may also be the view of a `Columns<T>` group (slice m14.c1g; an
+/// `RWColumns<T>` passes this scan too, so that the column pass refuses it per instance, GUST-E0129) or the element
+/// type of a `StructuredBuffer` or an `RWStructuredBuffer` parameter. In the signature and the body `T` stands as a
+/// whole type only, and a path through it (`T::f()`, `T { .. }`, `T::Item`), a closure or a macro call that names it
+/// is refused (GUST-E0114): the rewrite of the instance lowers single-segment type paths only.
 pub(crate) fn check_kernel_signature(
     signature: &syn::Signature,
     block: &syn::Block,
@@ -454,9 +454,10 @@ impl<'ast> Scan<'_> {
     }
 
     /// A parameter type of a kernel: `T` may be the element type of a `StructuredBuffer` or `RWStructuredBuffer`
-    /// (P1) or the view of a read-only column group, `Columns<T>` (slice m14.c1g: the spelling `Columns` or
-    /// `gust::Columns`, as the column pass reads it); every other position is judged by [`Visit::visit_type`], so
-    /// `Columns<[T; N]>` and `Columns<Option<T>>` stay refused.
+    /// (P1) or the view of a column group, `Columns<T>` (slice m14.c1g: the spelling `Columns` or `gust::Columns`, as
+    /// the column pass reads it; `RWColumns<T>` is admitted here too, and the column pass refuses it, GUST-E0129);
+    /// every other position is judged by [`Visit::visit_type`], so `Columns<[T; N]>` and `Columns<Option<T>>` stay
+    /// refused.
     fn visit_parameter(&mut self, ty: &'ast syn::Type) {
         if let syn::Type::Path(path) = ty
             && path.qself.is_none()
@@ -464,9 +465,15 @@ impl<'ast> Scan<'_> {
             && match path.path.segments.len() {
                 1 => matches!(
                     last.ident.unraw().to_string().as_str(),
-                    "StructuredBuffer" | "RWStructuredBuffer" | "Columns"
+                    "StructuredBuffer" | "RWStructuredBuffer" | "Columns" | "RWColumns"
                 ),
-                2 => path.path.segments[0].ident == "gust" && last.ident == "Columns",
+                2 => {
+                    path.path.segments[0].ident.unraw() == "gust"
+                        && matches!(
+                            last.ident.unraw().to_string().as_str(),
+                            "Columns" | "RWColumns"
+                        )
+                }
                 _ => false,
             }
             && let syn::PathArguments::AngleBracketed(arguments) = &last.arguments

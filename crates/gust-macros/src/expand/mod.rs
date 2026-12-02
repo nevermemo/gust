@@ -169,7 +169,7 @@ pub(crate) fn expand_in_routed(
     profile: Profile,
     request: &routing::Request<'_>,
 ) -> syn::Result<TokenStream> {
-    let (module, plan, constructors) = prepare_user_module(module, environment)?;
+    let (module, plan, constructors, attribution) = prepare_user_module(module, environment)?;
     expand_validated_with(
         module,
         environment,
@@ -179,6 +179,7 @@ pub(crate) fn expand_in_routed(
         Identity::Module,
         &plan,
         request,
+        &attribution,
     )
 }
 
@@ -188,23 +189,32 @@ pub(crate) fn expand_in_routed(
 /// returned tokens beside the `#[pad]` constructors; the column groups of the kernels become one buffer per field next
 /// (m14.c1), after the instances, so that the pass reads the kernels the instances made (the generic form of a group,
 /// `Columns<K>` in a generic kernel, works because the signature rule of m14.g1 admits a bare `K` as the view and
-/// each instance then reads as a hand-written kernel, slice m14.c1g); the variants become kernels next (M8, D139), so that every
-/// body is validated and lowered like any kernel; the `#[pad]` structs are padded after them (m14.pad, D239), so that the
-/// validator, the layout assertions, the `GpuPod` impls and the Slang emitter all read the padded struct; then the
+/// each instance then reads as a hand-written kernel, slice m14.c1g, and an error of the pass goes through the same
+/// naming hook as the later ones); the variants become kernels next (M8, D139), so that every body is validated and
+/// lowered like any kernel; the `#[pad]` structs are padded after them (m14.pad, D239), so that the validator, the
+/// layout assertions, the `GpuPod` impls and the Slang emitter all read the padded struct; then the
 /// declared limits (before E0718, m8.f) and the validation. This is the one place a user's module is prepared:
 /// [`expand_in_routed`] and the module form of `#[gpu_fn]` (`map.rs`, which adds its kernels afterwards) both call it.
 /// The free `#[gpu_fn]` function and `par_for!` paths expand a module of their own making, which holds no user
-/// struct, through `expand_validated`.
+/// struct, through `expand_validated`. The last item returned is the hook that names an instance in an error the
+/// expansion raises after the validation (`instances::attribution`, m14.g1d); a module with no instance gets the
+/// identity.
 pub(crate) fn prepare_user_module(
     module: syn::ItemMod,
     environment: &Environment,
-) -> syn::Result<(syn::ItemMod, variant::VariantPlan, TokenStream)> {
+) -> syn::Result<(
+    syn::ItemMod,
+    variant::VariantPlan,
+    TokenStream,
+    instances::Attribution,
+)> {
     let instances::Lowered {
         module,
         kept,
         instances,
     } = instances::lower(module)?;
-    let (module, groups) = columns::lower(module)?;
+    let attribution = instances::attribution(instances.clone());
+    let (module, groups) = columns::lower(module, &*attribution)?;
     let (module, plan) = variant::lower(module)?;
     let (module, mut constructors) = pad::apply(module, &GRID)?;
     crate::validate::limits::check_declared(&module, environment.manifest_dir.as_deref())
@@ -212,7 +222,7 @@ pub(crate) fn prepare_user_module(
     crate::validate::validate_module_in(&GRID, &module)
         .map_err(|error| instances::name_the_instance(error, &module, &instances))?;
     constructors.extend(kept);
-    Ok((module, plan, constructors))
+    Ok((module, plan, constructors, attribution))
 }
 
 /// [`expand_in`] for a module that is already validated: the module's items are expanded as they stand, and `extra`
@@ -258,5 +268,6 @@ pub(crate) fn expand_validated_routed(
         identity,
         &variant::VariantPlan::default(),
         request,
+        &no_attribution,
     )
 }

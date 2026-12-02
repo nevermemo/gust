@@ -48,7 +48,7 @@ mod generic_column_group {
         }
 
         fn key(&self) -> u32 {
-            let mut k: u32 = (self.ty as u32) * 16u32;
+            let mut k: u32 = (self.ty as u32).wrapping_mul(16u32);
             if self.weight > 2.5f32 {
                 k += 8u32;
             }
@@ -261,7 +261,14 @@ fn generic_column_groups_run_bit_identical_to_the_twin_and_to_the_hand_flattened
             let hp = stream.sparse(count);
             let ty = stream.below(count, 7);
             let state = stream.sparse(count);
-            let ty_signed: Vec<i32> = stream.below(count, 7).iter().map(|&v| v as i32).collect();
+            // Values from -3 to 3: negative values exercise the signed column end to end (the key wraps modulo 2^32).
+            // They do not detect an int/uint binding mix-up: the column is read bit for bit into the struct's `int`
+            // field, and the declared binding type is pinned by the Slang identity test.
+            let ty_signed: Vec<i32> = stream
+                .below(count, 7)
+                .iter()
+                .map(|&v| v as i32 - 3)
+                .collect();
             // Halves from 0.0 to 5.0: exact in f32, on either side of the 2.5 threshold.
             let weight: Vec<f32> = stream
                 .below(count, 11)
@@ -281,7 +288,7 @@ fn generic_column_groups_run_bit_identical_to_the_twin_and_to_the_hand_flattened
             let place_b: Vec<u32> = (0..count)
                 .map(|i| {
                     if state[i] != 0 {
-                        ty_signed[i] as u32 * 16 + if weight[i] > 2.5 { 8 } else { 0 }
+                        (ty_signed[i] as u32).wrapping_mul(16) + if weight[i] > 2.5 { 8 } else { 0 }
                     } else {
                         DEAD
                     }

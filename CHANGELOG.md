@@ -7,13 +7,34 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- The generic form of a read-only column group (m14.c1g, D3xx): a generic kernel with an instance list may take
-  `keys: Columns<K>` with `K` a type parameter (also spelled `gust::Columns<K>`). Each instance is lowered as the kernel
+- The generic form of a read-only column group (m14.c1g, D317): a generic kernel with an instance list may take `keys:
+  Columns<K>` with `K` a type parameter (also spelled `gust::Columns<K>`). Each instance is lowered as the kernel
   written by hand over its own struct, so `place_a(K = KeyA)` and `place_b(K = KeyB)` bind the columns of `KeyA` and of
-  `KeyB`, in the same Slang, byte for byte, as the hand-flattened kernels. `K` nested in another type
-  (`Columns<[K; N]>`, `Columns<Option<K>>`) stays GUST-E0114, and an instance whose struct a group cannot hold is
-  GUST-E0129 with the instance's kernel named. Run on the GPU (RTX 5090) bit-identical to the CPU twin and to the
-  hand-flattened kernels; the Radeon 890M half is owed.
+  `KeyB`, in the same Slang, byte for byte, as the hand-flattened kernels. `K` nested in another type (`Columns<[K;
+  N]>`, `Columns<Option<K>>`) stays GUST-E0114, and an instance whose struct a group cannot hold (also `RWColumns<K>`)
+  is GUST-E0129 with the text of the non-generic form, ending in the suffix of every instance error (m14.g1d, D315):
+  ``(in instance `x` of the generic kernel `g`: K = T)``. The messages of a hand-written kernel are unchanged, with no
+  suffix. One exception: `let c: Columns<K>` (or `RWColumns<K>`) in the body of a generic kernel stays GUST-E0114, where
+  a hand-written kernel gets GUST-E0129 for the same line. A column that a kernel never reads is allowed to be unused on
+  the generated column parameter only (`#[allow(unused_variables)]`, no effect on the Slang), so the user's own unused
+  names in a kernel with a group warn as they do in a hand-written one. Run on the GPU (RTX 5090) bit-identical to the
+  CPU twin and to the hand-flattened kernels; the Radeon 890M half is owed.
+- Changed: `fuse(on);` in `gpu_batch!` now also groups a chain (m14.pfcm, D316). An adjacent pair of free stages where
+  the second reads the first one's result at its own index, with a `u32`, `i32` or `f32` first result, runs as one
+  kernel that keeps the first value in a register and still stores it; the first result stays a result. A block that had
+  such a pair gets a new fused kernel and, under a strict profile, needs its artifact (`cargo gust build`).
+  `fuse(auto);` keeps a chain as written and says why in `cargo gust fusion` (a chain has no measured bound);
+  `fuse(off);` and a block with no clause are unchanged. Measured on the RTX 5090 only, by hand-written kernels (the
+  light chain of two stages at 2^24 rows read 0.83 of the as-written GPU time, 0.53 at 1024 rows); the built kernel has
+  no reading yet, and the Radeon 890M is not measured, so chains have no default and no row bound. For an `f32` chain
+  the fused kernel was read equal to the stages as written, bit for bit, on the RTX 5090 (slangc 2026.22.1) for the
+  tested shapes (`p + z`, `p - z` and `p * w + z` over a producer that ends in a product); that is not promised on
+  another adapter, driver or compiler, and slice 2, which drops the kept store, must read `f32` again. In this
+  repository the W-rows cell of `gust-bench` (`fusion`, Form W) now runs `rev` and `gathered` as one kernel in its
+  `fuse(on);` arm: three passes where earlier readings (D299, D307) measured four. Its W-frames cell is unchanged.
+- An error raised while an instance of a generic kernel is expanded (the classifier, the Slang emitter, the descriptor,
+  the twin) now names the instance, its generic kernel and its type map, as the validator's errors do (m14.g1d, D315);
+  the text of every other error, and the Slang, descriptors and artifacts of every kernel, are unchanged.
 - A read-only column group in kernels (m14.c1, D314): a parameter `keys: Columns<K>`, with `K` a struct of the module,
   is lowered by the macro to one read-only buffer per field of `K`, named `{param}_{field}` in field order (`keys_hp`,
   `keys_ty`), and read as `let k: K = keys[i];`, `keys[i].field` or `keys.len()` with an index that is a local name, a

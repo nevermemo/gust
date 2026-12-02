@@ -13,10 +13,12 @@
 //! [`super::variant::lower`] and [`super::pad::apply`]. The generic form of a group (`Columns<K>` in a generic kernel,
 //! slice m14.c1g) needs no code of its own here: the signature rule of m14.g1 (`validate::generics`) admits a bare `K`
 //! as the view, the instance pass replaces it by each instance's struct, and this pass lowers each instance as the
-//! kernel written by hand; an error of the pass names that kernel (the instance's own name). The pass lowers the `#[kernel]` and
-//! `#[variant]` functions of a module and refuses every other place a `Columns<..>` type could stand (GUST-E0129), so
-//! that no `Columns` type ever reaches the validator, where it would read as a value parameter. The generated names are
-//! host-visible (descriptor, typed call order), so the naming rule is permanent surface.
+//! kernel written by hand. An error of the pass goes through a naming hook (`Naming`): the caller passes
+//! `instances::attribution`, so an error raised for an instance ends in D315's suffix and a hand-written kernel's
+//! error keeps its plain text. The pass lowers the `#[kernel]` and `#[variant]` functions of a module and refuses
+//! every other place a `Columns<..>` type could stand (GUST-E0129), so that no `Columns` type ever reaches the
+//! validator, where it would read as a value parameter. The generated names are host-visible (descriptor, typed call
+//! order), so the naming rule is permanent surface.
 //!
 //! The index of a read is written once per column, and the pass cannot introduce a temporary (the validator refuses
 //! the `__gust_` names, and the pass runs before it): the index must be a local name, an integer literal or a field
@@ -212,22 +214,36 @@ fn refuse(span: impl ToTokens, message: impl std::fmt::Display) -> syn::Error {
     diagnostics::error(Code::ColumnGroup, span, message)
 }
 
+/// What names a kernel in an error of this pass: the kernel's name and the error in, the error out. An instance of a
+/// generic kernel is a kernel of its own by the time the pass runs (slice m14.c1g), and the hook of
+/// `instances::attribution` gives its error the instance suffix of D315; a hand-written kernel's error comes back as
+/// it is.
+pub(crate) type Naming<'a> = &'a dyn Fn(&str, syn::Error) -> syn::Error;
+
 /// Lowers every column group of the `#[kernel]` and `#[variant]` functions of `module`, and refuses every other
-/// `Columns<..>` of the module. A module without a `Columns` type comes back unchanged.
-pub(crate) fn lower(mut module: syn::ItemMod) -> syn::Result<(syn::ItemMod, Groups)> {
+/// `Columns<..>` of the module. A module without a `Columns` type comes back unchanged. An error raised inside a
+/// kernel goes through `naming` with that kernel's name; an error of any other item comes back as it is.
+pub(crate) fn lower(
+    mut module: syn::ItemMod,
+    naming: Naming<'_>,
+) -> syn::Result<(syn::ItemMod, Groups)> {
     let Some((_, items)) = module.content.as_mut() else {
         return Ok((module, Groups::default()));
     };
     let context = Context::of(items);
     let mut groups = Groups::default();
     for item in items.iter_mut() {
+        let mut owner = None;
         if let syn::Item::Fn(function) = item
             && function.attrs.iter().any(is_kernel_or_variant)
-            && let name = function.sig.ident.unraw().to_string()
-            && let Some(found) =
-                lower_kernel(function, &context).map_err(|error| name_the_kernel(&error, &name))?
         {
-            groups.kernels.push(found);
+            let name = function.sig.ident.unraw().to_string();
+            if let Some(found) =
+                lower_kernel(function, &context).map_err(|error| naming(&name, error))?
+            {
+                groups.kernels.push(found);
+            }
+            owner = Some(name);
         }
         // Whatever is left, in a kernel as in any other item, is a `Columns<..>` where it is not lowered.
         let mut finder = Leftover {
@@ -237,24 +253,13 @@ pub(crate) fn lower(mut module: syn::ItemMod) -> syn::Result<(syn::ItemMod, Grou
         };
         finder.visit_item(item);
         if let Some(error) = finder.error {
-            return Err(error);
+            return Err(match owner {
+                Some(name) => naming(&name, error),
+                None => error,
+            });
         }
     }
     Ok((module, groups))
-}
-
-/// The error of a kernel that the pass refused, with the kernel named: an instance of a generic kernel is a kernel of
-/// its own by the time the pass runs (slice m14.c1g), so this is the name the instance goes by. A message that already
-/// names the kernel is left as it is.
-fn name_the_kernel(error: &syn::Error, kernel: &str) -> syn::Error {
-    let quoted = format!("`{kernel}`");
-    diagnostics::map_messages(error, |text| {
-        if text.contains(&quoted) {
-            text.to_owned()
-        } else {
-            format!("{text} (in kernel {quoted})")
-        }
-    })
 }
 
 fn is_kernel_or_variant(attribute: &syn::Attribute) -> bool {
@@ -506,6 +511,12 @@ fn lower_kernel(
             let name_ident = syn::Ident::new(&name, param.span());
             let column_type = ty.clone();
             let mut buffer = typed.clone();
+            // A column the kernel never reads is a bound buffer and an unused parameter of the lowered kernel; rustc
+            // would warn about it under the generated name, which the user did not write. The allow stays on the
+            // generated parameters, so the user's own unused names warn as they would in a hand-written kernel.
+            buffer
+                .attrs
+                .push(syn::parse_quote!(#[allow(unused_variables)]));
             buffer.pat = Box::new(syn::parse_quote!(#name_ident));
             buffer.ty = Box::new(syn::parse_quote!(StructuredBuffer<#column_type>));
             inputs.push(syn::FnArg::Typed(buffer));
@@ -532,11 +543,6 @@ fn lower_kernel(
         );
     }
     function.sig.inputs = inputs;
-    // A column the kernel never reads is a bound buffer and an unread local of the lowered kernel; rustc would warn about it
-    // under the generated name, which the user did not write. The attribute emits nothing in the Slang.
-    function
-        .attrs
-        .push(syn::parse_quote!(#[allow(unused_variables)]));
 
     let mut rewriter = Rewriter {
         groups: &data,

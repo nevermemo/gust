@@ -1715,6 +1715,9 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
     - m14.gsb1 merged (D327): `--skip-bench` and `--only-bench` split the Unit suite's four `bench/` steps from
       the rest, so the merge gate can run them on its second CPU chain. Opus review: merge after fixes; one fix
       round. The bench half alone took about 150 to 260 s in the lane.
+    - m14.tmaw merged (D328): the browser page runs a tuple `map_async` exactly (RTX 5090, Chrome 158), and a GPU
+      test observes `a * b + c` as fused, unfused or the other neighbour (RTX 5090 WGSL: all fused). Opus review:
+      merge after fixes; one fix round. The Radeon 890M halves are owed.
     - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
       guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
       2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no

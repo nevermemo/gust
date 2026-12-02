@@ -698,12 +698,15 @@ mode, and WGSL, the default route, has no way to forbid it (15.7.5 allows it). T
 `a * b` and then the sum. So `a * b + c` on the GPU may be the single rounding of a fused multiply-add where the
 twin has two, and a result may differ from the twin by the rounding of the product; where the product nearly
 cancels the addend, that is many units in the last place of the small result. Observed, not promised (a
-measurement of 2026-11-27, outside the repository's tests): on the NVIDIA RTX 5090 (driver 610.88) and the AMD
+measurement of 2026-11-27, D326): on the NVIDIA RTX 5090 (driver 610.88) and the AMD
 Radeon 890M (driver 26.11.2), on the WGSL route and on the SPIR-V route, every probed `a * b + c` gave the fused
 result, in a multiply-add loop, in the Horner kernel of the polynomial benchmark and in saxpy; another driver,
 adapter or expression shape may differ, and a driver may fuse one occurrence and not another. Writing
 `a.mul_add(b, c)` asks for the fused form on both sides. There is no way today to ask for the unfused form on the
 GPU; forcing it on the SPIR-V route was measured to cost time in kernels bound by multiply-adds (D326).
+A GPU test in `crates/gust-wgpu/tests/math3.rs` (D328) prints which form each of its rows took and fails only on a
+result that is none of the fused form, the unfused form, or the product rounded to its other neighbour; on the
+RTX 5090, WGSL route, every row was fused.
 
 **Deriving a tolerance for a kernel (done for polynomial in m3.c and for the float kernels of the other examples in m3.e1 and m3.e2,
 see "Derived kernels" below).** An

@@ -63,6 +63,10 @@ mod regression_tests;
 mod result_tests;
 
 #[cfg(test)]
+#[path = "tests/option.rs"]
+mod option_tests;
+
+#[cfg(test)]
 #[path = "tests/map.rs"]
 mod map_tests;
 

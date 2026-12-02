@@ -1,6 +1,9 @@
-use crate::diagnostics::Code;
+//! The `Result` type in the macro: its tagged lowering, the golden, the refused forms and `match` on a `Result`.
 
-use super::regression_tests::{assert_golden, assert_rejected, translate};
+use crate::{
+    diagnostics::Code,
+    regression_tests::{assert_golden, assert_rejected, translate},
+};
 
 #[test]
 fn result_lowering_emits_tagged_representation() {

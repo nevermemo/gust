@@ -1124,3 +1124,29 @@ fn an_unknown_extent_is_counted_only_for_a_pair_that_nothing_else_blocks() {
     let report = diagnose(&[free("s1", &["x"], "y"), clean]);
     assert_eq!(report.counts().unknown_extent, 1);
 }
+
+#[test]
+fn a_decision_line_says_when_a_chain_does_not_store_its_first_result() {
+    let line = |chain: bool, elided: bool, refusal: Option<&str>| {
+        Decision {
+            first: "p".to_owned(),
+            second: "q".to_owned(),
+            refusal: refusal.map(str::to_owned),
+            auto: false,
+            chain,
+            elided,
+        }
+        .line()
+    };
+    assert_eq!(
+        line(true, true, None),
+        "  fused chain: p->q, first result not stored"
+    );
+    // A kept chain, a refused one and a sibling pair keep the lines they had.
+    assert_eq!(line(true, false, None), "  fused chain: p->q");
+    assert_eq!(
+        line(true, false, Some("binding cap")),
+        "  not fused: binding cap (p->q)"
+    );
+    assert_eq!(line(false, false, None), "  fused: p+q");
+}

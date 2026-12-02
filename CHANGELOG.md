@@ -7,6 +7,17 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- A `fuse(on);` chain of `u32` or `i32` stages drops the store of the first result when nothing after the pair
+  mentions it in code or in a string literal (m14.pfcm2). Such a block gets a different fused kernel, so under the
+  strict profile it needs `cargo gust build` again. The report line reads `fused chain: a->b, first result not stored`;
+  the first buffer is still allocated and bound and the member fallback still works. A block that returns or later
+  reads the first result expands as before. An `include!` under another name or inside another macro, or a name that
+  a proc macro builds, is not seen: rustc refuses the block, or an earlier binding of that name is read. An `f32`
+  chain keeps its store: without it the fused kernel contracted across the stage boundary on the RTX 5090 (288 of 1000
+  rows differed for a sum). Measured as built (D332), on the RTX 5090 only, `u32` columns: at 2^24 rows the GPU time of
+  a light pair with the store dropped read 0.73 of the same pair with the store kept (seeds 0.714 to 0.742) and 0.99
+  for a pair of 64-step stages. This is GPU time of the pass, not a frame, host or end-to-end time; the Radeon 890M is
+  not measured.
 - Fixed: a comparison of arrays in a `gpu_assert!` condition where one side is a `Workgroup<[T; N]>` parameter is
   refused with GUST-E0811 with `GUST_DEBUG` off as well, under the `spirv-route` guards, with the text the switch-on
   build gives; before, only the switch-on build refused it (m14.wgcmp, D331). No accepted program's output changes;

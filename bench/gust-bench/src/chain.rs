@@ -10,11 +10,11 @@
 //! scatter of one target), in the slots of `U`, `K`, `U2` and `E`.
 //!
 //! ```text
-//! gust-bench chain run   --out FILE --seed 11|22|33|44 (--group S|L|L1|L2|S1b|L1b | --cells ID,ID) [--adapter NAME]
+//! gust-bench chain run   --out FILE --seed 11|22|33|44 (--group S|L|L1|L2|S1b|L1b|S2e|L2e | --cells ID,ID) [--adapter NAME]
 //!                        [--rounds N] [--frames N] [--warmup N] [--discard-times | --exact-only]
 //! gust-bench chain form-probe --out FILE [--adapter NAME] [--rows N] [--cpu-only]  (untimed: the forms of registration section 7 item 7)
 //! gust-bench chain control    --out FILE [--adapter NAME]               (untimed: CX-light-n1000, registration section 4)
-//! gust-bench chain cells [--group S|L|L1|L2|S1b|L1b]                            (the ids, no GPU)
+//! gust-bench chain cells [--group S|L|L1|L2|S1b|L1b|S2e|L2e]                            (the ids, no GPU)
 //! ```
 //!
 //! `--discard-times` runs every visit and stores no time at all (the smoke); `--exact-only` runs no visit (the exactness and
@@ -60,7 +60,7 @@ mod imp {
 
     use crate::{adapter, backend::BenchResult};
 
-    const USAGE: &str = "usage: gust-bench chain run --out FILE --seed 11|22|33|44 (--group S|L|L1|L2|S1b|L1b | --cells ID,ID) [--adapter NAME] [--rounds N] [--frames N] [--warmup N] [--discard-times | --exact-only]\n       gust-bench chain form-probe --out FILE [--adapter NAME] [--rows N] [--cpu-only]\n       gust-bench chain control --out FILE [--adapter NAME]\n       gust-bench chain cells [--group S|L|L1|L2|S1b|L1b]";
+    const USAGE: &str = "usage: gust-bench chain run --out FILE --seed 11|22|33|44 (--group S|L|L1|L2|S1b|L1b|S2e|L2e | --cells ID,ID) [--adapter NAME] [--rounds N] [--frames N] [--warmup N] [--discard-times | --exact-only]\n       gust-bench chain form-probe --out FILE [--adapter NAME] [--rows N] [--cpu-only]\n       gust-bench chain control --out FILE [--adapter NAME]\n       gust-bench chain cells [--group S|L|L1|L2|S1b|L1b|S2e|L2e]";
 
     /// The timed rounds of a cell, the frames of a small-size visit and its unmeasured frames (registration section 5).
     const ROUNDS: usize = 30;
@@ -90,6 +90,10 @@ mod imp {
     /// The one pass of the built arm B (registration section 6, K2): the pass name the form probe recorded (registration section
     /// 14). A B that ran other than one dispatch of this name voids its cell ("the built arm did not fuse").
     const B_PASS_NAME: &str = "p+q";
+    /// The one pass of the built elided arm E (m14.pfcm2): the same name as B's, since the kernel is the same pair; the form
+    /// probe records it and a cell whose E ran other than one dispatch of this name is void. Nothing at run time tells E from B:
+    /// the export of the pinned commit does.
+    const E_PASS_NAME: &str = "p+q";
 
     /// Copy of fusion.rs:119, unchanged.
     fn text<E: Display>(error: E) -> String {
@@ -544,6 +548,67 @@ mod imp {
                 Ok(ChainArm::new(batch, n, HEAVY_MODULUS, vec![x, y], vec![p, q]))
             }
 
+            /// E, chain of 2 light (the built elided arm, m14.pfcm2): the text of `b_light2` with the tail `(x, y, q)`, so that `p` is
+            /// not named after the pair and the grouping drops its store. `p` stays allocated and bound but is not returned.
+            pub(super) fn e_light2(
+                device: &Arc<$device>,
+                n: u32,
+                level: FrameTiming,
+            ) -> Result<ChainArm<$device>, Error> {
+                let (batch, (x, y, q)) = gpu_batch!("c2_light_e", on(device); in_flight(1); fuse(on); |b| {
+                    b.frame_timing(level);
+                    let x = b.input::<u32>(n);
+                    let y = b.input::<u32>(n);
+                    let p = gpu_task!(n, |i| -> u32 { (x[i] + 3u32) * (x[i] ^ 5u32) });
+                    let q = gpu_task!(n, |i| -> u32 { (p[i] + 7u32) * (y[i] + 11u32) });
+                    (x, y, q)
+                })?;
+                Ok(ChainArm::new(batch, n, LIGHT_MODULUS, vec![x, y], vec![q]))
+            }
+
+            /// E, chain of 2 heavy: the text of `b_heavy2` with the tail `(x, y, q)`.
+            pub(super) fn e_heavy2(
+                device: &Arc<$device>,
+                n: u32,
+                level: FrameTiming,
+            ) -> Result<ChainArm<$device>, Error> {
+                let (batch, (x, y, q)) = gpu_batch!("c2_heavy_e", on(device); in_flight(1); fuse(on); |b| {
+                    b.frame_timing(level);
+                    let x = b.input::<u32>(n);
+                    let y = b.input::<u32>(n);
+                    let p = gpu_task!(n, |i| -> u32 {
+                        let mut v = x[i] % 65521u32;
+                        for _k in 0u32..64u32 { v = (v * 3u32 + y[i]) % 65521u32; }
+                        v
+                    });
+                    let q = gpu_task!(n, |i| -> u32 {
+                        let mut w = p[i] % 65521u32;
+                        for _k in 0u32..64u32 { w = (w * 3u32 + y[i]) % 65521u32; }
+                        w
+                    });
+                    (x, y, q)
+                })?;
+                Ok(ChainArm::new(batch, n, HEAVY_MODULUS, vec![x, y], vec![q]))
+            }
+
+            /// U_q, chain of 2 light (the M cell): the text of `u_light2` with the tail `(x, y, q)`; two stages as written, `p`
+            /// computed and stored, and only `q` returned.
+            pub(super) fn uq_light2(
+                device: &Arc<$device>,
+                n: u32,
+                level: FrameTiming,
+            ) -> Result<ChainArm<$device>, Error> {
+                let (batch, (x, y, q)) = gpu_batch!("c2_light_uq", on(device); in_flight(1); |b| {
+                    b.frame_timing(level);
+                    let x = b.input::<u32>(n);
+                    let y = b.input::<u32>(n);
+                    let p = gpu_task!(n, |i| -> u32 { (x[i] + 3u32) * (x[i] ^ 5u32) });
+                    let q = gpu_task!(n, |i| -> u32 { (p[i] + 7u32) * (y[i] + 11u32) });
+                    (x, y, q)
+                })?;
+                Ok(ChainArm::new(batch, n, LIGHT_MODULUS, vec![x, y], vec![q]))
+            }
+
             /// E_b, chain of 2 light (registration section 2.1): a superset of the elided kernel. One scatter stage with the targets
             /// `p` and `q`; `q` is stored on every path and `p` only where `a` is the largest word, which no row reaches (`a` is
             /// below about 4.6e4 for words under 211). `p` is bound read-write and never written.
@@ -635,6 +700,10 @@ mod imp {
         Es,
         B,
         Eb,
+        /// The built elided chain (m14.pfcm2): `fuse(on);` with `p` not named after the pair.
+        E2,
+        /// The stages as written with only `q` returned (the M cell).
+        Uq,
     }
 
     impl Form {
@@ -647,6 +716,8 @@ mod imp {
                 Self::Es => "E_s",
                 Self::B => "B",
                 Self::Eb => "E_b",
+                Self::E2 => "E",
+                Self::Uq => "U_q",
             }
         }
     }
@@ -703,6 +774,10 @@ mod imp {
         Forms,
         Built,
         Q8,
+        /// An elided cell (`E2-..`, m14.pfcm2): U, B and the built elided chain E.
+        Elided,
+        /// The M record cell (`EM-..`): E_p, E and U_q.
+        M,
     }
 
     /// One cell: a chain of 2 or 3 stages of a weight at a row count, or the forms record.
@@ -728,14 +803,16 @@ mod imp {
                 Kind::Chain => format!("C{}-{}-n{}", self.chain, self.weight.name(), self.n),
                 Kind::Built => format!("B2-{}-n{}", self.weight.name(), self.n),
                 Kind::Q8 => format!("BE-light-n{}", self.n),
+                Kind::Elided => format!("E2-{}-n{}", self.weight.name(), self.n),
+                Kind::M => format!("EM-light-n{}", self.n),
             }
         }
 
         /// The `form` field of the cell's record (the judge reads `chain` for a main cell and `forms` for the Q8 cell).
         fn form_field(&self) -> &'static str {
             match self.kind {
-                Kind::Chain | Kind::Built => "chain",
-                Kind::Forms | Kind::Q8 => "forms",
+                Kind::Chain | Kind::Built | Kind::Elided => "chain",
+                Kind::Forms | Kind::Q8 | Kind::M => "forms",
             }
         }
 
@@ -757,20 +834,29 @@ mod imp {
                 (Kind::Q8, Slot::S0 | Slot::Arm(Letter::U | Letter::U2)) => Form::Ep,
                 (Kind::Q8, Slot::Arm(Letter::K)) => Form::Eb,
                 (Kind::Q8, Slot::Arm(Letter::E)) => Form::Es,
+                // An elided cell: U, U2 and S0 are the stages as written, K is B and E is the built elided chain.
+                (Kind::Elided, Slot::S0 | Slot::Arm(Letter::U | Letter::U2)) => Form::U,
+                (Kind::Elided, Slot::Arm(Letter::K)) => Form::B,
+                (Kind::Elided, Slot::Arm(Letter::E)) => Form::E2,
+                // The M cell (the forms trick of Q8): U, U2 and S0 are E_p, K is the built elided chain, E is U_q.
+                (Kind::M, Slot::S0 | Slot::Arm(Letter::U | Letter::U2)) => Form::Ep,
+                (Kind::M, Slot::Arm(Letter::K)) => Form::E2,
+                (Kind::M, Slot::Arm(Letter::E)) => Form::Uq,
             }
         }
 
-        /// The cells set the cell belongs to: `b` for the built chain series, `c` for the first series.
+        /// The cells set the cell belongs to: `b` for the built chain series, `c` for the first series, `e` for the elided one.
         fn set(&self) -> &'static str {
             match self.kind {
                 Kind::Built | Kind::Q8 => "b",
                 Kind::Chain | Kind::Forms => "c",
+                Kind::Elided | Kind::M => "e",
             }
         }
 
-        /// The dispatches of a frame the form must show (U: the chain's stages, every other form one).
+        /// The dispatches of a frame the form must show (U and U_q: the chain's stages, every other form one).
         fn expected_dispatches(&self, form: Form) -> usize {
-            if form == Form::U {
+            if matches!(form, Form::U | Form::Uq) {
                 self.chain as usize
             } else {
                 1
@@ -828,6 +914,15 @@ mod imp {
                 (Form::Eb, 2, Weight::Light) => {
                     Box::new(on_gpu::eb_light2(device, n, level).map_err(text)?)
                 }
+                (Form::E2, 2, Weight::Light) => {
+                    Box::new(on_gpu::e_light2(device, n, level).map_err(text)?)
+                }
+                (Form::E2, 2, Weight::Heavy) => {
+                    Box::new(on_gpu::e_heavy2(device, n, level).map_err(text)?)
+                }
+                (Form::Uq, 2, Weight::Light) => {
+                    Box::new(on_gpu::uq_light2(device, n, level).map_err(text)?)
+                }
                 _ => {
                     return Err(format!(
                         "no form {} for a chain of {} {}",
@@ -879,6 +974,26 @@ mod imp {
         }
     }
 
+    /// An elided cell: the chain of 2 of a weight at a row count, arms U, B, the built elided chain E and U2.
+    fn elided_cell(weight: Weight, rows_log2: u32) -> Cell {
+        Cell {
+            chain: 2,
+            weight,
+            n: 1 << rows_log2,
+            kind: Kind::Elided,
+        }
+    }
+
+    /// The M record cell: E_p, the built elided chain, U_q and a second E_p on the light chain of 2 at 2^24 rows.
+    fn m_cell() -> Cell {
+        Cell {
+            chain: 2,
+            weight: Weight::Light,
+            n: 1 << 24,
+            kind: Kind::M,
+        }
+    }
+
     /// The cells of a group, in the order a call runs them (registration section 7): S the four small cells, L the seven large
     /// ones, and the split tier's L1 and L2 (L2 first in the series' time order, the script does that) of the first series;
     /// S1b and L1b of the built chain series (L1b in the order of registration section 7 item 4, the Q8 cell last).
@@ -891,6 +1006,15 @@ mod imp {
                 built_cell(light, 24),
                 built_cell(heavy, 24),
                 q8_cell(),
+            ],
+            // The elided series (m14.pfcm2): the small cells, then the large ones, the light 2^24 before the heavy anchor and the
+            // M record cell last. There is no f32 cell: the macro keeps the store of an f32 chain.
+            "S2e" => vec![elided_cell(light, 10), elided_cell(heavy, 10)],
+            "L2e" => vec![
+                elided_cell(light, 22),
+                elided_cell(light, 24),
+                elided_cell(heavy, 24),
+                m_cell(),
             ],
             "S" => vec![
                 chain_cell(2, light, 10),
@@ -919,15 +1043,21 @@ mod imp {
                 forms_cell(),
             ],
             other => {
-                return Err(format!("--group is S, L, L1, L2, S1b or L1b, not `{other}`").into());
+                return Err(format!(
+                    "--group is S, L, L1, L2, S1b, L1b, S2e or L2e, not `{other}`"
+                )
+                .into());
             }
         })
     }
 
-    /// Every timed cell of the built chain series (S1b then L1b), the set `--cells` picks from.
+    /// Every timed cell of the built chain series (S1b then L1b) and of the elided series (S2e then L2e), the set `--cells`
+    /// picks from.
     fn all_cells() -> Vec<Cell> {
         let mut all = group_cells("S1b").unwrap_or_default();
         all.extend(group_cells("L1b").unwrap_or_default());
+        all.extend(group_cells("S2e").unwrap_or_default());
+        all.extend(group_cells("L2e").unwrap_or_default());
         all
     }
 
@@ -1236,6 +1366,15 @@ mod imp {
                     ("R_BH", 1, 2),
                 ],
                 Kind::Q8 => &[("R_QB", 1, 0), ("R_QS", 2, 0), ("R_QA", 3, 0)],
+                // R_BU = K/U, R_EU = E/U, R_A and R_EB = E/K (E over B).
+                Kind::Elided => &[
+                    ("R_BU", 1, 0),
+                    ("R_EU", 2, 0),
+                    ("R_A", 3, 0),
+                    ("R_EB", 2, 1),
+                ],
+                // R_EEp = K/U (E over E_p), R_UqEp = E/U (U_q over E_p) and R_A.
+                Kind::M => &[("R_EEp", 1, 0), ("R_UqEp", 2, 0), ("R_A", 3, 0)],
             };
             if n_high < MIN_GROUP || rounds.len() - n_high < MIN_GROUP {
                 reasons.push("a group under 5 rounds".to_owned());
@@ -1382,6 +1521,21 @@ mod imp {
                 "ep2_vs_ep": first[3] == first[0],
                 "eb_p_initial": eb_p_unwritten(&first[1]),
             }),
+            // An elided cell (m14.pfcm2, K2): the whole buffers of U equal the CPU twin's batch, those of U2 and B (`p` and `q`)
+            // equal U's, and the one column of E (`q`; `p` is not returned, so nothing of `p` is compared for E) is U's last.
+            Kind::Elided => json!({
+                "u_vs_cpu": first[0].as_slice() == twin,
+                "u2_vs_u": first[3] == first[0],
+                "b_vs_u": first[1] == first[0],
+                "e_q_vs_u_q": first[2].len() == 1 && last_of(&first[2]) == last_of(&first[0]),
+            }),
+            // The M cell: `q` of every arm equals the twin's last column, and the second E_p equals the first.
+            Kind::M => json!({
+                "ep_q_vs_cpu": first[0].len() == 1 && last_of(&first[0]) == twin.last().cloned(),
+                "e_q_vs_cpu": first[1].len() == 1 && last_of(&first[1]) == twin.last().cloned(),
+                "uq_q_vs_cpu": first[2].len() == 1 && last_of(&first[2]) == twin.last().cloned(),
+                "ep2_vs_ep": first[3] == first[0],
+            }),
         }
     }
 
@@ -1390,10 +1544,18 @@ mod imp {
         columns.len() == 2 && !columns[0].is_empty() && columns[0].iter().all(|&word| word == 0)
     }
 
-    /// The built arm (slot K of a built cell) ran one dispatch, of the pass name the form probe recorded (K2).
+    /// The built arm (slot K of a built cell, slots K and E of an elided cell, slot K of the M cell) ran one dispatch, of the
+    /// pass name the form probe recorded (K2).
     fn built_fused(cell: Cell, passes: &[Option<Vec<String>>]) -> bool {
-        cell.kind != Kind::Built
-            || passes[Letter::K.index()].as_deref() == Some(&[B_PASS_NAME.to_owned()][..])
+        let one = |letter: Letter, name: &str| {
+            passes[letter.index()].as_deref() == Some(&[name.to_owned()][..])
+        };
+        match cell.kind {
+            Kind::Built => one(Letter::K, B_PASS_NAME),
+            Kind::Elided => one(Letter::K, B_PASS_NAME) && one(Letter::E, E_PASS_NAME),
+            Kind::M => one(Letter::K, E_PASS_NAME),
+            Kind::Chain | Kind::Forms | Kind::Q8 => true,
+        }
     }
 
     fn all_true(correct: &Value) -> bool {
@@ -1452,7 +1614,10 @@ mod imp {
             "dispatches_per_frame": counts_json(&passes_before),
             "passes": names_json(&passes_before),
         });
-        if matches!(cell.kind, Kind::Forms | Kind::Built | Kind::Q8) {
+        if matches!(
+            cell.kind,
+            Kind::Forms | Kind::Built | Kind::Q8 | Kind::Elided | Kind::M
+        ) {
             let mut letters = serde_json::Map::new();
             for letter in Letter::ALL {
                 letters.insert(
@@ -1470,6 +1635,12 @@ mod imp {
                 Kind::Built => {
                     "the whole buffers differ: U from the CPU twin's, or B, K_s (H) or U2 from U's"
                 }
+                Kind::Elided => {
+                    "the whole buffers differ: U from the CPU twin's, or B or U2 from U's, or q of E from U's q"
+                }
+                Kind::M => {
+                    "the whole buffers differ: q of E_p, E, U_q or the second E_p from the CPU twin's last column"
+                }
                 _ => {
                     "the whole buffers differ: U from the CPU twin's, or K, E or U2 from U's (the forms cell: K_s or K_f from the twin's, or E_s from E_p)"
                 }
@@ -1478,7 +1649,7 @@ mod imp {
         }
         if !built_fused(cell, &passes_before) {
             document["void"] = json!(format!(
-                "the built arm did not fuse: B is not one dispatch of the pass `{B_PASS_NAME}` (registration section 6, K2)"
+                "the built arm did not fuse: B is not one dispatch of the pass `{B_PASS_NAME}` and E of `{E_PASS_NAME}` (registration section 6, K2)"
             ));
             return Ok(document);
         }
@@ -1581,7 +1752,7 @@ mod imp {
                 json!("p of E_b is not its initial content after the last round: a row stored");
         } else if !built_fused(cell, &passes_after) {
             document["void"] = json!(format!(
-                "the built arm did not fuse: B is not one dispatch of the pass `{B_PASS_NAME}` after the last visit (registration section 6, K2)"
+                "the built arm did not fuse: B is not one dispatch of the pass `{B_PASS_NAME}` and E of `{E_PASS_NAME}` after the last visit (registration section 6, K2)"
             ));
         } else if !dispatch_stable {
             document["void"] =
@@ -1829,6 +2000,10 @@ mod imp {
                 record["pass_is_registered"] =
                     json!(passes.as_deref() == Some(&[B_PASS_NAME.to_owned()][..]));
             }
+            if form == Form::E2 {
+                record["pass_is_registered"] =
+                    json!(passes.as_deref() == Some(&[E_PASS_NAME.to_owned()][..]));
+            }
             if form == Form::Eb {
                 // `p` unwritten: every word is the buffer's initial content, and the second frame left it so.
                 record["p_all_zero"] = json!(eb_p_unwritten(&all));
@@ -1925,7 +2100,7 @@ mod imp {
         ok &= small_hits == 0 && big_hits == 0;
         let document = json!({
             "schema": 1,
-            "kind": "pfcm1b-form-probe-cpu",
+            "kind": "pfcm2-form-probe-cpu",
             "rows": n,
             "times_discarded": true,
             "entries": entries,
@@ -1971,8 +2146,11 @@ mod imp {
             let twin = twin_outputs(2, weight, n)?;
             let mut forms = vec![Form::U, Form::B, Form::Ks];
             if weight == Weight::Light {
-                forms.extend([Form::Ep, Form::Eb, Form::Es]);
+                forms.extend([Form::Ep, Form::Eb, Form::Es, Form::Uq]);
             }
+            // The built elided chain (m14.pfcm2) on the light and the heavy chain: compiled, exact (its one column `q`), one
+            // dispatch of the registered pass. That its `p` is not stored is read from the export of the pinned commit.
+            forms.push(Form::E2);
             for form in forms {
                 let entry = probe_form(cell, form, &twin, &device);
                 ok &= form_probe_ok(&entry, cell.expected_dispatches(form));
@@ -1982,11 +2160,12 @@ mod imp {
         drop(device);
         let document = json!({
             "schema": 1,
-            "kind": "pfcm1b-form-probe",
+            "kind": "pfcm2-form-probe",
             "adapter": record,
             "rows": n,
             "times_discarded": true,
             "b_pass_name_registered": B_PASS_NAME,
+            "e_pass_name_registered": E_PASS_NAME,
             "e_b_macro": "accepted: the block compiled",
             "entries": entries,
         });
@@ -2121,7 +2300,11 @@ mod imp {
 
         #[test]
         fn the_built_series_cells_are_the_five_main_cells_and_the_q8_cell() {
-            let ids: Vec<String> = all_cells().iter().map(Cell::id).collect();
+            let built_cells: Vec<Cell> = all_cells()
+                .into_iter()
+                .filter(|cell| cell.set() == "b")
+                .collect();
+            let ids: Vec<String> = built_cells.iter().map(Cell::id).collect();
             assert_eq!(
                 ids,
                 vec![
@@ -2139,9 +2322,129 @@ mod imp {
                 .map(Cell::id)
                 .collect();
             assert_eq!(small, vec!["B2-light-n1024", "B2-heavy-n1024"]);
-            assert!(all_cells().iter().all(|cell| cell.set() == "b"));
-            assert_eq!(all_cells()[3].form_field(), "chain");
-            assert_eq!(all_cells()[5].form_field(), "forms");
+            assert_eq!(built_cells[3].form_field(), "chain");
+            assert_eq!(built_cells[5].form_field(), "forms");
+        }
+
+        #[test]
+        fn the_elided_series_cells_are_the_five_main_cells_and_the_m_cell() {
+            let ids = |group: &str| -> Vec<String> {
+                group_cells(group)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(Cell::id)
+                    .collect()
+            };
+            assert_eq!(ids("S2e"), vec!["E2-light-n1024", "E2-heavy-n1024"]);
+            assert_eq!(
+                ids("L2e"),
+                vec![
+                    "E2-light-n4194304",
+                    "E2-light-n16777216",
+                    "E2-heavy-n16777216",
+                    "EM-light-n16777216",
+                ]
+            );
+            let elided: Vec<Cell> = all_cells()
+                .into_iter()
+                .filter(|cell| cell.set() == "e")
+                .collect();
+            assert_eq!(elided.len(), 6);
+            assert_eq!(elided[5].form_field(), "forms");
+            assert_eq!(elided[0].form_field(), "chain");
+        }
+
+        #[test]
+        fn an_elided_cell_holds_u_b_e_and_u2_and_the_m_cell_holds_e_p_e_and_u_q() {
+            let cell = elided_cell(Weight::Light, 10);
+            assert_eq!(cell.form_of(Slot::Arm(Letter::U)), Form::U);
+            assert_eq!(cell.form_of(Slot::Arm(Letter::K)), Form::B);
+            assert_eq!(cell.form_of(Slot::Arm(Letter::E)), Form::E2);
+            assert_eq!(cell.form_of(Slot::Arm(Letter::U2)), Form::U);
+            assert_eq!(cell.form_of(Slot::S0), Form::U);
+            let counts: Vec<usize> = Letter::ALL
+                .iter()
+                .map(|&letter| cell.expected_dispatches(cell.form_of(Slot::Arm(letter))))
+                .collect();
+            assert_eq!(counts, vec![2, 1, 1, 2]);
+            let m = m_cell();
+            assert_eq!(m.form_of(Slot::Arm(Letter::U)), Form::Ep);
+            assert_eq!(m.form_of(Slot::Arm(Letter::K)), Form::E2);
+            assert_eq!(m.form_of(Slot::Arm(Letter::E)), Form::Uq);
+            assert_eq!(m.form_of(Slot::Arm(Letter::U2)), Form::Ep);
+            assert_eq!(m.form_of(Slot::S0), Form::Ep);
+            let counts: Vec<usize> = Letter::ALL
+                .iter()
+                .map(|&letter| m.expected_dispatches(m.form_of(Slot::Arm(letter))))
+                .collect();
+            assert_eq!(counts, vec![1, 1, 2, 1]);
+        }
+
+        #[test]
+        fn the_elided_arm_must_be_one_dispatch_of_the_registered_pass_beside_b() {
+            let own = |names: &[&str]| -> Option<Vec<String>> {
+                Some(names.iter().map(|s| (*s).to_owned()).collect())
+            };
+            let cell = elided_cell(Weight::Light, 10);
+            let good = vec![
+                own(&["p", "q"]),
+                own(&[B_PASS_NAME]),
+                own(&[E_PASS_NAME]),
+                own(&["p", "q"]),
+            ];
+            assert!(built_fused(cell, &good));
+            let two = vec![
+                own(&["p", "q"]),
+                own(&[B_PASS_NAME]),
+                own(&["p", "q"]),
+                own(&["p", "q"]),
+            ];
+            assert!(!built_fused(cell, &two));
+            let m = m_cell();
+            let m_good = vec![
+                own(&["q"]),
+                own(&[E_PASS_NAME]),
+                own(&["p", "q"]),
+                own(&["q"]),
+            ];
+            assert!(built_fused(m, &m_good));
+            let m_two = vec![own(&["q"]), own(&["p", "q"]), own(&["p", "q"]), own(&["q"])];
+            assert!(!built_fused(m, &m_two));
+        }
+
+        #[test]
+        fn the_elided_cells_read_the_keys_of_their_kind() {
+            let twin = vec![vec![1u32, 2], vec![3, 4]];
+            let u = vec![vec![1u32, 2], vec![3, 4]];
+            let first = vec![u.clone(), u.clone(), vec![vec![3u32, 4]], u.clone()];
+            let correct = exactness(elided_cell(Weight::Light, 10), &first, &twin);
+            assert!(all_true(&correct), "{correct}");
+            let mut keys: Vec<&str> = correct
+                .as_object()
+                .map(|map| map.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            keys.sort_unstable();
+            assert_eq!(keys, ["b_vs_u", "e_q_vs_u_q", "u2_vs_u", "u_vs_cpu"]);
+            let wrong = vec![u.clone(), u.clone(), vec![vec![3u32, 5]], u.clone()];
+            assert!(!all_true(&exactness(
+                elided_cell(Weight::Light, 10),
+                &wrong,
+                &twin
+            )));
+            let m_first = vec![
+                vec![vec![3u32, 4]],
+                vec![vec![3u32, 4]],
+                vec![vec![3u32, 4]],
+                vec![vec![3u32, 4]],
+            ];
+            assert!(all_true(&exactness(m_cell(), &m_first, &twin)));
+            let m_wrong = vec![
+                vec![vec![3u32, 4]],
+                vec![vec![0u32, 4]],
+                vec![vec![3u32, 4]],
+                vec![vec![3u32, 4]],
+            ];
+            assert!(!all_true(&exactness(m_cell(), &m_wrong, &twin)));
         }
 
         #[test]

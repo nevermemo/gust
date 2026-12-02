@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{CPU_REQUIRED_TESTS, CPU_TESTS, check_cpu_output, cpu_test_package};
+use super::{CPU_REQUIRED_TESTS, CPU_TESTS, check_cpu_output, cpu_prebuild_args, cpu_test_package};
 use crate::workspace::workspace_root;
 
 // ---- the pins read the example sources ----
@@ -278,6 +278,40 @@ fn a_package_without_required_tests_is_an_error() {
     let error = check_cpu_output("not-an-example", "test x ... ok\n").unwrap_err();
     assert!(error.contains("CPU_REQUIRED_TESTS"), "{error}");
     assert!(error.contains("`not-an-example`"), "{error}");
+}
+
+#[test]
+fn the_prebuild_call_builds_every_cpu_tests_package_once_and_runs_nothing() {
+    // The prebuild only names packages, so its calls must stay exactly `test --locked -p <pkg>`: a call that gains
+    // `--features` or `--test` would rebuild in its counted run. Change `cpu_prebuild_args` together with such a call.
+    for call in CPU_TESTS {
+        assert!(
+            call.len() == 4 && call[..3] == ["test", "--locked", "-p"],
+            "{call:?} is not `test --locked -p <package>`; cpu_prebuild_args must follow the change"
+        );
+    }
+    let args = cpu_prebuild_args().unwrap();
+    assert_eq!(&args[..3], ["test", "--locked", "--no-run"]);
+    let packages: Vec<&str> = args[3..]
+        .chunks(2)
+        .map(|pair| {
+            assert_eq!(pair[0], "-p");
+            pair[1]
+        })
+        .collect();
+    let expected: Vec<&str> = CPU_TESTS
+        .iter()
+        .map(|call| cpu_test_package(call).unwrap())
+        .collect();
+    assert_eq!(packages, expected);
+    let mut unique = packages.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        packages.len(),
+        "a package repeats in CPU_TESTS"
+    );
 }
 
 #[test]

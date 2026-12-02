@@ -7,6 +7,8 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Internal tooling (m14.gsp1, D321): `cargo xtask check-cpu` builds the test binaries of all its packages in one
+  cargo call before the counted runs.
 - Encoded frames stop re-recording every parameter (m14.s2cs, D318): a frame recorded into a caller's encoder
   (`FrameRun::encode`) used to record again, in every later frame, the extent records of each parameter that an encoded
   frame had set, until a frame made by `submit` cleared the list. Now the parameters of a reported frame are recorded

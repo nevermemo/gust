@@ -677,7 +677,7 @@ On an RTX 5090, in runs the harness marks not publishable, the GPU-time ratio of
 on the polynomial workload is 0.80 at degree 16 and 0.70 at degree 64, both inside the derived bound. Most of the difference is wgpu's shader runtime checks on the WGSL route (naga's
 loop-bound counter, absent from slangc's SPIR-V): the same ratio for hand WGSL without those checks is 0.81 and 0.80. At degree
 16 the checks account for nearly all of the gap; the remainder at degree 64 (about 0.10) is observed, and its cause is not
-identified. The arithmetic is the same in both routes (no fused multiply-add, no unrolling). This is an observation about
+identified. The arithmetic is the same in the text of both routes (the same multiply and add, no unrolling; both drivers were later observed to fuse them on both routes, SEMANTICS section 4). This is an observation about
 the method, not a result of this page. The owner's ruling D193 answered the question it raised: the SPIR-V route is judged in the `spirv` group, against hand WGSL that has the checks off too, so the checks no longer account for a gap there; a cell of that group that is much faster than 1 is a `reading_step` (not a re-opening of C), and the remainder at degree 64 is what such a reading would examine. These W3 runs were taken before that group existed and are not publishable.
 
 ## Other limits of the measurements

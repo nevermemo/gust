@@ -75,18 +75,15 @@ that had run nowhere ran on the RTX 5090 and lavapipe. M8 is closed (D153).
 ([BENCHMARKS](BENCHMARKS.md), outcome D, D188). Speed work comes first in the lane order, so these items take lanes
 ahead of the rest of M14, in this order:
 
-1. **Bind groups reused across the passes of a batch (pf.bg).** The per-pass bind group is the one confirmed
-   difference from the fastest hand path. The M14 batch frame path already prepares each stage's bind group once,
-   when the stage is sealed, and reuses it every frame (read in `gust-wgpu`'s `batch/build.rs` and `batch/frame.rs`,
-   not measured). The older `dispatch_batch` path, which outcome D measured, still creates one per pass. The slice adds
-   outcome D's cells on the batch frame path to gust-bench, then moves `dispatch_batch` onto prepared stages or retires
-   it. Reuse alone is not expected to close the gap: GUST is 1.09 to 1.15 times a hand version that also rebuilds its
-   bind group every pass.
-2. **How GUST opens the device (pf.dev), a pre-registered spike on the RTX 5090.** One factor per run (requested
-   features, limits, adapter options) against the hand path's device, three seeds, with a kill rule: if no single
-   factor moves the batched ratio by more than the control's spread, record "not the device options" and stop. The
-   probe that opened the hand kernel's device the way GUST does was 1.24 to 1.29 times slower, but it changed three
-   things at once.
+1. **Bind groups reused across the passes of a batch (pf.bg): closed (D325).** Built as m14.pfbg2: consecutive
+   dispatches of a batch that run the same kernel over the same resources share one bind group, inside
+   `dispatch_batch`, which stays (D244); the batch frame path prepares each stage's bind group once at build. No
+   GPU-time gain on W1 1M on the RTX 5090 (three seeds; host medians 5 to 11 % lower, a side reading); not
+   measured on the Radeon 890M. A frame-path row for outcome D's cells and further reuse ideas are parked (D325).
+2. **How GUST opens the device (pf.dev): done.** The spike pf.dev2 (quiet window qw2, RTX 5090, W1 1M) found
+   the gain in the timed path only: creating the timestamp objects after the data buffers (D282). m14.lazyts
+   makes them at the first timed batch instead of at open (merged); its follow-up reading did not hold its floor,
+   so nothing more is concluded and no further runs are ordered.
 3. **One compute pass per batch (pf.onepass), then fusion of batch stages (pf.fuse).** Quiet window qw2 showed that
    recording a batch's dispatches in one compute pass recovers most of what fused kernels gain at small sizes, so
    pf.onepass comes first, and fusion is measured against one pass, not against a pass per dispatch. Fusion's own value
@@ -111,16 +108,22 @@ ahead of the rest of M14, in this order:
    stays off until a size guard at build is designed (L). The guard is built as the written option `fuse(auto);`
    (D305, D306). Its closing series, RTX 5090 half, read FAIL on host time at 2^20 rows with every GPU claim held
    (D307): `fuse(auto);` stays opt-in and the default (G3) is closed. Owed: the Radeon 890M half under its own
-   registration, and m14.pfg2h, a bench-only host reading at 2^20 rows on the RTX 5090 with a kill rule. Reopening
-   the default needs both, or the owner's word. Reordering, in-place members, rank 2 and groups of three stay in L.
-4. **An unchecked route for trusted kernels (pf.trust).** wgpu's runtime checks on WGSL cost about 20 to 30 % on
-   loop-heavy code (the W3 observation). The opt-in `spirv-route` feature (D172, D174) already runs slangc's SPIR-V as
-   a passthrough module on Vulkan, and wgpu can also create a WGSL module with its checks off. The slice makes one of
-   them an explicit, documented opt-in with its safety contract (an out-of-bounds access becomes undefined behaviour),
-   measured on W3 against the checked path.
-5. **Open question: the cost of CPU-equivalent float semantics (pf.fma).** Not yet measured: what keeping CPU
-   semantics (for example, no fused multiply-add) costs on compute-bound kernels, on both adapters. A spike reports
-   the cost; any change to the semantics contract is the owner's decision (D21, D22).
+   registration. m14.pfg2h, the bench-only host reading at 2^20 rows on the RTX 5090, read no cost (D310).
+   Reopening the default needs the 890M half, or the owner's word. Reordering, in-place members, rank 2 and
+   groups of three stay in L.
+   pf.onepass is merged (m14.onepass). Producer-consumer chains: the pair with the store kept is built under
+   `fuse(on);` (D316); eliding the store is the next slice.
+4. **An unchecked route for trusted kernels (pf.trust): built.** m14.pftrust1: the unsafe opt-in
+   `DeviceOptions::unchecked_kernels` builds the WGSL route's shader modules without wgpu's runtime checks, with its
+   safety contract; the default stays checked. Closing series: unchecked/checked 0.80 to 0.81 on loop-heavy kernels
+   on the RTX 5090, no gain and no loss on the Radeon 890M.
+5. **The cost of CPU-equivalent float semantics (pf.fma): measured, contract unchanged (D326).** GUST does not
+   forbid contraction, and both measured adapters fuse `a * b + c` on both routes today, so nothing is paid for it;
+   the difference from the CPU twin is a documented limitation (SEMANTICS section 4). Forbidding it (possible on the
+   SPIR-V route only) cost about 33 % on the RTX 5090 and about 87 % on the Radeon 890M in a loop of only
+   multiply-adds, about 1 % in the Horner kernel and nothing measurable in saxpy (a scratch spike outside the
+   repository, three seeds per adapter, one driver each). A strict mode stays the owner's decision (D21, D22); none
+   is planned.
 
 **M11, realignment** (from 2026-11-17, D198; open while the joint review and the release hold last). The owner's joint review of the whole project: the review pack
 (decisions, misalignments with the owner's vision, drift between docs and code) is refreshed for the M10 close, the

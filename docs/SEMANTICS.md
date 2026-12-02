@@ -610,7 +610,7 @@ bound, not an observation.
 | `x + y`, `x - y`, `x * y` | domain | Nearest rounding: within 0.5 ULP of the exact result. | "Correctly rounded": either neighbour of the exact result, so within 1 ULP. | At most 1 ULP; identical when the exact result is representable. |
 | `-x` | domain | Exact. | Exact ("Correctly rounded"). | Identical, except that the sign of a zero may differ (15.7.2). |
 | `x / y` | domain, and `abs(y)` in `[2^-126, 2^126]` | Within 0.5 ULP. | Within 2.5 ULP. | At most 3 ULP. |
-| `a * b + c`, any product feeding a sum | domain | Two roundings. | May be fused into one rounding (15.7.5). | No constant: derive it by error propagation (below). |
+| `a * b + c`, any product feeding a sum | domain | Two roundings. | May be fused into one rounding (15.7.5). | No constant: derive it by error propagation (below).; observed fused on both measured adapters, see the contraction limitation below. |
 | a chain of additions or subtractions | domain | Evaluated in the written order. | May be regrouped, with no accuracy condition (15.7.5). | No constant: derive it over the worst grouping (below). |
 | `x == y`, `x != y`, `x < y`, `x <= y`, `x > y`, `x >= y` | no NaN operand, no subnormal operand | IEEE 754. | "Correct result". | Identical truth values. |
 | `i32 as f32`, `u32 as f32` | any | Nearest, ties to even. | Exact when the value is representable (all `abs(x)` up to 2^24); otherwise either neighbour (15.7.6). | Identical up to 2^24 in magnitude; above it at most 1 ULP, not measured. |
@@ -691,6 +691,19 @@ exponent is always a `u32`, so a literal exponent needs no suffix.
 condition, so the GPU may add in a different order than the source. The twin adds in the written order.
 Two correct programs can therefore differ by more than the per-operation bounds suggest, and a bound must be derived
 over the worst grouping.
+
+**Limitation: contraction (D22, D39, D326).** GUST does not forbid the GPU from fusing a product into a following
+sum or difference: the generated Slang carries no `precise` qualifier, slangc is called without a floating-point
+mode, and WGSL, the default route, has no way to forbid it (15.7.5 allows it). The CPU twin never fuses: Rust rounds
+`a * b` and then the sum. So `a * b + c` on the GPU may be the single rounding of a fused multiply-add where the
+twin has two, and a result may differ from the twin by the rounding of the product; where the product nearly
+cancels the addend, that is many units in the last place of the small result. Observed, not promised (a
+measurement of 2026-11-27, outside the repository's tests): on the NVIDIA RTX 5090 (driver 610.88) and the AMD
+Radeon 890M (driver 26.11.2), on the WGSL route and on the SPIR-V route, every probed `a * b + c` gave the fused
+result, in a multiply-add loop, in the Horner kernel of the polynomial benchmark and in saxpy; another driver,
+adapter or expression shape may differ, and a driver may fuse one occurrence and not another. Writing
+`a.mul_add(b, c)` asks for the fused form on both sides. There is no way today to ask for the unfused form on the
+GPU; forcing it on the SPIR-V route was measured to cost time in kernels bound by multiply-adds (D326).
 
 **Deriving a tolerance for a kernel (done for polynomial in m3.c and for the float kernels of the other examples in m3.e1 and m3.e2,
 see "Derived kernels" below).** An

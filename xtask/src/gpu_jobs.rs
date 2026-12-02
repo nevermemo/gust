@@ -41,7 +41,10 @@ use std::{
 use crate::{
     json::{self, Json},
     process::{exit_code, set_workspace_profile, without_colors, workspace_command},
-    verify::{GPU_SUITE_CALL, GPU_SUITE_PIN, check_gpu_suite_counts},
+    verify::{
+        GPU_ROUTE_CALL, GPU_ROUTE_ENV, GPU_SUITE_CALL, GPU_SUITE_PIN, check_gpu_route_counts,
+        check_gpu_suite_counts, gpu_route_env_prefix,
+    },
 };
 
 /// How long one job may run. The slowest test executable takes about a minute and a quarter on the Radeon 890M, so this
@@ -455,14 +458,43 @@ pub(crate) fn step_label(width: usize) -> String {
     )
 }
 
-/// [`GPU_SUITE_CALL`] with `extra` arguments after it: the one source of the arguments of the calls this module makes.
-pub(crate) fn call_with(extra: &[&str]) -> Vec<String> {
-    GPU_SUITE_CALL
-        .iter()
+/// The header of the `GpuRoute` suite step when it runs as parts, `width` at a time.
+pub(crate) fn route_step_label(width: usize) -> String {
+    format!(
+        "{}cargo {} as its test binaries and doc tests, {width} at a time",
+        gpu_route_env_prefix(),
+        GPU_ROUTE_CALL.join(" ")
+    )
+}
+
+/// `base` ([`GPU_SUITE_CALL`] or [`GPU_ROUTE_CALL`]) with `extra` arguments after it: the one source of the arguments of
+/// the calls this module makes.
+pub(crate) fn call_from(base: &[&str], extra: &[&str]) -> Vec<String> {
+    base.iter()
         .chain(extra)
         .map(|argument| (*argument).to_owned())
         .collect()
 }
+
+/// A `cargo test` call of `gust-compute-wgpu` that [`run_parallel`] runs as its parts: the call itself, and the variables
+/// every part (each test executable and the doc-test call) gets on top of the workspace's own.
+#[derive(Clone, Copy)]
+pub(crate) struct ParallelCall {
+    pub(crate) call: &'static [&'static str],
+    pub(crate) env: &'static [(&'static str, &'static str)],
+}
+
+/// The Gpu suite's call: no further variable.
+pub(crate) const GPU_PARALLEL: ParallelCall = ParallelCall {
+    call: &GPU_SUITE_CALL,
+    env: &[],
+};
+
+/// The `GpuRoute` suite's call: the feature on, `GUST_REQUIRE_SPIRV_ROUTE=1`.
+pub(crate) const ROUTE_PARALLEL: ParallelCall = ParallelCall {
+    call: &GPU_ROUTE_CALL,
+    env: &GPU_ROUTE_ENV,
+};
 
 /// An error when a call cannot be run as parts: one with `--` arguments (a filter, `--nocapture`, `--include-ignored`)
 /// would lose them in the doc-test call or in the executables, so it stays one cargo call.
@@ -662,8 +694,8 @@ pub(crate) fn no_run_build(
 
 /// The jobs of the call: the executables `cargo <GPU_SUITE_CALL> --no-run --message-format=json` names (its standard
 /// error is shown, so a build that happens under the lock is in the log) and the doc tests.
-fn read_jobs(root: &Path, package: &Package) -> Result<Vec<Job>, String> {
-    let call = call_with(&["--no-run", "--message-format=json"]);
+fn read_jobs(root: &Path, package: &Package, base: &[&str]) -> Result<Vec<Job>, String> {
+    let call = call_from(base, &["--no-run", "--message-format=json"]);
     test_executables(&no_run_build(root, &call, false)?, &package.manifest_dir).map(plan_jobs)
 }
 
@@ -687,15 +719,26 @@ pub(crate) fn executable_command(executable: &TestExecutable, package: &Package)
 }
 
 /// The command of a job: the executable with the environment of a cargo test run, or the doc-test call.
-fn job_command(root: &Path, package: &Package, job: &Job) -> Command {
-    match job {
+pub(crate) fn job_command(
+    root: &Path,
+    package: &Package,
+    job: &Job,
+    parallel: &ParallelCall,
+) -> Command {
+    let mut command = match job {
         Job::Executable(executable) => executable_command(executable, package),
         Job::Doc => {
             let mut command = workspace_command("cargo");
-            command.args(call_with(&["--doc"])).current_dir(root);
+            command
+                .args(call_from(parallel.call, &["--doc"]))
+                .current_dir(root);
             command
         }
+    };
+    for (name, value) in parallel.env {
+        command.env(name, value);
     }
+    command
 }
 
 /// A job that did not run to its end.
@@ -710,8 +753,18 @@ fn unfinished(status: String, stdout: String, stderr: String) -> JobOutput {
 
 /// Runs one job to its end, killing it (and what it started) after [`JOB_TIME_LIMIT`] or when `cancel` is set, and
 /// captures its output.
-fn run_job(root: &Path, package: &Package, job: &Job, cancel: &AtomicBool) -> JobOutput {
-    run_command(job_command(root, package, job), JOB_TIME_LIMIT, cancel)
+fn run_job(
+    root: &Path,
+    package: &Package,
+    job: &Job,
+    parallel: &ParallelCall,
+    cancel: &AtomicBool,
+) -> JobOutput {
+    run_command(
+        job_command(root, package, job, parallel),
+        JOB_TIME_LIMIT,
+        cancel,
+    )
 }
 
 /// [`run_job`] for a command that is already built.
@@ -760,9 +813,22 @@ pub(crate) fn run_command(mut command: Command, limit: Duration, cancel: &Atomic
 /// The Gpu suite's call of [`GPU_SUITE_CALL`] as its parts, `width` at a time (see the module text), judged against
 /// [`GPU_SUITE_PIN`] like the single call. A failing or timed-out job is named, and the jobs still running are killed.
 pub(crate) fn run_parallel_gpu_suite(root: &Path, width: usize) -> Result<(), String> {
-    refuse_call(&GPU_SUITE_CALL)?;
+    let counted = run_parallel(root, width, &GPU_PARALLEL)?;
+    check_gpu_suite_counts(&GPU_SUITE_CALL.map(str::to_owned), &counted, GPU_SUITE_PIN)
+}
+
+/// The `GpuRoute` suite's call of [`GPU_ROUTE_CALL`] as its parts, `width` at a time, with `GUST_REQUIRE_SPIRV_ROUTE=1`
+/// on every part, judged against `GPU_ROUTE_PIN` like the single call.
+pub(crate) fn run_parallel_route_suite(root: &Path, width: usize) -> Result<(), String> {
+    let counted = run_parallel(root, width, &ROUTE_PARALLEL)?;
+    check_gpu_route_counts(&call_from(&GPU_ROUTE_CALL, &[]), &counted)
+}
+
+/// Runs the parts of `parallel` and returns the concatenated headers and standard output of the jobs, for a pin.
+fn run_parallel(root: &Path, width: usize, parallel: &ParallelCall) -> Result<String, String> {
+    refuse_call(parallel.call)?;
     let package = read_package(root)?;
-    let jobs = read_jobs(root, &package)?;
+    let jobs = read_jobs(root, &package, parallel.call)?;
     println!(
         "   {} job(s): {} test executable(s) and the doc tests",
         jobs.len(),
@@ -773,10 +839,9 @@ pub(crate) fn run_parallel_gpu_suite(root: &Path, width: usize) -> Result<(), St
         &start_order(&jobs),
         width,
         &|job| job.clone(),
-        &|job, cancel| run_job(root, &package, job, cancel),
+        &|job, cancel| run_job(root, &package, job, parallel, cancel),
     );
-    let counted = judge(&jobs, &results)?;
-    check_gpu_suite_counts(&GPU_SUITE_CALL.map(str::to_owned), &counted, GPU_SUITE_PIN)
+    judge(&jobs, &results)
 }
 
 /// Runs every job of `jobs` through `run` (given the cancellation flag, which a failed job sets so that the others are

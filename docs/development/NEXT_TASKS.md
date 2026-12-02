@@ -21,7 +21,9 @@ changing public APIs: macro validation by concern, macro regressions by feature,
 or wgpu runtime internals by ownership. Use a no-behavior-change contract and
 one focused check per move. Start with extracting the Result/Result-match
 regressions from `crates/gust-macros/src/tests/regression.rs` into a feature-owned
-test module; do not mix that mechanical move with behavior changes.
+test module; do not mix that mechanical move with behavior changes. The `task.rs`
+split of the plan's emission (the fused kernel, the kernel body statements, the
+host function and the value of the call, now `task/emit.rs`) is done (m14.dx20b).
 
 ## Later engine proofs
 

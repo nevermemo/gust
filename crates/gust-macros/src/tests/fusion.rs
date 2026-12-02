@@ -34,8 +34,11 @@ impl Located {
     }
 }
 
+/// The chain bench (`gust-bench chain`, m14.pfpc0 and m14.pfcm1b) is left out: its blocks are timed arms written
+/// to be chains, most of them inside `macro_rules!`, so they would count as uses what are measurement forms. Its
+/// blocks are still scanned and printed beside the rule set.
 fn in_rule_set(file: &str) -> bool {
-    file.starts_with("bench/gust-bench/src/")
+    (file.starts_with("bench/gust-bench/src/") && file != "bench/gust-bench/src/chain.rs")
         || file.starts_with("tests/precompiled/app/src/")
         || (file.starts_with("examples/") && file.split('/').nth(2) == Some("src"))
 }

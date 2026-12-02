@@ -1481,7 +1481,7 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       both adapters): the two launches of a counted stage rank in opposite directions on the two adapters below 16M
       rows, so by proxy ruling no launch hint is added and the default stays Indirect (D285); the pass structure of
       several indirect counted stages is queued as speed spike s2i.pass. pf.fma (fused multiply-add, a scratch spike
-      outside the repo, three seeds per adapter): read, not closed; on both adapters the default route already
+      outside the repo, three seeds per adapter): closed by D326; on both adapters the default route already
       contracts `a*b+c`, and forbidding contraction cost time in the multiply-add-bound cells; any change to the
       semantics contract is the owner's. pf.alone0 rerun: not reproduced at W1 1M; at 16M the floor was not held
       again (identical processes differ by a factor near 1.2 to 1.9 on the RTX 5090), nothing concluded, and the
@@ -1695,6 +1695,29 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       counted runs; coverage unchanged. Timing informational only (358 s before, 89 to 140 s after, lane runs).
     - m14.fxcr merged (D322): the macro tests' batch census leaves the chain bench out of its rule set; dev was red
       on the macro tests from D320 until this fix.
+    - m14.g3a2 merged (D323): `gpu_assert!` conditions are judged alike with the switch on and off (GUST-E0760 for
+      jumps, GUST-E0811 for what the emitter refuses, arrays included); corrects D315 on GUST-E0761 in a helper.
+      Limit: `Workgroup<[T; N]>` comparisons under the `spirv-route` guards with the switch off. 890M half owed.
+    - m14.mapmo2 merged (D324): under the `cpu` profile a tuple map runs in parallel chunks like a plain result
+      (unzip, one extra copy); D319's one-thread note is superseded. CPU path only; no speed claim.
+    - Merge gate, the owner's proxy ruling of 2026-12-02: the gallery's Slang and no-Slang parts run outside the GPU
+      lock when the no-GPU wrapper's driver check is younger than 30 days (was 7) and its key (wrapper, drivers,
+      loader) matches; the check reruns at the first both-lock window after the Radeon 890M returns, and at 30
+      days with the 890M away the proxy is asked again. Gate t84 (all green): the 5090 lock stage took 687 s
+      against about 970 s in t81, about 280 s saved per gate. The older merge script still uses 7 days.
+    - pf.bg closed as built by m14.pfbg2 (D325, proxy ruling): no GPU-time gain on the RTX 5090, not measured on
+      the Radeon 890M and not owed; the roadmap's performance track now matches the records.
+    - pf.fma closed as a report (D326, proxy ruling): GUST forbids no contraction and both measured adapters fuse
+      `a * b + c` on both routes; SEMANTICS section 4 gains the contraction limitation; a strict mode is not
+      planned. A never-failing GPU observation test of the fused emission is in slice m14.tmaw, with the browser
+      run of a tuple `map_async` that D319 owes. Next speed question: the W3 degree-64 remainder (pf.w3gap),
+      planned as an untimed check and then a zero-code timed reading after the pfcm2 series (proxy ruling).
+    - m14.gsb1 merged (D327): `--skip-bench` and `--only-bench` split the Unit suite's four `bench/` steps from
+      the rest, so the merge gate can run them on its second CPU chain. Opus review: merge after fixes; one fix
+      round. The bench half alone took about 150 to 260 s in the lane.
+    - m14.tmaw merged (D328): the browser page runs a tuple `map_async` exactly (RTX 5090, Chrome 158), and a GPU
+      test observes `a * b + c` as fused, unfused or the other neighbour (RTX 5090 WGSL: all fused). Opus review:
+      merge after fixes; one fix round. The Radeon 890M halves are owed.
     - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
       guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
       2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no

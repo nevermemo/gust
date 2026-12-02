@@ -88,12 +88,10 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
     `GUST_CPU_THREADS` (a positive integer; anything else is an `Err` naming the variable and the value) or else the
     machine's parallelism, then bounded by the input: `min(threads, max(1, n / 2^18))` (the factor is
     `gust::cpu::parallel::ELEMENTS_PER_THREAD`), so a short call stays on one thread; `wasm32` has one. If the
-    operating system cannot start a worker thread the call is an `Err`. A map with a tuple result (m14.mapmo1, slice 1)
-    is the exception: it runs the generated kernel's `Run` impl on `CpuDevice` on one thread, after the same
-    `GUST_CPU_THREADS` check, so a bad setting is the same `Err`; the values are the ones any thread count gives, and
-    the parallel chunks of several outputs are not built yet (a documented limitation, slice 2). A panic of such a
-    map unwinds out of the twin's dispatch, which runs invocation by invocation: it is the panic of the lowest index
-    only up to `CEILING` (65535 * 256) elements, and the lowest-index rule of the chunks is slice 2. Everything else
+    operating system cannot start a worker thread the call is an `Err`. A map with a tuple result (m14.mapmo2) takes the
+    same path: each chunk writes element `i` of every output at once into one run of tuples, which is unzipped into
+    one `Vec` per element afterwards (one extra copy of the outputs, and the run of tuples carries the padding of a Rust
+    tuple, so peak memory can be more than twice the outputs), so the rules above hold for it. Everything else
     is sequential: `par_for!` bodies, user-written kernels, a direct dispatch of the generated `map_kernel`, and the
     dual twin (so `check-dual` keeps its meaning). Independent dispatches on independent devices still run on any
     thread the caller owns.
@@ -288,10 +286,10 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
     of resident `GpuVec`s (a `bool` element a `GpuVec<u32>`) that the next map takes as it is; an empty call returns a
     tuple of empty `Vec`s (or `GpuVec`s) and dispatches nothing; any failed allocation, dispatch or read-back is an
     `Err` with no partial tuple. A single result is unchanged. Refusals are GUST-E0714 (see its entry). "One dispatch
-    instead of two maps" is a statement about structure; no speed is claimed. Limitation of slice 1: under
-    `GUST_PROFILE=cpu` a tuple map runs the kernel's `Run` impl on `CpuDevice` on one thread (after the
-    `GUST_CPU_THREADS` check), not in parallel chunks; the values are the same, and the parallel runner for several
-    outputs is slice 2. The evidence ran on the RTX 5090 only; the Radeon 890M half is owed.
+    instead of two maps" is a statement about structure; no speed is
+    claimed. Under `GUST_PROFILE=cpu` a tuple map runs in parallel chunks of the output like a plain result
+    (m14.mapmo2): the same `GUST_CPU_THREADS` rule and the same lowest-index panic rule, with the values of any thread
+    count. The evidence ran on the RTX 5090 only; the Radeon 890M half is owed.
 - **`par_for!` (exists, m7.p).** `par_for!(PATTERN in RANGES, [bindings] { body })` runs the body once for every
   index of a one-, two- or three-dimensional range that starts at 0, on the device named by `on(..)` or the default
   one. The loop variable is the invocation's global id on that axis and the body is the `#[gpu_module]` dialect (the same
@@ -619,7 +617,7 @@ bound, not an observation.
 | `x + y`, `x - y`, `x * y` | domain | Nearest rounding: within 0.5 ULP of the exact result. | "Correctly rounded": either neighbour of the exact result, so within 1 ULP. | At most 1 ULP; identical when the exact result is representable. |
 | `-x` | domain | Exact. | Exact ("Correctly rounded"). | Identical, except that the sign of a zero may differ (15.7.2). |
 | `x / y` | domain, and `abs(y)` in `[2^-126, 2^126]` | Within 0.5 ULP. | Within 2.5 ULP. | At most 3 ULP. |
-| `a * b + c`, any product feeding a sum | domain | Two roundings. | May be fused into one rounding (15.7.5). | No constant: derive it by error propagation (below). |
+| `a * b + c`, any product feeding a sum | domain | Two roundings. | May be fused into one rounding (15.7.5). | No constant: derive it by error propagation (below).; observed fused on both measured adapters, see the contraction limitation below. |
 | a chain of additions or subtractions | domain | Evaluated in the written order. | May be regrouped, with no accuracy condition (15.7.5). | No constant: derive it over the worst grouping (below). |
 | `x == y`, `x != y`, `x < y`, `x <= y`, `x > y`, `x >= y` | no NaN operand, no subnormal operand | IEEE 754. | "Correct result". | Identical truth values. |
 | `i32 as f32`, `u32 as f32` | any | Nearest, ties to even. | Exact when the value is representable (all `abs(x)` up to 2^24); otherwise either neighbour (15.7.6). | Identical up to 2^24 in magnitude; above it at most 1 ULP, not measured. |
@@ -700,6 +698,22 @@ exponent is always a `u32`, so a literal exponent needs no suffix.
 condition, so the GPU may add in a different order than the source. The twin adds in the written order.
 Two correct programs can therefore differ by more than the per-operation bounds suggest, and a bound must be derived
 over the worst grouping.
+
+**Limitation: contraction (D22, D39, D326).** GUST does not forbid the GPU from fusing a product into a following
+sum or difference: the generated Slang carries no `precise` qualifier, slangc is called without a floating-point
+mode, and WGSL, the default route, has no way to forbid it (15.7.5 allows it). The CPU twin never fuses: Rust rounds
+`a * b` and then the sum. So `a * b + c` on the GPU may be the single rounding of a fused multiply-add where the
+twin has two, and a result may differ from the twin by the rounding of the product; where the product nearly
+cancels the addend, that is many units in the last place of the small result. Observed, not promised (a
+measurement of 2026-11-27, D326): on the NVIDIA RTX 5090 (driver 610.88) and the AMD
+Radeon 890M (driver 26.11.2), on the WGSL route and on the SPIR-V route, every probed `a * b + c` gave the fused
+result, in a multiply-add loop, in the Horner kernel of the polynomial benchmark and in saxpy; another driver,
+adapter or expression shape may differ, and a driver may fuse one occurrence and not another. Writing
+`a.mul_add(b, c)` asks for the fused form on both sides. There is no way today to ask for the unfused form on the
+GPU; forcing it on the SPIR-V route was measured to cost time in kernels bound by multiply-adds (D326).
+A GPU test in `crates/gust-wgpu/tests/math3.rs` (D328) prints which form each of its rows took and fails only on a
+result that is none of the fused form, the unfused form, or the product rounded to its other neighbour; on the
+RTX 5090, WGSL route, every row was fused.
 
 **Deriving a tolerance for a kernel (done for polynomial in m3.c and for the float kernels of the other examples in m3.e1 and m3.e2,
 see "Derived kernels" below).** An
@@ -1524,9 +1538,12 @@ coretests entry above has the same shape.
   (`a_tuple_of_a_struct_a_scalar_and_a_bool_from_a_module_function`); `map_gpu` returns resident vectors that feed
   the next maps, GPU against a host reference (`map_gpu_of_a_tuple_returns_resident_vectors_that_feed_the_next_map`);
   the async calls return the same tuple and the descriptor lists one output per element
-  (`the_async_calls_return_the_tuple_and_the_descriptor_has_every_output`). The `cpu` profile runs one tuple map against a
-  host reference in `tests/cpu-target` (`check-cpu-target`, one thread). The Radeon 890M half and the browser run of a
-  tuple `map_async` are owed.
+  (`the_async_calls_return_the_tuple_and_the_descriptor_has_every_output`). The `cpu` profile runs three tuple maps
+  against host references in `tests/cpu-target` (`check-cpu-target`): `divmod` (with a `bool` element and a broadcast
+  argument), `records::bump_flag` (a struct, a `bool` and a scalar element, with a broadcast argument) and `both_pair`
+  (the panic case). They run at 0, 1, 1000 and `MANY` elements with `GUST_CPU_THREADS` forced to 1, 3 and 4, the panic
+  of the lowest index is checked with two panics in different chunks, and a bad setting is an `InvalidThreads` `Err`,
+  also for an empty call. The Radeon 890M half and the browser run of a tuple `map_async` are owed.
 - **Multi-dimensional dispatch and the 2^32 rule** (m7.d, D102; `crates/gust-wgpu/tests/grid.rs`; Gpu). Label:
   **proven** for the cells, and for the zero extents.
   `cells_match_the_host_reference_on_the_gpu_and_on_the_twin` (ten two-dimensional extents, on and off the 16 x 16
@@ -2381,7 +2398,8 @@ of section 21 are lowered after the instances and before the validation, and tha
 error of it (GUST-E0129) for an instance ends in the same suffix, while the error of a hand-written kernel has no
 suffix. A generic kernel may take a `Columns<K>` parameter (section 21). The
 debug errors of section 20 (GUST-E0760 to GUST-E0763) name the instance in a generic kernel, found by the validator or by the walk. An
-error raised in a helper or a struct that several kernels share names whichever kernel was walked first. A generic kernel and its instances have no `#[variant]` and no `requires(..)` in this
+error the walk raises in a helper or a struct that several kernels share names whichever kernel was walked first; the
+validator's error there (GUST-E0761 for an assert in a helper among them) keeps the plain text. A generic kernel and its instances have no `#[variant]` and no `requires(..)` in this
 release. A method name that an instance type shares with an inherent method of its own, or with a method of another trait
 it implements, is GUST-E0328 (a module-wide rule): that is what keeps `row.key()` the same method in the generic original
 and in the Slang of each instance.
@@ -2422,7 +2440,10 @@ runs the body in element order, stops at the first.
 
 **On the twin.** `gpu_assert!(c)` is `assert!(c)` on the host, so the twin panics at the first failing element in
 ascending id. That is a difference of reporting, not of values: the GPU keeps going and reports every failing element up
-to the capacity. Under `GUST_DEBUG=1` the twin is unchanged.
+to the capacity. Under `GUST_DEBUG=1` the twin is unchanged. With the switch off the twin of an asserting kernel runs
+in the Unit suite (`gust::debug` test `the_twin_of_an_asserting_kernel_is_assert_and_otherwise_the_kernel_without_it`,
+m14.g3a2): it panics on a failing element with the `assert!` text, and writes what the kernel without the assert writes
+otherwise.
 
 **Limits of this slice.** A kernel built with `GUST_DEBUG=1` runs as one dispatch that the host waits for, on a native
 device (`HeadlessDevice::submit_batch` binds a leased buffer, waits, reads and decodes it; a batch of several
@@ -2436,12 +2457,26 @@ refused by the shape classifier as GUST-E0723 in both builds; the emitter keeps 
 defence, which no source reaches through `#[gpu_module]`. In an instance of a generic kernel (section 19) each of these
 errors names the instance, its generic kernel and its type map.
 
-**A condition with a side effect.** The condition is meant to be a pure test. If it has an effect (an atomic call, or a
-block that assigns a local, as in `gpu_assert!({ x += 1; x < 4u32 })`), the twin runs it always (`assert!` evaluates its
-condition), the GPU build with the switch off never runs it, and the GPU build with the switch on runs it. The GPU
-result then differs from the twin's in the same build, and the two GPU builds differ from each other. This slice does
-not refuse it; D39 allows a documented difference, and this is that documentation. Write the effect as a statement
-before the assert and test the value it left.
+**A condition with a side effect.** The condition is meant to be a pure test. If it has an effect (an atomic call), the
+twin runs it always (`assert!` evaluates its condition), the GPU build with the switch off never runs it, and the GPU
+build with the switch on runs it. The GPU result then differs from the twin's in the same build, and the two GPU builds
+differ from each other. This slice does not refuse it; D39 allows a documented difference, and this is that
+documentation. Write the effect as a statement before the assert and test the value it left.
+
+**What a condition may be (m14.g3a2).** Both builds accept exactly the conditions the switch-on emitter accepts. The
+validator runs the emitter's own check on the condition of every `gpu_assert!`, with the switch on or off, so a
+construct the emitter has no lowering for is refused with the same code and text in both builds: a block, whatever it
+holds (`gpu_assert!({ let y = x + 1u32; y < 4u32 })`, a statement macro inside it included), an `if` that gives a value
+and a comparison of arrays (a local, a constant or a field) are GUST-E0811 with the switch off as well, where before a
+block was accepted and ran on the twin only. A macro as the whole condition is the validator's GUST-E0313 in both
+builds. Limit: a `Workgroup<[T; N]>` parameter compared in a condition is refused with the switch on only (under the
+`spirv-route` guards), because the validator's array table does not hold it. A
+`return`, a `break` or a `continue` that leaves the condition (`gpu_assert!({ if c { return; } true })`) keeps its own
+text, GUST-E0760, in both builds: its meaning on the twin (a return from the kernel or a jump in its loop) has no
+counterpart on the GPU. A `break` or `continue` in the iterable of a `for` or the test of a `while` belongs to the
+code around that loop, so it leaves the condition. A loop or a labelled block written inside the condition keeps its
+own jumps, and a closure, an `async` block or a nested item keeps its own `return`; the condition is then judged by the
+emitter's check like any other (a block that holds them is GUST-E0811).
 
 ## 21. Column groups (m14.c1, D314)
 

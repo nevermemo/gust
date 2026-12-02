@@ -946,32 +946,45 @@ fn a_plain_result_keeps_its_names_and_its_calls() {
 }
 
 #[test]
-fn the_cpu_profile_runs_a_tuple_through_the_run_impl_on_one_thread() {
+fn the_cpu_profile_runs_a_tuple_in_parallel_pieces() {
     let text = expanded(BOUNDS, Profile::Cpu);
     assert!(!text.contains("gust_wgpu"), "no GPU API: {text}");
-    assert!(
-        !text.contains("__gust_map_cpu_chunk"),
-        "no chunk body: {text}"
-    );
-    assert!(
-        !text.contains("run_map_into_vec"),
-        "no parallel runner: {text}"
-    );
-    assert!(
-        text.contains("::gust::cpu::parallel::map_threads(__gust_n)"),
-        "{text}"
-    );
-    assert!(
-        text.contains("map_kernel::dispatch("),
-        "the cpu profile dispatches through the kernel's own dispatch: {text}"
-    );
-    // The thread setting is checked before the empty return, as the parallel call checks it.
+    // The same parallel path as a plain result: the thread count, the chunk body, one runner over a run of tuples.
+    for needle in [
+        "::gust::cpu::parallel::map_threads(__gust_n)",
+        "::gust::cpu::parallel::require_own_index::<map_kernel>();",
+        "pubfn__gust_map_cpu_chunk(",
+        "__gust_chunk:&mut[(::core::primitive::f32,::core::primitive::u32,::core::primitive::u32,)],",
+        "let(__gust_r0,__gust_r1,__gust_r2,)=bounds(__gust_x0,__gust_x1);",
+        "__gust_chunk[(__gust_i-__gust_lo)asusize]=(__gust_r0,__gust_r1,u32::from(__gust_r2),);",
+        "::gust::cpu::parallel::zero::<::core::primitive::u32>(__gust_device)",
+        "::gust::cpu::parallel::run_map_chunked(&mut__gust_out,__gust_threads,",
+        "__gust_map_cpu_chunk(__gust_lo,__gust_hi,__gust_s0,__gust_s1,__gust_chunk,__gust_cur)",
+        "__gust_host2.push(__gust_part2!=0u32);",
+        "::core::result::Result::Ok((__gust_host0,__gust_host1,__gust_host2))",
+    ] {
+        assert!(text.contains(needle), "missing {needle}: {text}");
+    }
+    // No trip through the sequential `Run` impl.
+    for absent in ["map_kernel::dispatch(", "::submit(", "__GustD"] {
+        assert!(!text.contains(absent), "the cpu map must not have {absent}");
+    }
+    // The thread setting is checked before the empty return, as for a plain result.
     let check = text.find("map_threads(__gust_n)").unwrap();
     let empty = text.find("if__gust_n==0u32").unwrap();
     assert!(check < empty, "{text}");
-    // A plain result keeps the parallel chunks.
+    // An empty call returns a tuple of empty `Vec`s.
+    assert!(
+        text.contains(
+            "return::core::result::Result::Ok((::std::vec::Vec::new(),::std::vec::Vec::new(),::std::vec::Vec::new()));"
+        ),
+        "{text}"
+    );
+    // A plain result keeps its runner and has no tuple code; every other profile has no cpu runner at all.
     let plain = expanded(SAXPY, Profile::Cpu);
-    assert!(plain.contains("__gust_map_cpu_chunk") && plain.contains("run_map_into_vec"));
+    assert!(plain.contains("run_map_into_vec") && !plain.contains("run_map_chunked"));
+    assert!(!plain.contains("parallel::zero"));
+    assert!(!expanded(BOUNDS, Profile::Other).contains("gust::cpu::parallel"));
 }
 
 #[test]

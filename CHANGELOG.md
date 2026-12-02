@@ -12,7 +12,27 @@ breaks existing code bumps the minor version, and the promise is described in th
   still allocated and bound and the member fallback still works. A block that returns or later reads the first result
   expands as before. An `f32` chain keeps its store: without it the fused kernel contracted across the stage boundary
   on the RTX 5090 (288 of 1000 rows differed for a sum). Not timed as built.
-
+- Tests only (m14.tmaw, D328): the browser page of `web-vector-add` runs the `map_async` of a function with a
+  tuple result (the run D319 owed), and a GPU test observes `a * b + c` as fused, unfused or rounded to the other
+  neighbour (D326); no library or emitter change.
+- Internal tooling (m14.gsb1, D327): `cargo xtask test --suite Unit` and `--suite Slangc` take `--skip-bench`, which
+  leaves out the four steps of the benchmark workspace `bench/`, and `--only-bench`, which runs only them.
+- `map` with several outputs, slice 2 (m14.mapmo2, D324): under `GUST_PROFILE=cpu` a map whose function
+  returns a tuple now runs in parallel chunks of the output like a plain result, with the same `GUST_CPU_THREADS` rule
+  and errors and the same lowest-index panic rule; each chunk writes element `i` of every output at once and the
+  pieces are unzipped into one `Vec` per element (one extra copy, `cpu` profile only). The values are the ones one
+  thread gives. CPU path only: the Radeon 890M and every GPU path are not involved, and no speed is claimed.
+- Changed: `gpu_assert!` closes four of its open limits (m14.g3a2, D323). A condition that leaves itself with `return`,
+  `break` or `continue` (`gpu_assert!({ if c { return; } true })`) is refused by name, GUST-E0760, with the switch on or
+  off; before, the switch off accepted it and the twin returned from the function. Any other condition that the
+  switch-on build refuses (a block, whatever it holds, an `if` that gives a value, a comparison of arrays) is now
+  refused the same way with the switch off, with the same code and text (GUST-E0811); a macro as the whole condition
+  is GUST-E0313 in both builds. One array is not seen with the switch off: a `Workgroup<[T; N]>` parameter under the
+  `spirv-route` guards. GUST-E0761 (an assert in a closure of a generic kernel) and GUST-E0762 (no binding left) raised
+  inside an instance already named it since D315; that is now pinned by tests next to a hand-written kernel that
+  keeps its plain text. The host `assert!` twin of an asserting kernel now runs in the Unit suite, and the closure refusals of
+  GUST-E0761 (`par_for!`, `gpu_task!`, `gpu_batch!`) have `check-ui` fixtures. The switch-off build emits what it did
+  before; only a condition it used to accept and the switch-on build refuses is a new error.
 - Internal tooling (m14.gsp1, D321): `cargo xtask check-cpu` builds the test binaries of all its packages in one
   cargo call before the counted runs.
 - Added the `chain` command to `gust-bench` and read the built `fuse(on);` chain with it (m14.pfcm1b, D320). Measured

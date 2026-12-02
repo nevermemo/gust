@@ -1,7 +1,7 @@
 use super::{
-    BENCH_ADAPTER_TESTS, DIFFTEST_FMT, DIFFTEST_UNIT_STEPS, NamedTests, Step, Suite, TestRequest,
-    parse_test_args, plan_suite, run_label, run_step_with, step_time_line, test_command,
-    timing_summary,
+    BENCH_ADAPTER_TESTS, BENCH_UNIT_STEPS, BenchSelect, DIFFTEST_FMT, DIFFTEST_UNIT_STEPS,
+    NamedTests, Step, Suite, TestRequest, parse_test_args, plan_suite, run_label, run_step_with,
+    step_time_line, test_command, timing_summary,
 };
 use crate::gpu_jobs::{
     End, JOB_TIME_LIMIT, Job, JobOutput, Process, block, call_with, is_package_variable, judge,
@@ -474,7 +474,7 @@ fn slangc_is_unit_plus_the_core_library_tests_and_requires_slangc() {
 
 #[test]
 fn skip_difftest_leaves_out_exactly_the_harness_steps_and_says_which() {
-    let (run, skipped) = plan_suite(Suite::Unit, true).unwrap();
+    let (run, skipped) = plan_suite(Suite::Unit, true, BenchSelect::All).unwrap();
     assert_eq!(skipped, DIFFTEST_UNIT_STEPS.to_vec());
     assert_eq!(run.len() + skipped.len(), Suite::Unit.steps().len());
     assert!(run.iter().all(|step| !DIFFTEST_UNIT_STEPS.contains(step)));
@@ -494,16 +494,17 @@ fn skip_difftest_leaves_out_exactly_the_harness_steps_and_says_which() {
     assert_eq!(unit[unit.len() - 4].label(), fmt);
     assert!(run.iter().any(|step| step.label() == fmt));
     // Without the flag nothing is left out; the Slangc suite carries the same steps.
-    let (all, none) = plan_suite(Suite::Unit, false).unwrap();
+    let (all, none) = plan_suite(Suite::Unit, false, BenchSelect::All).unwrap();
     assert_eq!((all, none.len()), (Suite::Unit.steps(), 0));
-    let (slangc, skipped) = plan_suite(Suite::Slangc, true).unwrap();
+    let (slangc, skipped) = plan_suite(Suite::Slangc, true, BenchSelect::All).unwrap();
     assert_eq!(skipped, DIFFTEST_UNIT_STEPS.to_vec());
     assert!(slangc.contains(&Step::RequireTool("slangc")));
     assert!(slangc.iter().any(|step| step.label() == fmt));
 }
 
 /// The fixture workspace `tests/precompiled` is checked by the CI job `precompiled` with two commands; the Unit suite
-/// runs the same two, and `--skip-difftest` (which is about the harness crate) keeps them. The commands are read from
+/// runs the same two, and `--skip-difftest` (which is about the harness crate) and `--skip-bench` (the group of
+/// `bench/`) keep them. The commands are read from
 /// the workflow, so the two cannot drift apart.
 #[test]
 fn the_precompiled_fixture_fmt_and_clippy_are_unit_steps_with_the_commands_of_ci() {
@@ -517,7 +518,7 @@ fn the_precompiled_fixture_fmt_and_clippy_are_unit_steps_with_the_commands_of_ci
         "cargo clippy --locked --manifest-path tests/precompiled/Cargo.toml --workspace --all-targets -- -D warnings",
     ];
     let job = job_text(&ci, "precompiled");
-    let (run, skipped) = plan_suite(Suite::Unit, true).unwrap();
+    let (run, skipped) = plan_suite(Suite::Unit, true, BenchSelect::Skip).unwrap();
     let labels: Vec<String> = run.iter().map(|step| step.label()).collect();
     for command in commands {
         assert!(job.contains(&format!("          {command}\n")), "{command}");
@@ -543,7 +544,7 @@ fn the_bench_workspace_fmt_clippy_tests_and_pre_check_are_unit_steps() {
         "cargo clippy --locked --manifest-path bench/Cargo.toml --workspace --all-targets -- -D warnings",
         "cargo run --locked --quiet -p cargo-gust -- check --manifest-path bench/gust-bench-pre/Cargo.toml --allow-slang-mismatch",
     ];
-    let (run, skipped) = plan_suite(Suite::Unit, true).unwrap();
+    let (run, skipped) = plan_suite(Suite::Unit, true, BenchSelect::All).unwrap();
     let labels: Vec<String> = run.iter().map(|step| step.label()).collect();
     let slangc = Suite::Slangc.steps();
     for command in commands {
@@ -620,12 +621,15 @@ fn skip_difftest_leaves_out_the_batch_of_the_gpu_suite_and_nothing_else() {
         Some(&batch),
         "the default Gpu suite ends with the batch"
     );
-    let (run, skipped) = plan_suite(Suite::Gpu, true).unwrap();
+    let (run, skipped) = plan_suite(Suite::Gpu, true, BenchSelect::All).unwrap();
     assert_eq!(skipped, vec![batch]);
     assert_eq!(run, gpu[..gpu.len() - 1].to_vec());
     assert_eq!(batch.label(), "cargo xtask check-difftest");
     // Without the flag nothing is left out, and the flag after the suite name parses for Gpu as it does for Unit.
-    assert_eq!(plan_suite(Suite::Gpu, false).unwrap(), (gpu, Vec::new()));
+    assert_eq!(
+        plan_suite(Suite::Gpu, false, BenchSelect::All).unwrap(),
+        (gpu, Vec::new())
+    );
     assert_eq!(
         parse_test_args(&[
             "--suite".to_owned(),
@@ -636,6 +640,7 @@ fn skip_difftest_leaves_out_the_batch_of_the_gpu_suite_and_nothing_else() {
         TestRequest::Suite {
             suite: Suite::Gpu,
             skip_difftest: true,
+            bench: BenchSelect::All,
             gpu_jobs: None
         }
     );
@@ -644,7 +649,7 @@ fn skip_difftest_leaves_out_the_batch_of_the_gpu_suite_and_nothing_else() {
 #[test]
 fn skip_difftest_is_an_error_where_there_is_nothing_to_skip_and_a_flag_after_the_suite() {
     for suite in [Suite::Cpu, Suite::Spirv, Suite::Reflect, Suite::Full] {
-        let error = plan_suite(suite, true).unwrap_err();
+        let error = plan_suite(suite, true, BenchSelect::All).unwrap_err();
         assert!(error.contains("--skip-difftest"), "{error}");
     }
     let owned = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
@@ -657,6 +662,196 @@ fn skip_difftest_is_an_error_where_there_is_nothing_to_skip_and_a_flag_after_the
         let error = test_command(&args).unwrap_err();
         assert!(error.contains("[--skip-difftest]"), "{error}");
     }
+}
+
+/// `--skip-bench` and `--only-bench` split the Unit and Slangc suites into two parts: the four steps of the benchmark
+/// workspace, and the rest. Together they are the whole suite, each step once and in the suite's order, and the group is
+/// contiguous, so a gate that runs the two parts in two chains runs exactly what one run of the suite does (m14.gsb1).
+#[test]
+fn the_bench_flags_split_the_suite_into_the_bench_steps_and_the_rest_with_nothing_lost() {
+    for suite in [Suite::Unit, Suite::Slangc] {
+        let all = suite.steps();
+        let (run, skipped) = plan_suite(suite, false, BenchSelect::Skip).unwrap();
+        let (only, rest) = plan_suite(suite, false, BenchSelect::Only).unwrap();
+        assert_eq!(skipped, BENCH_UNIT_STEPS.to_vec(), "{}", suite.name());
+        assert_eq!(only, BENCH_UNIT_STEPS.to_vec(), "{}", suite.name());
+        assert_eq!(run, rest, "{}", suite.name());
+        assert_eq!(run.len() + only.len(), all.len(), "{}", suite.name());
+        // The group sits in one piece in the suite; the two parts put back together are the suite.
+        let at = all
+            .iter()
+            .position(|step| *step == BENCH_UNIT_STEPS[0])
+            .unwrap();
+        assert_eq!(all[at..at + only.len()], only[..], "{}", suite.name());
+        let mut joined = run[..at].to_vec();
+        joined.extend(only.iter().copied());
+        joined.extend(run[at..].iter().copied());
+        assert_eq!(joined, all, "{}", suite.name());
+        // Nothing of the group is left in the other part, and the group is not repeated in the suite.
+        // A step of the benchmark workspace that is not in the group would stay in the `--skip-bench` part and be run
+        // by no `--only-bench`: no step left in that part names `bench/` in its label (its manifest path).
+        for step in &run {
+            assert!(
+                !step.label().contains("bench/"),
+                "{}: a bench/ step is missing from BENCH_UNIT_STEPS: {}",
+                suite.name(),
+                step.label()
+            );
+        }
+        for step in BENCH_UNIT_STEPS {
+            assert!(!run.contains(&step), "{}: {}", suite.name(), step.label());
+            assert_eq!(all.iter().filter(|each| **each == step).count(), 1);
+        }
+        // With the other flag too: the harness steps leave as well, the rest keeps its order.
+        let (both, left_out) = plan_suite(suite, true, BenchSelect::Skip).unwrap();
+        let expected: Vec<Step> = all
+            .iter()
+            .copied()
+            .filter(|step| !BENCH_UNIT_STEPS.contains(step) && !DIFFTEST_UNIT_STEPS.contains(step))
+            .collect();
+        assert_eq!(both, expected, "{}", suite.name());
+        assert_eq!(
+            left_out.len(),
+            BENCH_UNIT_STEPS.len() + DIFFTEST_UNIT_STEPS.len()
+        );
+        // The `--skip-difftest` split of the same suite is untouched by the bench flags.
+        assert_eq!(
+            plan_suite(suite, true, BenchSelect::All).unwrap().1,
+            DIFFTEST_UNIT_STEPS.to_vec()
+        );
+    }
+    // Exactly the four commands of `bench/`, in order, with the tests in the tool-free environment of the Unit step; the
+    // fixture workspace `tests/precompiled` and the Gpu suite's adapter tests are not in the group.
+    let labels = BENCH_UNIT_STEPS.map(|step| step.label());
+    assert!(
+        labels[0].starts_with("cargo fmt --manifest-path bench/Cargo.toml"),
+        "{labels:?}"
+    );
+    assert!(
+        labels[1].starts_with("cargo clippy --locked --manifest-path bench/Cargo.toml"),
+        "{labels:?}"
+    );
+    assert!(
+        labels[2].starts_with(
+            "cargo test --locked --manifest-path bench/Cargo.toml -p gust-bench -- --exact --skip "
+        ) && labels[2].ends_with("[tool-free environment: no Slang, no helper, no Vulkan driver]"),
+        "{labels:?}"
+    );
+    assert!(
+        labels[3].contains("check --manifest-path bench/gust-bench-pre/Cargo.toml"),
+        "{labels:?}"
+    );
+    assert!(
+        BENCH_UNIT_STEPS
+            .iter()
+            .all(|step| !step.label().contains("tests/precompiled"))
+    );
+    let (run, _) = plan_suite(Suite::Unit, false, BenchSelect::Skip).unwrap();
+    assert!(
+        run.iter()
+            .any(|step| step.label().contains("tests/precompiled"))
+    );
+    assert!(
+        !Suite::Gpu
+            .steps()
+            .iter()
+            .any(|step| BENCH_UNIT_STEPS.contains(step))
+    );
+}
+
+/// The bench flags are errors where the suite has no such steps (never a silent no-op), and `--only-bench` refuses
+/// `--skip-difftest`; the parser reads them in any order, refuses the pair and a repeat, and the usage and the suite
+/// description name them.
+#[test]
+fn the_bench_flags_parse_refuse_bad_combinations_and_are_in_the_help_text() {
+    for suite in [
+        Suite::Cpu,
+        Suite::Spirv,
+        Suite::Reflect,
+        Suite::Gpu,
+        Suite::Full,
+    ] {
+        for (bench, flag) in [
+            (BenchSelect::Skip, "--skip-bench"),
+            (BenchSelect::Only, "--only-bench"),
+        ] {
+            let error = plan_suite(suite, false, bench).unwrap_err();
+            assert!(error.contains(flag), "{error}");
+        }
+    }
+    let error = plan_suite(Suite::Unit, true, BenchSelect::Only).unwrap_err();
+    assert!(
+        error.contains("--only-bench") && error.contains("--skip-difftest"),
+        "{error}"
+    );
+    let request = |args: &[&str]| parse_test_args(&strings(args));
+    let unit = |skip_difftest, bench| {
+        Ok(TestRequest::Suite {
+            suite: Suite::Unit,
+            skip_difftest,
+            bench,
+            gpu_jobs: None,
+        })
+    };
+    assert_eq!(
+        request(&["--suite", "Unit", "--skip-bench"]),
+        unit(false, BenchSelect::Skip)
+    );
+    assert_eq!(
+        request(&["--suite", "Unit", "--only-bench"]),
+        unit(false, BenchSelect::Only)
+    );
+    assert_eq!(
+        request(&["--suite", "Unit", "--skip-difftest", "--skip-bench"]),
+        unit(true, BenchSelect::Skip)
+    );
+    assert_eq!(
+        request(&["--suite", "Unit", "--skip-bench", "--skip-difftest"]),
+        unit(true, BenchSelect::Skip)
+    );
+    // The bad combination is refused by name, in either order, before anything is built.
+    for args in [
+        &["--suite", "Unit", "--skip-bench", "--only-bench"][..],
+        &["--suite", "Unit", "--only-bench", "--skip-bench"][..],
+        &[
+            "--suite",
+            "Unit",
+            "--skip-difftest",
+            "--only-bench",
+            "--skip-bench",
+        ][..],
+    ] {
+        let error = request(args).unwrap_err();
+        assert!(
+            error.contains("--skip-bench and --only-bench cannot be combined"),
+            "{args:?}: {error}"
+        );
+        assert!(test_command(&strings(args)).is_err());
+    }
+    for args in [
+        &["--suite", "Unit", "--only-bench", "--skip-difftest"][..],
+        &["--suite", "Unit", "--skip-difftest", "--only-bench"][..],
+    ] {
+        let error = request(args).unwrap_err();
+        assert!(
+            error.contains("--only-bench and --skip-difftest cannot be combined"),
+            "{args:?}: {error}"
+        );
+    }
+    // A repeated flag is the usage error, which names both flags.
+    for args in [
+        &["--suite", "Unit", "--skip-bench", "--skip-bench"][..],
+        &["--suite", "Unit", "--only-bench", "--only-bench"][..],
+    ] {
+        let error = request(args).unwrap_err();
+        assert!(
+            error.contains("usage:") && error.contains("[--skip-bench | --only-bench]"),
+            "{args:?}: {error}"
+        );
+    }
+    // The suite description names both flags, beside the step group they act on.
+    let covers = Suite::Unit.covers();
+    assert!(covers.contains("`--skip-bench`") && covers.contains("`--only-bench`"));
 }
 
 fn job_text(ci: &str, job: &str) -> String {
@@ -1582,6 +1777,7 @@ fn the_profile_argument_is_parsed_checked_and_only_for_the_gpu_suite() {
         Ok(TestRequest::Suite {
             suite: Suite::Unit,
             skip_difftest: true,
+            bench: BenchSelect::All,
             gpu_jobs: None
         })
     );
@@ -1590,6 +1786,7 @@ fn the_profile_argument_is_parsed_checked_and_only_for_the_gpu_suite() {
         Ok(TestRequest::Suite {
             suite: Suite::Gpu,
             skip_difftest: false,
+            bench: BenchSelect::All,
             gpu_jobs: None
         })
     );
@@ -2389,6 +2586,7 @@ fn the_gpu_jobs_flag_is_parsed_and_only_for_the_gpu_suite() {
         Ok(TestRequest::Suite {
             suite: Suite::Gpu,
             skip_difftest,
+            bench: BenchSelect::All,
             gpu_jobs,
         })
     };

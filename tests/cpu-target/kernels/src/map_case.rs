@@ -33,6 +33,13 @@ pub fn divmod(a: u32, b: u32) -> (u32, u32, bool) {
     (a / b, a % b, a % b < 1)
 }
 
+/// A tuple result whose two elements can panic in different ways (m14.mapmo2): `a % b` with `b == 0` and `a / c` with
+/// `c == 0`, as `both` has them for a plain result.
+#[gust::gpu_fn]
+pub fn both_pair(a: u32, b: u32, c: u32) -> (u32, u32) {
+    (a % b, a / c)
+}
+
 #[gust::gpu_fn]
 pub fn is_multiple(a: u32, b: u32) -> bool {
     a % b == 0
@@ -90,13 +97,14 @@ pub fn run() -> Result<(), String> {
     structs()?;
     wide_structs()?;
     tuples()?;
+    tuple_threads()?;
     println!("CPU target: map calls match (scale_add, pick, divmod tuple, {ELEMENTS} elements)");
     Ok(())
 }
 
-/// A tuple result on the `cpu` profile (m14.mapmo1, slice 1): `map` and `map_on` run the generated kernel's `Run` impl
-/// on one thread and return a tuple of `Vec`s, each against a host reference, at no element, one, a short call and a
-/// call long enough for several threads on a plain result.
+/// A tuple result on the `cpu` profile (m14.mapmo1, m14.mapmo2): `map` and `map_on` return a tuple of `Vec`s, each
+/// against a host reference, at no element, one, a short call and a call long enough for several threads (the
+/// machine's own thread count; `tuple_threads` forces the counts).
 fn tuples() -> Result<(), String> {
     for count in [0, 1, ELEMENTS, MANY] {
         let numbers: Vec<u32> = (0..count as u32).map(|i| i.wrapping_mul(2_654_435_761) >> 8).collect();
@@ -131,6 +139,165 @@ fn tuples() -> Result<(), String> {
         }) => Ok(()),
         other => Err(format!("divmod::map with a short argument returned {other:?}")),
     }
+}
+
+/// Every write of `GUST_CPU_THREADS` in this file goes through this lock, so two cases never overlap.
+static THREADS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Puts `GUST_CPU_THREADS` back to `before` when dropped, also when the body unwinds.
+struct RestoreThreads(Option<std::ffi::OsString>);
+
+impl RestoreThreads {
+    fn write(value: Option<&std::ffi::OsStr>) {
+        let name = gust::cpu::parallel::THREADS_VARIABLE;
+        // SAFETY: see `with_threads`.
+        unsafe {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+    }
+}
+
+impl Drop for RestoreThreads {
+    fn drop(&mut self) {
+        Self::write(self.0.as_deref());
+    }
+}
+
+/// Runs `body` with `GUST_CPU_THREADS` set to `value` (unset for `None`) and puts the old setting back, also on unwind.
+///
+/// The write is sound here for these reasons. Under `check-cpu-target` the case runs in the single-threaded `app`
+/// binary (E-a) or as `the_map_case_matches_its_host_references` among the other libtest threads of
+/// `cargo test -p kernels` (E-i). In that second run the other threads (par_for, texture, blend and variant tests) never
+/// read `GUST_CPU_THREADS`, since only a generated map calls `map_threads`, and the other readers of the environment in
+/// the process are Rust `std` calls, which take `std`'s environment lock; there is no foreign `getenv`. The lock above
+/// keeps the writes of this file apart, and the map's own worker threads are joined before each call returns. A future
+/// test in this crate that calls a map must take `THREADS_LOCK` too.
+fn with_threads<T>(value: Option<&str>, body: impl FnOnce() -> T) -> T {
+    let _lock = THREADS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _restore = RestoreThreads(std::env::var_os(gust::cpu::parallel::THREADS_VARIABLE));
+    RestoreThreads::write(value.map(std::ffi::OsStr::new));
+    body()
+}
+
+/// A tuple map with several threads forced (m14.mapmo2): `GUST_CPU_THREADS` of 1, 3 and 4 at 0, 1, 1000 and `MANY`
+/// elements (`MANY` is long enough for four threads), a broadcast argument, a `bool` element and a struct element,
+/// every value equal to a host reference exactly; the panic of the lowest index; and a bad setting as an `Err`.
+fn tuple_threads() -> Result<(), String> {
+    use records::Item;
+    for setting in ["1", "3", "4"] {
+        with_threads(Some(setting), || -> Result<(), String> {
+            for count in [0, 1, ELEMENTS, MANY] {
+                let items: Vec<Item> = (0..count)
+                    .map(|i| Item {
+                        weight: (i % 11) as f32 - 5.0,
+                        id: i as u32 % 97,
+                    })
+                    .collect();
+                let (bumped, even, sums) = records::bump_flag::map(&items, Broadcast(2.0))
+                    .map_err(|error| format!("records::bump_flag::map ({setting} threads, {count}): {error}"))?;
+                let got: Vec<(f32, u32)> = bumped.iter().map(|item| (item.weight, item.id)).collect();
+                let want: Vec<(f32, u32)> = items.iter().map(|item| (item.weight * 2.0, item.id + 1)).collect();
+                if got != want
+                    || even != items.iter().map(|item| item.id % 2 == 0).collect::<Vec<_>>()
+                    || sums != items.iter().map(|item| item.weight + 2.0).collect::<Vec<_>>()
+                {
+                    return Err(format!(
+                        "records::bump_flag::map differs from the host reference ({setting} threads, {count} elements)"
+                    ));
+                }
+                let numbers: Vec<u32> = (0..count as u32).map(|i| i.wrapping_mul(2_654_435_761) >> 8).collect();
+                let (quotients, remainders, multiples) = divmod::map(&numbers, Broadcast(5))
+                    .map_err(|error| format!("divmod::map ({setting} threads, {count}): {error}"))?;
+                if quotients != numbers.iter().map(|a| a / 5).collect::<Vec<_>>()
+                    || remainders != numbers.iter().map(|a| a % 5).collect::<Vec<_>>()
+                    || multiples != numbers.iter().map(|a| a % 5 == 0).collect::<Vec<_>>()
+                {
+                    return Err(format!(
+                        "divmod::map differs from the host reference ({setting} threads, {count} elements)"
+                    ));
+                }
+            }
+            Ok(())
+        })?;
+    }
+    with_threads(Some("4"), || {
+        let threads = gust::cpu::parallel::map_threads(MANY as u32).map_err(|error| error.to_string())?;
+        if threads != 4 {
+            return Err(format!("GUST_CPU_THREADS=4 gave {threads} threads for {MANY} elements"));
+        }
+        tuple_panics_report_the_lowest_index()
+    })?;
+    // A bad setting is the same `Err` as for a plain result, before anything is computed, even for a call of no element.
+    let numbers: Vec<u32> = (0..ELEMENTS as u32).collect();
+    for bad in ["0", "abc", "-2"] {
+        let outcome = with_threads(Some(bad), || divmod::map(&numbers, Broadcast(3)));
+        let named = matches!(
+            outcome.as_ref().err().and_then(|error| error.downcast_ref::<gust::cpu::Error>()),
+            Some(gust::cpu::Error::InvalidThreads { value }) if value == bad
+        );
+        if !named {
+            return Err(format!("divmod::map with GUST_CPU_THREADS={bad:?} returned {:?}", outcome.map(|_| ())));
+        }
+        let empty = with_threads(Some(bad), || divmod::map(&numbers[..0], Broadcast(3)));
+        let named = matches!(
+            empty.as_ref().err().and_then(|error| error.downcast_ref::<gust::cpu::Error>()),
+            Some(gust::cpu::Error::InvalidThreads { value }) if value == bad
+        );
+        if !named {
+            return Err(format!(
+                "an empty divmod::map with GUST_CPU_THREADS={bad:?} returned {:?}",
+                empty.map(|_| ())
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The tuple counterpart of `panics_report_the_lowest_index`: `b == 0` panics with "remainder" and `c == 0` with
+/// "divide by zero", one in the second chunk and the other in the last (four threads are set by the caller), in both
+/// orders; the lower index must be the one that comes out and nothing is returned; the next call is clean.
+fn tuple_panics_report_the_lowest_index() -> Result<(), String> {
+    let numbers: Vec<u32> = (0..MANY as u32).map(|i| i.wrapping_mul(2_654_435_761) >> 8).collect();
+    let divisors: Vec<u32> = (0..MANY as u32).map(|i| i % 7 + 1).collect();
+    let size = MANY.div_ceil(4);
+    let low = (size + 5).min(MANY - 10);
+    let high = MANY - 3;
+    let clean: Vec<u32> = (0..MANY as u32).map(|i| i % 5 + 1).collect();
+
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut texts = Vec::new();
+    for (remainder_at, divide_at, expected) in [(low, high, "remainder"), (high, low, "divide by zero")] {
+        let mut remainders = divisors.clone();
+        remainders[remainder_at] = 0;
+        let mut divides = clean.clone();
+        divides[divide_at] = 0;
+        let panicked = catch_unwind(AssertUnwindSafe(|| both_pair::map(&numbers, &remainders, &divides)));
+        texts.push((expected, panicked.map_err(|payload| panic_text(&*payload))));
+    }
+    std::panic::set_hook(hook);
+
+    for (expected, outcome) in texts {
+        match outcome {
+            Err(text) if text.contains(expected) => {}
+            Err(text) => {
+                return Err(format!("both_pair::map reported {text:?} where the lowest index panics with {expected:?}"));
+            }
+            Ok(_) => return Err("both_pair::map with zero divisors returned a value".to_owned()),
+        }
+    }
+    let (rems, quots) =
+        both_pair::map(&numbers, &divisors, &clean).map_err(|error| format!("both_pair::map after a panic: {error}"))?;
+    let all_match = rems.iter().zip(&quots).zip(numbers.iter().zip(divisors.iter().zip(&clean))).all(
+        |((rem, quot), (a, (b, c)))| *rem == a % b && *quot == a / c,
+    );
+    if !all_match {
+        return Err("both_pair::map after a panic differs from the host reference".to_owned());
+    }
+    Ok(())
 }
 
 /// The parallel path (a long input, several chunks on a machine with the threads), the `bool` result, the lowest
@@ -223,6 +390,15 @@ pub mod records {
         bumped.weight = item.weight * k;
         bumped.id = item.id + 1u32;
         bumped
+    }
+
+    /// A tuple result with a struct, a `bool` and a scalar element, and a broadcast argument (m14.mapmo2).
+    #[gust::gpu_fn]
+    pub fn bump_flag(item: Item, k: f32) -> (Item, bool, f32) {
+        let mut bumped = item;
+        bumped.weight = item.weight * k;
+        bumped.id = item.id + 1u32;
+        (bumped, item.id % 2u32 == 0u32, item.weight + k)
     }
 
     #[gust::gpu_fn]

@@ -1564,7 +1564,32 @@ impl<'ast> Visit<'ast> for RestrictedVisitor {
                             ));
                             return;
                         }
+                        // A block in the condition has no lowering of its own, so a jump out of it has no meaning
+                        // that holds in both builds (m14.g3a2).
+                        if let Some(word) = crate::slang::debug::escaping_exit(&condition) {
+                            self.errors.push(crate::diagnostics::error(
+                                Code::GpuAssertForm,
+                                &item.mac,
+                                format!(
+                                    "a `gpu_assert!` condition cannot `{word}` out of itself: it is a test that gives \
+                                     a value, not a statement; compute the value in a `let` before the assert"
+                                ),
+                            ));
+                            return;
+                        }
+                        let before = self.errors.count();
                         self.visit_expr(&condition);
+                        // What the emitter refuses in a condition with the switch on is refused with it off too
+                        // (m14.g3a2): the build must accept the same asserts either way.
+                        if self.errors.count() == before
+                            && let Err(error) = crate::slang::debug::check_condition(
+                                &condition,
+                                &self.array_lens,
+                                &self.methods.array_fields,
+                            )
+                        {
+                            self.errors.push(error);
+                        }
                     }
                     Err(error) => self.errors.push(error),
                 }

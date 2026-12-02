@@ -87,6 +87,15 @@ rather than writing an empty directory.
 `gust-bench dump-kernels --out DIR` (a `slang-runtime` build) writes each kernel's Slang source, the WGSL and the SPIR-V
 that slangc makes of it, for diffing the two routes; the Slang source of a `spirv-route` build is the one that route emits.
 
+`gust-bench chain` (a `slang-runtime` build) times a producer-consumer chain of two free stages, where the second reads
+the first's result at its own index, in arms that differ only in how the pair is written: the stages as written, the
+same text under `fuse(on);` (the built kept-store kernel), a hand-written kernel and a control copy. Subcommands:
+`run --out FILE --seed 11|22|33|44 (--group G | --cells ID,ID)`, `form-probe`, `control` and `cells` (lists the cell ids,
+no GPU); the usage text of `gust-bench chain` has every flag. It records GPU time and host frame time on the adapter
+it is given (`--adapter NAME`); its timed cells use `u32` columns. The bench is the instrument; the readings are taken from its JSON output by a
+separate judge script. The reading as built, on the RTX 5090 only, is in `docs/SEMANTICS.md` (the chain paragraph of
+the fused pair).
+
 ## Groups and builds
 
 A run is one **group**, chosen by `--group publishable|spirv|ablation` (default `publishable` in the WGSL build, `spirv` in the `spirv-route` build) and written into the run file

@@ -3,6 +3,7 @@
 
 use core::any::Any;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{CpuBuffer, CpuDevice, CpuJob, CpuUniform, Error};
@@ -59,6 +60,23 @@ impl CpuEncoder {
     }
 }
 
+/// What a CPU frame recorded into a caller's encoder keeps until the caller reports its run: the flag that the last step
+/// of the encoder sets. The twin's counterpart of the GPU's epoch word: a set flag means every step before it ran (the
+/// steps run in order and stop at the first failure), an unset one is the safe answer.
+#[doc(hidden)]
+pub struct CpuEncoded {
+    ran: Arc<AtomicBool>,
+}
+
+/// What a submitted CPU frame waits for. Nothing: the steps ran when the encoder was run. For a frame recorded into a
+/// caller's encoder it holds the flag that says whether its encoder ran (the token the caller reports can be any job, as
+/// on the GPU any submission index, so the token says nothing of this frame).
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct CpuSubmission {
+    ran: Option<Arc<AtomicBool>>,
+}
+
 /// A reserved read-back on the CPU: the buffer, and where the copy made at `submit` is left.
 #[doc(hidden)]
 pub struct CpuRead<T: GpuPod> {
@@ -71,9 +89,9 @@ impl BatchDevice for CpuDevice {
     type Frame = CpuFrame;
     type Encoder = CpuEncoder;
     type Token = CpuJob;
-    type Encoded = ();
+    type Encoded = CpuEncoded;
     type Read<T: GpuPod> = CpuRead<T>;
-    type Submission = CpuJob;
+    type Submission = CpuSubmission;
 
     fn fuses(&self, _kernel: &crate::KernelDescriptor) -> bool {
         self.fuses
@@ -165,34 +183,57 @@ impl BatchDevice for CpuDevice {
         }));
     }
 
-    fn submit_frame(&self, _frame: CpuFrame, encoder: CpuEncoder) -> Result<CpuJob, Error> {
-        encoder.run(self)
+    fn submit_frame(&self, _frame: CpuFrame, encoder: CpuEncoder) -> Result<CpuSubmission, Error> {
+        encoder.run(self)?;
+        Ok(CpuSubmission { ran: None })
     }
 
-    fn encoded_frame(&self, _frame: CpuFrame, _encoder: &mut CpuEncoder) -> Result<(), Error> {
-        Ok(())
+    fn encoded_frame(
+        &self,
+        _frame: CpuFrame,
+        encoder: &mut CpuEncoder,
+    ) -> Result<CpuEncoded, Error> {
+        // The last step of the encoder: when it ran, every step the frame recorded before it ran.
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        encoder.steps.push(Box::new(move |_| {
+            flag.store(true, Ordering::Release);
+            Ok(())
+        }));
+        Ok(CpuEncoded { ran })
     }
 
-    fn encoded_submitted(&self, (): (), token: &CpuJob) -> CpuJob {
-        *token
+    fn encoded_submitted(&self, encoded: CpuEncoded, _token: &CpuJob) -> CpuSubmission {
+        CpuSubmission {
+            ran: Some(encoded.ran),
+        }
+    }
+
+    fn encoder_ran(&self, submission: &CpuSubmission) -> Option<bool> {
+        Some(
+            submission
+                .ran
+                .as_ref()
+                .is_none_or(|ran| ran.load(Ordering::Acquire)),
+        )
     }
 
     fn begin_read<T: GpuPod + Send>(
         &self,
         read: CpuRead<T>,
-        _submission: &CpuJob,
+        _submission: &CpuSubmission,
     ) -> BoxFuture<Result<Option<Vec<T>>, map::Error>> {
         let CpuRead { values, .. } = read;
         // `None` when the copy step never ran: the caller's encoder was dropped, or never run.
         Box::pin(async move { Ok(values.lock().unwrap_or_else(PoisonError::into_inner).take()) })
     }
 
-    fn completion(&self, _submission: &CpuJob) -> BoxFuture<Result<(), map::Error>> {
+    fn completion(&self, _submission: &CpuSubmission) -> BoxFuture<Result<(), map::Error>> {
         Box::pin(async { Ok(()) })
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn wait(&self, _submission: &CpuJob) -> Result<(), Error> {
+    fn wait(&self, _submission: &CpuSubmission) -> Result<(), Error> {
         Ok(())
     }
 }

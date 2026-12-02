@@ -1,5 +1,5 @@
-//! `gust-bench chain`: the producer-consumer chain spike, the 5090 half (m14.pfpc0). Registration:
-//! `plans/perf/prereg-pfpc0.md`; the bench is only the instrument, the readings are the judge's (`plans/perf/pfpc0_judge.py`).
+//! `gust-bench chain`: the producer-consumer chain spike, the 5090 half (m14.pfpc0). The bench is
+//! only the instrument of the spike's registration; the readings are its judge script's, kept outside the repository.
 //!
 //! A chain is a stage `p` and a stage `q` that reads `p` at the reader's own index (`q[i] = g(p[i], ..)`); a chain of 3 adds
 //! `r[i] = h(q[i], ..)`. Each timed cell is one chain, one weight and one row count, with four timed arms (registration
@@ -22,7 +22,7 @@
 //! with the CPU twin's batch, which runs the members as written. The twin is recomputed per call (no cache); inside one call
 //! a twin that an earlier cell computed is reused (the forms cell reads the twin of the light chain of 2 at its size).
 //!
-//! The closing series of the built chain (m14.pfcm1b, `plans/perf/prereg-pfcm1b.md`, cells set `b`) adds two kinds of cell to
+//! The closing series of the built chain (m14.pfcm1b, cells set `b`) adds two kinds of cell to
 //! the same four slots. A built cell `B2-<weight>-n<rows>` holds `U` (the stages as written, no fuse clause), `B` (the same text
 //! with `fuse(on);`, the built kept-store chain), `K_s` (the hand kernel, in the slot E) and `U2`. The Q8 cell
 //! `BE-light-n16777216` holds `E_p`, `E_b` (a superset kernel: a scatter of `p` and `q` that stores `p` only on a path no row

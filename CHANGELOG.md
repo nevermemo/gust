@@ -7,14 +7,44 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added the `chain` command to `gust-bench` and read the built `fuse(on);` chain with it (m14.pfcm1b, D320). Measured
+  as built, on the RTX 5090 only, `u32` columns: at 2^24 rows the GPU time of the fused pair read 0.84 of the block as
+  written for a light pair (seeds 0.826 to 0.851) and 0.98 for a pair of 64-step stages. This is GPU time of the pass,
+  not a frame, host or end-to-end time; `f32` chains were not timed and the Radeon 890M is not measured.
+- Encoded frames stop re-recording every parameter (m14.s2cs, D318): a frame recorded into a caller's encoder
+  (`FrameRun::encode`) used to record again, in every later frame, the extent records of each parameter that an encoded
+  frame had set, until a frame made by `submit` cleared the list. Now the parameters of a reported frame are recorded
+  again only until the epoch word of that frame, or of a later one, says that its encoder ran; the device is asked
+  without waiting (on the CPU twin the answer is known at the next frame, on the GPU a few frames later). A stream of
+  encoded frames that reserves no ticket and reads through a `View` therefore stops recording parameters it has
+  already put on the device. A frame that was dropped or failed needs a frame after it, and a refused one is never
+  confirmed. New provided, hidden method `BatchDevice::encoder_ran` (default `None`: the stale parameters are then
+  recorded in every frame, as before, and up to four submissions are kept alive). `FrameRun::encode` and `submit` may
+  now poll the device (at most one non-blocking poll per watched frame), which runs the mapping and work-done
+  callbacks of other users of the device on the calling thread. Behaviour change: a dropped or refused encoder that is
+  submitted after a later frame was begun (which breaks the order rule of D258) can now leave a parameter wrong until
+  its next `set`; the next frame no longer repairs it. Speed: on the RTX 5090, dev profile: 8 stale stages cost 1.79 ms
+  against 0.97 ms per frame with the fix, 32 stages 4.64 ms against 1.64 ms; not slower than a stream that uses
+  `submit()` (nine rounds, median ratio 1.023 and 0.994, bound 1.03); the Radeon 890M half is owed.
+- The generic form of a read-only column group (m14.c1g, D317): a generic kernel with an instance list may take `keys:
+  Columns<K>` with `K` a type parameter (also spelled `gust::Columns<K>`). Each instance is lowered as the kernel
+  written by hand over its own struct, so `place_a(K = KeyA)` and `place_b(K = KeyB)` bind the columns of `KeyA` and of
+  `KeyB`, in the same Slang, byte for byte, as the hand-flattened kernels. `K` nested in another type (`Columns<[K;
+  N]>`, `Columns<Option<K>>`) stays GUST-E0114, and an instance whose struct a group cannot hold (also `RWColumns<K>`)
+  is GUST-E0129 with the text of the non-generic form, ending in the suffix of every instance error (m14.g1d, D315):
+  ``(in instance `x` of the generic kernel `g`: K = T)``. The messages of a hand-written kernel are unchanged, with no
+  suffix. One exception: `let c: Columns<K>` (or `RWColumns<K>`) in the body of a generic kernel stays GUST-E0114, where
+  a hand-written kernel gets GUST-E0129 for the same line. A column that a kernel never reads is allowed to be unused on
+  the generated column parameter only (`#[allow(unused_variables)]`, no effect on the Slang), so the user's own unused
+  names in a kernel with a group warn as they do in a hand-written one. Run on the GPU (RTX 5090) bit-identical to the
+  CPU twin and to the hand-flattened kernels; the Radeon 890M half is owed.
 - Changed: `fuse(on);` in `gpu_batch!` now also groups a chain (m14.pfcm, D316). An adjacent pair of free stages where
   the second reads the first one's result at its own index, with a `u32`, `i32` or `f32` first result, runs as one
   kernel that keeps the first value in a register and still stores it; the first result stays a result. A block that had
   such a pair gets a new fused kernel and, under a strict profile, needs its artifact (`cargo gust build`).
   `fuse(auto);` keeps a chain as written and says why in `cargo gust fusion` (a chain has no measured bound);
-  `fuse(off);` and a block with no clause are unchanged. Measured on the RTX 5090 only, by hand-written kernels (the
-  light chain of two stages at 2^24 rows read 0.83 of the as-written GPU time, 0.53 at 1024 rows); the built kernel has
-  no reading yet, and the Radeon 890M is not measured, so chains have no default and no row bound. For an `f32` chain
+  `fuse(off);` and a block with no clause are unchanged. Measured as built (m14.pfcm1b, below), on the RTX 5090 only,
+  `u32` columns; the Radeon 890M is not measured, so chains have no default and no row bound. For an `f32` chain
   the fused kernel was read equal to the stages as written, bit for bit, on the RTX 5090 (slangc 2026.22.1) for the
   tested shapes (`p + z`, `p - z` and `p * w + z` over a producer that ends in a product); that is not promised on
   another adapter, driver or compiler, and slice 2, which drops the kept store, must read `f32` again. In this
@@ -27,8 +57,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   is lowered by the macro to one read-only buffer per field of `K`, named `{param}_{field}` in field order (`keys_hp`,
   `keys_ty`), and read as `let k: K = keys[i];`, `keys[i].field` or `keys.len()` with an index that is a local name, a
   literal or a field path. The lowered kernel is the hand-flattened kernel (same Slang, byte for byte), and a view
-  struct binds exactly the columns it names. The generic form (one body over several view structs) is not available
-  yet: `Columns<K>` in a generic kernel is GUST-E0114 until a later round allows it in the signature rule of m14.g1.
+  struct binds exactly the columns it names.
   A column is a 32-bit scalar, a buffer-layout vector or matrix, or a struct of the
   module (`bool` and enums are refused). A macro that names the group, such as `gpu_assert!(keys[i].hp < 64u32)`, is
   refused: read the column into a local first. New code GUST-E0129 for the column group errors (a `#[gpu_fn]`
@@ -297,7 +326,8 @@ breaks existing code bumps the minor version, and the promise is described in th
   1.02 at 2^20 (three runs, D269). One-machine figures, not a speed claim (D189). New public names: `gust::batch::Encoded`
   and `gust::cpu::CpuEncoder`. Follow-up (m14.s2cf): a frame recorded into a caller's encoder records again only the
   extent records of the stages whose parameters were set in it or left stale by an earlier such frame (a frame made by
-  `submit` clears the list), counted by a hidden counter for tests; the names of the eight CPU twin tests of the
+  `submit` clears the list; since m14.s2cs it is also cleared once the device says that the encoder of that frame or of
+  a later one ran), counted by a hidden counter for tests; the names of the eight CPU twin tests of the
   frames-in-flight and encode scenarios, and of two for these follow-ups, are required by `check-cpu`, and xtask's
   pin check now reads a package's `tests/` folder too; a dropped CPU frame whose submission failed after its records
   ran also marks its parameters stale; the retirement of a staging buffer is counted on the GPU. Radeon 890M only;

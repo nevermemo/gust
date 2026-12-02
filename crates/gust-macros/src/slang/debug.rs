@@ -54,6 +54,71 @@ pub(crate) fn parse_assert(mac: &syn::Macro) -> syn::Result<syn::Expr> {
     })
 }
 
+/// The first `return`, `break` or `continue` of `condition` that leaves it (m14.g3a2): a `return` anywhere, a `break` or
+/// `continue` outside every loop of the condition, or with a label the condition does not declare. A loop of its own is
+/// fine. A closure is not entered: its `return` is its own.
+pub(crate) fn escaping_exit(condition: &syn::Expr) -> Option<&'static str> {
+    #[derive(Default)]
+    struct Seek {
+        found: Option<&'static str>,
+        loops: usize,
+        labels: Vec<String>,
+    }
+    impl Seek {
+        fn in_loop(&mut self, label: Option<&syn::Label>, walk: impl FnOnce(&mut Self)) {
+            self.loops += 1;
+            if let Some(label) = label {
+                self.labels.push(label.name.ident.to_string());
+            }
+            walk(self);
+            if label.is_some() {
+                self.labels.pop();
+            }
+            self.loops -= 1;
+        }
+        fn jump(&mut self, word: &'static str, label: Option<&syn::Lifetime>) {
+            let inside = match label {
+                Some(label) => self.labels.contains(&label.ident.to_string()),
+                None => self.loops > 0,
+            };
+            if !inside && self.found.is_none() {
+                self.found = Some(word);
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Seek {
+        fn visit_expr_return(&mut self, _: &'ast syn::ExprReturn) {
+            self.found.get_or_insert("return");
+        }
+        fn visit_expr_break(&mut self, item: &'ast syn::ExprBreak) {
+            self.jump("break", item.label.as_ref());
+            syn::visit::visit_expr_break(self, item);
+        }
+        fn visit_expr_continue(&mut self, item: &'ast syn::ExprContinue) {
+            self.jump("continue", item.label.as_ref());
+        }
+        fn visit_expr_loop(&mut self, item: &'ast syn::ExprLoop) {
+            self.in_loop(item.label.as_ref(), |seek| {
+                syn::visit::visit_expr_loop(seek, item);
+            });
+        }
+        fn visit_expr_while(&mut self, item: &'ast syn::ExprWhile) {
+            self.in_loop(item.label.as_ref(), |seek| {
+                syn::visit::visit_expr_while(seek, item);
+            });
+        }
+        fn visit_expr_for_loop(&mut self, item: &'ast syn::ExprForLoop) {
+            self.in_loop(item.label.as_ref(), |seek| {
+                syn::visit::visit_expr_for_loop(seek, item);
+            });
+        }
+        fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+    }
+    let mut seek = Seek::default();
+    seek.visit_expr(condition);
+    seek.found
+}
+
 /// Whether the switch is on: `GUST_DEBUG=1` in the process environment, or the value a test forced.
 pub(crate) fn switch_on() -> bool {
     FORCED.with(|forced| {

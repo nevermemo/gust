@@ -1158,3 +1158,87 @@ fn a_debug_error_raised_while_an_instance_is_walked_names_the_instance() {
     );
     assert!(!text.contains("place_b"), "{text}");
 }
+
+// ---- instance naming of GUST-E0761 and GUST-E0762 (m14.g3a2) ----
+
+/// What `source` expands to under the default environment, with the switch as `switch`.
+fn expanded(source: &str, switch: bool) -> syn::Result<TokenStream> {
+    let _forced = crate::slang::debug::force_switch(switch);
+    expand_in(
+        parse_str(source).unwrap(),
+        &Environment {
+            manifest_dir: None,
+            export_dir: None,
+            package: Some("demo".to_owned()),
+            reported_file: None,
+        },
+        Profile::Other,
+    )
+}
+
+/// `place` (a generic kernel with two instances) or `place_a` (a kernel written by hand) with the eight storage buffers
+/// of the portable limit and an assert, so that the debug buffer would be the ninth.
+fn eight_buffer_kernel(generic: bool) -> String {
+    let extra = (2..8)
+        .map(|n| format!("b{n}: StructuredBuffer<u32>"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let body = "{ gpu_assert!(keys[id.x] < b2[id.x]); keys[id.x] = b7[id.x]; }";
+    if generic {
+        module_with(&format!(
+            "#[kernel({GOOD_LIST})] pub fn place{BOUNDS}({PARAMETERS}, {extra}) {body}"
+        ))
+    } else {
+        module_with(&format!(
+            "#[kernel(workgroup_size(64, 1, 1))] pub fn place_a(id: SV_DispatchThreadID, rows: StructuredBuffer<KeyA>, mut keys: RWStructuredBuffer<u32>, {extra}) {body}"
+        ))
+    }
+}
+
+#[test]
+fn the_debug_binding_budget_error_names_the_instance_and_a_hand_written_kernel_keeps_its_text() {
+    let source = eight_buffer_kernel(true);
+    expanded(&source, false)
+        .unwrap_or_else(|error| panic!("the switch off is not bound by the budget: {error}"));
+    let error = expanded(&source, true).expect_err(&source);
+    assert_code_for(&error, Code::DebugBindingBudget, &source);
+    let text = error.to_string();
+    assert!(
+        text.ends_with("(in instance `place_a` of the generic kernel `place`: K = KeyA)"),
+        "{text}"
+    );
+    assert!(!text.contains("place_b"), "{text}");
+    // The same kernel written by hand has no instance to name.
+    let hand = eight_buffer_kernel(false);
+    let error = expanded(&hand, true).expect_err(&hand);
+    assert_code_for(&error, Code::DebugBindingBudget, &hand);
+    assert!(!error.to_string().contains("in instance"), "{error}");
+}
+
+#[test]
+fn a_gpu_assert_in_a_closure_of_a_generic_kernel_names_the_instance_only_there() {
+    // A closure is judged like a helper, so the assert in it is GUST-E0761, whichever switch (D313).
+    let body = "{\n        let i = id.x;\n        let check = |x: u32| -> u32 { gpu_assert!(x < 10u32); x };\n        if i < rows.len() {\n            keys[i] = check(i);\n        }\n    }";
+    let generic = module_with(&format!(
+        "#[kernel({GOOD_LIST})] pub fn place{BOUNDS}({PARAMETERS}) {body}"
+    ));
+    let hand = module_with(&format!(
+        "#[kernel(workgroup_size(64, 1, 1))] pub fn place_a(id: SV_DispatchThreadID, rows: StructuredBuffer<KeyA>, mut keys: RWStructuredBuffer<u32>) {body}"
+    ));
+    for switch in [false, true] {
+        let error = expanded(&generic, switch).expect_err(&generic);
+        assert_code_for(&error, Code::GpuAssertPlace, &generic);
+        let text = error.to_string();
+        assert!(
+            text.contains("(in instance `place_a` of the generic kernel `place`: K = KeyA)"),
+            "switch {switch}: {text}"
+        );
+        assert!(
+            text.contains("(in instance `place_b` of the generic kernel `place`: K = KeyB)"),
+            "switch {switch}: {text}"
+        );
+        let error = expanded(&hand, switch).expect_err(&hand);
+        assert_code_for(&error, Code::GpuAssertPlace, &hand);
+        assert!(!error.to_string().contains("in instance"), "{error}");
+    }
+}

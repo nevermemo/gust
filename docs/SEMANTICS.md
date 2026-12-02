@@ -2382,7 +2382,9 @@ runs the body in element order, stops at the first.
 
 **On the twin.** `gpu_assert!(c)` is `assert!(c)` on the host, so the twin panics at the first failing element in
 ascending id. That is a difference of reporting, not of values: the GPU keeps going and reports every failing element up
-to the capacity. Under `GUST_DEBUG=1` the twin is unchanged.
+to the capacity. Under `GUST_DEBUG=1` the twin is unchanged. With the switch off the twin of an asserting kernel runs in
+the Unit suite (`gust::debug` test `the_twin_of_an_asserting_kernel_is_assert_and_otherwise_the_kernel_without_it`, m14.g3a2):
+it panics on a failing element with the `assert!` text, and writes what the kernel without the assert writes otherwise.
 
 **Limits of this slice.** A kernel built with `GUST_DEBUG=1` runs as one dispatch that the host waits for, on a native
 device (`HeadlessDevice::submit_batch` binds a leased buffer, waits, reads and decodes it; a batch of several
@@ -2396,12 +2398,18 @@ refused by the shape classifier as GUST-E0723 in both builds; the emitter keeps 
 defence, which no source reaches through `#[gpu_module]`. In an instance of a generic kernel (section 19) each of these
 errors names the instance, its generic kernel and its type map.
 
-**A condition with a side effect.** The condition is meant to be a pure test. If it has an effect (an atomic call, or a
-block that assigns a local, as in `gpu_assert!({ x += 1; x < 4u32 })`), the twin runs it always (`assert!` evaluates its
+**A condition with a side effect.** The condition is meant to be a pure test. If it has an effect (an atomic call), the twin runs it always (`assert!` evaluates its
 condition), the GPU build with the switch off never runs it, and the GPU build with the switch on runs it. The GPU
 result then differs from the twin's in the same build, and the two GPU builds differ from each other. This slice does
 not refuse it; D39 allows a documented difference, and this is that documentation. Write the effect as a statement
 before the assert and test the value it left.
+
+**A block in the condition (m14.g3a2).** The emitter has no value block, so with the switch on a condition written as a
+block (`gpu_assert!({ let y = x + 1u32; y < 4u32 })`) is refused as GUST-E0811, and with the switch off, where no assert
+reaches the emitter, it is accepted and runs on the twin only. A `return`, a `break` or a `continue` that leaves the condition (`gpu_assert!({ if
+c { return; } true })`) is refused by name, GUST-E0760, with the switch on or off: its meaning on the twin (a return
+from the function) has no counterpart on the GPU, and the validator is where the two builds are the same. A loop written
+inside the condition may `break` and `continue` its own iterations.
 
 ## 21. Column groups (m14.c1, D314)
 

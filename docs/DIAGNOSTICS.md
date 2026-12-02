@@ -1814,7 +1814,7 @@ Decision: D138.
 
 `gpu_assert!(condition);` is one boolean expression and nothing else (m14.g3a1, D240): no message, no format arguments, no trailing comma, nor a body that does not parse as an expression. The host form is `assert!(condition)`, so an assert that the host would accept with a message is refused on the GPU rather than silently losing the text.
 Reached through `#[gpu_module]`.
-Rejected: `gpu_assert!();`, `gpu_assert!(x < 10u32, "message");`, `gpu_assert!(x < 10u32,);`, `gpu_assert!(x <);`, and a condition that calls `workgroup_barrier` or a subgroup operation (the barrier and subgroup rules read the syntax tree, not a macro's tokens, so the call is refused here: compute the value in a `let` before the assert).
+Rejected: `gpu_assert!();`, `gpu_assert!(x < 10u32, "message");`, `gpu_assert!(x < 10u32,);`, `gpu_assert!(x <);`, and a condition that calls `workgroup_barrier` or a subgroup operation (the barrier and subgroup rules read the syntax tree, not a macro's tokens, so the call is refused here: compute the value in a `let` before the assert), and a condition with a `return`, or a `break` or `continue` that leaves it (`gpu_assert!({ if c { return; } true });`, m14.g3a2: a block in the condition has no lowering that could give the jump a meaning in both builds; a loop written inside the condition may `break` and `continue` its own iterations).
 Fixtures: `tests/ui/gpu-assert-form`.
 Write instead: `gpu_assert!(x < 10u32);` with a semicolon, and a comment for the message.
 Decision: D240.
@@ -1824,7 +1824,7 @@ Decision: D240.
 A `gpu_assert!` in a helper function, a method or a closure, or in the generated kernel of a `par_for!`, a `gpu_task!` or a stage of a `gpu_batch!`, or (with `GUST_DEBUG=1`) in a kernel of a shape that has no debug buffer (a `pixel` kernel). The record names the element that failed, which only a kernel knows: a helper has no dispatch-thread id of its own, and a `pixel` kernel has no binding for the buffer. The `pixel` branch is unreachable through `#[gpu_module]`: the shape classifier refuses the kernel first (GUST-E0723, with the switch on or off), so the emitter's own refusal is a defence that stops a fragment entry with an unbindable storage buffer if the classifier ever learns the macro.
 Reached through `#[gpu_module]`, `par_for!`, `gpu_task!` and `gpu_batch!`.
 Rejected: `fn check(x: u32) { gpu_assert!(x < 10u32); }` called from a kernel; a `gpu_assert!` in a closure or a method; a `gpu_assert!` anywhere in the body of a `par_for!`, in the closure of a `gpu_task!` or in a stage of a `gpu_batch!` (the macro refuses it as it parses, with the switch on or off, in either closure of a fused pair).
-Fixtures: `tests/ui/gpu-assert-in-helper`.
+Fixtures: `tests/ui/gpu-assert-in-helper`, `tests/ui/gpu-assert-par-for`, `tests/ui/gpu-assert-task`, `tests/ui/gpu-assert-batch` (m14.g3a2). Inside an instance of a generic kernel (D315) the error of an assert in a closure names the instance; an assert in a helper that several kernels share keeps the plain text.
 Write instead: assert in the kernel, on the value the helper returned.
 Decision: D240.
 
@@ -1833,7 +1833,7 @@ Decision: D240.
 `GUST_DEBUG=1` adds one storage buffer, `__gust_debug`, to a kernel that has a `gpu_assert!`. A kernel that already has the portable limit's eight storage buffers (`max_storage_buffers_per_shader_stage`) has no binding left for it. The switch off adds nothing and the same kernel builds.
 Reached through `#[gpu_module]`, with `GUST_DEBUG=1`.
 Rejected: a kernel with eight storage buffer parameters and a `gpu_assert!`, under `GUST_DEBUG=1`.
-Fixtures: `tests/ui/gpu-assert-budget` (built with `GUST_DEBUG=1`, see its `env.txt`).
+Fixtures: `tests/ui/gpu-assert-budget` (built with `GUST_DEBUG=1`, see its `env.txt`). Inside an instance of a generic kernel the error ends in the instance's name, its generic kernel and its type map (D315, m14.g3a2); a kernel written by hand keeps the plain text.
 Write instead: pass fewer buffers to the kernel for the debug run, or build without `GUST_DEBUG`.
 Decision: D240.
 

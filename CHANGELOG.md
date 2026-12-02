@@ -7,6 +7,12 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed: `gpu_assert!` closes three of its open limits (m14.g3a2, D3xx). A condition that leaves itself with `return`,
+  `break` or `continue` (`gpu_assert!({ if c { return; } true })`) is refused by name, GUST-E0760, with the switch on or
+  off; before, the switch off accepted it and the twin returned from the function. GUST-E0761 (an assert in a closure of a
+  generic kernel) and GUST-E0762 (no binding left) raised inside an instance name it, like D315's other errors. The host
+  `assert!` twin of an asserting kernel now runs in the Unit suite, and the closure refusals of GUST-E0761 (`par_for!`,
+  `gpu_task!`, `gpu_batch!`) have `check-ui` fixtures. Nothing the switch-off build emits changes.
 - Changed: `fuse(on);` in `gpu_batch!` now also groups a chain (m14.pfcm, D316). An adjacent pair of free stages where
   the second reads the first one's result at its own index, with a `u32`, `i32` or `f32` first result, runs as one
   kernel that keeps the first value in a register and still stores it; the first result stays a result. A block that had

@@ -11448,6 +11448,65 @@ fn gpu_assert_stands_in_a_kernel_body_only() {
 }
 
 #[test]
+fn a_gpu_assert_condition_cannot_jump_out_of_itself() {
+    // m14.g3a2: a `return`, `break` or `continue` in a block of the condition is GUST-E0760 by name, with the switch on or
+    // off, because the emitter has no value block to give it a meaning and the twin would return from the function.
+    let kernel = |condition: &str| {
+        format!(
+            "mod m {{\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {{\n    \
+             gpu_assert!({condition});\n    out[id.x] = 1u32;\n}}\n}}"
+        )
+    };
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        for (condition, word) in [
+            ("{ if id.x > 3u32 { return; } true }", "return"),
+            ("{ if id.x > 3u32 { break; } true }", "break"),
+            ("{ if id.x > 3u32 { continue; } true }", "continue"),
+            // a labelled jump to a label the condition does not declare, and a `return` inside a loop of its own
+            ("{ if id.x > 3u32 { break 'outer; } true }", "break"),
+            (
+                "{ for k in 0u32..4u32 { if k > 2u32 { return; } } true }",
+                "return",
+            ),
+        ] {
+            let source = kernel(condition);
+            let error = translate(&source).expect_err(&source);
+            assert_code_for(&error, Code::GpuAssertForm, &source);
+            let text = error.to_string();
+            assert!(
+                text.contains(&format!("cannot `{word}` out of itself")),
+                "{text}"
+            );
+        }
+    }
+    let probe = kernel("{ let mut x = id.x; x += 1u32; x < 4u32 }");
+    // A block that does not jump is not this rule's concern: the switch off emits nothing for the assert, so it is
+    // accepted, and the switch on has no value block to lower it to and refuses it as an unsupported expression (the
+    // emitter's refusal, which an emitted-away assert never reaches).
+    {
+        let _off = crate::slang::debug::force_switch(false);
+        translate(&probe).unwrap_or_else(|error| panic!("{error}"));
+    }
+    {
+        let _on = crate::slang::debug::force_switch(true);
+        assert_rejected(&probe, Code::UnsupportedExpression);
+    }
+    // A jump that stays inside a loop of the condition is not this rule's concern.
+    for condition in [
+        "{ let mut n = 0u32; for k in 0u32..4u32 { if k > 2u32 { break; } n += k; } n < 10u32 }",
+        "{ let mut n = 0u32; 'a: for k in 0u32..4u32 { if k > 2u32 { continue 'a; } n += k; } n < 10u32 }",
+    ] {
+        let expression = crate::diagnostics::testing::parse_str::<syn::Expr>(condition).unwrap();
+        assert_eq!(
+            crate::slang::debug::escaping_exit(&expression),
+            None,
+            "{condition}"
+        );
+    }
+}
+
+#[test]
 fn a_debug_kernel_with_eight_storage_buffers_has_no_binding_left() {
     let params = (0..8)
         .map(|n| format!("b{n}: StructuredBuffer<u32>"))

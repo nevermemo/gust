@@ -7,6 +7,11 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- `map` with several outputs, slice 2 (m14.mapmo2, D324): under `GUST_PROFILE=cpu` a map whose function
+  returns a tuple now runs in parallel chunks of the output like a plain result, with the same `GUST_CPU_THREADS` rule
+  and errors and the same lowest-index panic rule; each chunk writes element `i` of every output at once and the
+  pieces are unzipped into one `Vec` per element (one extra copy, `cpu` profile only). The values are the ones one
+  thread gives. CPU path only: the Radeon 890M and every GPU path are not involved, and no speed is claimed.
 - `map` with several outputs, slice 1 (m14.mapmo1, D319): a `#[gpu_fn]` function, free or inside a `#[gpu_module]`
   module, may return a flat tuple of 2 to 8 elements, each an element a single result may be (`f32`, `i32`, `u32`,
   `bool`, a vector or matrix buffer element, and a struct of the module). One kernel runs the function once per

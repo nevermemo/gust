@@ -1698,6 +1698,13 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
     - m14.g3a2 merged (D323): `gpu_assert!` conditions are judged alike with the switch on and off (GUST-E0760 for
       jumps, GUST-E0811 for what the emitter refuses, arrays included); corrects D315 on GUST-E0761 in a helper.
       Limit: `Workgroup<[T; N]>` comparisons under the `spirv-route` guards with the switch off. 890M half owed.
+    - m14.mapmo2 merged (D324): under the `cpu` profile a tuple map runs in parallel chunks like a plain result
+      (unzip, one extra copy); D319's one-thread note is superseded. CPU path only; no speed claim.
+    - Merge gate, the owner's proxy ruling of 2026-12-02: the gallery's Slang and no-Slang parts run outside the GPU
+      lock when the no-GPU wrapper's driver check is younger than 30 days (was 7) and its key (wrapper, drivers,
+      loader) matches; the check reruns at the first both-lock window after the Radeon 890M returns, and at 30
+      days with the 890M away the proxy is asked again. Gate t84 (all green): the 5090 lock stage took 687 s
+      against about 970 s in t81, about 280 s saved per gate. The older merge script still uses 7 days.
     - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
       guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
       2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no

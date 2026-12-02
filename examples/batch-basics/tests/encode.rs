@@ -622,8 +622,9 @@ where
     (block_on(ticket).unwrap(), recorded)
 }
 
-/// After an encoded frame sets `gain`, only the stage of `gain` is recorded again, by the later encoded frames and by
-/// the first frame `submit` makes (which clears the list); the stage of `offset` is not, and every value is exact.
+/// An encoded frame records only the stage of the parameter it sets; once the device has said that the encoder of that
+/// frame ran (here the frame was awaited, so it has), the later frames, encoded or made by `submit`, do not record it
+/// again, and every value is exact. The counts are 2, 1, 0, 1, 0, 0 (before m14.s2cs: 2, 1, 1, 2, 2, 0).
 fn an_unchanged_stage_is_not_re_recorded<D: Caller>(device: &D, mut batch: Batch<D>, h: &Handles3)
 where
     D::Buffer<u32>: 'static,
@@ -646,21 +647,25 @@ where
     let (values, recorded) = encoded_frame(device, &mut batch, h, |_| {});
     assert_eq!(values, reference3(&x, 3, 2));
     assert_eq!(
-        recorded, 1,
-        "`gain` is still stale (the host cannot tell whether the encoder ran); the stage of `offset` is left alone"
+        recorded, 0,
+        "the frame that set `gain` was awaited, so the device said its encoder ran: nothing is stale (m14.s2cs; before it \
+         was 1, the host could not tell whether the encoder ran)"
     );
 
     let (values, recorded) = encoded_frame(device, &mut batch, h, |frame| {
         frame.set(&h.offset, 5).unwrap()
     });
     assert_eq!(values, reference3(&x, 3, 5));
-    assert_eq!(recorded, 2, "the stale `gain` and the `offset` set now");
+    assert_eq!(
+        recorded, 1,
+        "only the `offset` set now (before m14.s2cs: 2)"
+    );
 
     let (values, recorded) = submitted_frame(&mut batch, h, |_| {});
     assert_eq!(values, reference3(&x, 3, 5));
     assert_eq!(
-        recorded, 2,
-        "a submitted frame records what is stale, then clears it"
+        recorded, 0,
+        "the frame that set `offset` ran, so a submitted frame has nothing stale to record (before m14.s2cs: 2)"
     );
 
     let (values, recorded) = encoded_frame(device, &mut batch, h, |_| {});
@@ -708,4 +713,422 @@ fn gpu_an_unchanged_stage_is_not_re_recorded() {
     let device = private_device();
     let (batch, h) = build3_gpu(&device).unwrap();
     an_unchanged_stage_is_not_re_recorded(&*device, batch, &h);
+}
+
+// ---- the list of re-recorded parameters is cleared by the device's confirmation (m14.s2cs) ----
+//
+// Eight stages in a chain, one parameter each: `z = x + p0 + .. + p7`, `in_flight(2)`. A frame recorded into the caller's
+// encoder records the extent record of a stage whose parameter it set or that is stale; a stale parameter goes away when
+// the device says that the encoder of a frame at or after the one that set it ran whole. The CPU twin says it at once (a
+// flag set by the last step of the encoder); the GPU says it a few frames later (the epoch word, read without waiting).
+// The twin tests assert exact counts; the GPU tests assert them where a test awaited the frame and a bound elsewhere.
+
+struct Handles8 {
+    p: Vec<Param<u32>>,
+    x: Stage<u32, D1>,
+    z: Stage<u32, D1>,
+}
+
+macro_rules! define_build8 {
+    ($build:ident, $device:ty) => {
+        fn $build(device: &Arc<$device>) -> Result<(Batch<$device>, Handles8), Error> {
+            gpu_batch!("encoded8", on(device); in_flight(2); |b| {
+                let p0 = b.param::<u32>(1);
+                let p1 = b.param::<u32>(1);
+                let p2 = b.param::<u32>(1);
+                let p3 = b.param::<u32>(1);
+                let p4 = b.param::<u32>(1);
+                let p5 = b.param::<u32>(1);
+                let p6 = b.param::<u32>(1);
+                let p7 = b.param::<u32>(1);
+                let x = b.input::<u32>(N);
+                let y0 = gpu_task!(N, |i| -> u32 { x[i] + p0.get() });
+                let y1 = gpu_task!(N, |i| -> u32 { y0[i] + p1.get() });
+                let y2 = gpu_task!(N, |i| -> u32 { y1[i] + p2.get() });
+                let y3 = gpu_task!(N, |i| -> u32 { y2[i] + p3.get() });
+                let y4 = gpu_task!(N, |i| -> u32 { y3[i] + p4.get() });
+                let y5 = gpu_task!(N, |i| -> u32 { y4[i] + p5.get() });
+                let y6 = gpu_task!(N, |i| -> u32 { y5[i] + p6.get() });
+                let z = gpu_task!(N, |i| -> u32 { y6[i] + p7.get() });
+                Handles8 { p: vec![p0, p1, p2, p3, p4, p5, p6, p7], x, z }
+            })
+        }
+    };
+}
+
+define_build8!(build8_cpu, CpuDevice);
+define_build8!(build8_gpu, HeadlessDevice);
+
+/// The parameters of the first frame of the scenarios.
+const FIRST8: [u32; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+
+fn reference8(x: &[u32], p: &[u32; 8]) -> Vec<u32> {
+    x.iter().map(|v| v + p.iter().sum::<u32>()).collect()
+}
+
+/// The first frame of the scenarios: `x` written, every parameter set to `FIRST8`.
+fn set_all<D: BatchDevice>(frame: &mut FrameRun<D>, h: &Handles8, x: &[u32])
+where
+    D::Buffer<u32>: 'static,
+{
+    frame.write(&h.x, x).unwrap();
+    for (p, value) in h.p.iter().zip(FIRST8) {
+        frame.set(p, value).unwrap();
+    }
+}
+
+/// One frame recorded into the caller's encoder, run and reported: the extent records it recorded, and its values when
+/// `with_ticket` (awaited here, so the device has read its epoch word when this returns).
+fn encoded8<D: Caller>(
+    device: &D,
+    batch: &mut Batch<D>,
+    h: &Handles8,
+    with_ticket: bool,
+    record: impl FnOnce(&mut FrameRun<D>),
+) -> (u64, Option<Vec<u32>>)
+where
+    D::Buffer<u32>: 'static,
+{
+    let before = batch.extent_records();
+    let mut encoder = BatchDevice::new_encoder(device);
+    let mut frame = block_on(batch.begin()).unwrap();
+    record(&mut frame);
+    let ticket = with_ticket.then(|| frame.ticket(&h.z).unwrap());
+    let encoded = frame.encode(&mut encoder).unwrap();
+    let token = device.run_encoder(encoder);
+    let _submitted = encoded.submitted(&token);
+    let recorded = batch.extent_records() - before;
+    (recorded, ticket.map(|ticket| block_on(ticket).unwrap()))
+}
+
+/// A frame whose encoder is dropped and whose report names a submission that did not carry it: the extent records it
+/// recorded.
+fn refused8<D: Caller>(
+    device: &D,
+    batch: &mut Batch<D>,
+    record: impl FnOnce(&mut FrameRun<D>),
+) -> u64
+where
+    D::Buffer<u32>: 'static,
+{
+    let before = batch.extent_records();
+    let mut encoder = BatchDevice::new_encoder(device);
+    let mut frame = block_on(batch.begin()).unwrap();
+    record(&mut frame);
+    let unrelated = device.unrelated();
+    let encoded = frame.encode(&mut encoder).unwrap();
+    drop(encoder);
+    let _submitted = encoded.submitted(&unrelated);
+    batch.extent_records() - before
+}
+
+/// T1 (twin and GPU) and T2: 20 encoded frames and no ticket in any of them (the form of a stream that reads through a
+/// view). Each parameter is set in frame 1; with `every_frame`, parameter 0 is set in every frame. A last frame with a
+/// ticket gives the values. Returns the extent records of each of the 20 frames.
+fn a_stream_without_tickets<D: Caller>(
+    device: &D,
+    mut batch: Batch<D>,
+    h: &Handles8,
+    every_frame: bool,
+) -> Vec<u64>
+where
+    D::Buffer<u32>: 'static,
+{
+    let x = data(20);
+    let mut counts = Vec::new();
+    for k in 0..20u32 {
+        let (recorded, _) = encoded8(device, &mut batch, h, false, |frame| {
+            if k == 0 {
+                set_all(frame, h, &x);
+            } else if every_frame {
+                frame.set(&h.p[0], 100 + k).unwrap();
+            }
+        });
+        counts.push(recorded);
+    }
+    let (_, values) = encoded8(device, &mut batch, h, true, |_| {});
+    let mut last = FIRST8;
+    if every_frame {
+        last[0] = 119;
+    }
+    assert_eq!(values.unwrap(), reference8(&x, &last));
+    println!("counts (every_frame {every_frame}): {counts:?}");
+    counts
+}
+
+/// T3, the case the report alone cannot settle: a refused frame sets `gain` (its encoder is dropped, an unrelated
+/// submission is reported), then encoded frames set nothing. The frame after the refusal records the stage of `gain`, and
+/// the values at the end hold the refused value.
+fn a_refused_set_is_recorded_again_in_an_encoded_stream<D: Caller>(
+    device: &D,
+    mut batch: Batch<D>,
+    h: &Handles8,
+) -> Vec<u64>
+where
+    D::Buffer<u32>: 'static,
+{
+    let x = data(21);
+    let mut counts = vec![encoded8(device, &mut batch, h, false, |f| set_all(f, h, &x)).0];
+    counts.push(refused8(device, &mut batch, |f| f.set(&h.p[0], 9).unwrap()));
+    for _ in 0..8 {
+        counts.push(encoded8(device, &mut batch, h, false, |_| {}).0);
+    }
+    let (_, values) = encoded8(device, &mut batch, h, true, |_| {});
+    let mut last = FIRST8;
+    last[0] = 9;
+    assert_eq!(values.unwrap(), reference8(&x, &last));
+    println!("counts (refused): {counts:?}");
+    counts
+}
+
+/// T4: the same stream with a dropped `Encoded` whose encoder the caller still submits. Its `set` is discarded by the
+/// host, the device holds it for a moment, and the frame after records the host's value again; that frame was awaited, so
+/// nothing is stale after it.
+fn a_dropped_encoded_is_recorded_again_in_an_encoded_stream<D: Caller>(
+    device: &D,
+    mut batch: Batch<D>,
+    h: &Handles8,
+) -> Vec<u64>
+where
+    D::Buffer<u32>: 'static,
+{
+    let x = data(22);
+    let mut counts = vec![encoded8(device, &mut batch, h, false, |f| set_all(f, h, &x)).0];
+    let before = batch.extent_records();
+    let mut encoder = BatchDevice::new_encoder(device);
+    let mut frame = block_on(batch.begin()).unwrap();
+    frame.set(&h.p[0], 8).unwrap();
+    drop(frame.encode(&mut encoder).unwrap());
+    let _token = device.run_encoder(encoder);
+    counts.push(batch.extent_records() - before);
+    let (recorded, values) = encoded8(device, &mut batch, h, true, |_| {});
+    counts.push(recorded);
+    assert_eq!(
+        values.unwrap(),
+        reference8(&x, &FIRST8),
+        "the host's value, not the dropped frame's"
+    );
+    for _ in 0..6 {
+        counts.push(encoded8(device, &mut batch, h, false, |_| {}).0);
+    }
+    let (_, values) = encoded8(device, &mut batch, h, true, |_| {});
+    assert_eq!(values.unwrap(), reference8(&x, &FIRST8));
+    println!("counts (dropped): {counts:?}");
+    counts
+}
+
+/// T5: frame k sets `gain` and runs, frame k + 1 sets it again and is refused; no ticket is awaited in between, so on the
+/// GPU the confirmation of frame k can arrive after frame k + 1 was reported and must not clear what k + 1 may have
+/// left. The next frames record `gain`, and the values hold the value of frame k + 1.
+fn a_late_confirmation_does_not_clear_a_later_set<D: Caller>(
+    device: &D,
+    mut batch: Batch<D>,
+    h: &Handles8,
+) -> Vec<u64>
+where
+    D::Buffer<u32>: 'static,
+{
+    let x = data(23);
+    let mut counts = vec![encoded8(device, &mut batch, h, false, |f| set_all(f, h, &x)).0];
+    counts.push(encoded8(device, &mut batch, h, false, |f| f.set(&h.p[0], 5).unwrap()).0);
+    counts.push(refused8(device, &mut batch, |f| f.set(&h.p[0], 7).unwrap()));
+    for _ in 0..6 {
+        counts.push(encoded8(device, &mut batch, h, false, |_| {}).0);
+    }
+    let (_, values) = encoded8(device, &mut batch, h, true, |_| {});
+    let mut last = FIRST8;
+    last[0] = 7;
+    assert_eq!(values.unwrap(), reference8(&x, &last));
+    println!("counts (late confirmation): {counts:?}");
+    counts
+}
+
+#[test]
+fn twin_a_stream_of_encoded_frames_records_each_parameter_once() {
+    let cpu = Arc::new(CpuDevice::new());
+    let (batch, h) = build8_cpu(&cpu).unwrap();
+    let counts = a_stream_without_tickets(&*cpu, batch, &h, false);
+    let mut expected = vec![8];
+    expected.extend([0; 19]);
+    assert_eq!(
+        counts, expected,
+        "8, then nothing: the twin confirms at once"
+    );
+}
+
+#[test]
+fn twin_a_stream_that_sets_one_parameter_every_frame_records_one_stage() {
+    let cpu = Arc::new(CpuDevice::new());
+    let (batch, h) = build8_cpu(&cpu).unwrap();
+    let counts = a_stream_without_tickets(&*cpu, batch, &h, true);
+    let mut expected = vec![8];
+    expected.extend([1; 19]);
+    assert_eq!(counts, expected);
+}
+
+#[test]
+fn twin_a_refused_set_is_recorded_again_in_an_encoded_stream() {
+    let cpu = Arc::new(CpuDevice::new());
+    let (batch, h) = build8_cpu(&cpu).unwrap();
+    let counts = a_refused_set_is_recorded_again_in_an_encoded_stream(&*cpu, batch, &h);
+    assert_eq!(
+        counts,
+        [8, 1, 1, 0, 0, 0, 0, 0, 0, 0],
+        "the refused frame records its own set, the frame after it records `gain` again (the report is not a confirmation), \
+         the one after that finds it confirmed"
+    );
+}
+
+#[test]
+fn twin_a_dropped_encoded_is_recorded_again_in_an_encoded_stream() {
+    let cpu = Arc::new(CpuDevice::new());
+    let (batch, h) = build8_cpu(&cpu).unwrap();
+    let counts = a_dropped_encoded_is_recorded_again_in_an_encoded_stream(&*cpu, batch, &h);
+    assert_eq!(counts, [8, 1, 1, 0, 0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn twin_a_late_confirmation_does_not_clear_a_later_set() {
+    let cpu = Arc::new(CpuDevice::new());
+    let (batch, h) = build8_cpu(&cpu).unwrap();
+    let counts = a_late_confirmation_does_not_clear_a_later_set(&*cpu, batch, &h);
+    assert_eq!(counts, [8, 1, 1, 1, 0, 0, 0, 0, 0]);
+}
+
+/// A frame whose encoder was dropped is never confirmed, whatever job is reported for it and however many frames follow
+/// (the twin's flag is the frame's own, not the token's).
+#[test]
+fn twin_a_dropped_encoder_is_never_confirmed_by_a_later_job() {
+    let cpu = Arc::new(CpuDevice::new());
+    let (mut batch, h) = build8_cpu(&cpu).unwrap();
+    let x = data(24);
+    encoded8(&*cpu, &mut batch, &h, false, |f| set_all(f, &h, &x));
+    // Three refused frames in a row, each setting `p1`; the report of each names a job that ran.
+    for _ in 0..3 {
+        refused8(&*cpu, &mut batch, |f| f.set(&h.p[1], 4).unwrap());
+    }
+    let (recorded, values) = encoded8(&*cpu, &mut batch, &h, true, |_| {});
+    assert_eq!(
+        recorded, 1,
+        "`p1` is still stale after three frames that never ran"
+    );
+    let mut last = FIRST8;
+    last[1] = 4;
+    assert_eq!(values.unwrap(), reference8(&x, &last));
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_stream_of_encoded_frames_records_each_parameter_once() {
+    let device = private_device();
+    let (batch, h) = build8_gpu(&device).unwrap();
+    let counts = a_stream_without_tickets(&*device, batch, &h, false);
+    assert_eq!(counts[0], 8, "{counts:?}");
+    assert!(
+        counts[4..].iter().all(|&count| count == 0),
+        "no record from frame 5 on: {counts:?}"
+    );
+    assert!(counts.iter().sum::<u64>() <= 32, "{counts:?}");
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_stream_that_sets_one_parameter_every_frame_records_one_stage() {
+    let device = private_device();
+    let (batch, h) = build8_gpu(&device).unwrap();
+    let counts = a_stream_without_tickets(&*device, batch, &h, true);
+    assert_eq!(counts[0], 8, "{counts:?}");
+    assert!(
+        counts[4..].iter().all(|&count| count == 1),
+        "one record per frame from frame 5 on: {counts:?}"
+    );
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_refused_set_is_recorded_again_in_an_encoded_stream() {
+    let device = private_device();
+    let (batch, h) = build8_gpu(&device).unwrap();
+    let counts = a_refused_set_is_recorded_again_in_an_encoded_stream(&*device, batch, &h);
+    assert!(
+        counts[2] >= 1,
+        "the frame after the refusal records `gain`: {counts:?}"
+    );
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_dropped_encoded_is_recorded_again_in_an_encoded_stream() {
+    let device = private_device();
+    let (batch, h) = build8_gpu(&device).unwrap();
+    let counts = a_dropped_encoded_is_recorded_again_in_an_encoded_stream(&*device, batch, &h);
+    assert!(
+        counts[2] >= 1,
+        "the frame after the drop records `gain`: {counts:?}"
+    );
+    assert!(
+        counts[3..].iter().all(|&count| count == 0),
+        "the frame after the drop was awaited, so nothing is stale after it: {counts:?}"
+    );
+}
+
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_a_late_confirmation_does_not_clear_a_later_set() {
+    let device = private_device();
+    let (batch, h) = build8_gpu(&device).unwrap();
+    let counts = a_late_confirmation_does_not_clear_a_later_set(&*device, batch, &h);
+    assert!(
+        counts[3] >= 1,
+        "the frame after the refusal records `gain`: {counts:?}"
+    );
+}
+
+/// T6: the caller records a pass of its own that fails validation into the same encoder, inside an error scope, submits
+/// and reports. The whole command buffer is invalid, so the frame's records never ran: the parameter stays stale, the
+/// next frame records it, and its values are right.
+#[test]
+#[ignore = "example validation runs only in full verification"]
+fn gpu_an_invalid_command_buffer_leaves_its_parameters_stale() {
+    let device = private_device();
+    let (mut batch, h) = build8_gpu(&device).unwrap();
+    let x = data(25);
+    encoded8(&*device, &mut batch, &h, false, |f| set_all(f, &h, &x));
+    let wgpu_device = device.wgpu_device();
+    let mut encoder = BatchDevice::new_encoder(&*device);
+    let mut frame = block_on(batch.begin()).unwrap();
+    frame.set(&h.p[0], 9).unwrap();
+    let encoded = frame.encode(&mut encoder).unwrap();
+    let small = |usage| {
+        wgpu_device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("s2cs invalid copy"),
+            size: 16,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let (from, to) = (
+        small(wgpu::BufferUsages::COPY_SRC),
+        small(wgpu::BufferUsages::COPY_DST),
+    );
+    let scope = wgpu_device.push_error_scope(wgpu::ErrorFilter::Validation);
+    // 1024 bytes out of buffers of 16: wgpu records the error and the command buffer is invalid.
+    encoder.copy_buffer_to_buffer(&from, 0, &to, 0, 1024);
+    let token = device.wgpu_queue().submit([encoder.finish()]);
+    let caught = block_on(scope.pop());
+    assert!(
+        matches!(caught, Some(wgpu::Error::Validation { .. })),
+        "the invalid copy is a validation error: {caught:?}"
+    );
+    let _submitted = encoded.submitted(&token);
+    let (recorded, values) = encoded8(&*device, &mut batch, &h, true, |_| {});
+    assert!(
+        recorded >= 1,
+        "the records of the invalid frame never ran: {recorded}"
+    );
+    let mut last = FIRST8;
+    last[0] = 9;
+    assert_eq!(values.unwrap(), reference8(&x, &last));
+    let (_, values) = encoded8(&*device, &mut batch, &h, true, |_| {});
+    assert_eq!(values.unwrap(), reference8(&x, &last));
 }

@@ -11,6 +11,9 @@
 //! (decision D258): only a ticket owns per-frame storage, its staging buffer. So an input or parameter that a frame
 //! does not write holds the value of the last frame that reached the queue, for every `n`. A frame recorded into a
 //! caller's encoder follows `gust::batch::Encoded`: a reported frame's `set`s hold, a dropped frame's are discarded.
+//! The batch stops recording a reported frame's parameters again once the epoch word of that frame, or of a later one,
+//! has been read and says its encoder ran (`BatchDevice::encoder_ran`: at most one non-blocking poll per question, never
+//! a wait); until then, and when the word says the encoder did not run, the next frames record them.
 //!
 //! A caller reads a batch's buffers on the GPU through `gust::batch::View` (`Batch::view`, decision D261): the batch's
 //! own [`GpuBuffer`], bound with [`GpuBuffer::as_binding`] (the live elements, not the size class), as read-only
@@ -199,6 +202,10 @@ impl BatchDevice for HeadlessDevice {
         token: &wgpu::SubmissionIndex,
     ) -> GpuSubmission {
         self.encoded_submission(encoded, token)
+    }
+
+    fn encoder_ran(&self, submission: &GpuSubmission) -> Option<bool> {
+        self.encoder_ran_of(submission)
     }
 
     fn begin_read<T: GpuPod + Send>(

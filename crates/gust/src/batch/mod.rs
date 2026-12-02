@@ -29,7 +29,8 @@
 //! devices. A frame recorded into a caller's encoder follows [`Encoded`]: a reported frame's `set`s hold, a dropped
 //! frame's are discarded. A frame records the extent record of a stage only when a parameter of the stage was set in
 //! it; after a frame recorded into a caller's encoder, the parameters that frame set stay on the list of the ones a
-//! later frame records again, until a frame made by `submit` clears it. A frame's tickets read that frame's results; a
+//! later frame records again, until the device reports (without anyone waiting) that the encoder of that frame or of a
+//! later one ran whole, or a frame made by `submit` clears it. A frame's tickets read that frame's results; a
 //! later frame's writes never reach an earlier frame.
 //!
 //! **Resize (slice s2b).** A parameter that sizes an input or a stage can be `set` to a new shape between frames, and
@@ -92,6 +93,7 @@ mod frame;
 mod ops;
 mod shape;
 mod slot;
+mod stale;
 mod timing;
 mod view;
 
@@ -111,6 +113,7 @@ use shape::Rule;
 pub use shape::{D1, D2, Derived, IntoShape, ParamType, Rank};
 #[doc(hidden)]
 pub use shape::{Derive, Layout, ShapeSource, Value, Values};
+use stale::Stale;
 use timing::TimingState;
 #[doc(hidden)]
 pub use timing::{DeviceTiming, FrameClock, OpenedTiming};
@@ -549,6 +552,15 @@ pub trait BatchDevice: MapHost + Sized + 'static {
         read: Self::Read<T>,
         submission: &Self::Submission,
     ) -> BoxFuture<Result<Option<Vec<T>>, map::Error>>;
+
+    /// Whether the encoder that carried this frame has run whole, asked without waiting. `None` (the default): not
+    /// known yet, or never known. `Some(true)`: the frame ran, so every record it carried, and every one before it in
+    /// queue order, is on the device. `Some(false)`: it did not, or the check failed. A frame made by `submit_frame` is
+    /// `Some(true)`. The batch uses it to stop recording a parameter again once the device holds it; an answer that
+    /// never comes only costs the records.
+    fn encoder_ran(&self, _submission: &Self::Submission) -> Option<bool> {
+        None
+    }
 
     /// A future that completes when the submission has run.
     fn completion(&self, submission: &Self::Submission) -> BoxFuture<Result<(), map::Error>>;
@@ -1182,25 +1194,24 @@ pub(crate) struct RunState<D: BatchDevice> {
     pub(crate) depth: usize,
     /// The submitted frames that `begin` has not yet waited for, the oldest first; never more than `depth`.
     pub(crate) pending: VecDeque<D::Submission>,
-    /// The parameters whose values the device may not hold: the ones set in a frame recorded into a caller's encoder
-    /// that was reported or dropped (the host cannot tell whether that encoder ran), and the ones that were stale when
-    /// it was recorded. A frame records the extent record of every stage that has one of them, and a frame that the
-    /// batch submitted itself clears the set.
-    pub(crate) stale: Vec<usize>,
+    /// The parameters whose values the device may not hold (see `stale.rs`): the ones set in a frame recorded into a
+    /// caller's encoder that was reported (until a frame at or after it is known to have run its encoder whole) or
+    /// dropped (until a frame after it has), and the ones that were stale when such a frame was recorded. A frame
+    /// records the extent record of every stage that has one of them, and a frame that the batch submitted itself
+    /// clears them.
+    pub(crate) stale: Stale,
+    /// The frames begun so far: the number of the latest one (the first has number 1).
+    pub(crate) frames: u64,
+    /// The reported encoded frames whose encoder the device is asked about, the oldest first, as `(number,
+    /// submission)`: only while an entry exists that a confirmation of the frame would clear, and never more than
+    /// `WATCHED_FRAMES`.
+    pub(crate) watch: Vec<(u64, D::Submission)>,
     /// How many extent records the frames of the batch have recorded (see [`Batch::extent_records`]).
     pub(crate) extent_records: u64,
 }
 
-impl<D: BatchDevice> RunState<D> {
-    /// Remember that the device may not hold these parameters' values.
-    pub(crate) fn mark_stale(&mut self, ids: impl Iterator<Item = usize>) {
-        for id in ids {
-            if !self.stale.contains(&id) {
-                self.stale.push(id);
-            }
-        }
-    }
-}
+/// The most reported encoded frames a batch asks the device about at once: the largest `in_flight`.
+pub(crate) const WATCHED_FRAMES: usize = 4;
 
 pub(crate) struct Core<D: BatchDevice> {
     pub(crate) id: u64,
@@ -1417,7 +1428,9 @@ impl<D: BatchDevice> Batch<D> {
 
     /// Test support, outside the pre-1.0 promise (D111): how many extent records (the per-stage records that carry the
     /// parameters' values) the batch's frames have recorded so far. A frame records the record of each stage that has
-    /// a parameter set in that frame or left stale by a frame recorded into a caller's encoder.
+    /// a parameter set in that frame or left stale by a frame recorded into a caller's encoder and not yet known to
+    /// have run. The device's answer comes without waiting, so on the GPU a frame learns it a few frames later; the
+    /// CPU twin knows at once.
     #[doc(hidden)]
     #[must_use]
     pub fn extent_records(&self) -> u64 {
@@ -2934,7 +2947,9 @@ pub fn build<D: BatchDevice, H: DeviceRef<Device = D>, O>(
             live: false,
             depth,
             pending: VecDeque::new(),
-            stale: Vec::new(),
+            stale: Stale::default(),
+            frames: 0,
+            watch: Vec::new(),
             extent_records: 0,
         }),
         timing,

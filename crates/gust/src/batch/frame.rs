@@ -13,7 +13,8 @@ use super::FrameTime;
 use super::timing::{Recorded, TimeCell, TimePlan, TimedFrame};
 use super::{
     BatchDevice, BoxFuture, Core, Element, Empty, Error, FrameTiming, Layout, OpPlan, Operands,
-    PLANS_KEPT, Param, ParamType, Stage, StageRec, Value, Values, map, rows_of, typed,
+    PLANS_KEPT, Param, ParamType, RunState, Stage, StageRec, Value, Values, WATCHED_FRAMES, map,
+    rows_of, typed,
 };
 use crate::GpuPod;
 
@@ -197,8 +198,11 @@ pub struct FrameRun<D: BatchDevice> {
     requested: Vec<usize>,
     /// The frame's time, once [`time`](Self::time) asked for it.
     timed: Option<TimedFrame>,
-    /// The frame was recorded into a caller's encoder (`encode`): the host cannot tell whether that encoder ran.
+    /// The frame was recorded into a caller's encoder (`encode`): the host cannot tell whether that encoder ran, until
+    /// the device says so (`BatchDevice::encoder_ran`).
     encoded: bool,
+    /// The frame's number, in the order the batch begins frames (the first has number 1).
+    number: u64,
     /// The frame was handed to `submit`'s last step: nothing is left for `Drop` to undo.
     done: bool,
 }
@@ -308,6 +312,11 @@ impl<D: BatchDevice> super::Batch<D> {
         claim.oldest = None;
         let frame = core.device.begin_frame().map_err(device_error::<D>)?;
         claim.armed = false;
+        let number = {
+            let mut run = core.run.lock().unwrap_or_else(PoisonError::into_inner);
+            run.frames += 1;
+            run.frames
+        };
         Ok(FrameRun {
             core: Arc::clone(core),
             frame: Some(frame),
@@ -318,6 +327,7 @@ impl<D: BatchDevice> super::Batch<D> {
             requested: Vec::new(),
             timed: None,
             encoded: false,
+            number,
             done: false,
         })
     }
@@ -919,9 +929,11 @@ impl<D: BatchDevice> FrameRun<D> {
     }
 
     /// Record the frame into the caller's encoder instead of making a submission: the writes, the extent records of
-    /// the stages whose parameters were set in this frame or are stale (the host cannot tell whether an earlier encoded
-    /// frame's encoder ran, so what it set is recorded again until a frame made by `submit` clears it), the stages in
-    /// order and the copies of the tickets. Nothing runs until the caller submits the encoder and reports it with
+    /// the stages whose parameters were set in this frame or are stale (the host cannot tell at once whether an earlier
+    /// encoded frame's encoder ran, so what it set is recorded again until the device says, without anyone waiting,
+    /// that the encoder of that frame or of a later one ran whole, or until a frame made by `submit` clears it; on the
+    /// GPU that answer comes a few frames later, and a frame that nobody reads a ticket of still gets it), the stages
+    /// in order and the copies of the tickets. Nothing runs until the caller submits the encoder and reports it with
     /// [`Encoded::submitted`]; one queue submission can then carry the frame and the caller's own passes. Returns at
     /// once.
     ///
@@ -933,7 +945,10 @@ impl<D: BatchDevice> FrameRun<D> {
     /// new frame while one is live, and its tickets resolve only after the report. Frames run in the order of the
     /// caller's submissions, so with `in_flight(n)` up to `n` reported frames may still be running on the GPU while the
     /// next one is encoded, as long as the caller submits them in the order it began them (decision D258; GUST does
-    /// not check the order, and results are wrong if it is broken).
+    /// not check the order, and results are wrong if it is broken). A frame that was dropped, refused or never submitted
+    /// has its parameters recorded again by the next frame, and by no frame after that once one at or after it is known
+    /// to have run, so an encoder of such a frame that is submitted after a later frame was begun can leave a parameter
+    /// wrong until the next `set` of it; nothing repairs that any more.
     ///
     /// # Errors
     ///
@@ -987,6 +1002,9 @@ impl<D: BatchDevice> FrameRun<D> {
         })?;
         // The frame's resize stays in `staged` here: `submit` and `encode` make it the batch's once the device has
         // taken the frame, so a frame that fails before that is dropped and leaves the batch as it was.
+        // What the device has said about the encoders of the reported frames since the last frame: the parameters it
+        // holds now are not recorded again.
+        refresh_stale(&core);
         let (stale, mut prepared) = {
             let run = core.run.lock().unwrap_or_else(PoisonError::into_inner);
             (run.stale.clone(), run.prepared.clone())
@@ -1021,7 +1039,7 @@ impl<D: BatchDevice> FrameRun<D> {
             let changed = stage
                 .params
                 .iter()
-                .any(|id| stale.contains(id) || self.pending.iter().any(|(set, _)| set == id));
+                .any(|id| stale.contains(*id) || self.pending.iter().any(|(set, _)| set == id));
             if let (true, Some(update)) = (changed, &stage.update) {
                 update(device, &mut frame, &values).map_err(device_error::<D>)?;
                 recorded += 1;
@@ -1146,11 +1164,17 @@ impl<D: BatchDevice> FrameRun<D> {
         {
             let mut run = core.run.lock().unwrap_or_else(PoisonError::into_inner);
             if self.encoded {
-                // The caller's encoder may not have run: what this frame set may not be on the device.
-                run.mark_stale(self.pending.iter().map(|(id, _)| *id));
+                // The caller's encoder may not have run: what this frame set may not be on the device, until the
+                // device says that this frame's encoder or a later one ran whole.
+                run.stale
+                    .mark(self.pending.iter().map(|(id, _)| *id), self.number);
+                if run.stale.clears(self.number) && run.watch.len() < WATCHED_FRAMES {
+                    run.watch.push((self.number, submission.clone()));
+                }
             } else {
                 // The frame recorded every stale parameter and the batch itself submitted it.
-                run.stale.clear();
+                run.stale.confirm(self.number);
+                run.watch.clear();
             }
             for (id, value) in self.pending.drain(..) {
                 run.values[id] = value;
@@ -1181,14 +1205,47 @@ impl<D: BatchDevice> Drop for FrameRun<D> {
         if self.encoded || self.frame.is_none() {
             // The frame was recorded: the caller may still submit its encoder, or a CPU submission failed after its
             // extent records ran. Either way the device can hold this frame's parameters and writes.
+            // No confirmation of this frame can come, so a frame after it has to record them.
             self.core
                 .run
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .mark_stale(self.pending.iter().map(|(id, _)| *id));
+                .stale
+                .mark(self.pending.iter().map(|(id, _)| *id), self.number + 1);
         }
         release(&self.core);
     }
+}
+
+/// Ask the device, without waiting, about the reported encoded frames the batch watches, oldest first, and stop at the
+/// first it cannot answer for yet. A frame whose encoder ran whole confirms its number (the entries that frame recorded,
+/// or a frame before it did, go away); one that did not, or whose check failed, only stops being watched. A frame that
+/// no entry is left for stops being watched too.
+fn refresh_stale<D: BatchDevice>(core: &Core<D>) {
+    let watched = {
+        let run = core.run.lock().unwrap_or_else(PoisonError::into_inner);
+        if run.watch.is_empty() {
+            return;
+        }
+        run.watch.clone()
+    };
+    let mut answered = Vec::new();
+    for (number, submission) in &watched {
+        match core.device.encoder_ran(submission) {
+            Some(ran) => answered.push((*number, ran)),
+            None => break,
+        }
+    }
+    let mut run = core.run.lock().unwrap_or_else(PoisonError::into_inner);
+    let RunState { stale, watch, .. } = &mut *run;
+    for &(number, ran) in &answered {
+        if ran {
+            stale.confirm(number);
+        }
+    }
+    watch.retain(|(number, _)| {
+        !answered.iter().any(|(known, _)| known == number) && stale.clears(*number)
+    });
 }
 
 /// A frame recorded into a caller's encoder by [`FrameRun::encode`], waiting for the caller's submission. Submit the
@@ -1203,15 +1260,19 @@ impl<D: BatchDevice> Drop for FrameRun<D> {
 ///   frame sees the input as the last frame that did reach the queue left it. If the caller still submits the encoder
 ///   of a dropped `Encoded`, its writes do land in the device.
 /// * A parameter: the `set`s of a reported frame hold for the later frames whether or not its encoder ran (the next
-///   frames record those parameters again, so the device follows the host); the `set`s of a dropped `Encoded` are
-///   discarded, and the next frame records the values from before it, even if the caller submitted its encoder.
+///   frames record those parameters again, so the device follows the host, until the device says, without anyone
+///   waiting, that the encoder of that frame or of a later one ran whole: then they are not recorded any more); the
+///   `set`s of a dropped `Encoded` are discarded, and the next frame records the values from before it, even if the
+///   caller submitted its encoder, and keeps recording them until a frame after the dropped one is known to have run.
 /// * A resize: a frame that resized the batch ([`FrameRun::set`]) makes the new buffers, the new extents and the values
 ///   of the parameters that give them the batch's when `encode` returns (so that a pass the caller records after it
 ///   can fetch the new views, see [`Batch::generation`](super::Batch::generation)), whether or not the encoder runs or
 ///   the `Encoded` is reported. The next frame records the stages' extents again if the frame was dropped.
 ///
 /// An encoder whose frame was reported with a submission that did not carry it, or was dropped, must be dropped, never
-/// submitted after a later frame was begun: it would write the batch's buffers out of order with that frame.
+/// submitted after a later frame was begun: it would write the batch's buffers out of order with that frame, and a
+/// parameter it carries is no longer put right by a later frame once the device has said that a frame at or after the
+/// dropped one ran (it was, until then): it stays wrong until the next `set` of that parameter.
 #[must_use = "submit the encoder, then report it with `submitted`"]
 pub struct Encoded<D: BatchDevice> {
     run: FrameRun<D>,

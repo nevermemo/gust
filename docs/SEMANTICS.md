@@ -2309,7 +2309,7 @@ Slang scope, which slangc refuses (section 9, measured for every `let`; not re-m
 A kernel with type parameters lists its instances on its attribute (`instances(place_a(K = KeyA), place_b(K = KeyB))`),
 each a name and a map from every type parameter to one struct or field-less enum of the module. The bounds are traits
 of the module (GUST-E0125), as for a generic helper. `T` stands as a whole type only: the element type of a `StructuredBuffer` or
-`RWStructuredBuffer` parameter, the type of a `let`, a whole value parameter (`k: T`, which is then judged as the kernel written by hand is) and any other whole type of the body that the rewrite reaches;
+`RWStructuredBuffer` parameter, the view of a read-only column group (`Columns<T>`, section 21), the type of a `let`, a whole value parameter (`k: T`, which is then judged as the kernel written by hand is) and any other whole type of the body that the rewrite reaches;
 the body uses it through the methods of its bounds. The other options of the attribute apply to every instance.
 
 ### Lowering
@@ -2337,11 +2337,13 @@ kernel is expanded (the classifier, the emitter, the descriptor, the twin, the r
 expansion writes into the generated code instead of returning it (a half artifact pair GUST-E0711, a failed record write GUST-E0712,
 the package name GUST-E0713), and rustc's own errors on the generated items, is reported as for any kernel, as is an error of the module as a whole
 (raised before or after the walk of its kernels), of the Slang compiler
-or of the build script. An error raised before the validation is named by neither path: the column groups of section 21
-are lowered after the instances and before the validation, so an error of that pass (GUST-E0129) names no instance, and a
-generic kernel with a `Columns<K>` parameter is refused with GUST-E0114 by the signature rule before that pass runs. The
+or of the build script. An error raised before the validation is named by neither path, except one: the column groups
+of section 21 are lowered after the instances and before the validation, and that pass is given the same hook, so an
+error of it (GUST-E0129) for an instance ends in the same suffix, while the error of a hand-written kernel has no
+suffix. A generic kernel may take a `Columns<K>` parameter (section 21). The
 debug errors of section 20 (GUST-E0760 to GUST-E0763) name the instance in a generic kernel, found by the validator or by the walk. An
-error raised in a helper or a struct that several kernels share names whichever kernel was walked first. A generic kernel and its instances have no `#[variant]` and no `requires(..)` in this
+error the walk raises in a helper or a struct that several kernels share names whichever kernel was walked first; the
+validator's error there (GUST-E0761 for an assert in a helper among them) keeps the plain text. A generic kernel and its instances have no `#[variant]` and no `requires(..)` in this
 release. A method name that an instance type shares with an inherent method of its own, or with a method of another trait
 it implements, is GUST-E0328 (a module-wide rule): that is what keeps `row.key()` the same method in the generic original
 and in the Slang of each instance.
@@ -2382,9 +2384,10 @@ runs the body in element order, stops at the first.
 
 **On the twin.** `gpu_assert!(c)` is `assert!(c)` on the host, so the twin panics at the first failing element in
 ascending id. That is a difference of reporting, not of values: the GPU keeps going and reports every failing element up
-to the capacity. Under `GUST_DEBUG=1` the twin is unchanged. With the switch off the twin of an asserting kernel runs in
-the Unit suite (`gust::debug` test `the_twin_of_an_asserting_kernel_is_assert_and_otherwise_the_kernel_without_it`, m14.g3a2):
-it panics on a failing element with the `assert!` text, and writes what the kernel without the assert writes otherwise.
+to the capacity. Under `GUST_DEBUG=1` the twin is unchanged. With the switch off the twin of an asserting kernel runs
+in the Unit suite (`gust::debug` test `the_twin_of_an_asserting_kernel_is_assert_and_otherwise_the_kernel_without_it`,
+m14.g3a2): it panics on a failing element with the `assert!` text, and writes what the kernel without the assert writes
+otherwise.
 
 **Limits of this slice.** A kernel built with `GUST_DEBUG=1` runs as one dispatch that the host waits for, on a native
 device (`HeadlessDevice::submit_batch` binds a leased buffer, waits, reads and decodes it; a batch of several
@@ -2398,18 +2401,26 @@ refused by the shape classifier as GUST-E0723 in both builds; the emitter keeps 
 defence, which no source reaches through `#[gpu_module]`. In an instance of a generic kernel (section 19) each of these
 errors names the instance, its generic kernel and its type map.
 
-**A condition with a side effect.** The condition is meant to be a pure test. If it has an effect (an atomic call), the twin runs it always (`assert!` evaluates its
-condition), the GPU build with the switch off never runs it, and the GPU build with the switch on runs it. The GPU
-result then differs from the twin's in the same build, and the two GPU builds differ from each other. This slice does
-not refuse it; D39 allows a documented difference, and this is that documentation. Write the effect as a statement
-before the assert and test the value it left.
+**A condition with a side effect.** The condition is meant to be a pure test. If it has an effect (an atomic call), the
+twin runs it always (`assert!` evaluates its condition), the GPU build with the switch off never runs it, and the GPU
+build with the switch on runs it. The GPU result then differs from the twin's in the same build, and the two GPU builds
+differ from each other. This slice does not refuse it; D39 allows a documented difference, and this is that
+documentation. Write the effect as a statement before the assert and test the value it left.
 
-**A block in the condition (m14.g3a2).** The emitter has no value block, so with the switch on a condition written as a
-block (`gpu_assert!({ let y = x + 1u32; y < 4u32 })`) is refused as GUST-E0811, and with the switch off, where no assert
-reaches the emitter, it is accepted and runs on the twin only. A `return`, a `break` or a `continue` that leaves the condition (`gpu_assert!({ if
-c { return; } true })`) is refused by name, GUST-E0760, with the switch on or off: its meaning on the twin (a return
-from the function) has no counterpart on the GPU, and the validator is where the two builds are the same. A loop written
-inside the condition may `break` and `continue` its own iterations.
+**What a condition may be (m14.g3a2).** Both builds accept exactly the conditions the switch-on emitter accepts. The
+validator runs the emitter's own check on the condition of every `gpu_assert!`, with the switch on or off, so a
+construct the emitter has no lowering for is refused with the same code and text in both builds: a block, whatever it
+holds (`gpu_assert!({ let y = x + 1u32; y < 4u32 })`, a statement macro inside it included), an `if` that gives a value
+and a comparison of arrays (a local, a constant or a field) are GUST-E0811 with the switch off as well, where before a
+block was accepted and ran on the twin only. A macro as the whole condition is the validator's GUST-E0313 in both
+builds. Limit: a `Workgroup<[T; N]>` parameter compared in a condition is refused with the switch on only (under the
+`spirv-route` guards), because the validator's array table does not hold it. A
+`return`, a `break` or a `continue` that leaves the condition (`gpu_assert!({ if c { return; } true })`) keeps its own
+text, GUST-E0760, in both builds: its meaning on the twin (a return from the kernel or a jump in its loop) has no
+counterpart on the GPU. A `break` or `continue` in the iterable of a `for` or the test of a `while` belongs to the
+code around that loop, so it leaves the condition. A loop or a labelled block written inside the condition keeps its
+own jumps, and a closure, an `async` block or a nested item keeps its own `return`; the condition is then judged by the
+emitter's check like any other (a block that holds them is GUST-E0811).
 
 ## 21. Column groups (m14.c1, D314)
 
@@ -2462,13 +2473,13 @@ out-of-range rules. The Rust shadow (one slice, one length) cannot show the case
 
 ### Refused, with codes
 
-Every column-group error is `GUST-E0129` except two, where the rule of another front end fires first (a struct
-field's own errors and the portable limit, `GUST-E0746`, keep their codes), and the generic form below. `#[gpu_module]`
-lowers the group; `par_for!`, `gpu_task!` and the free `#[gpu_fn]`, which build a module of their own, refuse the
-angle-bracket spelling `Columns<..>` / `RWColumns<..>` (a closure parameter or a `let` type in their bodies). The two
-exceptions: a `Columns<..>` parameter of a `#[gpu_fn]`, the free function and the function inside a `#[gpu_module]`
-alike, is `GUST-E0714` (the signature rule runs before the pass), and a `par_for!` binding `[keys: Columns<K>]` is
-`GUST-E0720` (its binding list).
+Every column-group error is `GUST-E0129` except where the rule of another front end fires first: a struct field's own
+errors and the portable limit, `GUST-E0746`, keep their codes, and the cases of the generic form below keep
+`GUST-E0114`. `#[gpu_module]` lowers the group; `par_for!`, `gpu_task!` and the free `#[gpu_fn]`, which build a module
+of their own, refuse the angle-bracket spelling `Columns<..>` / `RWColumns<..>` (a closure parameter or a `let` type in
+their bodies). Two more exceptions: a `Columns<..>` parameter of a `#[gpu_fn]`, the free function and the function
+inside a `#[gpu_module]` alike, is `GUST-E0714` (the signature rule runs before the pass), and a `par_for!` binding
+`[keys: Columns<K>]` is `GUST-E0720` (its binding list).
 
 The `GUST-E0129` errors: a `Columns` type anywhere but a kernel parameter (a call path that carries the type's
 arguments, `Columns::<K>::new(..)`, included), `RWColumns`, a view that is not a plain struct of the module with
@@ -2482,14 +2493,34 @@ group, and a clash of a generated name.
 assert on the local: `let hp: u32 = keys[i].hp; gpu_assert!(hp < 64u32);`. The local form is accepted with
 `GUST_DEBUG` on and off (section 20).
 
-**The generic form is not available yet.** `Columns<K>` in a generic kernel (one with `instances(..)`, section 19) is
-`GUST-E0114`: the signature rule of m14.g1 lets a bare type parameter stand only inside `StructuredBuffer` and
-`RWStructuredBuffer`, and it fires before the column pass. A later round allows `Columns` in that rule. Until then write
-one non-generic kernel per view struct.
+**The generic form (m14.c1g).** A generic kernel (one with `instances(..)`, section 19) may take `keys: Columns<K>`
+with `K` a type parameter: the signature rule admits a bare `K` as the view of a group the way it admits it
+as the element of a buffer (the spelling `Columns<K>` or `gust::Columns<K>`). The instance pass replaces `K`
+by each instance's struct, and the column pass then lowers each instance exactly as the kernel written by hand,
+so the instance's columns are the fields of its own struct: `place_a(K = KeyA)` binds `keys_hp` and `keys_ty`,
+`place_b(K = KeyB)` binds `keys_state`, `keys_ty` and `keys_weight`, and the Slang of each is byte for byte that of
+the hand-flattened kernel. The refusals are those of the non-generic form, judged per instance, with one exception
+named below: an instance whose struct a group cannot hold (a `bool` or an enum field, a struct that is an enum)
+and an `RWColumns<K>` (the signature rule admits it so that the column pass gives its own text) are `GUST-E0129`,
+with the text of the non-generic form followed by the suffix of every error raised for an instance (section 19,
+D315): ``(in instance `run_f` of the generic kernel `run`: K = Flag)``. The error of a hand-written kernel has
+exactly its plain text, with no suffix, in a module with instances as in any other. A scalar is not an instance
+type at all (section 19, `GUST-E0128`). The exception: a `let c: Columns<K>` or `RWColumns<K>` in the body of
+a generic kernel is `GUST-E0114` (the body scan counts the argument as a nested `K`), while the same line in
+a hand-written kernel is `GUST-E0129`; the group is a kernel parameter in both forms. `K` stays a whole type:
+`Columns<[K; N]>`, `Columns<Option<K>>` and `Columns<(K, K)>` are `GUST-E0114`, and a `K` that is both the view
+of a group and the element of a buffer in one kernel is two positions that are each allowed. The generic original
+is kept for rustc as the private `__gpu_typecheck_<name>` function, so rustc checks its body against the bounds
+of `K` through `gust::Columns<'a, K>`. What the body of the generic kernel can use follows from that check:
+`let k: K = keys[i];` (which needs `K: Copy`) and `keys.len()`, and the bound's methods on `k`; `keys[i].f`
+is a rustc error in the generic form, where `K` has no fields (the bound reaches the fields through its methods).
 
 ### Evidence
 
-Tests: the macro tests in `crates/gust-macros/src/tests/column_group.rs` (the lowering, token and Slang identity with the
-hand-flattened kernels, every refusal), the fixture `tests/fixtures/column_group.rs` and its golden, the descriptor
-check and the GPU test `crates/gust-wgpu/tests/column_group.rs` (bit-identical to the CPU twin, integer keys), and the UI
-fixtures `column-group-ok` and `column-group-refused`. The Radeon 890M half is owed: nothing here ran on it.
+Tests: the macro tests in `crates/gust-macros/src/tests/column_group.rs` (the lowering, token and Slang identity
+with the hand-flattened kernels, every refusal), the fixture `tests/fixtures/column_group.rs` and its golden, the
+descriptor check and the GPU test `crates/gust-wgpu/tests/column_group.rs` (bit-identical to the CPU twin, integer
+keys), the generic form in the same macro test file and the GPU test `crates/gust-wgpu/tests/generic_column_group.rs`
+(two instances over structs of different widths and types, an `i32` column with negative values, each
+bit-identical to the CPU twin and to its hand-flattened kernel), and the UI fixtures `column-group-ok` and
+`column-group-refused`. The Radeon 890M half is owed: nothing here ran on it.

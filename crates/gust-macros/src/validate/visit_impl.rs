@@ -1577,7 +1577,19 @@ impl<'ast> Visit<'ast> for RestrictedVisitor {
                             ));
                             return;
                         }
+                        let before = self.errors.count();
                         self.visit_expr(&condition);
+                        // What the emitter refuses in a condition with the switch on is refused with it off too
+                        // (m14.g3a2): the build must accept the same asserts either way.
+                        if self.errors.count() == before
+                            && let Err(error) = crate::slang::debug::check_condition(
+                                &condition,
+                                &self.array_lens,
+                                &self.methods.array_fields,
+                            )
+                        {
+                            self.errors.push(error);
+                        }
                     }
                     Err(error) => self.errors.push(error),
                 }

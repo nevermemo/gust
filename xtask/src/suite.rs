@@ -183,7 +183,8 @@ const CORE_ARTIFACT_UNIT_TESTS: Step = Step::CountedCargo(&[
     "--lib",
     "artifact::tests::",
 ]);
-/// The `gust::debug` tests (the debug buffer's decoding, m14.g3b). Pure: no slangc, no GPU.
+/// The `gust::debug` tests (the debug buffer's decoding, m14.g3b, and the host twin of an asserting kernel, m14.g3a2).
+/// Pure: no slangc, no GPU.
 const CORE_DEBUG_TESTS: Step = Step::CountedCargo(&[
     "test",
     "--locked",

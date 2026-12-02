@@ -35,8 +35,13 @@ fn fixture() -> syn::ItemMod {
     parse_str(FIXTURE).unwrap()
 }
 
+/// The naming hook of a module with no instance: the error as it is.
+fn plain(_kernel: &str, error: syn::Error) -> syn::Error {
+    error
+}
+
 fn lowered_fixture() -> syn::ItemMod {
-    columns::lower(fixture()).unwrap().0
+    columns::lower(fixture(), &plain).unwrap().0
 }
 
 fn function<'a>(module: &'a syn::ItemMod, name: &str) -> &'a syn::ItemFn {
@@ -51,6 +56,16 @@ fn function<'a>(module: &'a syn::ItemMod, name: &str) -> &'a syn::ItemFn {
             _ => None,
         })
         .unwrap_or_else(|| panic!("no function {name}"))
+}
+
+/// `argument` without its attributes: the column parameters the pass makes carry `#[allow(unused_variables)]`, which
+/// the hand-flattened kernels do not (one test below pins it), so the identity tests compare the parameters without it.
+fn without_attributes(argument: &syn::FnArg) -> syn::FnArg {
+    let mut argument = argument.clone();
+    if let syn::FnArg::Typed(typed) = &mut argument {
+        typed.attrs.clear();
+    }
+    argument
 }
 
 /// The Slang of the kernel `name`, with the kernel's own name replaced by `K`.
@@ -68,13 +83,13 @@ fn slang_of(module: &syn::ItemMod, name: &str) -> String {
 
 #[test]
 fn a_group_becomes_one_buffer_per_field_in_field_order() {
-    let (module, groups) = columns::lower(fixture()).unwrap();
+    let (module, groups) = columns::lower(fixture(), &plain).unwrap();
     let inputs = |name: &str| -> Vec<String> {
         function(&module, name)
             .sig
             .inputs
             .iter()
-            .map(|argument| argument.to_token_stream().to_string())
+            .map(|argument| without_attributes(argument).to_token_stream().to_string())
             .collect()
     };
     assert_eq!(
@@ -128,6 +143,9 @@ fn every_lowered_kernel_is_the_hand_flattened_kernel_token_for_token() {
         let parameters = |f: &syn::ItemFn| {
             f.sig
                 .inputs
+                .iter()
+                .map(without_attributes)
+                .collect::<syn::punctuated::Punctuated<_, syn::Token![,]>>()
                 .to_token_stream()
                 .to_string()
                 .replace("< u32 >", "< uint >")
@@ -198,7 +216,7 @@ fn a_module_without_a_group_comes_back_unchanged() {
         out[id.x] = a[id.x]; } }";
     let module: syn::ItemMod = parse_str(source).unwrap();
     let before = module.to_token_stream().to_string();
-    let (after, groups) = columns::lower(module).unwrap();
+    let (after, groups) = columns::lower(module, &plain).unwrap();
     assert_eq!(after.to_token_stream().to_string(), before);
     assert!(groups.of("run").is_empty());
 }
@@ -213,7 +231,7 @@ fn module_text(items: &str, params: &str, body: &str) -> String {
 }
 
 fn lowered(source: &str) -> syn::Result<(syn::ItemMod, columns::Groups)> {
-    columns::lower(parse_str(source)?)
+    columns::lower(parse_str(source)?, &plain)
 }
 
 /// The whole expansion of `source`.
@@ -404,7 +422,7 @@ fn a_module_that_declares_its_own_columns_keeps_it() {
         fn helper(c: Columns) -> u32 { c.n } }";
     let module: syn::ItemMod = parse_str(source).unwrap();
     let before = module.to_token_stream().to_string();
-    let (after, groups) = columns::lower(module).unwrap();
+    let (after, groups) = columns::lower(module, &plain).unwrap();
     assert_eq!(after.to_token_stream().to_string(), before);
     assert!(groups.of("run").is_empty());
 }
@@ -877,19 +895,6 @@ fn a_bare_columns_of_the_user_in_a_par_for_body_is_not_a_column_group() {
 }
 
 #[test]
-fn a_generic_kernel_with_a_group_is_gust_e0114_until_the_signature_rule_allows_it() {
-    // The signature rule of m14.g1 lets a bare type parameter stand only in a buffer type, and it fires in the
-    // instance pass, before the column pass: the generic form of a group is not available yet.
-    let source = "mod m { pub trait Key { fn key(&self) -> u32; } \
-        pub struct KeyA { pub hp: u32 } impl Key for KeyA { fn key(&self) -> u32 { self.hp } } \
-        #[kernel(workgroup_size(64, 1, 1), instances(run_a(K = KeyA)))] \
-        pub fn run<K: Key>(id: SV_DispatchThreadID, keys: Columns<K>, mut out: RWStructuredBuffer<uint>) { \
-         out[id.x] = 1u32; } }";
-    let error = expanded(source).expect_err(source);
-    assert_code_for(&error, Code::ExternOrGenericFunction, source);
-}
-
-#[test]
 fn a_macro_that_names_the_group_is_refused_and_the_local_form_is_accepted_with_the_switch_on_and_off()
  {
     // `gpu_assert!` (m14.g3a1) cannot name a group: the tokens of a macro are not rewritten.
@@ -923,4 +928,239 @@ fn a_bare_columns_path_in_a_body_is_refused_in_a_module() {
         "keys: Columns<KeyA>",
         "let r = Columns::new(0u32); out[id.x] = keys.len();",
     ));
+}
+
+/// The head of the generic modules below: a bound, two structs of different widths and types, and the generic kernel
+/// with `view` as the type of its group and `instances` as its list.
+fn generic_module(view: &str, instances: &str, extra: &str) -> String {
+    format!(
+        "mod m {{ pub trait Key {{ fn live(&self) -> bool; }} \
+         pub struct KeyA {{ pub hp: u32, pub ty: u32 }} \
+         pub struct KeyB {{ pub state: u32, pub ty: i32, pub weight: f32 }} \
+         pub struct Flag {{ pub on: bool }} #[derive(PartialEq, Eq)] pub enum Mode {{ Idle, Busy }} \
+         impl Key for KeyA {{ fn live(&self) -> bool {{ self.hp != 0u32 }} }} \
+         impl Key for KeyB {{ fn live(&self) -> bool {{ self.state != 0u32 }} }} \
+         impl Key for Flag {{ fn live(&self) -> bool {{ self.on }} }} \
+         {extra} \
+         #[kernel(workgroup_size(64, 1, 1), instances({instances}))] \
+         pub fn run<K: Key + Copy>(id: SV_DispatchThreadID, keys: {view}, mut out: RWStructuredBuffer<uint>) {{ \
+         let i = id.x; if i < keys.len() {{ let k: K = keys[i]; \
+         if k.live() {{ out[i] = 1u32; }} else {{ out[i] = 0u32; }} }} }} }}"
+    )
+}
+
+/// The generic module after the instance pass and the column pass.
+fn generic_lowered(source: &str) -> syn::Result<syn::ItemMod> {
+    let made = expand::instances::lower(parse_str(source)?)?;
+    let naming = expand::instances::attribution(made.instances.clone());
+    Ok(columns::lower(made.module, &*naming)?.0)
+}
+
+#[test]
+fn a_generic_kernel_with_a_group_is_accepted_and_each_instance_is_the_hand_flattened_kernel() {
+    // Slice m14.c1g: `Columns<K>` is a position of the type parameter. Two instances over two structs of different
+    // widths and types; the hand-flattened kernels are written out as an independent literal.
+    let flat = "#[kernel(workgroup_size(64, 1, 1))] \
+        pub fn run_a_flat(id: SV_DispatchThreadID, keys_hp: StructuredBuffer<uint>, keys_ty: StructuredBuffer<uint>, \
+         mut out: RWStructuredBuffer<uint>) { let i = id.x; if i < keys_hp.len() { \
+         let k: KeyA = KeyA { hp: keys_hp[i], ty: keys_ty[i] }; \
+         if k.live() { out[i] = 1u32; } else { out[i] = 0u32; } } } \
+        #[kernel(workgroup_size(64, 1, 1))] \
+        pub fn run_b_flat(id: SV_DispatchThreadID, keys_state: StructuredBuffer<uint>, keys_ty: StructuredBuffer<int>, \
+         keys_weight: StructuredBuffer<float>, mut out: RWStructuredBuffer<uint>) { let i = id.x; \
+         if i < keys_state.len() { \
+         let k: KeyB = KeyB { state: keys_state[i], ty: keys_ty[i], weight: keys_weight[i] }; \
+         if k.live() { out[i] = 1u32; } else { out[i] = 0u32; } } }";
+    for view in ["Columns<K>", "gust::Columns<K>"] {
+        let source = generic_module(view, "run_a(K = KeyA), run_b(K = KeyB)", flat);
+        let module = generic_lowered(&source).unwrap_or_else(|error| panic!("{view}: {error}"));
+        validate_module(&module).unwrap();
+        for (instance, written) in [("run_a", "run_a_flat"), ("run_b", "run_b_flat")] {
+            let (lowered, by_hand) = (slang_of(&module, instance), slang_of(&module, written));
+            assert!(
+                lowered.contains("StructuredBuffer<uint> keys_"),
+                "{lowered}"
+            );
+            assert_eq!(lowered, by_hand, "{view}: {instance} against {written}");
+        }
+        // The column names follow the instance's struct, not the generic kernel's.
+        let slang = slang_of(&module, "run_b");
+        for column in ["keys_state", "keys_ty", "keys_weight"] {
+            assert!(slang.contains(column), "{slang}");
+        }
+        assert!(!slang_of(&module, "run_a").contains("keys_state"));
+        expanded(&source).unwrap_or_else(|error| panic!("{view}: whole expansion: {error}"));
+    }
+}
+
+#[test]
+fn an_instance_whose_struct_a_group_cannot_hold_is_refused_by_the_non_generic_rule_naming_the_instance()
+ {
+    // The columns pass judges each instance as it judges the kernel written by hand, so the refusal is the one of the
+    // non-generic form (GUST-E0129), and it ends in the suffix of every error raised for an instance (D315).
+    for (instances, name, map, why) in [
+        ("run_f(K = Flag)", "run_f", "K = Flag", "bool"),
+        (
+            "run_a(K = KeyA), run_m(K = Mode)",
+            "run_m",
+            "K = Mode",
+            "enum",
+        ),
+    ] {
+        let source = generic_module("Columns<K>", instances, "");
+        let error = expanded(&source).expect_err(&source);
+        assert_code_for(&error, Code::ColumnGroup, &source);
+        let message = error.to_string();
+        let suffix = format!("(in instance `{name}` of the generic kernel `run`: {map})");
+        assert!(message.ends_with(&suffix), "{why}: {message}");
+        // The hand-written kernel is refused with the same text and no suffix at all.
+        let by_hand = module_text(
+            "pub struct Flag { pub on: bool } pub enum Mode { Idle, Busy }",
+            &format!(
+                "keys: Columns<{}>",
+                if why == "bool" { "Flag" } else { "Mode" }
+            ),
+            "out[id.x] = 1u32;",
+        );
+        let written = expanded(&by_hand).expect_err(&by_hand).to_string();
+        assert!(!written.contains("(in "), "{why}: {written}");
+        assert_eq!(message, format!("{written} {suffix}"), "{why}");
+    }
+}
+
+#[test]
+fn a_hand_written_kernel_beside_an_instance_keeps_the_plain_text_of_its_column_error() {
+    // The generic kernel is fine (`KeyA`); the hand-written `bad` takes a group over a struct with a `bool`, so its
+    // error is the one of a module with no instance, with no instance named.
+    let source = generic_module(
+        "Columns<K>",
+        "run_a(K = KeyA)",
+        "#[kernel(workgroup_size(64, 1, 1))] pub fn bad(id: SV_DispatchThreadID, keys: Columns<Flag>, \
+         mut out: RWStructuredBuffer<uint>) { out[id.x] = 1u32; }",
+    );
+    let error = expanded(&source).expect_err(&source);
+    assert_code_for(&error, Code::ColumnGroup, &source);
+    let message = error.to_string();
+    assert!(!message.contains("(in "), "{message}");
+    assert!(message.contains("`on`"), "{message}");
+}
+
+#[test]
+fn an_instance_over_a_scalar_is_refused_as_the_instance_rule_says() {
+    // A scalar is not an instance type (SEMANTICS 19), so the instance pass refuses it before the group is looked at.
+    let source = generic_module("Columns<K>", "run_u(K = u32)", "");
+    let error = expanded(&source).expect_err(&source);
+    assert_code_for(&error, Code::InstanceList, &source);
+    assert!(error.to_string().contains("u32"), "{error}");
+}
+
+#[test]
+fn a_write_group_in_a_generic_kernel_is_the_column_pass_refusal_per_instance() {
+    // `RWColumns<K>` passes the signature scan of the generic kernel as `Columns<K>` does, so the column pass refuses
+    // it for each instance with the text of the non-generic form (GUST-E0129), and the instance is named.
+    for view in ["RWColumns<K>", "gust::RWColumns<K>"] {
+        let source = generic_module(view, "run_a(K = KeyA)", "");
+        let error = expanded(&source).expect_err(&source);
+        assert_code_for(&error, Code::ColumnGroup, &source);
+        let message = error.to_string();
+        assert!(
+            message.contains("`RWColumns` is not supported"),
+            "{view}: {message}"
+        );
+        assert!(
+            message.ends_with("(in instance `run_a` of the generic kernel `run`: K = KeyA)"),
+            "{view}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_nested_type_parameter_in_a_group_stays_gust_e0114() {
+    for view in ["Columns<[K; 2]>", "Columns<Option<K>>", "Columns<(K, K)>"] {
+        let source = generic_module(view, "run_a(K = KeyA)", "");
+        let error = expanded(&source).expect_err(&source);
+        assert_code_for(&error, Code::ExternOrGenericFunction, &source);
+        // The text names the forms that are accepted, so that the refusal says what to write instead.
+        let message = error.to_string();
+        assert!(
+            message.contains("`StructuredBuffer<T>`") && message.contains("`Columns<T>`"),
+            "{view}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_kernel_that_reads_one_of_two_columns_allows_the_unread_one_on_the_generated_parameters_only() {
+    // The unread column `keys_ty` is an unused parameter of the lowered kernel; the attribute keeps rustc quiet about a
+    // name the user did not write, and it sits on the generated parameters only, so the user's own unused names in a
+    // kernel with a group warn as they do in a hand-written one. The Slang is unchanged by it (the kernel is the
+    // hand-flattened one, which the identity tests compare), and the GPU test file `generic_column_group.rs` builds a
+    // kernel of this shape under `clippy -D warnings`.
+    let source = module_text("", "keys: Columns<KeyA>", "out[id.x] = keys[id.x].hp;");
+    let (lowered, _) = lowered(&source).unwrap();
+    let kernel = function(&lowered, "run");
+    let allows = |attributes: &[syn::Attribute]| {
+        attributes
+            .iter()
+            .map(|a| a.to_token_stream().to_string())
+            .any(|text| text.contains("allow (unused_variables)"))
+    };
+    assert!(!allows(&kernel.attrs), "the kernel itself carries no allow");
+    let parameters: Vec<(String, bool)> = kernel
+        .sig
+        .inputs
+        .iter()
+        .filter_map(|argument| match argument {
+            syn::FnArg::Typed(typed) => Some((
+                typed.pat.to_token_stream().to_string(),
+                allows(&typed.attrs),
+            )),
+            syn::FnArg::Receiver(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        parameters,
+        [
+            ("id".to_owned(), false),
+            ("keys_hp".to_owned(), true),
+            ("keys_ty".to_owned(), true),
+            ("mut out".to_owned(), false),
+        ]
+    );
+    let tokens = expanded(&source).unwrap().to_string();
+    assert!(
+        tokens.contains("unused_variables"),
+        "the expansion keeps the attribute"
+    );
+    validate_module(&lowered).unwrap();
+    assert!(!slang_of(&lowered, "run").contains("unused"));
+}
+
+#[test]
+fn a_type_parameter_that_is_a_group_view_and_a_buffer_element_follows_both_rules() {
+    // `K` as the view of a group and as the element of a buffer in the same kernel: both are positions of `K`, and each
+    // instance is the kernel written by hand with a group of `KeyA` and a buffer of `KeyA`.
+    let source = "mod m { pub trait Key { fn live(&self) -> bool; } \
+        pub struct KeyA { pub hp: u32, pub ty: u32 } \
+        impl Key for KeyA { fn live(&self) -> bool { self.hp != 0u32 } } \
+        #[kernel(workgroup_size(64, 1, 1), instances(run_a(K = KeyA)))] \
+        pub fn run<K: Key + Copy>(id: SV_DispatchThreadID, keys: Columns<K>, rows: StructuredBuffer<K>, \
+         mut out: RWStructuredBuffer<uint>) { let i = id.x; let k: K = keys[i]; let r: K = rows[i]; \
+         if k.live() { out[i] = 1u32; } else { if r.live() { out[i] = 2u32; } } } }";
+    let module = generic_lowered(source).unwrap();
+    validate_module(&module).unwrap();
+    let slang = slang_of(&module, "run_a");
+    assert!(slang.contains("StructuredBuffer<KeyA> rows"), "{slang}");
+    assert!(slang.contains("StructuredBuffer<uint> keys_hp"), "{slang}");
+}
+
+#[test]
+fn a_generic_kernel_with_a_group_and_no_instance_list_is_still_gust_e0128() {
+    let source = "mod m { pub trait Key { fn key(&self) -> u32; } \
+        pub struct KeyA { pub hp: u32 } impl Key for KeyA { fn key(&self) -> u32 { self.hp } } \
+        #[kernel(workgroup_size(64, 1, 1))] \
+        pub fn run<K: Key>(id: SV_DispatchThreadID, keys: Columns<K>, mut out: RWStructuredBuffer<uint>) { \
+         out[id.x] = 1u32; } }";
+    let error = expanded(source).expect_err(source);
+    assert_code_for(&error, Code::InstanceList, source);
 }

@@ -1,6 +1,6 @@
-// A `gpu_assert!` stands in the body of a `#[kernel]` function, not in the body of a `par_for!` (GUST-E0761): the kernel
-// of a `par_for!` is generated, so it has no debug buffer to report to. The same error with `GUST_DEBUG` set or not.
-// expected.txt pins the code and the line of the assert.
+// A `gpu_assert!` stands in the body of a `#[kernel]` function, not in the body of a `par_for!` (GUST-E0761): the
+// kernel of a `par_for!` is generated, so it has no debug buffer to report to. The same error with `GUST_DEBUG` set or
+// not. expected.txt pins the code and the line of the assert.
 
 use gust::cpu::CpuDevice;
 

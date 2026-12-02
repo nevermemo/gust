@@ -1,5 +1,6 @@
-// A `gpu_assert!` stands in the body of a `#[kernel]` function, not in a stage of a `gpu_batch!` (GUST-E0761): a stage is
-// a generated kernel, so it has no debug buffer to report to. expected.txt pins the code and the line of the assert.
+// A `gpu_assert!` stands in the body of a `#[kernel]` function, not in a stage of a `gpu_batch!` (GUST-E0761): a stage
+// is a generated kernel, so it has no debug buffer to report to. expected.txt pins the code and the line of the
+// assert.
 
 use std::sync::Arc;
 

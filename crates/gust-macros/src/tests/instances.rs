@@ -1195,6 +1195,17 @@ fn eight_buffer_kernel(generic: bool) -> String {
     }
 }
 
+/// A kernel written by hand with the eight storage buffers of the portable limit and an assert, named `hand`.
+fn hand_eight_buffer_kernel() -> String {
+    let extra = (2..8)
+        .map(|n| format!("b{n}: StructuredBuffer<u32>"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "#[kernel(workgroup_size(64, 1, 1))] pub fn hand(id: SV_DispatchThreadID, rows: StructuredBuffer<KeyA>, mut keys: RWStructuredBuffer<u32>, {extra}) {{ gpu_assert!(keys[id.x] < b2[id.x]); keys[id.x] = b7[id.x]; }}"
+    )
+}
+
 #[test]
 fn the_debug_binding_budget_error_names_the_instance_and_a_hand_written_kernel_keeps_its_text() {
     let source = eight_buffer_kernel(true);
@@ -1208,11 +1219,18 @@ fn the_debug_binding_budget_error_names_the_instance_and_a_hand_written_kernel_k
         "{text}"
     );
     assert!(!text.contains("place_b"), "{text}");
-    // The same kernel written by hand has no instance to name.
-    let hand = eight_buffer_kernel(false);
+    // A kernel written by hand beside the instances (the generic kernel is under the budget) keeps its plain text.
+    let hand = module_with(&format!(
+        "{} {}",
+        hand_eight_buffer_kernel(),
+        generic_kernel(GOOD_LIST, BOUNDS)
+    ));
+    expanded(&hand, false)
+        .unwrap_or_else(|error| panic!("the switch off is not bound by the budget: {error}"));
     let error = expanded(&hand, true).expect_err(&hand);
     assert_code_for(&error, Code::DebugBindingBudget, &hand);
-    assert!(!error.to_string().contains("in instance"), "{error}");
+    let text = error.to_string();
+    assert!(!text.contains("in instance"), "{text}");
 }
 
 #[test]
@@ -1222,8 +1240,10 @@ fn a_gpu_assert_in_a_closure_of_a_generic_kernel_names_the_instance_only_there()
     let generic = module_with(&format!(
         "#[kernel({GOOD_LIST})] pub fn place{BOUNDS}({PARAMETERS}) {body}"
     ));
+    // The same kernel written by hand, beside a generic kernel with instances that is itself clean.
     let hand = module_with(&format!(
-        "#[kernel(workgroup_size(64, 1, 1))] pub fn place_a(id: SV_DispatchThreadID, rows: StructuredBuffer<KeyA>, mut keys: RWStructuredBuffer<u32>) {body}"
+        "#[kernel(workgroup_size(64, 1, 1))] pub fn hand(id: SV_DispatchThreadID, rows: StructuredBuffer<KeyA>, mut keys: RWStructuredBuffer<u32>) {body} {}",
+        generic_kernel(GOOD_LIST, BOUNDS)
     ));
     for switch in [false, true] {
         let error = expanded(&generic, switch).expect_err(&generic);
@@ -1240,5 +1260,25 @@ fn a_gpu_assert_in_a_closure_of_a_generic_kernel_names_the_instance_only_there()
         let error = expanded(&hand, switch).expect_err(&hand);
         assert_code_for(&error, Code::GpuAssertPlace, &hand);
         assert!(!error.to_string().contains("in instance"), "{error}");
+    }
+}
+
+#[test]
+fn a_gpu_assert_in_a_helper_that_several_kernels_share_keeps_the_plain_text() {
+    // The helper is part of the module, not of an instance: the assert in it is GUST-E0761 and names no instance, even
+    // though a generic kernel and a hand-written kernel both call it.
+    let helper = "fn shared(x: u32) -> u32 { gpu_assert!(x < 10u32); x }";
+    let hand = "#[kernel(workgroup_size(64, 1, 1))] pub fn hand(id: SV_DispatchThreadID, mut keys: RWStructuredBuffer<u32>) { keys[id.x] = shared(id.x); }";
+    let generic = format!(
+        "#[kernel({GOOD_LIST})] pub fn place{BOUNDS}({PARAMETERS}) {{ let i = id.x; if i < rows.len() {{ let row: K = rows[i]; keys[i] = shared(row.key()); }} }}"
+    );
+    let source = module_with(&format!("{helper} {hand} {generic}"));
+    for switch in [false, true] {
+        let error = expanded(&source, switch).expect_err(&source);
+        assert_code_for(&error, Code::GpuAssertPlace, &source);
+        assert!(
+            !error.to_string().contains("in instance"),
+            "switch {switch}: {error}"
+        );
     }
 }

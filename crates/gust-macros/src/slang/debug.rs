@@ -55,8 +55,9 @@ pub(crate) fn parse_assert(mac: &syn::Macro) -> syn::Result<syn::Expr> {
 }
 
 /// The first `return`, `break` or `continue` of `condition` that leaves it (m14.g3a2): a `return` anywhere, a `break` or
-/// `continue` outside every loop of the condition, or with a label the condition does not declare. A loop of its own is
-/// fine. A closure is not entered: its `return` is its own.
+/// `continue` outside every loop of the condition, or with a label the condition does not declare. A loop or a labelled
+/// block of its own is fine, but the iterable of a `for` and the test of a `while` belong to the code around the loop.
+/// A closure, an `async` block and a nested item are not entered: their `return` is their own.
 pub(crate) fn escaping_exit(condition: &syn::Expr) -> Option<&'static str> {
     #[derive(Default)]
     struct Seek {
@@ -65,8 +66,13 @@ pub(crate) fn escaping_exit(condition: &syn::Expr) -> Option<&'static str> {
         labels: Vec<String>,
     }
     impl Seek {
-        fn in_loop(&mut self, label: Option<&syn::Label>, walk: impl FnOnce(&mut Self)) {
-            self.loops += 1;
+        fn within(
+            &mut self,
+            label: Option<&syn::Label>,
+            is_loop: bool,
+            walk: impl FnOnce(&mut Self),
+        ) {
+            self.loops += usize::from(is_loop);
             if let Some(label) = label {
                 self.labels.push(label.name.ident.to_string());
             }
@@ -74,7 +80,7 @@ pub(crate) fn escaping_exit(condition: &syn::Expr) -> Option<&'static str> {
             if label.is_some() {
                 self.labels.pop();
             }
-            self.loops -= 1;
+            self.loops -= usize::from(is_loop);
         }
         fn jump(&mut self, word: &'static str, label: Option<&syn::Lifetime>) {
             let inside = match label {
@@ -98,25 +104,51 @@ pub(crate) fn escaping_exit(condition: &syn::Expr) -> Option<&'static str> {
             self.jump("continue", item.label.as_ref());
         }
         fn visit_expr_loop(&mut self, item: &'ast syn::ExprLoop) {
-            self.in_loop(item.label.as_ref(), |seek| {
+            self.within(item.label.as_ref(), true, |seek| {
                 syn::visit::visit_expr_loop(seek, item);
             });
         }
         fn visit_expr_while(&mut self, item: &'ast syn::ExprWhile) {
-            self.in_loop(item.label.as_ref(), |seek| {
-                syn::visit::visit_expr_while(seek, item);
+            self.visit_expr(&item.cond);
+            self.within(item.label.as_ref(), true, |seek| {
+                seek.visit_block(&item.body)
             });
         }
         fn visit_expr_for_loop(&mut self, item: &'ast syn::ExprForLoop) {
-            self.in_loop(item.label.as_ref(), |seek| {
-                syn::visit::visit_expr_for_loop(seek, item);
+            self.visit_expr(&item.expr);
+            self.within(item.label.as_ref(), true, |seek| {
+                seek.visit_block(&item.body)
+            });
+        }
+        fn visit_expr_block(&mut self, item: &'ast syn::ExprBlock) {
+            self.within(item.label.as_ref(), false, |seek| {
+                syn::visit::visit_expr_block(seek, item);
             });
         }
         fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+        fn visit_expr_async(&mut self, _: &'ast syn::ExprAsync) {}
+        fn visit_item(&mut self, _: &'ast syn::Item) {}
     }
     let mut seek = Seek::default();
     seek.visit_expr(condition);
     seek.found
+}
+
+/// Runs the emitter's own check on the condition of a `gpu_assert!`, whichever way the switch is: the construct the
+/// switch-on build refuses (a block, whatever it holds, or an `if` that gives a value, or an array comparison) is
+/// refused with the same code and text with the switch off (m14.g3a2). The Slang it gives is dropped. The module-wide
+/// lowering flags never decide whether a condition is accepted, so the plain lowering stands in for them here. The array
+/// tables are the validator's own (the locals and constants of the function, the array fields of the module); the
+/// `Workgroup<[T; N]>` parameters the `spirv-route` guards add to the emitter's table are not in them.
+pub(crate) fn check_condition(
+    condition: &syn::Expr,
+    locals: &std::collections::HashMap<String, Option<u32>>,
+    fields: &std::collections::HashMap<String, Option<u32>>,
+) -> syn::Result<()> {
+    let _scope = super::lowering::LoweringScope::enter(super::lowering::Lowering::default());
+    let _arrays = super::arrays::ArrayScope::enter(locals.clone());
+    let _fields = super::arrays::FieldScope::enter(fields.clone());
+    emit_expression(condition).map(drop)
 }
 
 /// Whether the switch is on: `GUST_DEBUG=1` in the process environment, or the value a test forced.

@@ -11448,29 +11448,44 @@ fn gpu_assert_stands_in_a_kernel_body_only() {
 }
 
 #[test]
-fn a_gpu_assert_condition_cannot_jump_out_of_itself() {
-    // m14.g3a2: a `return`, `break` or `continue` in a block of the condition is GUST-E0760 by name, with the switch on or
-    // off, because the emitter has no value block to give it a meaning and the twin would return from the function.
+fn a_gpu_assert_condition_is_accepted_alike_with_the_switch_on_and_off() {
+    // m14.g3a2: a `return`, `break` or `continue` that leaves the condition is GUST-E0760 by name; any other construct
+    // the emitter refuses in a condition (GUST-E0811) is refused with the switch off as well, with the same text.
     let kernel = |condition: &str| {
         format!(
             "mod m {{\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {{\n    \
              gpu_assert!({condition});\n    out[id.x] = 1u32;\n}}\n}}"
         )
     };
-    for switch in [false, true] {
+    let outcome = |source: &str, switch: bool| {
         let _forced = crate::slang::debug::force_switch(switch);
-        for (condition, word) in [
-            ("{ if id.x > 3u32 { return; } true }", "return"),
-            ("{ if id.x > 3u32 { break; } true }", "break"),
-            ("{ if id.x > 3u32 { continue; } true }", "continue"),
-            // a labelled jump to a label the condition does not declare, and a `return` inside a loop of its own
-            ("{ if id.x > 3u32 { break 'outer; } true }", "break"),
-            (
-                "{ for k in 0u32..4u32 { if k > 2u32 { return; } } true }",
-                "return",
-            ),
-        ] {
-            let source = kernel(condition);
+        translate(source)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    };
+    for (condition, word) in [
+        ("{ if id.x > 3u32 { return; } true }", "return"),
+        ("{ if id.x > 3u32 { break; } true }", "break"),
+        ("{ if id.x > 3u32 { continue; } true }", "continue"),
+        // a labelled jump to a label the condition does not declare, and a `return` inside a loop of its own
+        ("{ if id.x > 3u32 { break 'outer; } true }", "break"),
+        (
+            "{ for k in 0u32..4u32 { if k > 2u32 { return; } } true }",
+            "return",
+        ),
+        // the iterable of a `for` and the test of a `while` belong to the code around the loop
+        (
+            "{ for k in 0u32..({ if id.x > 3u32 { break; } 4u32 }) { } true }",
+            "break",
+        ),
+        (
+            "{ while ({ if id.x > 3u32 { continue; } false }) { } true }",
+            "continue",
+        ),
+    ] {
+        let source = kernel(condition);
+        for switch in [false, true] {
+            let _forced = crate::slang::debug::force_switch(switch);
             let error = translate(&source).expect_err(&source);
             assert_code_for(&error, Code::GpuAssertForm, &source);
             let text = error.to_string();
@@ -11480,22 +11495,82 @@ fn a_gpu_assert_condition_cannot_jump_out_of_itself() {
             );
         }
     }
-    let probe = kernel("{ let mut x = id.x; x += 1u32; x < 4u32 }");
-    // A block that does not jump is not this rule's concern: the switch off emits nothing for the assert, so it is
-    // accepted, and the switch on has no value block to lower it to and refuses it as an unsupported expression (the
-    // emitter's refusal, which an emitted-away assert never reaches).
-    {
-        let _off = crate::slang::debug::force_switch(false);
-        translate(&probe).unwrap_or_else(|error| panic!("{error}"));
+    // A block that does not jump, a macro that might (`my_exit!` stands for a `macro_rules!` of the code around the
+    // module that expands to `return`; the translator sees its tokens only), a nested `fn` with a `return` and a closure
+    // with a `return`: the same outcome with the switch on and off. A block, a statement macro and a closure in a
+    // block are the emitter's GUST-E0811 in both builds, the call of a nested `fn` is the validator's GUST-E0302, a
+    // labelled block is its label rule GUST-E0403, and none of them is GUST-E0760: a nested item and a closure keep their own `return`.
+    for (condition, code) in [
+        ("{ let mut x = id.x; x += 1u32; x < 4u32 }", "GUST-E0811"),
+        ("{ my_exit!(); true }", "GUST-E0811"),
+        (
+            "{ fn inner(x: u32) -> bool { if x > 2u32 { return false; } true } inner(id.x) }",
+            "GUST-E0302",
+        ),
+        (
+            "{ let f = |x: u32| -> bool { if x > 2u32 { return false; } true }; f(id.x) }",
+            "GUST-E0811",
+        ),
+        (
+            "{ 'a: { if id.x > 3u32 { break 'a; } } true }",
+            "GUST-E0403",
+        ),
+    ] {
+        let source = kernel(condition);
+        let off = outcome(&source, false);
+        let on = outcome(&source, true);
+        assert_eq!(off, on, "{condition}");
+        let text = off.expect_err(condition);
+        assert!(text.contains(code), "{condition}: {text}");
+        assert!(!text.contains("out of itself"), "{condition}: {text}");
     }
-    {
-        let _on = crate::slang::debug::force_switch(true);
-        assert_rejected(&probe, Code::UnsupportedExpression);
+    // A bare block as the iterable of a `for` parses as the loop body (an open range, GUST-E0411): the same in both
+    // builds, and the jump in it stays inside the loop it belongs to.
+    let bare = kernel("{ for k in 0u32..{ if id.x > 3u32 { break; } 4u32 } { } true }");
+    assert_eq!(outcome(&bare, false), outcome(&bare, true));
+    let text = outcome(&bare, false).expect_err(&bare);
+    assert!(text.contains("GUST-E0411"), "{text}");
+    // An array comparison is the emitter's GUST-E0811 with the switch on; the validator hands it the same tables, so
+    // the switch off refuses it with the same text (a local, a constant and a field of a struct).
+    let arrays = |item: &str, setup: &str, condition: &str| {
+        format!(
+            "mod m {{\n{item}\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {{\n    \
+             {setup}\n    gpu_assert!({condition});\n    out[id.x] = 1u32;\n}}\n}}"
+        )
+    };
+    let two = "let a: [u32; 2] = [1u32, 2u32]; let b: [u32; 2] = [out[id.x], 2u32];";
+    for source in [
+        arrays("", two, "a == b"),
+        arrays(
+            "const EXPECTED: [u32; 2] = [1u32, 2u32];",
+            two,
+            "b == EXPECTED",
+        ),
+        arrays(
+            "pub struct S { pub items: [u32; 2] }",
+            "let s: S = S { items: [1u32, 2u32] }; let t: S = S { items: [out[id.x], 2u32] };",
+            "s.items == t.items",
+        ),
+    ] {
+        let off = outcome(&source, false);
+        assert_eq!(off, outcome(&source, true), "{source}");
+        let text = off.expect_err(&source);
+        assert!(text.contains("GUST-E0811"), "{source}: {text}");
+        assert!(text.contains("arrays are not compared"), "{source}: {text}");
     }
-    // A jump that stays inside a loop of the condition is not this rule's concern.
+    // The same condition without the block is accepted by both builds.
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        translate(&kernel("id.x < 4u32")).unwrap_or_else(|error| panic!("{error}"));
+    }
+    // A jump that stays inside a loop or a labelled block of the condition is not the jump rule's concern.
     for condition in [
         "{ let mut n = 0u32; for k in 0u32..4u32 { if k > 2u32 { break; } n += k; } n < 10u32 }",
         "{ let mut n = 0u32; 'a: for k in 0u32..4u32 { if k > 2u32 { continue 'a; } n += k; } n < 10u32 }",
+        "{ let v: u32 = 'a: { if true { break 'a 1u32; } 2u32 }; v < 4u32 }",
+        "{ let f = |x: u32| -> bool { if x > 2u32 { return false; } true }; f(1u32) }",
+        "{ fn inner() -> bool { return true; } inner() }",
+        "{ let f = async { return 1u32; }; true }",
     ] {
         let expression = crate::diagnostics::testing::parse_str::<syn::Expr>(condition).unwrap();
         assert_eq!(

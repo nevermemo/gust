@@ -1,6 +1,6 @@
 // A `gpu_assert!` stands in the body of a `#[kernel]` function, not in the closure of a `gpu_task!` (GUST-E0761): the
-// kernel of a task stage is generated, so it has no debug buffer to report to. expected.txt pins the code and the line of
-// the assert.
+// kernel of a task stage is generated, so it has no debug buffer to report to. expected.txt pins the code and the line
+// of the assert.
 
 use gust::cpu::CpuDevice;
 

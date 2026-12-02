@@ -7,12 +7,29 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Changed: `gpu_assert!` closes three of its open limits (m14.g3a2, D3xx). A condition that leaves itself with `return`,
+- Changed: `gpu_assert!` closes four of its open limits (m14.g3a2, D323). A condition that leaves itself with `return`,
   `break` or `continue` (`gpu_assert!({ if c { return; } true })`) is refused by name, GUST-E0760, with the switch on or
-  off; before, the switch off accepted it and the twin returned from the function. GUST-E0761 (an assert in a closure of a
-  generic kernel) and GUST-E0762 (no binding left) raised inside an instance name it, like D315's other errors. The host
-  `assert!` twin of an asserting kernel now runs in the Unit suite, and the closure refusals of GUST-E0761 (`par_for!`,
-  `gpu_task!`, `gpu_batch!`) have `check-ui` fixtures. Nothing the switch-off build emits changes.
+  off; before, the switch off accepted it and the twin returned from the function. Any other condition that the
+  switch-on build refuses (a block, whatever it holds, an `if` that gives a value, a comparison of arrays) is now
+  refused the same way with the switch off, with the same code and text (GUST-E0811); a macro as the whole condition
+  is GUST-E0313 in both builds. One array is not seen with the switch off: a `Workgroup<[T; N]>` parameter under the
+  `spirv-route` guards. GUST-E0761 (an assert in a closure of a generic kernel) and GUST-E0762 (no binding left) raised
+  inside an instance already named it since D315; that is now pinned by tests next to a hand-written kernel that
+  keeps its plain text. The host `assert!` twin of an asserting kernel now runs in the Unit suite, and the closure refusals of
+  GUST-E0761 (`par_for!`, `gpu_task!`, `gpu_batch!`) have `check-ui` fixtures. The switch-off build emits what it did
+  before; only a condition it used to accept and the switch-on build refuses is a new error.
+- The generic form of a read-only column group (m14.c1g, D317): a generic kernel with an instance list may take `keys:
+  Columns<K>` with `K` a type parameter (also spelled `gust::Columns<K>`). Each instance is lowered as the kernel
+  written by hand over its own struct, so `place_a(K = KeyA)` and `place_b(K = KeyB)` bind the columns of `KeyA` and of
+  `KeyB`, in the same Slang, byte for byte, as the hand-flattened kernels. `K` nested in another type (`Columns<[K;
+  N]>`, `Columns<Option<K>>`) stays GUST-E0114, and an instance whose struct a group cannot hold (also `RWColumns<K>`)
+  is GUST-E0129 with the text of the non-generic form, ending in the suffix of every instance error (m14.g1d, D315):
+  ``(in instance `x` of the generic kernel `g`: K = T)``. The messages of a hand-written kernel are unchanged, with no
+  suffix. One exception: `let c: Columns<K>` (or `RWColumns<K>`) in the body of a generic kernel stays GUST-E0114, where
+  a hand-written kernel gets GUST-E0129 for the same line. A column that a kernel never reads is allowed to be unused on
+  the generated column parameter only (`#[allow(unused_variables)]`, no effect on the Slang), so the user's own unused
+  names in a kernel with a group warn as they do in a hand-written one. Run on the GPU (RTX 5090) bit-identical to the
+  CPU twin and to the hand-flattened kernels; the Radeon 890M half is owed.
 - Changed: `fuse(on);` in `gpu_batch!` now also groups a chain (m14.pfcm, D316). An adjacent pair of free stages where
   the second reads the first one's result at its own index, with a `u32`, `i32` or `f32` first result, runs as one
   kernel that keeps the first value in a register and still stores it; the first result stays a result. A block that had
@@ -33,8 +50,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   is lowered by the macro to one read-only buffer per field of `K`, named `{param}_{field}` in field order (`keys_hp`,
   `keys_ty`), and read as `let k: K = keys[i];`, `keys[i].field` or `keys.len()` with an index that is a local name, a
   literal or a field path. The lowered kernel is the hand-flattened kernel (same Slang, byte for byte), and a view
-  struct binds exactly the columns it names. The generic form (one body over several view structs) is not available
-  yet: `Columns<K>` in a generic kernel is GUST-E0114 until a later round allows it in the signature rule of m14.g1.
+  struct binds exactly the columns it names.
   A column is a 32-bit scalar, a buffer-layout vector or matrix, or a struct of the
   module (`bool` and enums are refused). A macro that names the group, such as `gpu_assert!(keys[i].hp < 64u32)`, is
   refused: read the column into a local first. New code GUST-E0129 for the column group errors (a `#[gpu_fn]`

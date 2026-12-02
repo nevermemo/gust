@@ -119,7 +119,7 @@ instruction for copies between aggregates of different layouts, and naga's SPIR-
 whole reason the count exists: GUST's SPIR-V targets Vulkan drivers, and feeding it to naga is unsupported. The
 default executed route is WGSL; the opt-in `spirv-route` feature (D172, D174, D175) hands slangc's own SPIR-V to
 Vulkan with run-time compilation, and its evidence is the gust-compute-wgpu tests and difftest format 13 run
-through it (the RTX 5090; lavapipe in the `spirv-route` workflow). WGSL of the M6 constructs is judged by wgpu's own module creation in the GPU tests (wgpu's
+through it (the RTX 5090; lavapipe in the `spirv-route` workflow). `cargo xtask test --suite GpuRoute` runs the gust-compute-wgpu tests with the feature on a real adapter (`GUST_REQUIRE_SPIRV_ROUTE=1`, counted against `GPU_ROUTE_PIN` with exactly one ignored test, the DX12 one); it is opt-in by name and not part of the Gpu suite, `check-full` or CI. A gate compiles it outside the GPU lock with `GUST_PROFILE=dev cargo test --locked --no-fail-fast -p gust-compute-wgpu --features spirv-route --no-run`, the same build the suite then runs. WGSL of the M6 constructs is judged by wgpu's own module creation in the GPU tests (wgpu's
 default capabilities), not by a naga run with every capability enabled, which passed WGSL that wgpu refuses. Known
 limit: a constant `Mat2` or `Mat3` handed to wgpu as SPIR-V crashes the runner (the faulting layer is not isolated;
 SEMANTICS section 4). That is not a statement about the other cases: without the `spirv-route` feature no GPU

@@ -1656,10 +1656,61 @@ pub(crate) struct GpuSuitePin {
 /// Slice m14.wgname: 760 over 78 became 761 over 78. It adds one test to the existing `tests/workgroup_zero.rs` (a
 /// renamed `Workgroup<[T; N]>` parameter read past its length gives the clamped value), so the number of `test result:`
 /// lines is unchanged. The 761 is the count the whole Gpu suite printed on the RTX 5090. The Radeon 890M half is owed.
+///
+/// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
+/// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
+/// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
     passed: 761,
     result_lines: 78,
 };
+
+/// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
+/// feature-only test files, the unit tests of the route's SPIR-V scan and the route assertions that are no-ops without the
+/// feature all run. `--no-fail-fast` as the CI job `spirv-route` has it. No Gpu mode or Gpu suite step makes this call.
+pub(crate) const GPU_ROUTE_CALL: [&str; 7] = [
+    "test",
+    "--locked",
+    "--no-fail-fast",
+    "-p",
+    "gust-compute-wgpu",
+    "--features",
+    "spirv-route",
+];
+
+/// The variables the `GpuRoute` suite sets on its call and on every part of it, as the CI job `spirv-route` does:
+/// a software adapter may no longer fall back to WGSL where a test needs the route.
+pub(crate) const GPU_ROUTE_ENV: [(&str, &str); 1] = [("GUST_REQUIRE_SPIRV_ROUTE", "1")];
+
+/// [`GPU_ROUTE_ENV`] as it is written before a command in a label: `NAME=value ` for each variable.
+pub(crate) fn gpu_route_env_prefix() -> String {
+    GPU_ROUTE_ENV
+        .iter()
+        .map(|(name, value)| format!("{name}={value} "))
+        .collect()
+}
+
+/// The pinned shape of [`GPU_ROUTE_CALL`]'s output, checked by the `GpuRoute` suite ([`check_gpu_route_counts`]): the
+/// `passed` sum and the number of `test result:` lines, as [`GPU_SUITE_PIN`] has them for the call without the feature.
+/// Against the Gpu suite it adds the target `spirv_route` (one line), the unit tests of the route's SPIR-V scan (inside
+/// the library's line), and `precompiled`'s route test, and loses the test that only exists without the feature
+/// (`unchecked_kernels`). Every slice that adds or removes a test or test file of `gust-compute-wgpu` bumps this pin and
+/// [`GPU_SUITE_PIN`] in the same commit, a test behind the feature only this one.
+///
+/// Recompute it on a hardware adapter at the commit to be merged:
+///
+/// ```text
+/// GUST_PROFILE=dev GUST_REQUIRE_SPIRV_ROUTE=1 cargo test --locked --no-fail-fast -p gust-compute-wgpu \
+///   --features spirv-route 2>&1 | grep '^test result:' | awk '{ sum += $4; n++ } END { print sum, n }'
+/// ```
+pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
+    passed: 774,
+    result_lines: 79,
+};
+
+/// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only
+/// makes sense on a DX12 device and never runs here. A second `#[ignore]` (or a dropped one) fails the suite.
+pub(crate) const GPU_ROUTE_IGNORED: u64 = 1;
 
 /// Whether a cargo call of a mode is the one whose output [`GPU_SUITE_PIN`] describes: [`GPU_SUITE_CALL`] in the Gpu
 /// mode. The Fast mode makes the same call, but it is not the evidence the pin belongs to; the Gpu suite has its
@@ -1695,14 +1746,27 @@ pub(crate) fn check_gpu_suite_counts(
     stdout: &str,
     pin: GpuSuitePin,
 ) -> Result<(), String> {
-    check_pinned_counts(call, stdout, pin, "GPU_SUITE_PIN")
+    check_pinned_counts(call, stdout, pin, 0, "GPU_SUITE_PIN")
 }
 
-/// [`check_gpu_suite_counts`] for any pin: `pin_name` is how the messages call the constant that holds `pin`.
+/// [`check_gpu_suite_counts`] for the `GpuRoute` suite: [`GPU_ROUTE_PIN`], and exactly [`GPU_ROUTE_IGNORED`] ignored test.
+pub(crate) fn check_gpu_route_counts(call: &[String], stdout: &str) -> Result<(), String> {
+    check_pinned_counts(
+        call,
+        stdout,
+        GPU_ROUTE_PIN,
+        GPU_ROUTE_IGNORED,
+        "GPU_ROUTE_PIN",
+    )
+}
+
+/// [`check_gpu_suite_counts`] for any pin: `pin_name` is how the messages call the constant that holds `pin`, and
+/// `ignored` is the number of ignored tests the output must report (the sum over its lines).
 fn check_pinned_counts(
     call: &[String],
     stdout: &str,
     pin: GpuSuitePin,
+    ignored: u64,
     pin_name: &str,
 ) -> Result<(), String> {
     let plain = without_colors(stdout);
@@ -1721,9 +1785,9 @@ fn check_pinned_counts(
             printed - totals.summaries
         ));
     }
-    if totals.failed > 0 || totals.ignored > 0 {
+    if totals.failed > 0 || totals.ignored != ignored {
         problems.push(format!(
-            "the result lines are not all `ok` with `0 failed; 0 ignored` ({} failed, {} ignored)",
+            "the result lines are not all `ok` with `0 failed; {ignored} ignored` ({} failed, {} ignored)",
             totals.failed, totals.ignored
         ));
     }
@@ -1858,7 +1922,7 @@ pub(crate) fn run_gpu_target(
     let pin = gpu_target_pin(target)?;
     let call = gpu_target_call(target);
     let (_, stdout) = runner(root, &call, Some(profile))?;
-    check_pinned_counts(&call, &stdout, pin, "GPU_TARGET_PINS")?;
+    check_pinned_counts(&call, &stdout, pin, 0, "GPU_TARGET_PINS")?;
     if target == BUILD_CAPABILITIES_TARGET {
         require_capabilities_line(
             &call,
@@ -1963,9 +2027,20 @@ pub(crate) fn adapter_line(adapter: &AdapterRecord) -> String {
 /// Runs [`ADAPTER_INFO_ARGS`] and returns [`adapter_line`] of the adapter it names (`HeadlessDevice` picks the first
 /// Vulkan adapter, the one the Gpu suite's tests open). A run that fails or names no adapter is an error.
 pub(crate) fn name_adapter(root: &Path) -> Result<String, String> {
+    name_adapter_with(root, &[])
+}
+
+/// The arguments the `GpuRoute` suite adds to [`ADAPTER_INFO_ARGS`]: the example is built with the feature the suite's
+/// tests are built with, so that the one package is never built in both feature states in a target directory (each
+/// switch recompiles the library, which a gate would see as a build under the lock).
+pub(crate) const ADAPTER_INFO_ROUTE_EXTRA: [&str; 2] = ["--features", "spirv-route"];
+
+/// [`name_adapter`] with `extra` cargo arguments after [`ADAPTER_INFO_ARGS`].
+pub(crate) fn name_adapter_with(root: &Path, extra: &[&str]) -> Result<String, String> {
     let output = run_capture(
         workspace_command("cargo")
             .args(ADAPTER_INFO_ARGS)
+            .args(extra)
             .current_dir(root)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::inherit()),
@@ -1974,7 +2049,12 @@ pub(crate) fn name_adapter(root: &Path) -> Result<String, String> {
     if !output.status.success() {
         return Err(format!(
             "cargo {} failed (exit {})",
-            ADAPTER_INFO_ARGS.join(" "),
+            ADAPTER_INFO_ARGS
+                .iter()
+                .chain(extra)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" "),
             output.status.code().unwrap_or(-1)
         ));
     }

@@ -4,7 +4,10 @@ use crate::{
     cpu_target::check_cpu_target,
     difftest::check_difftest,
     docs::docs_check,
-    gpu_jobs::{DEFAULT_GPU_JOBS, run_parallel_gpu_suite, step_label},
+    gpu_jobs::{
+        DEFAULT_GPU_JOBS, route_step_label, run_parallel_gpu_suite, run_parallel_route_suite,
+        step_label,
+    },
     lint::lint,
     process::{
         require_command, run_cargo_test_captured_env, run_cargo_test_captured_under, run_counted,
@@ -12,9 +15,11 @@ use crate::{
     },
     ui::check_ui,
     verify::{
-        ADAPTER_INFO_ARGS, ALGO_GPU_CALL, GPU_SUITE_CALL, GPU_SUITE_PIN, ProfileTestRunner,
-        VerifyMode, check_algo_gpu_counts, check_gpu_suite_counts, check_gpu_target_profile,
-        gpu_target_pin, name_adapter, run_gpu_profile_suite, run_gpu_target, verify,
+        ADAPTER_INFO_ARGS, ADAPTER_INFO_ROUTE_EXTRA, ALGO_GPU_CALL, GPU_ROUTE_CALL, GPU_ROUTE_ENV,
+        GPU_SUITE_CALL, GPU_SUITE_PIN, ProfileTestRunner, VerifyMode, check_algo_gpu_counts,
+        check_gpu_route_counts, check_gpu_suite_counts, check_gpu_target_profile,
+        gpu_route_env_prefix, gpu_target_pin, name_adapter, name_adapter_with,
+        run_gpu_profile_suite, run_gpu_target, verify,
     },
     workspace::workspace_root,
 };
@@ -33,6 +38,11 @@ pub(crate) enum Suite {
     Reflect,
     Gpu,
     Full,
+    /// The `gust-compute-wgpu` tests with the `spirv-route` feature on, on a real adapter (m14.rsuite): the guarded
+    /// SPIR-V route, which no other suite and no CI job with a hardware adapter runs. Opt-in by name only: it is not part
+    /// of `Gpu`, `Full`, `check-full`, any default `xtask test` run or CI (the non-required lavapipe job `spirv-route`
+    /// runs the same call on a software adapter). Listed last for that reason.
+    GpuRoute,
 }
 
 /// Runs a `cargo test` call in a directory, under a `GUST_PROFILE` when one is given, and returns its totals and
@@ -71,6 +81,9 @@ pub(crate) enum Step {
     /// [`GPU_SUITE_CALL`] with the `test result:` lines checked against [`GPU_SUITE_PIN`], as `verify --mode gpu`
     /// does (m5.f1): the same guard, so `test --suite Gpu` cannot pass with a dropped Gpu test file.
     GpuSuite,
+    /// [`GPU_ROUTE_CALL`] under [`GPU_ROUTE_ENV`], its `test result:` lines checked against `GPU_ROUTE_PIN` with exactly
+    /// one ignored test (m14.rsuite). Runs in parts like [`Step::GpuSuite`].
+    GpuRoute,
     /// [`ALGO_GPU_CALL`], every test of `gust-algo`, with its `gpu::` tests required by name (`ALGO_GPU_TESTS` in
     /// verify.rs), as `verify --mode gpu` does (m7.r1). Not a Unit step: the `unit` CI job stays free of wgpu (R4.10).
     AlgoGpuSuite,
@@ -83,6 +96,9 @@ pub(crate) enum Step {
     DebugGpu,
     /// Prints the adapter the Gpu suite's tests will open (`adapter_info`), so a log names the device it ran on.
     NameAdapter,
+    /// [`Step::NameAdapter`] with the `spirv-route` feature on (`ADAPTER_INFO_ROUTE_EXTRA`), the `GpuRoute` suite's: its
+    /// tests and the example are then one build of the package, with no recompile between them.
+    NameRouteAdapter,
     /// A tool on `PATH`; a missing tool fails the suite by name.
     RequireTool(&'static str),
     Lint,
@@ -642,7 +658,7 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 7] = [
 /// The beginning of the run-time report line a failing assert prints (GUST-R0003): present only if the switch was on.
 pub(crate) const DEBUG_GPU_REPORT_LINE: &str = "GUST-R0003 assertion failed";
 
-const ALL: [Suite; 7] = [
+const ALL: [Suite; 8] = [
     Suite::Unit,
     Suite::Cpu,
     Suite::Slangc,
@@ -650,6 +666,7 @@ const ALL: [Suite; 7] = [
     Suite::Reflect,
     Suite::Gpu,
     Suite::Full,
+    Suite::GpuRoute,
 ];
 
 impl Suite {
@@ -678,6 +695,7 @@ impl Suite {
             Self::Reflect => "Reflect",
             Self::Gpu => "Gpu",
             Self::Full => "Full",
+            Self::GpuRoute => "GpuRoute",
         }
     }
 
@@ -702,6 +720,9 @@ impl Suite {
             Self::Gpu => {
                 "the adapter named in the log (adapter_info), all gust-wgpu tests (the doc tests of that crate included) on the first Vulkan adapter wgpu finds (their `test result:` lines checked against GPU_SUITE_PIN, as in verify --mode gpu), then all gust-algo tests (the reduce and scan calls, their dispatch counts and the float bound on the adapter; its `gpu::` tests are pinned by name), then the 14 tests of gust-bench that open an adapter (the `gust_gpu` and `wgsl_wgpu` tests of the benchmark workspace bench/, each required ok by name), then `tests/debug_assert.rs` under `GUST_DEBUG=1` (the `gpu_assert!` tests with the switch on, each ok by name and a GUST-R0003 line in the output; the file is `test = false`, so this step is the only one that builds it), then the differential batch of all 8 seeds (128 generated kernels: interpreter, CPU twin and GPU compared; report.json judged by cargo xtask check-difftest), the short_circuit GPU test of tests/difftest and the same batch again under GUST_PROFILE=dev+subgroups (judged the same way; every program must report the `subgroups` capability from its own build, and its exported records must be byte for byte those of the `dev` batch). The dev+subgroups batch opens its device with the subgroups capability, so the first Vulkan adapter must offer subgroup operations or the suite fails with MissingCapability"
             }
+            Self::GpuRoute => {
+                "the adapter named in the log (adapter_info), then all gust-wgpu tests with the `spirv-route` feature on and GUST_REQUIRE_SPIRV_ROUTE=1 (the doc tests included): the target `spirv_route`, the unit tests of the route's SPIR-V scan, and the route assertions of workgroup_zero, loop_exits, pixel, subgroup, precompiled, driver_sentinel, mismatch and coretests, whose route assertions are empty or differ without the feature (the route the kernels take is what differs, not the device); their `test result:` lines are checked against GPU_ROUTE_PIN, with exactly one ignored test (the DX12 one)"
+            }
             Self::Full => {
                 "the release gate: lint, fmt, clippy, workspace tests, the fmt, clippy and tests of the harness crate tests/difftest, the release-profile Slang tests of the gust library and the release-profile known-mismatch ledger, examples (including `subgroup-reduce`, run under GUST_PROFILE=native+subgroups from its committed artifacts, which also needs an adapter with subgroup operations), the whole Gpu suite again under GUST_PROFILE=dev+subgroups (the pinned gust-wgpu targets, then all of gust-algo, so that its subgroup body runs in the release gate), artifacts and SPIR-V validation, check-dual in full mode, then the whole check-precompiled, the whole check-web (Chrome with a WebGPU adapter; a missing one fails the suite, only `cargo xtask check-full --skip-web` goes without, and records that) and, last, check-difftest (all 8 seeds on the adapter, the short_circuit GPU test and the dev+subgroups batch with its byte compare); the 14 adapter tests of gust-bench run once on the adapter, after the dev+subgroups Gpu pass, through the same list as the Gpu suite; the rest of bench/ (its fmt, clippy and tool-free tests, check-bench) is not run; writes .ai/VALIDATION.json"
             }
@@ -724,6 +745,9 @@ impl Suite {
             Self::Reflect => "unit tests, SPIR-V validation, or GPU readback of kernel results",
             Self::Gpu => {
                 "SPIR-V validation or lint; the device is whatever wgpu picks, so name it in the run record, and the dev+subgroups batch needs that adapter to offer subgroup operations (a first adapter without them fails the suite instead of skipping the batch); the plain suite is a `dev` build, so the gust-wgpu targets and the gust-algo tests under dev+subgroups are the profile form (`--suite Gpu --profile dev+subgroups`), which runs the pinned gust-wgpu targets and then all of gust-algo with the capabilities line of each build required, and is not part of the plain suite"
+            }
+            Self::GpuRoute => {
+                "the default build (the Gpu suite, with its own pin, is the feature-off evidence), gust-algo (its golden `*.spirv-route.slang` files and its adapter tests on the route need `--features gust-wgpu/spirv-route` on that package and are not run here), the ignored DX12 test, or any adapter that is not a hardware Vulkan one (a software adapter runs but the hardware assertions are exempt); the suite is opt-in by name: not part of Gpu, Full, check-full, a default run or CI"
             }
             Self::Full => {
                 "nothing named here is skipped, but a software adapter is only Gpu (software); the dev+subgroups batch and the subgroup-reduce example need an adapter with subgroup operations, and the Chrome WebGPU backend maps no subgroup feature, so the web check shows only that the request is refused; of bench/, only the 14 adapter tests run (not its fmt, clippy, tool-free tests or check-bench)"
@@ -793,6 +817,11 @@ impl Suite {
                 DIFFTEST_GPU,
             ],
             Self::Full => vec![Step::Verify(VerifyMode::Full, true)],
+            Self::GpuRoute => vec![
+                Step::RequireTool("slangc"),
+                Step::NameRouteAdapter,
+                Step::GpuRoute,
+            ],
         }
     }
 }
@@ -811,6 +840,11 @@ impl Step {
                 }
             ),
             Self::GpuSuite => format!("cargo {}", GPU_SUITE_CALL.join(" ")),
+            Self::GpuRoute => format!(
+                "{}cargo {}",
+                gpu_route_env_prefix(),
+                GPU_ROUTE_CALL.join(" ")
+            ),
             Self::AlgoGpuSuite => format!("cargo {}", ALGO_GPU_CALL.join(" ")),
             Self::Named(tests) => match tests.profile {
                 Some(profile) => format!("GUST_PROFILE={profile} cargo {}", tests.args.join(" ")),
@@ -818,6 +852,11 @@ impl Step {
             },
             Self::DebugGpu => format!("GUST_DEBUG=1 cargo {}", DEBUG_GPU_ARGS.join(" ")),
             Self::NameAdapter => format!("name the adapter: cargo {}", ADAPTER_INFO_ARGS.join(" ")),
+            Self::NameRouteAdapter => format!(
+                "name the adapter: cargo {} {}",
+                ADAPTER_INFO_ARGS.join(" "),
+                ADAPTER_INFO_ROUTE_EXTRA.join(" ")
+            ),
             Self::RequireTool(tool) => format!("require {tool} on PATH"),
             Self::Lint => "cargo xtask lint".to_owned(),
             Self::DocsCheck => "cargo xtask docs-check".to_owned(),
@@ -851,6 +890,11 @@ impl Step {
                 let call = GPU_SUITE_CALL.map(str::to_owned);
                 let (_, stdout) = test_runner(&root, &call, None)?;
                 check_gpu_suite_counts(&call, &stdout, GPU_SUITE_PIN)
+            }
+            Self::GpuRoute => {
+                let call = GPU_ROUTE_CALL.map(str::to_owned);
+                let (_, stdout) = run_cargo_test_captured_env(&root, &call, &GPU_ROUTE_ENV)?;
+                check_gpu_route_counts(&call, &stdout)
             }
             Self::AlgoGpuSuite => {
                 let call = ALGO_GPU_CALL.map(str::to_owned);
@@ -916,6 +960,13 @@ impl Step {
                 println!("   {}", name_adapter(&root)?);
                 Ok(())
             }
+            Self::NameRouteAdapter => {
+                println!(
+                    "   {}",
+                    name_adapter_with(&root, &ADAPTER_INFO_ROUTE_EXTRA)?
+                );
+                Ok(())
+            }
             Self::RequireTool(tool) => require_command(tool),
             Self::Lint => lint(&root, &mut Vec::new()),
             Self::DocsCheck => docs_check(&root, &mut Vec::new()),
@@ -963,7 +1014,7 @@ pub(crate) enum BenchSelect {
 pub(crate) fn parse_test_args(args: &[String]) -> Result<TestRequest, String> {
     let usage = || {
         format!(
-            "usage: cargo xtask test --suite {} [--skip-difftest] [--skip-bench | --only-bench] [--gpu-jobs <n> (Gpu only)]\n       cargo xtask test --suite Gpu --profile <dev|dev+capability> [--test <gust-wgpu test target>]",
+            "usage: cargo xtask test --suite {} [--skip-difftest] [--skip-bench | --only-bench] [--gpu-jobs <n> (Gpu and GpuRoute only)]\n       cargo xtask test --suite Gpu --profile <dev|dev+capability> [--test <gust-wgpu test target>]",
             Suite::names().join("|")
         )
     };
@@ -999,9 +1050,9 @@ pub(crate) fn parse_test_args(args: &[String]) -> Result<TestRequest, String> {
         [flag, name, flags @ ..] if flag == "--suite" => {
             let suite = Suite::parse(name)?;
             let (skip_difftest, bench, gpu_jobs) = parse_suite_flags(flags).ok_or_else(usage)??;
-            if gpu_jobs.is_some() && suite != Suite::Gpu {
+            if gpu_jobs.is_some() && !matches!(suite, Suite::Gpu | Suite::GpuRoute) {
                 return Err(format!(
-                    "--gpu-jobs sets how many test binaries of the Gpu suite run at a time and exists for --suite Gpu only, not {}",
+                    "--gpu-jobs sets how many test binaries of the Gpu suite run at a time and exists for --suite Gpu and GpuRoute only, not {}",
                     suite.name()
                 ));
             }
@@ -1182,13 +1233,17 @@ pub(crate) fn plan_suite(
 /// Whether `step` runs as parts, `gpu_jobs` at a time, rather than as the step's own call: only the Gpu suite's
 /// `gust-compute-wgpu` call does, and not with `--gpu-jobs 1`.
 fn runs_in_parts(step: Step, gpu_jobs: usize) -> bool {
-    step == Step::GpuSuite && gpu_jobs > 1
+    matches!(step, Step::GpuSuite | Step::GpuRoute) && gpu_jobs > 1
 }
 
 /// What the log and a failure call `step` when it runs with `gpu_jobs`: its own label, or the parallel form's.
 fn run_label(step: Step, gpu_jobs: usize) -> String {
     if runs_in_parts(step, gpu_jobs) {
-        step_label(gpu_jobs)
+        if step == Step::GpuRoute {
+            route_step_label(gpu_jobs)
+        } else {
+            step_label(gpu_jobs)
+        }
     } else {
         step.label()
     }
@@ -1214,7 +1269,13 @@ fn run_step(step: Step, gpu_jobs: usize) -> Result<(), String> {
     run_step_with(
         step,
         gpu_jobs,
-        &|width| run_parallel_gpu_suite(&workspace_root()?, width),
+        &|width| {
+            if step == Step::GpuRoute {
+                run_parallel_route_suite(&workspace_root()?, width)
+            } else {
+                run_parallel_gpu_suite(&workspace_root()?, width)
+            }
+        },
         &|step| step.run(),
     )
 }

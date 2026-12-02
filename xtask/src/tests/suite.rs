@@ -4,9 +4,9 @@ use super::{
     step_time_line, test_command, timing_summary,
 };
 use crate::gpu_jobs::{
-    End, JOB_TIME_LIMIT, Job, JobOutput, Process, block, call_with, is_package_variable, judge,
-    library_path, package_of, plan_jobs, refuse_call, run_in_order, start_order, supervise,
-    test_executables,
+    End, GPU_PARALLEL, JOB_TIME_LIMIT, Job, JobOutput, Process, ROUTE_PARALLEL, block, call_from,
+    is_package_variable, job_command, judge, library_path, package_of, plan_jobs, refuse_call,
+    run_in_order, start_order, supervise, test_executables,
 };
 use crate::{
     checks::{CPU_TESTS, GPU_SEMANTICS_TESTS, REFLECTION_TESTS, cpu_prebuild_args},
@@ -15,9 +15,10 @@ use crate::{
     process::{TestTotals, sum_test_results},
     validation::AdapterRecord,
     verify::{
-        ALGO_GPU_CALL, ALGO_GPU_TESTS, DEBUG_ASSERT_CLIPPY, GPU_SUITE_CALL, GPU_SUITE_PIN,
-        GPU_TARGET_PINS, RELEASE_SLANG_TESTS, VerifyMode, adapter_line, algo_profile_call,
-        cargo_calls as mode_cargo_calls, check_gpu_suite_counts, example_run_args, judges_algo_gpu,
+        ALGO_GPU_CALL, ALGO_GPU_TESTS, DEBUG_ASSERT_CLIPPY, GPU_ROUTE_ENV, GPU_ROUTE_IGNORED,
+        GPU_ROUTE_PIN, GPU_SUITE_CALL, GPU_SUITE_PIN, GPU_TARGET_PINS, RELEASE_SLANG_TESTS,
+        VerifyMode, adapter_line, algo_profile_call, cargo_calls as mode_cargo_calls,
+        check_gpu_route_counts, check_gpu_suite_counts, example_run_args, judges_algo_gpu,
         run_gpu_profile_suite, run_gpu_target,
     },
     workspace::EXAMPLES,
@@ -330,6 +331,7 @@ fn names_parse_case_insensitively_and_unknown_names_list_the_choices() {
         ("Reflect", Suite::Reflect),
         ("gpu", Suite::Gpu),
         ("Full", Suite::Full),
+        ("gpuroute", Suite::GpuRoute),
     ] {
         assert_eq!(Suite::parse(text), Ok(suite), "{text}");
         assert!(Suite::names().contains(&suite.name()));
@@ -1228,11 +1230,12 @@ fn cargo_calls(step: Step) -> Vec<Vec<String>> {
             vec![owned(args)]
         }
         Step::GpuSuite => vec![owned(&GPU_SUITE_CALL)],
+        Step::GpuRoute => vec![owned(&super::GPU_ROUTE_CALL)],
         Step::AlgoGpuSuite => vec![owned(&ALGO_GPU_CALL)],
         Step::Named(tests) => vec![owned(tests.args)],
         // `adapter_info` is a `cargo run` of an example; its call is `ADAPTER_INFO_ARGS`, pinned in verify.
         Step::DebugGpu => vec![owned(&super::DEBUG_GPU_ARGS)],
-        Step::NameAdapter => Vec::new(),
+        Step::NameAdapter | Step::NameRouteAdapter => Vec::new(),
         Step::CheckCpu => std::iter::once(owned(&cpu_prebuild_args().unwrap()))
             .chain(CPU_TESTS.iter().map(|args| owned(args)))
             .collect(),
@@ -2616,7 +2619,10 @@ fn the_gpu_jobs_flag_is_parsed_and_only_for_the_gpu_suite() {
         &["--suite", "Slangc", "--skip-difftest", "--gpu-jobs", "2"][..],
     ] {
         let error = request(args).unwrap_err();
-        assert!(error.contains("--suite Gpu only, not"), "{args:?}: {error}");
+        assert!(
+            error.contains("--suite Gpu and GpuRoute only, not"),
+            "{args:?}: {error}"
+        );
     }
     // A value that is not a count of at least 1 is named.
     for value in ["0", "-1", "two", "", "1.5"] {
@@ -2939,7 +2945,7 @@ fn the_inherited_package_variables_and_a_build_script_are_handled() {
 #[test]
 fn the_parallel_calls_are_built_from_the_suite_call_and_a_call_with_test_arguments_is_refused() {
     for extra in [&["--no-run", "--message-format=json"][..], &["--doc"][..]] {
-        let call = call_with(extra);
+        let call = call_from(&GPU_SUITE_CALL, extra);
         assert!(
             GPU_SUITE_CALL
                 .iter()
@@ -3481,5 +3487,211 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     assert_eq!(
         source.matches("#[test]").count(),
         super::DEBUG_GPU_TESTS.len()
+    );
+}
+
+/// Output of the `GpuRoute` call: `passed` tests over `lines` result lines, `ignored` of them reported on the first
+/// line (a stand-in for the line of the `spirv_route` target), as libtest prints it.
+fn gpu_route_output(passed: u64, lines: u64, ignored: u64) -> String {
+    let mut text = String::new();
+    for index in 0..lines {
+        let (count, skipped) = if index == 0 {
+            (passed, ignored)
+        } else {
+            (0, 0)
+        };
+        text.push_str(&format!(
+            "test result: ok. {count} passed; 0 failed; {skipped} ignored; 0 measured; 0 filtered out; finished in 1.0s\n"
+        ));
+    }
+    text
+}
+
+/// The `GpuRoute` suite is the Gpu suite's call with the feature on, opt-in by name: no other suite has its step, the
+/// Gpu call and its pin stay feature-off, and it is routed and labelled as parts like the Gpu step (m14.rsuite).
+#[test]
+fn the_gpu_route_suite_is_the_feature_on_call_and_opt_in_by_name() {
+    let route = owned_call(&super::GPU_ROUTE_CALL);
+    assert_eq!(
+        route,
+        strings(&[
+            "test",
+            "--locked",
+            "--no-fail-fast",
+            "-p",
+            "gust-compute-wgpu",
+            "--features",
+            "spirv-route"
+        ])
+    );
+    assert_eq!(GPU_ROUTE_ENV, [("GUST_REQUIRE_SPIRV_ROUTE", "1")]);
+    // The default call stays feature-off: the `gpu-software` job's evidence.
+    assert!(!GPU_SUITE_CALL.contains(&"--features"));
+    assert_eq!(
+        Suite::GpuRoute.steps(),
+        vec![
+            Step::RequireTool("slangc"),
+            Step::NameRouteAdapter,
+            Step::GpuRoute
+        ]
+    );
+    // The adapter is named with the same feature the tests are built with, so the package is built in one feature state.
+    assert_eq!(
+        Step::NameRouteAdapter.label(),
+        "name the adapter: cargo run --locked --quiet -p gust-compute-wgpu --example adapter_info --features spirv-route"
+    );
+    assert!(!Step::NameAdapter.label().contains("spirv-route"));
+    assert_eq!(Suite::parse("GpuRoute"), Ok(Suite::GpuRoute));
+    for suite in Suite::names().into_iter().map(|n| Suite::parse(n).unwrap()) {
+        assert_eq!(
+            suite.steps().contains(&Step::GpuRoute),
+            suite == Suite::GpuRoute,
+            "{suite:?}"
+        );
+    }
+    assert!(Suite::GpuRoute.not_covered().contains("opt-in by name"));
+    assert_eq!(
+        Step::GpuRoute.label(),
+        "GUST_REQUIRE_SPIRV_ROUTE=1 cargo test --locked --no-fail-fast -p gust-compute-wgpu --features spirv-route"
+    );
+    // The parallel form is the default one and `--gpu-jobs` is accepted; the profile form stays for the Gpu suite.
+    assert_eq!(
+        parse_test_args(&strings(&["--suite", "GpuRoute", "--gpu-jobs", "2"])),
+        Ok(TestRequest::Suite {
+            suite: Suite::GpuRoute,
+            skip_difftest: false,
+            bench: BenchSelect::All,
+            gpu_jobs: Some(2),
+        })
+    );
+    assert!(parse_test_args(&strings(&["--suite", "GpuRoute", "--profile", "dev"])).is_err());
+    assert!(parse_test_args(&strings(&["--suite", "Unit", "--gpu-jobs", "2"])).is_err());
+    assert!(plan_suite(Suite::GpuRoute, true, BenchSelect::All).is_err());
+    assert_eq!(run_label(Step::GpuRoute, 1), Step::GpuRoute.label());
+    let parallel = run_label(Step::GpuRoute, 3);
+    assert!(
+        parallel.contains("GUST_REQUIRE_SPIRV_ROUTE=1")
+            && parallel.contains("--features spirv-route")
+            && parallel.contains("3 at a time"),
+        "{parallel}"
+    );
+    let calls = RefCell::new(Vec::new());
+    let in_parts = |width: usize| {
+        calls.borrow_mut().push(format!("parts {width}"));
+        Ok(())
+    };
+    let whole = |step: Step| {
+        calls.borrow_mut().push(format!("whole {}", step.label()));
+        Ok(())
+    };
+    run_step_with(Step::GpuRoute, 1, &in_parts, &whole).unwrap();
+    run_step_with(Step::GpuRoute, 3, &in_parts, &whole).unwrap();
+    assert_eq!(
+        *calls.borrow(),
+        [
+            format!("whole {}", Step::GpuRoute.label()),
+            "parts 3".to_owned()
+        ]
+    );
+}
+
+/// The pin of the `GpuRoute` suite: its count and number of lines, and exactly the one ignored test. A dropped test file
+/// (fewer lines), a dropped or added test and a second or a missing `#[ignore]` each fail it, and a failed test does too.
+#[test]
+fn the_gpu_route_pin_holds_the_counts_and_exactly_one_ignored_test() {
+    assert_eq!(GPU_ROUTE_IGNORED, 1);
+    let call = owned_call(&super::GPU_ROUTE_CALL);
+    let (passed, lines) = (GPU_ROUTE_PIN.passed, GPU_ROUTE_PIN.result_lines);
+    assert_eq!(
+        check_gpu_route_counts(&call, &gpu_route_output(passed, lines, 1)),
+        Ok(())
+    );
+    for (output, name) in [
+        (
+            gpu_route_output(passed + 1, lines, 1),
+            "GPU_ROUTE_PIN.passed",
+        ),
+        (
+            gpu_route_output(passed - 1, lines, 1),
+            "GPU_ROUTE_PIN.passed",
+        ),
+        (
+            gpu_route_output(passed, lines - 1, 1),
+            "GPU_ROUTE_PIN.result_lines",
+        ),
+        (
+            gpu_route_output(passed, lines + 1, 1),
+            "GPU_ROUTE_PIN.result_lines",
+        ),
+        (gpu_route_output(passed, lines, 0), "0 failed; 1 ignored"),
+        (gpu_route_output(passed, lines, 2), "0 failed; 1 ignored"),
+    ] {
+        let error = check_gpu_route_counts(&call, &output).unwrap_err();
+        assert!(error.contains(name), "{name}: {error}");
+        assert!(
+            error.contains("change GPU_ROUTE_PIN in xtask/src/verify.rs"),
+            "{error}"
+        );
+    }
+    let failed = gpu_route_output(passed, lines, 1).replacen(
+        "ok. 0 passed; 0 failed",
+        "FAILED. 0 passed; 1 failed",
+        1,
+    );
+    assert!(check_gpu_route_counts(&call, &failed).is_err());
+    // The Gpu suite's check still wants no ignored test: the allowance is the route's own.
+    assert!(
+        check_gpu_suite_counts(
+            &owned_call(&GPU_SUITE_CALL),
+            &gpu_route_output(GPU_SUITE_PIN.passed, GPU_SUITE_PIN.result_lines, 1),
+            GPU_SUITE_PIN
+        )
+        .is_err()
+    );
+}
+
+/// Each part of the parallel `GpuRoute` run (a test executable and the doc-test call) gets `GUST_REQUIRE_SPIRV_ROUTE=1`
+/// and the workspace profile; the doc-test call carries the feature; the Gpu suite's parts get neither.
+#[test]
+fn the_parts_of_the_gpu_route_run_get_the_route_variable_and_the_feature() {
+    let package = package_of(METADATA, "gust-compute-wgpu").unwrap();
+    let jobs = plan_jobs(test_executables(&cargo_output(), Path::new(PACKAGE_DIR)).unwrap());
+    assert!(jobs.contains(&Job::Doc) && jobs.len() > 1);
+    let env_of = |command: &std::process::Command, name: &str| {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+    };
+    for job in &jobs {
+        let route = job_command(Path::new("ROOT"), &package, job, &ROUTE_PARALLEL);
+        assert_eq!(
+            env_of(&route, "GUST_REQUIRE_SPIRV_ROUTE"),
+            Some(Some("1".to_owned())),
+            "{job:?}"
+        );
+        assert_eq!(
+            env_of(&route, "GUST_PROFILE"),
+            Some(Some("dev".to_owned())),
+            "{job:?}"
+        );
+        let plain = job_command(Path::new("ROOT"), &package, job, &GPU_PARALLEL);
+        assert_eq!(env_of(&plain, "GUST_REQUIRE_SPIRV_ROUTE"), None, "{job:?}");
+    }
+    let doc = job_command(Path::new("ROOT"), &package, &Job::Doc, &ROUTE_PARALLEL);
+    let args: Vec<String> = doc
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        args,
+        call_from(&super::GPU_ROUTE_CALL, &["--doc"]),
+        "the doc-test call is the route call and --doc"
+    );
+    let plain_doc = job_command(Path::new("ROOT"), &package, &Job::Doc, &GPU_PARALLEL);
+    assert!(
+        !plain_doc
+            .get_args()
+            .any(|arg| arg == "--features" || arg == "spirv-route")
     );
 }

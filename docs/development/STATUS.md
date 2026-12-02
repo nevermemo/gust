@@ -1746,8 +1746,11 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       atomics regression tests moved to `tests/atomics.rs`. Opus reviews: merge, all four.
     - m14.dx20h and m14.dx20i merged (DX20, no behaviour change, no D-row): the matrix and vector operator-overload
       tests moved to `tests/operators.rs`, and the type checks of the restricted-body visitor to
-      `validate/type_checks.rs`. Opus reviews: merge, both. Next: the arrays tests (m14.dx20j, with the operators
-      review's leftovers) and the control-flow checks (m14.dx20k).
+      `validate/type_checks.rs`. Opus reviews: merge, both.
+    - m14.dx20j and m14.dx20k merged (DX20, no behaviour change, no D-row): the arrays regression tests moved to
+      `tests/arrays.rs` (with the product goldens and one star-assign test joining `tests/operators.rs`), and the
+      control-flow checks of the restricted-body visitor to `validate/control_flow.rs`. Opus reviews: merge, both.
+      Next: the operator and cast checks, the last visitor concern worth a move; then the wgpu runtime internals.
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

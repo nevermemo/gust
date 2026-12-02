@@ -180,10 +180,12 @@ have no default and no row bound. For `f32`, the tests compare the fused kernel 
 for the tested shapes on the RTX 5090 with slangc 2026.22.1, and a chain over `f32` is not a promise of that equality
 on another adapter, driver or compiler.
 
-When nothing after the pair mentions the first stage's name, and the chain is `u32` or `i32`, the fused kernel does not
-store the first value: `cargo gust fusion` prints `fused chain: a->b, first result not stored`. The first buffer is
-still allocated and bound, and a device that cannot run the fused kernel still runs both stages. A block that returns
-the first result or reads it in a later statement is expanded as before. An `f32` chain keeps its store: without it the
+When nothing after the pair mentions the first stage's name, in code or in a string literal (`"{a}"` counts), and the
+chain is `u32` or `i32`, the fused kernel does not store the first value: `cargo gust fusion` prints
+`fused chain: a->b, first result not stored`. The first buffer is still allocated and bound, and a device that cannot
+run the fused kernel still runs both stages. A block that returns the first result or reads it in a later statement is
+expanded as before. An elided block gets a different fused kernel from the one it had, so under the strict profile it
+needs `cargo gust build` again. An `f32` chain keeps its store: without it the
 compiler may contract the product across the stage boundary (288 of 1000 rows differed in a test on the RTX 5090), so
 that form is refused. The saving of the dropped store is not measured as built.
 

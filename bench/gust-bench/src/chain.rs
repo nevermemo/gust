@@ -2100,7 +2100,7 @@ mod imp {
         ok &= small_hits == 0 && big_hits == 0;
         let document = json!({
             "schema": 1,
-            "kind": "pfcm1b-form-probe-cpu",
+            "kind": "pfcm2-form-probe-cpu",
             "rows": n,
             "times_discarded": true,
             "entries": entries,
@@ -2160,7 +2160,7 @@ mod imp {
         drop(device);
         let document = json!({
             "schema": 1,
-            "kind": "pfcm1b-form-probe",
+            "kind": "pfcm2-form-probe",
             "adapter": record,
             "rows": n,
             "times_discarded": true,

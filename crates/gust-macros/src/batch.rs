@@ -2097,6 +2097,7 @@ fn group_siblings(
                 };
                 let tokens = written(quote!(chain));
                 let mut elided = None;
+                let mut named_later = true;
                 let refusal = if over_cap {
                     Some("binding cap".to_owned())
                 } else if auto {
@@ -2104,9 +2105,11 @@ fn group_siblings(
                 } else if a == b {
                     Some("the two stages have one name".to_owned())
                 } else {
-                    // m14.pfcm2: the first result is not stored when its name is in no token after the pair. A refused
-                    // elided form falls back to the kept one, never to a new refusal.
-                    if !crate::task::names_after(&a, &stmts[pair[1] + 1..], tail) {
+                    // m14.pfcm2: the first result is not stored when its name is in no token after the pair (as an
+                    // identifier or as a word of a string literal). A refused elided form falls back to the kept one,
+                    // never to a new refusal; the kept pair then binds `_` for a first result nothing names.
+                    named_later = crate::task::names_after(&a, &stmts[pair[1] + 1..], tail);
+                    if !named_later {
                         let tokens = written(quote!(elide));
                         if fusion_check(tokens.clone(), environment).is_ok() {
                             elided = Some(tokens);
@@ -2124,7 +2127,10 @@ fn group_siblings(
                         Some(tokens) => {
                             fused.push((pair[0], syn::parse_quote!((_, #second)), tokens));
                         }
-                        None => fused.push((pair[0], syn::parse_quote!((#first, #second)), tokens)),
+                        None if named_later => {
+                            fused.push((pair[0], syn::parse_quote!((#first, #second)), tokens));
+                        }
+                        None => fused.push((pair[0], syn::parse_quote!((_, #second)), tokens)),
                     }
                 }
                 decisions.push(fusion::Decision {

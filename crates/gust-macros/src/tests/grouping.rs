@@ -1409,7 +1409,7 @@ fn earlier_pair(read: &BatchRead) -> usize {
 fn a_chain_whose_first_result_is_named_after_the_pair_expands_as_before() {
     // Each row adds what follows the pair; the first result is named, so the store is kept: the word is `chain`, the
     // pattern `(a, c)`, the line the one slice 1 pinned.
-    let rows: [(&str, &str); 12] = [
+    let rows: [(&str, &str); 13] = [
         ("the tail", "(a, c)"),
         (
             "a later stage",
@@ -1418,7 +1418,8 @@ fn a_chain_whose_first_result_is_named_after_the_pair_expands_as_before() {
         ("a let directly after the pair", "let d = a;"),
         ("a nested block", "{ let d = a; }"),
         ("an if", "if true { let d = a; }"),
-        ("a macro's tokens", "let d = (a, 1u32);"),
+        ("a tuple", "let d = (a, 1u32);"),
+        ("a macro's tokens", "dbg!(a);"),
         ("a later binding of the same name", "let a = 7u32;"),
         ("a raw name", "let d = r#a;"),
         (
@@ -1435,8 +1436,12 @@ fn a_chain_whose_first_result_is_named_after_the_pair_expands_as_before() {
     for (what, extra) in rows {
         let read = read(&format!("{SRC} {CHAIN} {extra}"));
         let Some(at) = lets(&read).iter().position(|name| name.contains('+')) else {
-            // An item in the block (a macro definition) keeps the whole block as written: no pair, so no elision.
-            assert!(what == "a later macro definition", "{what}");
+            // An item in the block (a macro definition) keeps the whole block as written: no pair, so no elision. A
+            // macro that names `a` in its tokens may mutate it, so the analysis no longer tracks `a` and finds no chain.
+            assert!(
+                matches!(what, "a later macro definition" | "a macro's tokens"),
+                "{what}"
+            );
             assert_eq!(lets(&read), ["a", "c"], "{what}");
             assert!(!read.decisions.iter().any(|d| d.elided), "{what}");
             continue;
@@ -1454,6 +1459,62 @@ fn a_chain_whose_first_result_is_named_after_the_pair_expands_as_before() {
         "{SRC} let a = b.input::<u32>(N); {CHAIN} let d = a;"
     ));
     assert_eq!(lets(&shadow)[earlier_pair(&shadow)], "a+c");
+}
+
+#[test]
+fn a_chain_whose_first_result_is_named_in_a_string_literal_or_an_include_keeps_its_store() {
+    // A format template reads `a` by its name (`{a}`), so after the pair a literal that holds the name as a whole word,
+    // in any form and at any depth, keeps the store; so does `include!`, whose file the scan cannot see.
+    let rows: [(&str, &str); 11] = [
+        ("an inline capture", "let s = format!(\"{a}\");"),
+        (
+            "an inline capture with a spec",
+            "let s = format!(\"{a:?}\");",
+        ),
+        ("a width capture", "let s = format!(\"{:a$}\", 1u32);"),
+        ("a raw string", "let s = format!(r\"{a}\");"),
+        ("a raw string with hashes", "let s = format!(r#\"{a}\"#);"),
+        ("an escape", "let s = format!(\"{\\u{61}}\");"),
+        ("the tail", "format!(\"{a}\")"),
+        ("a nested macro", "let s = vec![vec![format!(\"{a}\")]];"),
+        ("a nested block", "{ { let s = format!(\"{a}\"); } }"),
+        ("a plain word", "let s = \"the a of it\";"),
+        ("include", "let s = include!(\"rows.rs\");"),
+    ];
+    for (what, extra) in rows {
+        let read = read(&format!("{SRC} {CHAIN} {extra}"));
+        assert_eq!(lets(&read)[earlier_pair(&read)], "a+c", "{what}");
+        assert!(!read.decisions.iter().any(|d| d.elided), "{what}");
+        assert_eq!(lines(&read)[0], "  fused chain: a->c", "{what}");
+        let (_, tokens) = &stages(&read)[earlier_pair(&read)];
+        assert!(
+            tokens.starts_with("batch (b , \"a\") ; fused (\"c\" , chain) ;"),
+            "{what}: {tokens}"
+        );
+    }
+}
+
+#[test]
+fn a_literal_that_holds_the_name_only_inside_a_longer_word_drops_the_store() {
+    let rows: [(&str, &str); 7] = [
+        ("a longer name", "let s = format!(\"{ab}\");"),
+        ("a prefix", "let s = format!(\"{ba}\");"),
+        ("a word with the letter inside", "let s = \"step\";"),
+        ("an underscore", "let s = \"_a\";"),
+        ("a digit", "let s = \"a1\";"),
+        ("a byte string", "let s = b\"{a}\";"),
+        ("the word include in a literal", "let s = \"include!\";"),
+    ];
+    for (what, extra) in rows {
+        let read = read(&format!("{SRC} {CHAIN} {extra}"));
+        assert_eq!(lets(&read)[earlier_pair(&read)], "_+c", "{what}");
+        assert!(read.decisions.iter().all(|d| d.elided), "{what}");
+        assert_eq!(
+            lines(&read)[0],
+            "  fused chain: a->c, first result not stored",
+            "{what}"
+        );
+    }
 }
 
 #[test]
@@ -1488,17 +1549,31 @@ fn a_u32_and_an_i32_chain_never_take_the_kept_fallback_of_a_refused_elide_clause
 #[test]
 fn an_f32_chain_with_no_later_reader_keeps_the_kept_clause_and_the_kept_line() {
     // The elided tokens are refused for f32 (the fused kernel could contract across the stage boundary), so the
-    // grouping falls back to the kept form: kept clause, kept pattern, kept line.
-    let read = read(
-        "let srcf = b.input::<f32>(N); \
+    // grouping falls back to the kept form: kept clause, kept line. Nothing names `a` after the pair, so the kept
+    // pair binds `_` for it (the user's `a` is not left unused by the expansion).
+    const F32: &str = "let srcf = b.input::<f32>(N); \
          let a = gpu_task!(N, |i| -> f32 { srcf[i] * 2.0f32 }); \
-         let c = gpu_task!(N, |i| -> f32 { a[i] + 1.0f32 });",
-    );
+         let c = gpu_task!(N, |i| -> f32 { a[i] + 1.0f32 });";
+    let unnamed = read(F32);
     assert!(
-        read.decisions.iter().all(|d| !d.elided),
+        unnamed.decisions.iter().all(|d| !d.elided),
         "{:?}",
-        lines(&read)
+        lines(&unnamed)
     );
-    assert_eq!(lets(&read), ["a+c"], "{:?}", lines(&read));
-    assert_eq!(lines(&read), ["  fused chain: a->c"]);
+    assert_eq!(lets(&unnamed), ["_+c"], "{:?}", lines(&unnamed));
+    assert_eq!(lines(&unnamed), ["  fused chain: a->c"]);
+    let (_, tokens) = &stages(&unnamed)[0];
+    assert!(
+        tokens.starts_with("batch (b , \"a\") ; fused (\"c\" , chain) ;"),
+        "{tokens}"
+    );
+    // A later mention keeps the pair as written: `(a, c)`.
+    let named = read(&format!("{F32} let d = a;"));
+    assert_eq!(
+        lets(&named)[earlier_pair(&named)],
+        "a+c",
+        "{:?}",
+        lines(&named)
+    );
+    assert_eq!(lines(&named)[0], "  fused chain: a->c");
 }

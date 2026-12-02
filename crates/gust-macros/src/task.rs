@@ -515,9 +515,59 @@ fn mentions_name(tokens: TokenStream, name: &str) -> bool {
     find_name(tokens, name).is_some()
 }
 
-/// Whether the identifier `name` (unraw) appears in any token of the statements or of the tail, at any depth of grouping:
-/// the grouping's scan for "something names the first result of a chain after the pair" (m14.pfcm2). By name, so a later
-/// unrelated binding of the same name counts: that keeps a store, never drops one.
+/// Whether a string literal in the tokens holds `name` as a whole word (bounded by characters that cannot be part of an
+/// identifier), at any depth of grouping. The value is the unescaped one, so ordinary and raw literals and `"{\u{70}}"`
+/// all read alike. A byte or C string is not a `Lit::Str` and is not a template, so it is skipped.
+fn literal_holds_name(tokens: TokenStream, name: &str) -> bool {
+    tokens.into_iter().any(|tree| match tree {
+        proc_macro2::TokenTree::Literal(literal) => match syn::Lit::new(literal) {
+            syn::Lit::Str(text) => holds_word(&text.value(), name),
+            _ => false,
+        },
+        proc_macro2::TokenTree::Group(group) => literal_holds_name(group.stream(), name),
+        _ => false,
+    })
+}
+
+/// Whether `text` holds `word` bounded on both sides by something that is not part of an identifier.
+fn holds_word(text: &str, word: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(word).any(|(at, _)| {
+        text[..at].chars().next_back().is_none_or(|c| !part(c))
+            && text[at + word.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| !part(c))
+    })
+}
+
+/// Whether the tokens hold the identifier `include` followed by `!` at any depth of grouping: a file read there can name
+/// the first result in text the scan never sees.
+fn calls_include(tokens: TokenStream) -> bool {
+    let mut previous_include = false;
+    for tree in tokens {
+        match tree {
+            proc_macro2::TokenTree::Punct(punct) if punct.as_char() == '!' && previous_include => {
+                return true;
+            }
+            proc_macro2::TokenTree::Group(group) => {
+                if calls_include(group.stream()) {
+                    return true;
+                }
+                previous_include = false;
+            }
+            proc_macro2::TokenTree::Ident(ident) => previous_include = ident.unraw() == "include",
+            _ => previous_include = false,
+        }
+    }
+    false
+}
+
+/// Whether anything in the statements or the tail names the first result `name` (unraw) after the pair, at any depth of
+/// grouping: the grouping's scan for "something names the first result of a chain after the pair" (m14.pfcm2). It counts the
+/// identifier, a string literal that holds the name as a whole word (a format template such as `"{a}"` reads it), and a
+/// call of `include!` (a file the scan cannot see). By name, so a later unrelated binding of the same name counts: that
+/// keeps a store, never drops one.
 pub(crate) fn names_after(name: &str, stmts: &[syn::Stmt], tail: Option<&syn::Expr>) -> bool {
     let mut tokens = TokenStream::new();
     for statement in stmts {
@@ -526,7 +576,9 @@ pub(crate) fn names_after(name: &str, stmts: &[syn::Stmt], tail: Option<&syn::Ex
     if let Some(tail) = tail {
         tail.to_tokens(&mut tokens);
     }
-    mentions_name(tokens, name)
+    mentions_name(tokens.clone(), name)
+        || literal_holds_name(tokens.clone(), name)
+        || calls_include(tokens)
 }
 
 /// What a stage of a batch captures: handles of the block (flat views of its buffers), parameters, and host scalars.

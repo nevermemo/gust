@@ -1529,8 +1529,6 @@ type ElideFloat = ([Stage<f32, D1>; 4], Stage<f32, D1>);
 
 macro_rules! float_elide_build {
     (sum, $name:ident, $device:ty, $($option:tt)*) => {
-        // An f32 chain keeps its store, so `p` is bound and nothing reads it after the pair.
-        #[allow(unused_variables)]
         fn $name(device: &Arc<$device>) -> Result<(Batch<$device>, ElideFloat), Error> {
             gpu_batch!("float elide", on(device); in_flight(1); $($option)* |b| {
                 let x = b.input::<f32>(LEN);
@@ -1544,8 +1542,6 @@ macro_rules! float_elide_build {
         }
     };
     (diff, $name:ident, $device:ty, $($option:tt)*) => {
-        // An f32 chain keeps its store, so `p` is bound and nothing reads it after the pair.
-        #[allow(unused_variables)]
         fn $name(device: &Arc<$device>) -> Result<(Batch<$device>, ElideFloat), Error> {
             gpu_batch!("float elide", on(device); in_flight(1); $($option)* |b| {
                 let x = b.input::<f32>(LEN);
@@ -1559,8 +1555,6 @@ macro_rules! float_elide_build {
         }
     };
     (madd, $name:ident, $device:ty, $($option:tt)*) => {
-        // An f32 chain keeps its store, so `p` is bound and nothing reads it after the pair.
-        #[allow(unused_variables)]
         fn $name(device: &Arc<$device>) -> Result<(Batch<$device>, ElideFloat), Error> {
             gpu_batch!("float elide", on(device); in_flight(1); $($option)* |b| {
                 let x = b.input::<f32>(LEN);

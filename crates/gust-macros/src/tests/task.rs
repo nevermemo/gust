@@ -1184,3 +1184,25 @@ fn an_elide_clause_over_two_siblings_is_refused() {
         "{text}"
     );
 }
+
+#[test]
+fn a_hand_written_f32_elide_clause_is_refused_and_says_the_store_is_kept() {
+    let input = "batch(b, \"a\"); fused(\"c\", elide); n, [x: Stage<f32>, y: Stage<f32>], |i| -> f32 { x[i] + y[i] * 2.0f32 }, \
+                 n, [a: Stage<f32>, y: Stage<f32>], |j| -> f32 { a[j] * y[j] }";
+    let scratch = Scratch::new("elide-f32");
+    let text = expand(input, &scratch, 1, Profile::Other);
+    assert!(failed(&text), "{text}");
+    assert!(text.contains("the store of an f32 chain is kept"), "{text}");
+    assert!(scratch.files(".slang").is_empty());
+}
+
+#[test]
+fn only_the_elided_kernel_carries_the_allow_attribute_on_its_unstored_parameter() {
+    const ALLOW: &str = "allow (unused_variables , unused_mut)";
+    let elided = expand(ELIDE, &Scratch::new("allow-elide"), 1, Profile::Other);
+    assert!(!failed(&elided), "{elided}");
+    assert!(elided.contains(ALLOW), "{elided}");
+    let kept = expand(CHAIN, &Scratch::new("allow-kept"), 1, Profile::Other);
+    assert!(!failed(&kept), "{kept}");
+    assert!(!kept.contains(ALLOW), "{kept}");
+}

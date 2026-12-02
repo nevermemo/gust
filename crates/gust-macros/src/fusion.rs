@@ -53,9 +53,10 @@
 //! # What the macro does not see
 //!
 //! `expose`, `Batch::view` and tickets (a fused chain saves the reload; it saves the store only where nothing names
-//! the first result after the pair, see "The grouping"); a handle's length and rank (the extent key compensates); a split launch (a launch past the device limit
-//! runs as pieces from a split variant with a key of its own, so a fused kernel needs its own split artifact, and a
-//! split breaks the sharing of bind groups); device storage-buffer limits above [`MAX_BUFFERS`]; float contraction
+//! the first result after the pair, see "The grouping"); a handle's length and rank (the extent key compensates); a
+//! split launch (a launch past the device limit runs as pieces from a split variant with a key of its own, so a fused
+//! kernel needs its own split artifact, and a split breaks the sharing of bind groups); device storage-buffer limits
+//! above [`MAX_BUFFERS`]; float contraction
 //! across the old stage boundary (a chain carries a value across that boundary: f32 chains were read equal to the
 //! stages as written on the RTX 5090 only, for the tested shapes, and nothing is promised on another adapter, driver
 //! or compiler); run-time sizes (a resize changes the count of groups, not the legality).
@@ -81,9 +82,11 @@
 //! A *chain* of two free stages ([`Outcome::Chain`] with no in-place member) is grouped too (m14.pfcm), under `fuse(on);`
 //! only: the fused kernel keeps the first stage's value in a local, stores it to the first result, and the second
 //! stage reads the local where it read the first result at its own index. When the identifier of the first stage appears
-//! in no token after the pair (no later statement, at any depth, and not the block's tail) the store is dropped too
+//! in no token after the pair (no later statement, at any depth, and not the block's tail), as an identifier or as a
+//! whole word of a string literal (a format template reads `{a}`), and no `include!` follows, the store is dropped too
 //! (m14.pfcm2, the hidden clause `elide`): the first buffer stays allocated and bound but is never written, and the pair's
-//! pattern is `(_, b)`, so rustc refuses a mention the scan missed. The scan is by name and conservative: a later
+//! pattern is `(_, b)`, so rustc refuses a mention the scan missed. A kept pair that nothing names after it (an `f32`
+//! chain, whose store is kept) takes the same pattern with the kept clause. The scan is by name and conservative: a later
 //! unrelated binding of the same name keeps the store. Under `fuse(auto);` a chain stays as
 //! written (no row bound was measured for it) and says so; a chain over [`MAX_BUFFERS`] says `binding cap`; a chain
 //! blocked by its launch shape or extent has no decision, as before.

@@ -3,7 +3,7 @@
 
 use crate::{
     diagnostics::Code,
-    regression_tests::{assert_rejected, matrix_module, translate, vector_module},
+    regression_tests::{assert_golden, assert_rejected, matrix_module, translate, vector_module},
     slang::{
         mul_table::{self, Kind, MUL_PAIRS},
         neg_table::{self, NEG_ROWS, NegKind},
@@ -424,6 +424,32 @@ fn a_grouped_place_is_as_pure_as_its_contents() {
 }
 
 #[test]
+fn star_assign_on_a_place_with_a_wrapping_method_is_not_a_call_in_a_matrix_module() {
+    // `wrapping_*` is arithmetic on its operands, like `+`, so the place is evaluated once either way.
+    let source = translate(&matrix_module(
+        "",
+        "out[i.wrapping_add(1u32)] *= 2.0; out[i.wrapping_neg()] *= 2.0;",
+    ))
+    .unwrap();
+    assert!(
+        source.contains("(out[(i + uint(1))] = __gust_mul(out[(i + uint(1))], 2.0));"),
+        "{source}"
+    );
+    assert!(
+        source.contains("(out[(0 - i)] = __gust_mul(out[(0 - i)], 2.0));"),
+        "{source}"
+    );
+    // A call to a helper in the same place is still E0323.
+    assert_rejected(
+        &matrix_module(
+            "fn pick(k: u32) -> u32 { k }",
+            "out[pick(i).wrapping_add(1u32)] *= 2.0;",
+        ),
+        Code::MulAssignPlace,
+    );
+}
+
+#[test]
 fn the_generated_impls_are_the_table() {
     let text = crate::mul_impls::mul_impls().to_string();
     // 36 products (the 3 scalar rows are Rust's own) and 19 assignments, every function `#[inline]`.
@@ -463,6 +489,75 @@ fn the_generated_impls_are_the_table() {
     assert!(text.contains("self . mul_mat2 (rhs)"));
     assert!(text.contains("x : self * rhs . x"));
     assert!(text.contains("x : self . x * rhs . x"));
+}
+
+#[test]
+fn products_golden() {
+    let source = translate(include_str!("../../../../tests/fixtures/products.rs")).unwrap();
+    assert_golden(
+        &source.replace("\r\n", "\n"),
+        "products.slang",
+        &include_str!("../../../../tests/fixtures/products.slang").replace("\r\n", "\n"),
+    );
+}
+
+/// The `products` golden holds every row of the table, written in Rust as `a * b` or `a *= b` and lowered by the
+/// macro: slangc takes it on both targets (`the_products_golden_compiles_to_wgsl_and_spirv`), so a pair the table lists
+/// and Slang cannot resolve fails there. This test reads the golden for one call per row, in table order.
+#[test]
+fn products_golden_covers_every_row_of_the_table() {
+    let golden = include_str!("../../../../tests/fixtures/products.slang").replace("\r\n", "\n");
+    let name = |rust: &str| match rust {
+        "f32" => "fl",
+        "i32" => "sn",
+        "u32" => "un",
+        "Vec2" => "v2",
+        "Vec3" => "v3",
+        "Vec4" => "v4",
+        "IVec2" => "i2",
+        "IVec4" => "i4",
+        "UVec2" => "u2",
+        "UVec3" => "u3",
+        "UVec4" => "u4",
+        "Mat2" => "m2",
+        "Mat3" => "m3",
+        "Mat4" => "m4",
+        other => panic!("{other} is not in the table"),
+    };
+    // The overloads themselves are in the golden, one line per row.
+    assert!(golden.contains(&mul_table::overload_text()), "{golden}");
+    // Each `a * b` row: a call on the two parameters of the helper, in table order, before the `*=` section.
+    let products = &golden[..golden.find("var s0 = ").expect("the `*=` section")];
+    let mut after = 0;
+    for row in MUL_PAIRS {
+        let call = format!("__gust_mul({}, {})", name(row.left), name(row.right));
+        let at = products[after..].find(&call).unwrap_or_else(|| {
+            panic!(
+                "{} * {}: no `{call}` after byte {after}",
+                row.left, row.right
+            )
+        });
+        after += at + call.len();
+    }
+    // Each `a *= b` row: a copy of the left operand, then the assignment through the overload, in table order.
+    let mut after = 0;
+    let mut assigns = 0;
+    for row in MUL_PAIRS.iter().filter(|row| row.assigns()) {
+        let copy = format!("var s{assigns} = {};", name(row.left));
+        let assignment = format!(
+            "(s{assigns} = __gust_mul(s{assigns}, {}));",
+            name(row.right)
+        );
+        for text in [copy, assignment] {
+            let at = golden[after..]
+                .find(&text)
+                .unwrap_or_else(|| panic!("{} *= {}: no `{text}`", row.left, row.right));
+            after += at + text.len();
+        }
+        assigns += 1;
+    }
+    assert_eq!(assigns, 19);
+    assert!(!golden.contains("*="), "{golden}");
 }
 
 // ---- unary minus on a matrix (M6, slice m6.n) ----

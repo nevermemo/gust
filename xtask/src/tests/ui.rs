@@ -1858,6 +1858,7 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
             "map-ok",
             "map-struct-bool-field",
             "map-struct-ok",
+            "map-tuple-ok",
             "map-u32-for-bool",
             "missing-docs-fn-ok",
             "par-for-binding",
@@ -1899,7 +1900,7 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
 /// The fixture crates under tests/ui, by name. `discover_cases` takes whatever directories exist, so
 /// deleting a fixture (with its `members` entry) would leave `check-ui` green; this list is the pin.
 /// Adding or removing a fixture changes it deliberately, in the same change as the fixture.
-const PINNED_FIXTURES: [&str; 363] = [
+const PINNED_FIXTURES: [&str; 365] = [
     "array-barrier",
     "array-buffer-len",
     "array-const-len",
@@ -2079,6 +2080,8 @@ const PINNED_FIXTURES: [&str; 363] = [
     "map-struct-ok",
     "map-struct-outside",
     "map-three-wide",
+    "map-tuple-ok",
+    "map-tuple-refused",
     "map-u32-for-bool",
     "match-break-in-arm",
     "match-guard",

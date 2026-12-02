@@ -1567,6 +1567,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "map-tuple-ok"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
+name = "map-tuple-refused"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
 name = "map-u32-for-bool"
 version = "0.0.0"
 dependencies = [

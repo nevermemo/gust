@@ -1637,8 +1637,12 @@ pub(crate) struct GpuSuitePin {
 /// Slice m14.c1g: 752 over 77 became 754 over 78. It adds `tests/generic_column_group.rs` (two GPU tests, one
 /// `test result:` line). Measured by the whole Gpu suite on the merged tree on the RTX 5090 (the Radeon 890M half is
 /// owed).
+///
+/// Slice m14.mapmo1: 754 over 78 became 758 over 78. It adds four tests to the existing `tests/map.rs` (tuple results),
+/// so the number of `test result:` lines is unchanged. The 758 is the measured sum of the whole Gpu suite on the RTX
+/// 5090 (78 lines, 0 failed), not the arithmetic 754 + 4 (the Radeon 890M half is owed).
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 754,
+    passed: 758,
     result_lines: 78,
 };
 

@@ -28,6 +28,11 @@
 //! a [`Broadcast`](https://docs.rs/) argument and is read at index 0, so one kernel serves every mix of vectors and
 //! broadcasts.
 //!
+//! A function may return a flat tuple of 2 to 8 elements (m14.mapmo1, D221): the kernel has one output buffer per
+//! element (`__gust_out0`, `__gust_out1`, ..), calls the function once, destructures the tuple and stores element `i`
+//! into buffer `i`, and the host calls return a tuple of `Vec`s (or of `GpuVec`s). A plain result keeps the one buffer
+//! `__gust_out` and its tokens as before.
+//!
 //! Profiles. Under `GUST_PROFILE=cpu` the host functions name only `::gust::cpu` (no GPU API), `map_gpu` and
 //! `map_async` are not emitted, and `map_on` and `map_on_async` are concrete over `CpuDevice` and run the CPU-only
 //! chunk body of the plan's section 6 (`__gust_map_cpu_chunk`) in parallel pieces of the output through
@@ -97,7 +102,42 @@ struct Signature {
     /// `#[gpu_fn]` function is written in.
     kernel: syn::Ident,
     parameters: Vec<Parameter>,
-    result: ElementTypes,
+    /// The elements of the result, one per output buffer in tuple order (m14.mapmo1, D221): exactly one for a plain
+    /// result, two to eight for a tuple.
+    results: Vec<ElementTypes>,
+    /// Whether the result is written as a tuple. A plain result is the one-element list with this off, and takes the
+    /// names and tokens it always had (`__gust_out`, no tuple access).
+    tuple: bool,
+}
+
+impl Signature {
+    /// The name of the `index`th local or buffer built from `base`: `base` itself for a plain result, `base` and the
+    /// index for a tuple (`__gust_out`, `__gust_out0`, `__gust_out1`, ..).
+    fn numbered(&self, base: &str, index: usize) -> syn::Ident {
+        if self.tuple {
+            format_ident!("{}{}", base, index)
+        } else {
+            format_ident!("{}", base)
+        }
+    }
+
+    /// The output buffers' names in order.
+    fn outputs(&self) -> Vec<syn::Ident> {
+        (0..self.results.len())
+            .map(|index| self.numbered("__gust_out", index))
+            .collect()
+    }
+
+    /// The type a call returns on success when each element is `wrap<element>`: the one type for a plain result, a
+    /// tuple of them for a tuple.
+    fn result_type(&self, wrap: impl Fn(&ElementTypes) -> TokenStream) -> TokenStream {
+        let types: Vec<TokenStream> = self.results.iter().map(wrap).collect();
+        if self.tuple {
+            quote!((#(#types),*))
+        } else {
+            quote!(#(#types)*)
+        }
+    }
 }
 
 /// What the generator makes of one function: the module to expand (the kernel around the user's function) and the
@@ -447,9 +487,10 @@ fn host_module(function: &syn::ItemFn, signature: &Signature, profile: Profile) 
 // ---------------------------------------------------------------------------------------------------------------
 
 /// The signature rules (GUST-E0714, GUST-E0715, and GUST-E0204 for a 3-wide type): at least one parameter, each a
-/// plain identifier with a scalar, vector or matrix type that can be a buffer element, a result of such a type, no
-/// `#[kernel]`, and a name the generated module does not use itself. Everything else about the function (its body,
-/// `async`, generics, `self`) is the validator's, which sees the function as a helper of a module.
+/// plain identifier with a scalar, vector or matrix type that can be a buffer element, a result of such a type or a
+/// flat tuple of 2 to 8 of them (m14.mapmo1; one output buffer per element), no `#[kernel]`, and a name the generated
+/// module does not use itself. Everything else about the function (its body, `async`, generics, `self`) is the
+/// validator's, which sees the function as a helper of a module.
 fn check_signature(
     function: &syn::ItemFn,
     structs: &HashSet<String>,
@@ -511,6 +552,29 @@ fn check_signature(
                 ),
             ));
         }
+        match input.ty.as_ref() {
+            syn::Type::Tuple(tuple) if !tuple.elems.is_empty() => {
+                return Err(diagnostics::error(
+                    Code::MapSignature,
+                    &input.ty,
+                    format!(
+                        "parameter `{parameter}` is a tuple, which a map function cannot take: the inputs of a map \
+                         are separate parameters, one buffer each; write one parameter per value"
+                    ),
+                ));
+            }
+            syn::Type::Reference(reference) if reference.mutability.is_some() => {
+                return Err(diagnostics::error(
+                    Code::MapSignature,
+                    &input.ty,
+                    format!(
+                        "parameter `{parameter}` is a `&mut` out parameter, which a map function cannot take: a \
+                         helper takes values only; return a tuple of the values instead, one output buffer each"
+                    ),
+                ));
+            }
+            _ => {}
+        }
         let element = element(&input.ty, &format!("parameter `{parameter}`"), structs)?;
         parameters.push(Parameter {
             name: pattern.ident.clone(),
@@ -524,8 +588,14 @@ fn check_signature(
             "a map function needs at least one parameter: the element count of a call comes from its arguments",
         ));
     }
-    let result = match &function.sig.output {
-        syn::ReturnType::Type(_, ty) => element(ty, "the return type", structs)?,
+    let (results, tuple) = match &function.sig.output {
+        syn::ReturnType::Type(_, ty) => match ty.as_ref() {
+            // A tuple result (m14.mapmo1, D221): a flat tuple of two to eight elements, one output buffer each.
+            syn::Type::Tuple(tuple) if !tuple.elems.is_empty() => {
+                (tuple_results(ty, tuple, structs)?, true)
+            }
+            _ => (vec![element(ty, "the return type", structs)?], false),
+        },
         syn::ReturnType::Default => {
             return Err(diagnostics::error(
                 Code::MapSignature,
@@ -538,8 +608,53 @@ fn check_signature(
         name,
         kernel,
         parameters,
-        result,
+        results,
+        tuple,
     })
+}
+
+/// The most elements a tuple result of a map function has: one output buffer each.
+const MAX_TUPLE: usize = 8;
+
+/// The elements of a tuple result: a flat tuple of 2 to [`MAX_TUPLE`] map elements, each worded in its own refusal
+/// ("element 1 of the result"). Nested tuples, a 1-tuple and a longer tuple are GUST-E0714.
+fn tuple_results(
+    ty: &syn::Type,
+    tuple: &syn::TypeTuple,
+    structs: &HashSet<String>,
+) -> syn::Result<Vec<ElementTypes>> {
+    let count = tuple.elems.len();
+    if !(2..=MAX_TUPLE).contains(&count) {
+        return Err(diagnostics::error(
+            Code::MapSignature,
+            ty,
+            format!(
+                "the return type is a tuple of {count} element{}: a map function returns one value, or a flat \
+                 tuple of 2 to {MAX_TUPLE} values (one output buffer each)",
+                if count == 1 { "" } else { "s" }
+            ),
+        ));
+    }
+    let mut results = Vec::new();
+    for (index, elem) in tuple.elems.iter().enumerate() {
+        if matches!(elem, syn::Type::Tuple(inner) if !inner.elems.is_empty()) {
+            return Err(diagnostics::error(
+                Code::MapSignature,
+                elem,
+                format!(
+                    "element {} of the result is a tuple: the result is a flat tuple of 2 to {MAX_TUPLE} values, \
+                     not a nested one",
+                    index + 1
+                ),
+            ));
+        }
+        results.push(element(
+            elem,
+            &format!("element {} of the result", index + 1),
+            structs,
+        )?);
+    }
+    Ok(results)
 }
 
 /// The element a map parameter or result of type `ty` is: `f32`, `i32`, `u32`, `bool` (or their dialect spellings
@@ -673,6 +788,16 @@ fn module_attributes(
          buffer) and return the results as a `Vec`; `map_gpu` and `map_gpu_on` keep them on the GPU; `map_async` \
          and `map_on_async` do not block"
     };
+    // A tuple result: the results are a tuple of `Vec`s, one output buffer each (m14.mapmo1).
+    let calls = if signature.tuple {
+        assert!(
+            calls.contains("results as a `Vec`"),
+            "the base text of the module doc changed: {calls}"
+        );
+        calls.replace("results as a `Vec`", "results as a tuple of `Vec`s")
+    } else {
+        calls.to_owned()
+    };
     let text = format!(
         "The element-wise calls of [`{name}`] and its generated kernel (`#[gpu_fn]` on a function, D60): {calls}. All \
          arguments of one call that have a length must be equally long."
@@ -749,29 +874,53 @@ fn kernel_function(signature: &Signature) -> syn::ItemFn {
             }
         });
     let arguments = (0..signature.parameters.len()).map(|index| format_ident!("__gust_v{}", index));
-    let result_element = &signature.result.kernel;
-    let store = if signature.result.boolean {
-        quote!(__gust_out[__gust_j] = __gust_r as u32;)
+    let outputs = signature.outputs();
+    let output_parameters = outputs
+        .iter()
+        .zip(&signature.results)
+        .map(|(output, result)| {
+            let element = &result.kernel;
+            quote!(mut #output: RWStructuredBuffer<#element>)
+        });
+    let first_output = &outputs[0];
+    // A plain result is `let __gust_r = f(..); __gust_out[__gust_j] = __gust_r;`; a tuple destructures the call's value
+    // and stores one element into each output (`as u32` for a `bool`).
+    let result_locals: Vec<syn::Ident> = (0..signature.results.len())
+        .map(|index| signature.numbered("__gust_r", index))
+        .collect();
+    let bind = if signature.tuple {
+        quote!(let (#(#result_locals),*) = #name(#(#arguments),*);)
     } else {
-        quote!(__gust_out[__gust_j] = __gust_r;)
+        quote!(let __gust_r = #name(#(#arguments),*);)
     };
+    let stores = outputs
+        .iter()
+        .zip(&result_locals)
+        .zip(&signature.results)
+        .map(|((output, local), result)| {
+            if result.boolean {
+                quote!(#output[__gust_j] = #local as u32;)
+            } else {
+                quote!(#output[__gust_j] = #local;)
+            }
+        });
     let ceiling = Literal::u32_suffixed(CEILING);
     syn::parse_quote! {
         #[kernel(workgroup_size(256, 1, 1))]
         pub fn #kernel(
             __gust_gid: SV_DispatchThreadID,
             #(#kernel_parameters,)*
-            mut __gust_out: RWStructuredBuffer<#result_element>,
+            #(#output_parameters,)*
         ) {
-            let __gust_n = __gust_out.len();
+            let __gust_n = #first_output.len();
             let __gust_rounds = __gust_n / #ceiling + (__gust_n % #ceiling != 0u32) as u32;
             for __gust_round in 0u32..__gust_rounds {
                 let __gust_j = __gust_gid.x + __gust_round * #ceiling;
                 if __gust_j < __gust_n {
                     #(#indices)*
                     #(#values)*
-                    let __gust_r = #name(#(#arguments),*);
-                    #store
+                    #bind
+                    #(#stores)*
                 }
             }
         }
@@ -825,6 +974,7 @@ fn call_body(
     device_type: &TokenStream,
     device: &TokenStream,
     finish: Finish,
+    check_threads: bool,
 ) -> TokenStream {
     let kernel = &signature.kernel;
     let counted: Vec<TokenStream> = signature
@@ -862,24 +1012,33 @@ fn call_body(
             ))
         })
         .collect::<Vec<_>>();
-    let result = &signature.result.buffer;
-    let output = match finish {
-        Finish::GpuVec => quote! {
-            let __gust_out = ::gust_wgpu::GpuVec::<#result>::zeroed_on(__gust_handle, __gust_n)
-                .map_err(<#device_type as ::gust::map::MapHost>::map_error)?;
-        },
-        _ => quote! {
-            let __gust_out = <#device_type as ::gust::map::MapHost>::zeroed::<#result>(#device, __gust_n)
-                .map_err(<#device_type as ::gust::map::MapHost>::map_error)?;
-        },
-    };
+    // One output buffer per element of the result (`__gust_out`, or `__gust_out0`, `__gust_out1`, .. for a tuple).
+    let outputs = signature.outputs();
+    let independents: Vec<TokenStream> = outputs
+        .iter()
+        .map(|output| quote!(::gust::Independent(&#output)))
+        .collect();
+    let allocations = outputs.iter().zip(&signature.results).map(|(output, result)| {
+        let result = &result.buffer;
+        match finish {
+            Finish::GpuVec => quote! {
+                let #output = ::gust_wgpu::GpuVec::<#result>::zeroed_on(__gust_handle, __gust_n)
+                    .map_err(<#device_type as ::gust::map::MapHost>::map_error)?;
+            },
+            _ => quote! {
+                let #output = <#device_type as ::gust::map::MapHost>::zeroed::<#result>(#device, __gust_n)
+                    .map_err(<#device_type as ::gust::map::MapHost>::map_error)?;
+            },
+        }
+    });
+    let output = quote!(#(#allocations)*);
     let launch = match finish {
         Finish::Await => quote! {
             let __gust_job = #kernel::submit(
                 #device,
                 __gust_n.min(::gust::map::CEILING),
                 #(#resources,)*
-                ::gust::Independent(&__gust_out),
+                #(#independents,)*
             )
             .map_err(<#device_type as ::gust::map::MapHost>::map_error)?;
         },
@@ -892,7 +1051,7 @@ fn call_body(
                 #device,
                 __gust_n.min(::gust::map::CEILING),
                 #(#resources,)*
-                ::gust::Independent(&__gust_out),
+                #(#independents,)*
             )
             .map_err(<#device_type as ::gust::map::MapHost>::map_error)?;
             #[cfg(target_arch = "wasm32")]
@@ -902,7 +1061,7 @@ fn call_body(
                 #device,
                 __gust_n.min(::gust::map::CEILING),
                 #(#resources,)*
-                ::gust::Independent(&__gust_out),
+                #(#independents,)*
             )
             .map_err(<#device_type as ::gust::map::MapHost>::map_error)?;
         },
@@ -911,47 +1070,116 @@ fn call_body(
                 #device,
                 __gust_n.min(::gust::map::CEILING),
                 #(#resources,)*
-                ::gust::Independent(&__gust_out),
+                #(#independents,)*
             )
             .map_err(<#device_type as ::gust::map::MapHost>::map_error)?;
         },
     };
-    let convert = if signature.result.boolean {
-        quote!(
-            __gust_host
-                .into_iter()
-                .map(|__gust_word| __gust_word != 0u32)
-                .collect()
-        )
-    } else {
-        quote!(__gust_host)
+    // The read-back of each output, with a `bool` element converted from its words. A tuple returns the converted
+    // `Vec`s (or the resident buffers) as a tuple; any failure above is an `Err` and no partial tuple is returned.
+    let hosts: Vec<syn::Ident> = (0..outputs.len())
+        .map(|index| signature.numbered("__gust_host", index))
+        .collect();
+    let converted: Vec<TokenStream> = hosts
+        .iter()
+        .zip(&signature.results)
+        .map(|(host, result)| {
+            if result.boolean {
+                quote!(
+                    #host
+                        .into_iter()
+                        .map(|__gust_word| __gust_word != 0u32)
+                        .collect()
+                )
+            } else {
+                quote!(#host)
+            }
+        })
+        .collect();
+    let tupled = |values: &[TokenStream]| -> TokenStream {
+        if signature.tuple {
+            quote!((#(#values),*))
+        } else {
+            quote!(#(#values)*)
+        }
     };
-    // An empty call dispatches nothing: a `Vec` call returns an empty `Vec`; a resident call returns an empty
-    // `GpuVec` (created before the bindings, so the empty arguments are never uploaded).
-    let empty = match finish {
-        Finish::GpuVec => quote! {
-            return ::gust_wgpu::GpuVec::<#result>::zeroed_on(__gust_handle, 0u32)
-                .map_err(<#device_type as ::gust::map::MapHost>::map_error);
-        },
-        _ => quote!(return ::core::result::Result::Ok(::std::vec::Vec::new());),
+    let converted = tupled(&converted);
+    let resident: Vec<TokenStream> = outputs.iter().map(|output| quote!(#output)).collect();
+    let resident = tupled(&resident);
+    // An empty call dispatches nothing: a `Vec` call returns an empty `Vec` (a tuple of empty `Vec`s); a resident call
+    // returns an empty `GpuVec` per output (created before the bindings, so the empty arguments are never uploaded).
+    let empty =
+        match finish {
+            Finish::GpuVec if !signature.tuple => {
+                let result = &signature.results[0].buffer;
+                quote! {
+                    return ::gust_wgpu::GpuVec::<#result>::zeroed_on(__gust_handle, 0u32)
+                        .map_err(<#device_type as ::gust::map::MapHost>::map_error);
+                }
+            }
+            Finish::GpuVec => {
+                let empties = outputs.iter().zip(&signature.results).map(|(output, result)| {
+                let result = &result.buffer;
+                quote! {
+                    let #output = ::gust_wgpu::GpuVec::<#result>::zeroed_on(__gust_handle, 0u32)
+                        .map_err(<#device_type as ::gust::map::MapHost>::map_error)?;
+                }
+            });
+                quote! {
+                    #(#empties)*
+                    return ::core::result::Result::Ok(#resident);
+                }
+            }
+            _ if signature.tuple => {
+                let vectors = outputs.iter().map(|_| quote!(::std::vec::Vec::new()));
+                quote!(return ::core::result::Result::Ok((#(#vectors),*));)
+            }
+            _ => quote!(return ::core::result::Result::Ok(::std::vec::Vec::new());),
+        };
+    let readbacks = |read: TokenStream, wait: TokenStream| -> TokenStream {
+        let reads = hosts.iter().zip(&outputs).zip(&signature.results).map(
+            |((host, output), result)| {
+                let result = &result.buffer;
+                quote! {
+                    let #host = <#device_type as ::gust::map::MapHost>::#read::<#result>(#device, &#output)
+                        #wait
+                        .map_err(<#device_type as ::gust::map::MapHost>::map_error)?;
+                }
+            },
+        );
+        quote!(#(#reads)*)
     };
     let finish_tokens = match finish {
-        Finish::Return => quote! {
-            let __gust_host = <#device_type as ::gust::map::MapHost>::readback::<#result>(#device, &__gust_out)
+        Finish::Return => {
+            let reads = readbacks(quote!(readback), quote!());
+            quote! {
+                #reads
+                ::core::result::Result::Ok(#converted)
+            }
+        }
+        Finish::Await => {
+            let reads = readbacks(quote!(readback_async), quote!(.await));
+            quote! {
+                #reads
+                ::core::mem::drop(__gust_job);
+                ::core::result::Result::Ok(#converted)
+            }
+        }
+        Finish::GpuVec => quote!(::core::result::Result::Ok(#resident)),
+    };
+    // Under `GUST_PROFILE=cpu` a tuple map runs this body on the CPU device (one thread, slice 1), after the thread
+    // setting is checked as the parallel call checks it.
+    let thread_check = if check_threads {
+        quote! {
+            ::gust::cpu::parallel::map_threads(__gust_n)
                 .map_err(<#device_type as ::gust::map::MapHost>::map_error)?;
-            ::core::result::Result::Ok(#convert)
-        },
-        Finish::Await => quote! {
-            let __gust_host = <#device_type as ::gust::map::MapHost>::readback_async::<#result>(#device, &__gust_out)
-                .await
-                .map_err(<#device_type as ::gust::map::MapHost>::map_error)?;
-            ::core::mem::drop(__gust_job);
-            ::core::result::Result::Ok(#convert)
-        },
-        Finish::GpuVec => quote!(::core::result::Result::Ok(__gust_out)),
+        }
+    } else {
+        TokenStream::new()
     };
     quote! {
         let __gust_n = ::gust::map::element_count(&[#(#counted),*])?;
+        #thread_check
         if __gust_n == 0u32 {
             #empty
         }
@@ -976,9 +1204,18 @@ enum Finish {
 fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
     let name = &signature.name;
     let kernel = &signature.kernel;
-    let count = signature.parameters.len() + 1;
-    let result_host = &signature.result.host;
-    let result_buffer = &signature.result.buffer;
+    let count = signature.parameters.len() + signature.results.len();
+    // What a call returns on success: the `Vec` of the element (a tuple of `Vec`s for a tuple result), and the
+    // resident `GpuVec`s likewise.
+    let result_host = signature.result_type(|result| {
+        let host = &result.host;
+        quote!(::std::vec::Vec<#host>)
+    });
+    let result_buffer = signature.result_type(|result| {
+        let buffer = &result.buffer;
+        quote!(::gust_wgpu::GpuVec<#buffer>)
+    });
+    let tuple = signature.tuple;
     let not_wasm = quote!(#[cfg(not(target_arch = "wasm32"))]);
     let cpu = profile == Profile::Cpu;
 
@@ -993,6 +1230,7 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
         &generic_device,
         &quote!(__gust_device),
         Finish::Return,
+        false,
     );
     let async_body = call_body(
         signature,
@@ -1000,6 +1238,7 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
         &generic_device,
         &quote!(__gust_device),
         Finish::Await,
+        false,
     );
     let run_bound = quote!(__GustD: ::gust::map::MapHost + ::gust::Run<#kernel, #count>);
 
@@ -1028,21 +1267,28 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
         quote!(&*__gust_device)
     };
 
+    let (vec_words, empty_words) = if tuple {
+        ("a tuple of `Vec`s", "a tuple of empty `Vec`s")
+    } else {
+        ("a `Vec`", "an empty `Vec`")
+    };
     let doc_on = format!(
-        "[`{name}`] over the elements of the arguments on `device`, with the results read back into a `Vec`. \
+        "[`{name}`] over the elements of the arguments on `device`, with the results read back into {vec_words}. \
          `Err` before any device work when the lengths differ (`gust::map::Error::LengthMismatch`) or the count \
-         does not fit `u32`; an empty call returns an empty `Vec` without dispatching."
+         does not fit `u32`; an empty call returns {empty_words} without dispatching."
     );
     let doc_map = if cpu {
         format!(
-            "[`{name}`] over the elements of the arguments on the CPU (`GUST_PROFILE=cpu`), as a `Vec`."
+            "[`{name}`] over the elements of the arguments on the CPU (`GUST_PROFILE=cpu`), as {vec_words}."
         )
     } else {
         format!(
-            "[`{name}`] over the elements of the arguments on the GPU (the default device), as a `Vec`."
+            "[`{name}`] over the elements of the arguments on the GPU (the default device), as {vec_words}."
         )
     };
-    let doc_async = "[`map_on`] that does not block: submit, then await the read-back, as a `Vec`.";
+    let doc_async = format!(
+        "[`map_on`] that does not block: submit, then await the read-back, as {vec_words}."
+    );
 
     // `map_on` and `map_on_async`. The `cpu` profile has one device, so they are concrete there and the work is the
     // parallel chunked run of `gust::cpu::parallel` (m7.c); every other profile is generic over the device and goes
@@ -1050,19 +1296,42 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
     let on_items = if cpu {
         let device = quote!(::gust::cpu::CpuDevice);
         let cpu_shape = shape(signature, &device);
-        let cpu_body = cpu_body(signature, &cpu_shape);
+        // A tuple result (m14.mapmo1) is not split into chunks yet: it runs the body of every other profile over the
+        // CPU device, on one thread, after the thread setting is checked. The values are the same.
+        let cpu_body = if tuple {
+            call_body(
+                signature,
+                &cpu_shape,
+                &device,
+                &quote!(__gust_device),
+                Finish::Return,
+                true,
+            )
+        } else {
+            cpu_body(signature, &cpu_shape)
+        };
         let (cpu_arguments, cpu_parameters, cpu_bounds) = (
             &cpu_shape.argument_types,
             &cpu_shape.parameters,
             &cpu_shape.bounds,
         );
-        let doc_on_cpu = format!(
-            "[`{name}`] over the elements of the arguments on `device`, as a `Vec`, in parallel chunks of the output \
-             (`GUST_CPU_THREADS`, see `docs/SEMANTICS.md`): the result is the one a single thread gives, and if \
-             elements panic, the panic of the lowest index is raised. `Err` before any work when the lengths differ \
-             (`gust::map::Error::LengthMismatch`), the count does not fit `u32` or `GUST_CPU_THREADS` is invalid; an \
-             empty call returns an empty `Vec`."
-        );
+        let doc_on_cpu = if tuple {
+            format!(
+                "[`{name}`] over the elements of the arguments on `device`, as a tuple of `Vec`s, on one thread (a \
+                 tuple result is not split into parallel chunks yet, `docs/SEMANTICS.md`): the values are the ones \
+                 any thread count gives. `Err` before any work when the lengths differ \
+                 (`gust::map::Error::LengthMismatch`), the count does not fit `u32` or `GUST_CPU_THREADS` is \
+                 invalid; an empty call returns a tuple of empty `Vec`s."
+            )
+        } else {
+            format!(
+                "[`{name}`] over the elements of the arguments on `device`, as a `Vec`, in parallel chunks of the output \
+                 (`GUST_CPU_THREADS`, see `docs/SEMANTICS.md`): the result is the one a single thread gives, and if \
+                 elements panic, the panic of the lowest index is raised. `Err` before any work when the lengths differ \
+                 (`gust::map::Error::LengthMismatch`), the count does not fit `u32` or `GUST_CPU_THREADS` is invalid; an \
+                 empty call returns an empty `Vec`."
+            )
+        };
         let doc_async_cpu = "[`map_on`] as an `async fn`: the CPU work runs inside the first poll, since there is \
              nothing to wait for.";
         quote! {
@@ -1072,7 +1341,7 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
             pub fn map_on<#(#cpu_arguments),*>(
                 __gust_device: &#device,
                 #(#cpu_parameters),*
-            ) -> ::core::result::Result<::std::vec::Vec<#result_host>, ::gust::map::Error>
+            ) -> ::core::result::Result<#result_host, ::gust::map::Error>
             where
                 #(#cpu_bounds,)*
             {
@@ -1084,7 +1353,7 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
             pub async fn map_on_async<#(#cpu_arguments),*>(
                 __gust_device: &#device,
                 #(#cpu_parameters),*
-            ) -> ::core::result::Result<::std::vec::Vec<#result_host>, ::gust::map::Error>
+            ) -> ::core::result::Result<#result_host, ::gust::map::Error>
             where
                 #(#cpu_bounds,)*
             {
@@ -1099,7 +1368,7 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
             pub fn map_on<#generic_device, #(#generic_arguments),*>(
                 __gust_device: &#generic_device,
                 #(#generic_parameters),*
-            ) -> ::core::result::Result<::std::vec::Vec<#result_host>, ::gust::map::Error>
+            ) -> ::core::result::Result<#result_host, ::gust::map::Error>
             where
                 #run_bound,
                 #(#generic_bounds,)*
@@ -1112,7 +1381,7 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
             pub async fn map_on_async<#generic_device, #(#generic_arguments),*>(
                 __gust_device: &#generic_device,
                 #(#generic_parameters),*
-            ) -> ::core::result::Result<::std::vec::Vec<#result_host>, ::gust::map::Error>
+            ) -> ::core::result::Result<#result_host, ::gust::map::Error>
             where
                 #run_bound,
                 #(#generic_bounds,)*
@@ -1140,7 +1409,7 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
         #[allow(clippy::too_many_arguments)]
         pub fn map<#(#concrete_arguments),*>(
             #(#concrete_parameters),*
-        ) -> ::core::result::Result<::std::vec::Vec<#result_host>, ::gust::map::Error>
+        ) -> ::core::result::Result<#result_host, ::gust::map::Error>
         where
             #(#concrete_bounds,)*
         {
@@ -1160,10 +1429,16 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
             &quote!(::gust_wgpu::HeadlessDevice),
             &quote!(&**__gust_handle),
             Finish::GpuVec,
+            false,
         );
+        let resident_words = if signature.tuple {
+            "a tuple of `gust_wgpu::GpuVec`s"
+        } else {
+            "a `gust_wgpu::GpuVec`"
+        };
         let doc_gpu = format!(
             "[`{name}`] over the arguments on the default GPU device (`gust_wgpu::default_device`), leaving the \
-             results there as a `gust_wgpu::GpuVec` (no read-back: pass it to the next call). Every resident \
+             results there as {resident_words} (no read-back: pass it to the next call). Every resident \
              argument must live on the default device too (`gust::map::Error::MixedDevices` otherwise); for \
              another device use [`map_gpu_on`]. In the browser (wasm32) `default_device` is `NoAdapter` until \
              `gust_wgpu::default_device_async` has run, so open the device first or call [`map_async`]. On wasm32 \
@@ -1184,7 +1459,7 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
             pub fn map_gpu_on<#(#gpu_arguments),*>(
                 __gust_handle: &::gust_wgpu::DeviceHandle,
                 #(#gpu_parameters),*
-            ) -> ::core::result::Result<::gust_wgpu::GpuVec<#result_buffer>, ::gust::map::Error>
+            ) -> ::core::result::Result<#result_buffer, ::gust::map::Error>
             where
                 #(#gpu_bounds,)*
             {
@@ -1195,7 +1470,7 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
             #[allow(clippy::too_many_arguments)]
             pub fn map_gpu<#(#gpu_arguments),*>(
                 #(#gpu_parameters),*
-            ) -> ::core::result::Result<::gust_wgpu::GpuVec<#result_buffer>, ::gust::map::Error>
+            ) -> ::core::result::Result<#result_buffer, ::gust::map::Error>
             where
                 #(#gpu_bounds,)*
             {
@@ -1207,7 +1482,7 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
             #[allow(clippy::too_many_arguments)]
             pub async fn map_async<#(#gpu_arguments),*>(
                 #(#gpu_parameters),*
-            ) -> ::core::result::Result<::std::vec::Vec<#result_host>, ::gust::map::Error>
+            ) -> ::core::result::Result<#result_host, ::gust::map::Error>
             where
                 #(#gpu_bounds,)*
             {
@@ -1218,7 +1493,9 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
             }
         });
     } else {
-        items.extend(cpu_chunk(signature));
+        if !tuple {
+            items.extend(cpu_chunk(signature));
+        }
     }
     items
 }
@@ -1275,8 +1552,10 @@ fn cpu_body(signature: &Signature, shape: &Shape) -> TokenStream {
                 let #slice: &[#buffer] = &#borrow;
             }
         });
-    let result = &signature.result.buffer;
-    let convert = if signature.result.boolean {
+    // A plain result only: a tuple result takes the body of `call_body` (one thread, slice 1).
+    let result_element = &signature.results[0];
+    let result = &result_element.buffer;
+    let convert = if result_element.boolean {
         quote!(
             __gust_host
                 .into_iter()
@@ -1343,8 +1622,9 @@ fn cpu_chunk(signature: &Signature) -> TokenStream {
                 }
             });
     let arguments = (0..signature.parameters.len()).map(|index| format_ident!("__gust_x{}", index));
-    let chunk_element = &signature.result.buffer;
-    let store = if signature.result.boolean {
+    // A plain result only: a tuple result has no chunk body (slice 1).
+    let chunk_element = &signature.results[0].buffer;
+    let store = if signature.results[0].boolean {
         quote!(u32::from(__gust_r))
     } else {
         quote!(__gust_r)

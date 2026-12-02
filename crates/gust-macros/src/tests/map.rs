@@ -381,7 +381,7 @@ fn signature_errors_are_e0714() {
         "pub fn f(x: f32) -> f64 { 1.0 }",
         "pub fn f(x: &f32) -> f32 { *x }",
         "pub fn f(x: Option<f32>) -> f32 { 1.0 }",
-        "pub fn f(x: f32) -> (f32, f32) { (x, x) }",
+        "pub fn f(x: (f32, f32)) -> f32 { x.0 }",
         "pub fn f(x: [f32; 4]) -> f32 { 1.0 }",
         "pub fn f(x: IVec3) -> f32 { 1.0 }",
         "pub fn f(x: gust::math::Vec2) -> f32 { 1.0 }",
@@ -847,4 +847,239 @@ fn a_parameter_named_like_an_item_of_the_module_is_refused() {
     )
     .to_string();
     assert!(!ok.starts_with(":: core :: compile_error !"), "{ok}");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// A tuple result: one output buffer per element (m14.mapmo1, D221).
+// ---------------------------------------------------------------------------------------------------------------
+
+/// A module with a struct and a map that returns a struct, a scalar and a `bool` (the premise of slice m14.mapmo1: the
+/// generated kernel takes the tuple from the user's function and stores each element through the existing validator
+/// and emitter).
+const SPLIT: &str = "mod shaders { \
+    pub struct S { pub a: f32, pub n: u32 } \
+    #[gpu_fn] pub fn split(s: S, k: f32) -> (S, f32, bool) { \
+        let moved = S { a: s.a * k, n: s.n + 1u32 }; (moved, s.a + k, s.n > 3u32) } }";
+
+/// A free function with a tuple of scalars of three types.
+const BOUNDS: &str =
+    "pub fn bounds(x: f32, limit: f32) -> (f32, u32, bool) { (x * 2.0, 7u32, x > limit) }";
+
+#[test]
+fn a_tuple_result_is_stored_element_by_element_into_one_buffer_each() {
+    let module: syn::ItemMod = parse_str(SPLIT).unwrap();
+    let kernels = module_kernel_slang(module);
+    assert_eq!(kernels.len(), 1);
+    let (name, slang) = &kernels[0];
+    assert_eq!(name, "split");
+    // Three output buffers (a struct, a float and a word for the `bool`) beside the two inputs; one call of the user's
+    // function whose tuple is destructured, then one store per element in tuple order.
+    assert_eq!(slang.matches("RWStructuredBuffer<").count(), 3, "{slang}");
+    assert_eq!(slang.matches("StructuredBuffer<").count() - 3, 2, "{slang}");
+    for output in ["__gust_out0", "__gust_out1", "__gust_out2"] {
+        assert!(slang.contains(output), "{output}:\n{slang}");
+    }
+    assert!(!slang.contains("__gust_out["), "{slang}");
+    assert_eq!(slang.matches("= split(").count(), 1, "one call:\n{slang}");
+    for element in ["._0;", "._1;", "._2;"] {
+        assert!(slang.contains(element), "{element}:\n{slang}");
+    }
+    // The `bool` element is stored as a word.
+    assert!(
+        slang.contains("__gust_out2[__gust_j] = uint(__gust_r2);"),
+        "{slang}"
+    );
+}
+
+#[test]
+fn a_free_function_with_a_tuple_result_lowers_too() {
+    let function: syn::ItemFn = parse_str(BOUNDS).unwrap();
+    let slang = kernel_slang(&function);
+    assert_eq!(slang.matches("RWStructuredBuffer<").count(), 3, "{slang}");
+    // The `bool` element is stored as a word.
+    assert!(
+        slang.contains("__gust_out2[__gust_j] = uint(__gust_r2);"),
+        "{slang}"
+    );
+}
+
+#[test]
+fn the_kernel_of_a_tuple_binds_every_output_and_the_calls_name_the_tuple() {
+    let text = expanded(BOUNDS, Profile::Other);
+    // Two inputs and three outputs: the kernel's `Run` count is five, each output is bound `Independent`.
+    assert!(text.contains("::gust::Run<map_kernel,5usize>"), "{text}");
+    for output in ["__gust_out0", "__gust_out1", "__gust_out2"] {
+        assert!(
+            text.contains(&format!("::gust::Independent(&{output})")),
+            "{output}"
+        );
+    }
+    assert!(!text.contains("__gust_out,"), "no plain output: {text}");
+    // The calls return tuples: the `Vec`s (a `bool` stays `bool`) and the resident buffers (a `bool` is a `u32` word).
+    let vecs = "Result<(::std::vec::Vec<::core::primitive::f32>,::std::vec::Vec<::core::primitive::u32>,\
+                ::std::vec::Vec<::core::primitive::bool>),::gust::map::Error>";
+    assert!(text.contains(vecs), "{text}");
+    let resident = "Result<(::gust_wgpu::GpuVec<::core::primitive::f32>,::gust_wgpu::GpuVec<::core::primitive::u32>,\
+                    ::gust_wgpu::GpuVec<::core::primitive::u32>),::gust::map::Error>";
+    assert!(text.contains(resident), "{text}");
+    // An empty call returns a tuple of empty `Vec`s, and the `bool` element is converted from its words.
+    assert!(
+        text.contains(
+            "return::core::result::Result::Ok((::std::vec::Vec::new(),::std::vec::Vec::new(),::std::vec::Vec::new()));"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("__gust_word!=0u32"), "{text}");
+}
+
+#[test]
+fn a_plain_result_keeps_its_names_and_its_calls() {
+    let text = expanded(SAXPY, Profile::Other);
+    assert!(text.contains("::gust::Run<map_kernel,4usize>"), "{text}");
+    assert!(text.contains("::gust::Independent(&__gust_out)"), "{text}");
+    assert!(!text.contains("__gust_out0"), "{text}");
+    assert!(
+        text.contains("Result<::std::vec::Vec<::core::primitive::f32>,::gust::map::Error>"),
+        "{text}"
+    );
+    assert!(!text.contains("map_threads"), "{text}");
+}
+
+#[test]
+fn the_cpu_profile_runs_a_tuple_through_the_run_impl_on_one_thread() {
+    let text = expanded(BOUNDS, Profile::Cpu);
+    assert!(!text.contains("gust_wgpu"), "no GPU API: {text}");
+    assert!(
+        !text.contains("__gust_map_cpu_chunk"),
+        "no chunk body: {text}"
+    );
+    assert!(
+        !text.contains("run_map_into_vec"),
+        "no parallel runner: {text}"
+    );
+    assert!(
+        text.contains("::gust::cpu::parallel::map_threads(__gust_n)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("map_kernel::dispatch("),
+        "the cpu profile dispatches through the kernel's own dispatch: {text}"
+    );
+    // The thread setting is checked before the empty return, as the parallel call checks it.
+    let check = text.find("map_threads(__gust_n)").unwrap();
+    let empty = text.find("if__gust_n==0u32").unwrap();
+    assert!(check < empty, "{text}");
+    // A plain result keeps the parallel chunks.
+    let plain = expanded(SAXPY, Profile::Cpu);
+    assert!(plain.contains("__gust_map_cpu_chunk") && plain.contains("run_map_into_vec"));
+}
+
+#[test]
+fn a_tuple_result_of_the_wrong_shape_is_e0714_worded_for_the_element() {
+    let nine = "pub fn f(x: f32) -> (f32, f32, f32, f32, f32, f32, f32, f32, f32) { (x, x, x, x, x, x, x, x, x) }";
+    for (source, words) in [
+        (
+            "pub fn f(x: f32) -> ((f32, f32), f32) { ((x, x), x) }",
+            "element 1 of the result is a tuple",
+        ),
+        (
+            "pub fn f(x: f32) -> (f32, (f32, f32)) { (x, (x, x)) }",
+            "element 2 of the result is a tuple",
+        ),
+        (
+            "pub fn f(x: f32) -> (f32,) { (x,) }",
+            "a tuple of 1 element",
+        ),
+        (nine, "a tuple of 9 elements"),
+        (
+            "pub fn f(x: f32) -> (f32, [f32; 2]) { (x, [x, x]) }",
+            "element 2 of the result has a type a map function cannot take",
+        ),
+        (
+            "pub fn f(x: f32) -> (Option<f32>, f32) { (Some(x), x) }",
+            "element 1 of the result has a type a map function cannot take",
+        ),
+        (
+            "pub fn f(x: f32) -> (f32, &f32) { (x, &x) }",
+            "element 2 of the result has a type a map function cannot take",
+        ),
+        (
+            "pub fn f(x: f32) -> (f32, Outside) { (x, Outside) }",
+            "element 2 of the result has a type a map function cannot take",
+        ),
+        (
+            "pub fn f(x: (f32, f32)) -> f32 { x.0 }",
+            "parameter `x` is a tuple",
+        ),
+        (
+            "pub fn f(x: f32, out: &mut f32) -> f32 { x }",
+            "parameter `out` is a `&mut` out parameter",
+        ),
+    ] {
+        let output = expansion(source, Profile::Other).to_string();
+        assert!(
+            output.starts_with(":: core :: compile_error !"),
+            "{output}\nfor {source}"
+        );
+        assert_rendered_code(&output, Code::MapSignature);
+        assert!(output.contains(words), "{words}: {output}");
+    }
+    // A 3-wide element keeps its own code, worded for the element.
+    assert_rejected(
+        "pub fn f(x: f32) -> (f32, Vec3) { (x, Vec3::new(x, x, x)) }",
+        Code::ThreeWideInBuffer,
+    );
+    // Eight elements are the most; the same function inside a module passes the same rules.
+    let eight =
+        "pub fn f(x: f32) -> (f32, f32, f32, f32, f32, f32, f32, f32) { (x, x, x, x, x, x, x, x) }";
+    let text = expansion(eight, Profile::Other).to_string();
+    assert!(!text.starts_with(":: core :: compile_error !"), "{text}");
+    assert_module_rejected(
+        "mod m { #[gpu_fn] pub fn f(x: f32) -> ((f32, f32), f32) { ((x, x), x) } }",
+        Code::MapSignature,
+    );
+}
+
+/// A scratch crate whose manifest asks for the portable limits, removed when dropped.
+struct PortableCrate(std::path::PathBuf);
+
+impl PortableCrate {
+    fn new(name: &str) -> Self {
+        let directory =
+            std::env::temp_dir().join(format!("gust-mapmo1-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\n\n[package.metadata.gust]\nlimits = \"portable\"\n",
+        )
+        .unwrap();
+        Self(directory)
+    }
+}
+
+impl Drop for PortableCrate {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_tuple_map_counts_its_outputs_against_the_portable_storage_buffer_floor() {
+    let scratch = PortableCrate::new("limits");
+    // Four parameters and four outputs are the floor of eight; five and four are nine.
+    let at_floor: syn::ItemFn = parse_str(
+        "pub fn at(p0: f32, p1: f32, p2: f32, p3: f32) -> (f32, f32, f32, f32) { (p0, p1, p2, p3) }",
+    )
+    .unwrap();
+    crate::expand::expand_map_with_directories(at_floor, Some(&scratch.0)).unwrap();
+    let over: syn::ItemFn = parse_str(
+        "pub fn over(p0: f32, p1: f32, p2: f32, p3: f32, p4: f32) -> (f32, f32, f32, f32) { (p0, p1, p2, p4) }",
+    )
+    .unwrap();
+    let message = crate::expand::expand_map_with_directories(over, Some(&scratch.0))
+        .unwrap_err()
+        .to_string();
+    assert!(message.starts_with("[GUST-E0746] "), "{message}");
+    assert!(message.contains("storage buffer count is 9"), "{message}");
 }

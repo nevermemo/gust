@@ -88,9 +88,15 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
     `GUST_CPU_THREADS` (a positive integer; anything else is an `Err` naming the variable and the value) or else the
     machine's parallelism, then bounded by the input: `min(threads, max(1, n / 2^18))` (the factor is
     `gust::cpu::parallel::ELEMENTS_PER_THREAD`), so a short call stays on one thread; `wasm32` has one. If the
-    operating system cannot start a worker thread the call is an `Err`. Everything else is sequential: `par_for!`
-    bodies, user-written kernels, a direct dispatch of the generated `map_kernel`, and the dual twin (so `check-dual`
-    keeps its meaning). Independent dispatches on independent devices still run on any thread the caller owns.
+    operating system cannot start a worker thread the call is an `Err`. A map with a tuple result (m14.mapmo1, slice 1)
+    is the exception: it runs the generated kernel's `Run` impl on `CpuDevice` on one thread, after the same
+    `GUST_CPU_THREADS` check, so a bad setting is the same `Err`; the values are the ones any thread count gives, and
+    the parallel chunks of several outputs are not built yet (a documented limitation, slice 2). A panic of such a
+    map unwinds out of the twin's dispatch, which runs invocation by invocation: it is the panic of the lowest index
+    only up to `CEILING` (65535 * 256) elements, and the lowest-index rule of the chunks is slice 2. Everything else
+    is sequential: `par_for!` bodies, user-written kernels, a direct dispatch of the generated `map_kernel`, and the
+    dual twin (so `check-dual` keeps its meaning). Independent dispatches on independent devices still run on any
+    thread the caller owns.
   - *Evidence.* `cargo xtask check-cpu-target` builds a fixture in release under `cpu`, runs three kernels against
     independent host references, scans the binary for the compiler, the helper and the GPU runtime, and checks the
     refusals. That is `Cpu` evidence, never GPU evidence (D42).
@@ -262,6 +268,18 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
     whole workgroups, so a missing bound check in the kernel panics there even where the GPU's robust buffer access
     hides it (`crates/gust-wgpu/tests/map.rs`). The twin is compared with a host reference and is never the oracle
     (D26). Section 8 lists what the map tests pin.
+  - *Tuple result (exists, m14.mapmo1, D221).* The function may return a flat tuple of 2 to 8 elements (each an element
+    a single result may be; mixed types are the point). The kernel calls the function once per element, destructures
+    the tuple and stores element `i` into output buffer `i` (`__gust_out0`, `__gust_out1`, .., in tuple order; a `bool`
+    element as its word), so a call is one dispatch with one output buffer per element. `map`, `map_on`, `map_async`
+    and `map_on_async` return a tuple of `Vec`s (a `bool` element is a `Vec<bool>`), `map_gpu` and `map_gpu_on` a tuple
+    of resident `GpuVec`s (a `bool` element a `GpuVec<u32>`) that the next map takes as it is; an empty call returns a
+    tuple of empty `Vec`s (or `GpuVec`s) and dispatches nothing; any failed allocation, dispatch or read-back is an
+    `Err` with no partial tuple. A single result is unchanged. Refusals are GUST-E0714 (see its entry). "One dispatch
+    instead of two maps" is a statement about structure; no speed is claimed. Limitation of slice 1: under
+    `GUST_PROFILE=cpu` a tuple map runs the kernel's `Run` impl on `CpuDevice` on one thread (after the
+    `GUST_CPU_THREADS` check), not in parallel chunks; the values are the same, and the parallel runner for several
+    outputs is slice 2. The evidence ran on the RTX 5090 only; the Radeon 890M half is owed.
 - **`par_for!` (exists, m7.p).** `par_for!(PATTERN in RANGES, [bindings] { body })` runs the body once for every
   index of a one-, two- or three-dimensional range that starts at 0, on the device named by `on(..)` or the default
   one. The loop variable is the invocation's global id on that axis and the body is the `#[gpu_module]` dialect (the same
@@ -1487,7 +1505,16 @@ coretests entry above has the same shape.
   tests say nothing about float rounding. Elements above `CEILING`
   (`more_elements_than_one_round_takes_a_second_round`) and resident chains are GPU against a host reference, without a
   twin comparison. `MixedDevices` is an error assertion (`resident_arguments_of_two_devices_are_mixed_devices`), not a
-  comparison with a reference.
+  comparison with a reference. Tuple results (m14.mapmo1) are **proven** on the inputs used, on the RTX 5090: the GPU,
+  the CPU twin and a host reference agree exactly for a `(u32, f32, bool)` result at 0, 1, 2, 255, 256, 257, 1000 and
+  65537 elements and with a broadcast (`a_tuple_of_three_types_matches_the_host_and_the_cpu_twin_on_every_size`), for
+  `(S, f32, bool)` from a struct and a broadcast scalar inside a `#[gpu_module]` module
+  (`a_tuple_of_a_struct_a_scalar_and_a_bool_from_a_module_function`); `map_gpu` returns resident vectors that feed
+  the next maps, GPU against a host reference (`map_gpu_of_a_tuple_returns_resident_vectors_that_feed_the_next_map`);
+  the async calls return the same tuple and the descriptor lists one output per element
+  (`the_async_calls_return_the_tuple_and_the_descriptor_has_every_output`). The `cpu` profile runs one tuple map against a
+  host reference in `tests/cpu-target` (`check-cpu-target`, one thread). The Radeon 890M half and the browser run of a
+  tuple `map_async` are owed.
 - **Multi-dimensional dispatch and the 2^32 rule** (m7.d, D102; `crates/gust-wgpu/tests/grid.rs`; Gpu). Label:
   **proven** for the cells, and for the zero extents.
   `cells_match_the_host_reference_on_the_gpu_and_on_the_twin` (ten two-dimensional extents, on and off the 16 x 16

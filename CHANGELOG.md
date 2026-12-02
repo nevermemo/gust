@@ -7,6 +7,11 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Fixed: a comparison of arrays in a `gpu_assert!` condition where one side is a `Workgroup<[T; N]>` parameter is
+  refused with GUST-E0811 with `GUST_DEBUG` off as well, under the `spirv-route` guards, with the text the switch-on
+  build gives; before, only the switch-on build refused it (m14.wgcmp, D331). No accepted program's output changes;
+  a guarded program that compared a Workgroup parameter whose name the emitter renames (for example `max`) now gets
+  the macro's refusal instead of a later one.
 - Changed: the hidden generated host code (`render_wgpu_source`) takes a `wgpu::BufferBinding` for every buffer
   parameter instead of a `&wgpu::Buffer`, so a pooled `GpuVec` passed as `vec.as_buffer().as_binding()` shows a kernel
   its live length as `arrayLength`, not its size class (m14.arrlen, D330); a uniform or a raw exact-size buffer passes

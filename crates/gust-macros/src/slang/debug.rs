@@ -138,8 +138,8 @@ pub(crate) fn escaping_exit(condition: &syn::Expr) -> Option<&'static str> {
 /// switch-on build refuses (a block, whatever it holds, or an `if` that gives a value, or an array comparison) is
 /// refused with the same code and text with the switch off (m14.g3a2). The Slang it gives is dropped. The module-wide
 /// lowering flags never decide whether a condition is accepted, so the plain lowering stands in for them here. The array
-/// tables are the validator's own (the locals and constants of the function, the array fields of the module); the
-/// `Workgroup<[T; N]>` parameters the `spirv-route` guards add to the emitter's table are not in them.
+/// tables are the validator's own (the locals and constants of the function, the array fields of the module), with the
+/// `Workgroup<[T; N]>` parameters the `spirv-route` guards add to the emitter's table (m14.wgcmp).
 pub(crate) fn check_condition(
     condition: &syn::Expr,
     locals: &std::collections::HashMap<String, Option<u32>>,

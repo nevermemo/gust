@@ -1579,12 +1579,18 @@ impl<'ast> Visit<'ast> for RestrictedVisitor {
                         }
                         let before = self.errors.count();
                         self.visit_expr(&condition);
+                        // With the guards on the emitter's table holds the `Workgroup<[T; N]>` parameters too, never
+                        // over a name the function binds itself (m14.wgcmp).
+                        let mut lengths = self.array_lens.clone();
+                        for (name, length) in &self.workgroup_lens {
+                            lengths.entry(name.clone()).or_insert(*length);
+                        }
                         // What the emitter refuses in a condition with the switch on is refused with it off too
                         // (m14.g3a2): the build must accept the same asserts either way.
                         if self.errors.count() == before
                             && let Err(error) = crate::slang::debug::check_condition(
                                 &condition,
-                                &self.array_lens,
+                                &lengths,
                                 &self.methods.array_fields,
                             )
                         {

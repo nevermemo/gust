@@ -11582,6 +11582,99 @@ fn a_gpu_assert_condition_is_accepted_alike_with_the_switch_on_and_off() {
 }
 
 #[test]
+fn a_workgroup_array_compared_in_a_gpu_assert_is_refused_alike_with_the_switch_on_and_off() {
+    // m14.wgcmp: under the `spirv-route` guards the emitter's table holds the `Workgroup<[T; N]>` parameters, so it
+    // refuses a comparison of one with another array (GUST-E0811); the validator hands the same table to its check, so
+    // the switch off refuses it with the same text (a local, a constant and a parameter on the other side).
+    let _guards = crate::slang::guards::Forced::new(true);
+    let shell = |item: &str, body: &str| {
+        format!(
+            "mod m {{\n{item}\n#[kernel(workgroup_size(64, 1, 1), cpu = \"unsupported\")]\npub fn run(id: SV_DispatchThreadID, \
+             mut wg: Workgroup<[u32; 2]>, mut other: Workgroup<[u32; 2]>, mut out: RWStructuredBuffer<u32>) {{\n    \
+             {body}\n    out[id.x] = 1u32;\n}}\n}}"
+        )
+    };
+    let kernel = |item: &str, setup: &str, condition: &str| {
+        shell(item, &format!("{setup}\n    gpu_assert!({condition});"))
+    };
+    let outcome = |source: &str, switch: bool| {
+        let _forced = crate::slang::debug::force_switch(switch);
+        translate(source)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    };
+    // The emitter alone (no validator) with the switch on: its own refusal, to compare with the validator's.
+    let emitted = |source: &str| {
+        let _forced = crate::slang::debug::force_switch(true);
+        let module: syn::ItemMod = crate::diagnostics::testing::parse_str(source).unwrap();
+        let function = module
+            .content
+            .as_ref()
+            .unwrap()
+            .1
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Fn(function) if function.sig.ident == "run" => Some(function),
+                _ => None,
+            })
+            .unwrap();
+        let options = kernel_options(function)
+            .unwrap()
+            .expect("kernel has #[kernel] attribute");
+        emit_kernel(&module, function, options)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    };
+    let local = "let a: [u32; 2] = [1u32, 2u32];";
+    for source in [
+        kernel("", local, "wg == a"),
+        kernel("", local, "a != wg"),
+        kernel(
+            "const EXPECTED: [u32; 2] = [1u32, 2u32];",
+            "",
+            "wg == EXPECTED",
+        ),
+        // a constant of another length is an array operand all the same
+        kernel(
+            "const EXPECTED: [u32; 3] = [1u32, 2u32, 3u32];",
+            "",
+            "wg != EXPECTED",
+        ),
+        kernel("", "", "wg == other"),
+        kernel("", "", "wg < other"),
+        // the assert inside a loop and inside a block
+        shell("", "for k in 0u32..2u32 { gpu_assert!(wg == other); }"),
+        shell("", "if id.x < 2u32 { gpu_assert!(wg == other); }"),
+    ] {
+        let off = outcome(&source, false);
+        assert_eq!(off, outcome(&source, true), "{source}");
+        let text = off.clone().expect_err(&source);
+        assert!(text.contains("GUST-E0811"), "{source}: {text}");
+        assert!(text.contains("arrays are not compared"), "{source}: {text}");
+        // The validator's text is the emitter's own, not merely the same code.
+        assert_eq!(emitted(&source), off, "{source}");
+    }
+    // A local that shares the parameter's name makes the name ambiguous: both builds accept it alike, and the emitter's
+    // own table keeps the local (`or_insert`).
+    let shadow = kernel("", "let wg: [u32; 3] = [1u32, 2u32, 3u32];", "wg == other");
+    assert_eq!(outcome(&shadow, false), outcome(&shadow, true), "{shadow}");
+    // With the guards off neither table holds the parameter: both builds accept the comparison alike.
+    {
+        let _off = crate::slang::guards::Forced::new(false);
+        let source = kernel("", local, "wg == a");
+        assert_eq!(outcome(&source, false), outcome(&source, true), "{source}");
+        outcome(&source, false).unwrap_or_else(|error| panic!("{error}"));
+    }
+    // A comparison of one element stays accepted by both builds.
+    for condition in ["wg[0u32] == other[1u32]", "wg[id.x % 2u32] < 4u32"] {
+        let source = kernel("", "", condition);
+        for switch in [false, true] {
+            outcome(&source, switch).unwrap_or_else(|error| panic!("{condition}: {error}"));
+        }
+    }
+}
+
+#[test]
 fn a_debug_kernel_with_eight_storage_buffers_has_no_binding_left() {
     let params = (0..8)
         .map(|n| format!("b{n}: StructuredBuffer<u32>"))

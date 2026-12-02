@@ -644,6 +644,8 @@ mod tests {
         assert!(source.contains("pub struct SignalPipelineTransformPipeline"));
         assert!(source.contains("pub fn encode("));
         assert!(source.contains("binding: 5,"));
-        assert!(source.contains("scale.as_entire_binding()"));
+        assert!(source.contains("scale: wgpu::BufferBinding<'_>,"));
+        assert!(source.contains("resource: wgpu::BindingResource::Buffer(scale),"));
+        assert!(!source.contains("as_entire_binding()"));
     }
 }

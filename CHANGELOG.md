@@ -7,6 +7,12 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed: the hidden generated host code (`render_wgpu_source`) takes a `wgpu::BufferBinding` for every buffer
+  parameter instead of a `&wgpu::Buffer`, so a pooled `GpuVec` passed as `vec.as_buffer().as_binding()` shows a kernel
+  its live length as `arrayLength`, not its size class (m14.arrlen, D330); a uniform or a raw exact-size buffer passes
+  `as_entire_buffer_binding()`.
+  The generated text is not compiled or run in the repository.
+
 - Tests only (m14.tmaw, D328): the browser page of `web-vector-add` runs the `map_async` of a function with a
   tuple result (the run D319 owed), and a GPU test observes `a * b + c` as fused, unfused or rounded to the other
   neighbour (D326); no library or emitter change.

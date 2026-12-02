@@ -38,6 +38,9 @@ test module; do not mix that mechanical move with behavior changes.
   of resting on blocking calls; a non-blocking `dispatch_batch` would remove it silently today (m7.t14 review).
 - Culling -> compacted visibility -> indirect arguments -> rendering.
 - Entity identity/lifecycle and storage choices, guided by measured workloads.
+- The rendered host snippet (`render_wgpu_source`) is not compiled or run anywhere in the repository; only its text is
+  asserted (m14.arrlen, D330). A compile-and-run harness (render, write to a scratch crate, build, run on a GPU) would
+  let a test reach the generated `encode` itself.
 
 ## M2 follow-ups (filed at M2 close, D37)
 
@@ -178,10 +181,13 @@ test module; do not mix that mechanical move with behavior changes.
 
 ## M7 follow-ups (filed during M7)
 
-- Generated host code binds a buffer with `as_entire_binding()`, so a pooled `GpuVec` passed through
-  `as_buffer().as_wgpu_buffer()` shows its whole size class to the kernel (`arrayLength`, the previous owner's
-  tail). m7.p did not size them: `generated_host.rs` still emits `as_entire_binding()` (m7.a0 review). Open; the next
-  slice that changes the generated host code takes it, with a test that reads `arrayLength` of a pooled `GpuVec`.
+- Done (m14.arrlen, D330): generated host code bound a buffer with `as_entire_binding()`, so a pooled `GpuVec` passed
+  through `as_buffer().as_wgpu_buffer()` showed its whole size class to the kernel (`arrayLength`, the previous
+  owner's tail). The generated `encode` now takes a `wgpu::BufferBinding<'_>` per buffer parameter (storage and
+  uniform) and binds it with `wgpu::BindingResource::Buffer`; a GUST buffer passes `buffer.as_binding()` and a
+  `GpuVec` passes `vec.as_buffer().as_binding()`. Evidence: text assertions on the rendered snippet and one GPU test
+  of a hand-built bind group of that form (`tests/gpu_vec.rs`); the generated text itself was not run. The open
+  compile-and-run harness is filed under "Later engine proofs".
 - Before MR publishes (D132): nothing left but the closing gates and the owner's publish (RELEASE.md). Done:
   `#[non_exhaustive]` with builders (mr.b3) and the wasm32 `Job` contract (mr.b4, D131), the CPU texture ownership and
   the classifier's ledger (mr.b5, D133), the filtering assumption and the default-limits docs (mr.p, D134), the fixes of

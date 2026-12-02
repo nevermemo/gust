@@ -113,8 +113,8 @@ impl<T> GpuBuffer<T> {
     ///
     /// A pooled buffer (a [`GpuVec`]'s) is the full size class, not `len()` elements: its `arrayLength` and the bytes
     /// past the logical length are not the vector's (they may hold the previous owner's data). Bind it with
-    /// `wgpu::BufferBinding { offset: 0, size: Some(len_bytes), .. }`; `as_entire_binding()` shows a kernel the whole
-    /// class.
+    /// [`as_binding`](Self::as_binding), which is what the generated host code takes; `as_entire_binding()` shows a
+    /// kernel the whole class.
     ///
     /// The buffer returns to the pool when its owner drops, and the pool clears it for its next owner in a submission
     /// of its own. Commands you recorded in an encoder of your own and submit after the owner dropped may therefore

@@ -71,6 +71,10 @@ mod option_tests;
 mod atomics_tests;
 
 #[cfg(test)]
+#[path = "tests/operators.rs"]
+mod operators_tests;
+
+#[cfg(test)]
 #[path = "tests/map.rs"]
 mod map_tests;
 

@@ -10,7 +10,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 - Fixed: on the SPIR-V route (the `spirv-route` feature), a dynamic index into a `Workgroup<[T; N]>` parameter whose
   name GUST renames for Slang (a name of a Slang built-in such as `max`, `min` or `dot`) was not clamped to the array
   length, so an index past the end read or wrote outside the array instead of reaching the last element as on the WGSL
-  route; it is clamped now, like every other workgroup array. Without the feature nothing changes (m14.wgname, D3xx).
+  route; it is clamped now, like every other workgroup array. Without the feature nothing changes (m14.wgname, D334).
 - Fixed: a comparison of arrays in a `gpu_assert!` condition where one side is a `Workgroup<[T; N]>` parameter is
   refused with GUST-E0811 with `GUST_DEBUG` off as well, under the `spirv-route` guards, with the text the switch-on
   build gives; before, only the switch-on build refused it (m14.wgcmp, D331). No accepted program's output changes;

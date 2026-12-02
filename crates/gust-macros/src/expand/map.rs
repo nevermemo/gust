@@ -974,7 +974,6 @@ fn call_body(
     device_type: &TokenStream,
     device: &TokenStream,
     finish: Finish,
-    check_threads: bool,
 ) -> TokenStream {
     let kernel = &signature.kernel;
     let counted: Vec<TokenStream> = signature
@@ -1167,19 +1166,8 @@ fn call_body(
         }
         Finish::GpuVec => quote!(::core::result::Result::Ok(#resident)),
     };
-    // Under `GUST_PROFILE=cpu` a tuple map runs this body on the CPU device (one thread, slice 1), after the thread
-    // setting is checked as the parallel call checks it.
-    let thread_check = if check_threads {
-        quote! {
-            ::gust::cpu::parallel::map_threads(__gust_n)
-                .map_err(<#device_type as ::gust::map::MapHost>::map_error)?;
-        }
-    } else {
-        TokenStream::new()
-    };
     quote! {
         let __gust_n = ::gust::map::element_count(&[#(#counted),*])?;
-        #thread_check
         if __gust_n == 0u32 {
             #empty
         }
@@ -1230,7 +1218,6 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
         &generic_device,
         &quote!(__gust_device),
         Finish::Return,
-        false,
     );
     let async_body = call_body(
         signature,
@@ -1238,7 +1225,6 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
         &generic_device,
         &quote!(__gust_device),
         Finish::Await,
-        false,
     );
     let run_bound = quote!(__GustD: ::gust::map::MapHost + ::gust::Run<#kernel, #count>);
 
@@ -1296,42 +1282,21 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
     let on_items = if cpu {
         let device = quote!(::gust::cpu::CpuDevice);
         let cpu_shape = shape(signature, &device);
-        // A tuple result (m14.mapmo1) is not split into chunks yet: it runs the body of every other profile over the
-        // CPU device, on one thread, after the thread setting is checked. The values are the same.
-        let cpu_body = if tuple {
-            call_body(
-                signature,
-                &cpu_shape,
-                &device,
-                &quote!(__gust_device),
-                Finish::Return,
-                true,
-            )
-        } else {
-            cpu_body(signature, &cpu_shape)
-        };
+        // A tuple result (m14.mapmo2) runs the same parallel chunked path: the chunk body writes element `i` of every
+        // output at once, and the pieces are unzipped into one `Vec` per element afterwards.
+        let cpu_body = cpu_body(signature, &cpu_shape);
         let (cpu_arguments, cpu_parameters, cpu_bounds) = (
             &cpu_shape.argument_types,
             &cpu_shape.parameters,
             &cpu_shape.bounds,
         );
-        let doc_on_cpu = if tuple {
-            format!(
-                "[`{name}`] over the elements of the arguments on `device`, as a tuple of `Vec`s, on one thread (a \
-                 tuple result is not split into parallel chunks yet, `docs/SEMANTICS.md`): the values are the ones \
-                 any thread count gives. `Err` before any work when the lengths differ \
-                 (`gust::map::Error::LengthMismatch`), the count does not fit `u32` or `GUST_CPU_THREADS` is \
-                 invalid; an empty call returns a tuple of empty `Vec`s."
-            )
-        } else {
-            format!(
-                "[`{name}`] over the elements of the arguments on `device`, as a `Vec`, in parallel chunks of the output \
-                 (`GUST_CPU_THREADS`, see `docs/SEMANTICS.md`): the result is the one a single thread gives, and if \
-                 elements panic, the panic of the lowest index is raised. `Err` before any work when the lengths differ \
-                 (`gust::map::Error::LengthMismatch`), the count does not fit `u32` or `GUST_CPU_THREADS` is invalid; an \
-                 empty call returns an empty `Vec`."
-            )
-        };
+        let doc_on_cpu = format!(
+            "[`{name}`] over the elements of the arguments on `device`, as {vec_words}, in parallel chunks of the output \
+             (`GUST_CPU_THREADS`, see `docs/SEMANTICS.md`): the result is the one a single thread gives, and if \
+             elements panic, the panic of the lowest index is raised. `Err` before any work when the lengths differ \
+             (`gust::map::Error::LengthMismatch`), the count does not fit `u32` or `GUST_CPU_THREADS` is invalid; an \
+             empty call returns {empty_words}."
+        );
         let doc_async_cpu = "[`map_on`] as an `async fn`: the CPU work runs inside the first poll, since there is \
              nothing to wait for.";
         quote! {
@@ -1429,7 +1394,6 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
             &quote!(::gust_wgpu::HeadlessDevice),
             &quote!(&**__gust_handle),
             Finish::GpuVec,
-            false,
         );
         let resident_words = if signature.tuple {
             "a tuple of `gust_wgpu::GpuVec`s"
@@ -1493,9 +1457,7 @@ fn host_items(signature: &Signature, profile: Profile) -> TokenStream {
             }
         });
     } else {
-        if !tuple {
-            items.extend(cpu_chunk(signature));
-        }
+        items.extend(cpu_chunk(signature));
     }
     items
 }
@@ -1552,40 +1514,106 @@ fn cpu_body(signature: &Signature, shape: &Shape) -> TokenStream {
                 let #slice: &[#buffer] = &#borrow;
             }
         });
-    // A plain result only: a tuple result takes the body of `call_body` (one thread, slice 1).
-    let result_element = &signature.results[0];
-    let result = &result_element.buffer;
-    let convert = if result_element.boolean {
-        quote!(
-            __gust_host
-                .into_iter()
-                .map(|__gust_word| __gust_word != 0u32)
-                .collect()
-        )
+    let (empty, work) = if signature.tuple {
+        cpu_tuple_work(signature, &map_error, &slices)
     } else {
-        quote!(__gust_host)
+        // A plain result: the zeroed buffer of the device is split by the runner and comes back as the `Vec`.
+        let result_element = &signature.results[0];
+        let result = &result_element.buffer;
+        let convert = if result_element.boolean {
+            quote!(
+                __gust_host
+                    .into_iter()
+                    .map(|__gust_word| __gust_word != 0u32)
+                    .collect()
+            )
+        } else {
+            quote!(__gust_host)
+        };
+        (
+            quote!(::std::vec::Vec::new()),
+            quote! {
+                let __gust_out = <#device_type as ::gust::map::MapHost>::zeroed::<#result>(__gust_device, __gust_n)
+                    .map_err(#map_error)?;
+                let __gust_host = ::gust::cpu::parallel::run_map_into_vec(
+                    __gust_out,
+                    __gust_threads,
+                    |__gust_lo, __gust_hi, __gust_chunk, __gust_cur| {
+                        __gust_map_cpu_chunk(__gust_lo, __gust_hi, #(#slices,)* __gust_chunk, __gust_cur)
+                    },
+                )
+                .map_err(#map_error)?;
+                ::core::result::Result::Ok(#convert)
+            },
+        )
     };
     quote! {
         let __gust_n = ::gust::map::element_count(&[#(#counted),*])?;
         let __gust_threads = ::gust::cpu::parallel::map_threads(__gust_n).map_err(#map_error)?;
         if __gust_n == 0u32 {
-            return ::core::result::Result::Ok(::std::vec::Vec::new());
+            return ::core::result::Result::Ok(#empty);
         }
         ::gust::cpu::parallel::require_own_index::<#kernel>();
         #(#bindings)*
         #(#reads)*
-        let __gust_out = <#device_type as ::gust::map::MapHost>::zeroed::<#result>(__gust_device, __gust_n)
-            .map_err(#map_error)?;
-        let __gust_host = ::gust::cpu::parallel::run_map_into_vec(
-            __gust_out,
+        #work
+    }
+}
+
+/// The empty result and the work of a `cpu` tuple map after the inputs are borrowed: one run of tuples of the buffer
+/// types (zero elements, from `gust::cpu::parallel::zero`) is split by `run_map_chunked` and filled by the chunk body,
+/// which writes element `i` of every output at once; then one pass unzips it into one `Vec` per element, converting
+/// a `bool` element from its `u32` word as the plain path does. The unzip is one extra copy of the outputs, on the
+/// `cpu` profile only.
+fn cpu_tuple_work(
+    signature: &Signature,
+    map_error: &TokenStream,
+    slices: &[syn::Ident],
+) -> (TokenStream, TokenStream) {
+    let buffers: Vec<&TokenStream> = signature
+        .results
+        .iter()
+        .map(|result| &result.buffer)
+        .collect();
+    let hosts: Vec<syn::Ident> = (0..buffers.len())
+        .map(|index| format_ident!("__gust_host{}", index))
+        .collect();
+    let parts: Vec<syn::Ident> = (0..buffers.len())
+        .map(|index| format_ident!("__gust_part{}", index))
+        .collect();
+    let empties = buffers.iter().map(|_| quote!(::std::vec::Vec::new()));
+    let zeros = buffers
+        .iter()
+        .map(|buffer| quote!(::gust::cpu::parallel::zero::<#buffer>(__gust_device)));
+    let pushes = hosts
+        .iter()
+        .zip(&parts)
+        .zip(&signature.results)
+        .map(|((host, part), result)| {
+            if result.boolean {
+                quote!(#host.push(#part != 0u32);)
+            } else {
+                quote!(#host.push(#part);)
+            }
+        });
+    let work = quote! {
+        let __gust_zero: (#(#buffers,)*) = (#(#zeros,)*);
+        let mut __gust_out: ::std::vec::Vec<(#(#buffers,)*)> = ::std::vec![__gust_zero; __gust_n as usize];
+        ::gust::cpu::parallel::run_map_chunked(
+            &mut __gust_out,
             __gust_threads,
             |__gust_lo, __gust_hi, __gust_chunk, __gust_cur| {
                 __gust_map_cpu_chunk(__gust_lo, __gust_hi, #(#slices,)* __gust_chunk, __gust_cur)
             },
         )
         .map_err(#map_error)?;
-        ::core::result::Result::Ok(#convert)
-    }
+        #(let mut #hosts = ::std::vec::Vec::with_capacity(__gust_n as usize);)*
+        for (#(#parts,)*) in __gust_out {
+            #(#pushes)*
+        }
+        ::core::result::Result::Ok((#(#hosts),*))
+    };
+    (quote!((#(#empties),*)), work)
 }
 
 /// The CPU-only chunk body of the plan's section 6 (`cpu` profile only; the parallel `map_on` of [`cpu_body`] runs it):
@@ -1622,12 +1650,36 @@ fn cpu_chunk(signature: &Signature) -> TokenStream {
                 }
             });
     let arguments = (0..signature.parameters.len()).map(|index| format_ident!("__gust_x{}", index));
-    // A plain result only: a tuple result has no chunk body (slice 1).
-    let chunk_element = &signature.results[0].buffer;
-    let store = if signature.results[0].boolean {
-        quote!(u32::from(__gust_r))
+    // A tuple result is one tuple of the buffer types per element, written whole (`bool` elements as `u32` words).
+    let (chunk_element, call, store) = if signature.tuple {
+        let buffers = signature.results.iter().map(|result| &result.buffer);
+        let parts: Vec<syn::Ident> = (0..signature.results.len())
+            .map(|index| format_ident!("__gust_r{}", index))
+            .collect();
+        let stored = parts.iter().zip(&signature.results).map(|(part, result)| {
+            if result.boolean {
+                quote!(u32::from(#part))
+            } else {
+                quote!(#part)
+            }
+        });
+        (
+            quote!((#(#buffers,)*)),
+            quote!(let (#(#parts,)*) = #name(#(#arguments),*);),
+            quote!((#(#stored,)*)),
+        )
     } else {
-        quote!(__gust_r)
+        let chunk_element = &signature.results[0].buffer;
+        let store = if signature.results[0].boolean {
+            quote!(u32::from(__gust_r))
+        } else {
+            quote!(__gust_r)
+        };
+        (
+            quote!(#chunk_element),
+            quote!(let __gust_r = #name(#(#arguments),*);),
+            store,
+        )
     };
     quote! {
         #[doc(hidden)]
@@ -1642,7 +1694,7 @@ fn cpu_chunk(signature: &Signature) -> TokenStream {
             for __gust_i in __gust_lo..__gust_hi {
                 __gust_cur.set(__gust_i);
                 #(#reads)*
-                let __gust_r = #name(#(#arguments),*);
+                #call
                 __gust_chunk[(__gust_i - __gust_lo) as usize] = #store;
             }
         }

@@ -10,17 +10,23 @@
 //! scatter of one target), in the slots of `U`, `K`, `U2` and `E`.
 //!
 //! ```text
-//! gust-bench chain run   --out FILE --seed 11|22|33|44 (--group S|L|L1|L2 | --cells ID,ID) [--adapter NAME]
+//! gust-bench chain run   --out FILE --seed 11|22|33|44 (--group S|L|L1|L2|S1b|L1b | --cells ID,ID) [--adapter NAME]
 //!                        [--rounds N] [--frames N] [--warmup N] [--discard-times | --exact-only]
-//! gust-bench chain form-probe --out FILE [--adapter NAME] [--rows N]     (untimed: the forms of registration section 3)
+//! gust-bench chain form-probe --out FILE [--adapter NAME] [--rows N] [--cpu-only]  (untimed: the forms of registration section 7 item 7)
 //! gust-bench chain control    --out FILE [--adapter NAME]               (untimed: CX-light-n1000, registration section 4)
-//! gust-bench chain cells [--group S|L|L1|L2]                            (the ids, no GPU)
+//! gust-bench chain cells [--group S|L|L1|L2|S1b|L1b]                            (the ids, no GPU)
 //! ```
 //!
 //! `--discard-times` runs every visit and stores no time at all (the smoke); `--exact-only` runs no visit (the exactness and
 //! the dispatch counts of every cell). Both build with `RUSTFLAGS=--cfg=gust_dual`: the whole buffers of `U` are compared
 //! with the CPU twin's batch, which runs the members as written. The twin is recomputed per call (no cache); inside one call
 //! a twin that an earlier cell computed is reused (the forms cell reads the twin of the light chain of 2 at its size).
+//!
+//! The closing series of the built chain (m14.pfcm1b, `plans/perf/prereg-pfcm1b.md`, cells set `b`) adds two kinds of cell to
+//! the same four slots. A built cell `B2-<weight>-n<rows>` holds `U` (the stages as written, no fuse clause), `B` (the same text
+//! with `fuse(on);`, the built kept-store chain), `K_s` (the hand kernel, in the slot E) and `U2`. The Q8 cell
+//! `BE-light-n16777216` holds `E_p`, `E_b` (a superset kernel: a scatter of `p` and `q` that stores `p` only on a path no row
+//! takes), `E_s` and a second `E_p` in the slots U, K, E and U2. Groups `S1b` and `L1b` carry them.
 //!
 //! The functions marked "copy of fusion.rs:N" are copies of the private helpers of `fusion.rs` at dev 0579c3f3 (that file is
 //! not touched, registration section 7): `text`, `Frame`, `nanos`, `median`, `Scrub`, `device_for`, `visit`, `release`. Each
@@ -54,7 +60,7 @@ mod imp {
 
     use crate::{adapter, backend::BenchResult};
 
-    const USAGE: &str = "usage: gust-bench chain run --out FILE --seed 11|22|33|44 (--group S|L|L1|L2 | --cells ID,ID) [--adapter NAME] [--rounds N] [--frames N] [--warmup N] [--discard-times | --exact-only]\n       gust-bench chain form-probe --out FILE [--adapter NAME] [--rows N]\n       gust-bench chain control --out FILE [--adapter NAME]\n       gust-bench chain cells [--group S|L|L1|L2]";
+    const USAGE: &str = "usage: gust-bench chain run --out FILE --seed 11|22|33|44 (--group S|L|L1|L2|S1b|L1b | --cells ID,ID) [--adapter NAME] [--rounds N] [--frames N] [--warmup N] [--discard-times | --exact-only]\n       gust-bench chain form-probe --out FILE [--adapter NAME] [--rows N] [--cpu-only]\n       gust-bench chain control --out FILE [--adapter NAME]\n       gust-bench chain cells [--group S|L|L1|L2|S1b|L1b]";
 
     /// The timed rounds of a cell, the frames of a small-size visit and its unmeasured frames (registration section 5).
     const ROUNDS: usize = 30;
@@ -81,6 +87,9 @@ mod imp {
     const HEAVY_MODULUS: u32 = 1000;
     /// The rows of the control cell.
     const CONTROL_ROWS: u32 = 1000;
+    /// The one pass of the built arm B (registration section 6, K2): the pass name the form probe recorded (registration section
+    /// 14). A B that ran other than one dispatch of this name voids its cell ("the built arm did not fuse").
+    const B_PASS_NAME: &str = "p+q";
 
     /// Copy of fusion.rs:119, unchanged.
     fn text<E: Display>(error: E) -> String {
@@ -492,6 +501,75 @@ mod imp {
                 Ok(ChainArm::new(batch, n, LIGHT_MODULUS, ins, outs))
             }
 
+            /// B, chain of 2 light (the built arm of registration section 2): the text of `u_light2` with `fuse(on);`, so that the
+            /// grouping offers the chain `p -> q` as one kernel that keeps `p` stored. `p` and `q` are both returned.
+            pub(super) fn b_light2(
+                device: &Arc<$device>,
+                n: u32,
+                level: FrameTiming,
+            ) -> Result<ChainArm<$device>, Error> {
+                let (batch, (x, y, p, q)) = gpu_batch!("c2_light_b", on(device); in_flight(1); fuse(on); |b| {
+                    b.frame_timing(level);
+                    let x = b.input::<u32>(n);
+                    let y = b.input::<u32>(n);
+                    let p = gpu_task!(n, |i| -> u32 { (x[i] + 3u32) * (x[i] ^ 5u32) });
+                    let q = gpu_task!(n, |i| -> u32 { (p[i] + 7u32) * (y[i] + 11u32) });
+                    (x, y, p, q)
+                })?;
+                Ok(ChainArm::new(batch, n, LIGHT_MODULUS, vec![x, y], vec![p, q]))
+            }
+
+            /// B, chain of 2 heavy: the text of `u_heavy2` with `fuse(on);`.
+            pub(super) fn b_heavy2(
+                device: &Arc<$device>,
+                n: u32,
+                level: FrameTiming,
+            ) -> Result<ChainArm<$device>, Error> {
+                let (batch, (x, y, p, q)) = gpu_batch!("c2_heavy_b", on(device); in_flight(1); fuse(on); |b| {
+                    b.frame_timing(level);
+                    let x = b.input::<u32>(n);
+                    let y = b.input::<u32>(n);
+                    let p = gpu_task!(n, |i| -> u32 {
+                        let mut v = x[i] % 65521u32;
+                        for _k in 0u32..64u32 { v = (v * 3u32 + y[i]) % 65521u32; }
+                        v
+                    });
+                    let q = gpu_task!(n, |i| -> u32 {
+                        let mut w = p[i] % 65521u32;
+                        for _k in 0u32..64u32 { w = (w * 3u32 + y[i]) % 65521u32; }
+                        w
+                    });
+                    (x, y, p, q)
+                })?;
+                Ok(ChainArm::new(batch, n, HEAVY_MODULUS, vec![x, y], vec![p, q]))
+            }
+
+            /// E_b, chain of 2 light (registration section 2.1): a superset of the elided kernel. One scatter stage with the targets
+            /// `p` and `q`; `q` is stored on every path and `p` only where `a` is the largest word, which no row reaches (`a` is
+            /// below about 4.6e4 for words under 211). `p` is bound read-write and never written.
+            pub(super) fn eb_light2(
+                device: &Arc<$device>,
+                n: u32,
+                level: FrameTiming,
+            ) -> Result<ChainArm<$device>, Error> {
+                let (batch, (x, y, p, q)) = gpu_batch!("c2_light_eb", on(device); in_flight(1); |b| {
+                    b.frame_timing(level);
+                    let x = b.input::<u32>(n);
+                    let y = b.input::<u32>(n);
+                    let p = b.input::<u32>(n);
+                    let q = b.input::<u32>(n);
+                    #[allow(clippy::let_unit_value)]
+                    let _stage = gpu_task!(n, scatter(&mut p, &mut q), |i| {
+                        let a = (x[i] + 3u32) * (x[i] ^ 5u32);
+                        let c = (a + 7u32) * (y[i] + 11u32);
+                        q[i] = c;
+                        if a == 4294967295u32 { p[i] = a; }
+                    });
+                    (x, y, p, q)
+                })?;
+                Ok(ChainArm::new(batch, n, LIGHT_MODULUS, vec![x, y], vec![p, q]))
+            }
+
             /// The control's naive hand-fusion K-bad: `q[i]` takes `p[i]` "from a register" of the same thread where the chain
             /// wants `p[(i + 1) % n]`, so it reads the wrong element. It exists to show the exactness check is not vacuous.
             pub(super) fn cx_kbad(
@@ -547,7 +625,7 @@ mod imp {
         }
     }
 
-    /// One form of a block: the stages as written, K_s, E_p, K_f or E_s.
+    /// One form of a block: the stages as written, K_s, E_p, K_f, E_s, the built chain B or the superset kernel E_b.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     enum Form {
         U,
@@ -555,6 +633,8 @@ mod imp {
         Kf,
         Ep,
         Es,
+        B,
+        Eb,
     }
 
     impl Form {
@@ -565,6 +645,8 @@ mod imp {
                 Self::Kf => "K_f",
                 Self::Ep => "E_p",
                 Self::Es => "E_s",
+                Self::B => "B",
+                Self::Eb => "E_b",
             }
         }
     }
@@ -613,13 +695,23 @@ mod imp {
         SQUARE.iter().find(|(s, _)| *s == seed).map(|(_, row)| *row)
     }
 
+    /// What a cell is: a chain cell of the first series (pfpc0), its forms cell, a built cell (`B2-..`, m14.pfcm1b) or the Q8
+    /// cell (`BE-..`).
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Kind {
+        Chain,
+        Forms,
+        Built,
+        Q8,
+    }
+
     /// One cell: a chain of 2 or 3 stages of a weight at a row count, or the forms record.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct Cell {
         chain: u32,
         weight: Weight,
         n: u32,
-        forms: bool,
+        kind: Kind,
     }
 
     /// The slot of a device: the sacrificial copy S0 or a timed letter.
@@ -631,24 +723,48 @@ mod imp {
 
     impl Cell {
         fn id(&self) -> String {
-            if self.forms {
-                format!("CF-light-n{}", self.n)
-            } else {
-                format!("C{}-{}-n{}", self.chain, self.weight.name(), self.n)
+            match self.kind {
+                Kind::Forms => format!("CF-light-n{}", self.n),
+                Kind::Chain => format!("C{}-{}-n{}", self.chain, self.weight.name(), self.n),
+                Kind::Built => format!("B2-{}-n{}", self.weight.name(), self.n),
+                Kind::Q8 => format!("BE-light-n{}", self.n),
+            }
+        }
+
+        /// The `form` field of the cell's record (the judge reads `chain` for a main cell and `forms` for the Q8 cell).
+        fn form_field(&self) -> &'static str {
+            match self.kind {
+                Kind::Chain | Kind::Built => "chain",
+                Kind::Forms | Kind::Q8 => "forms",
             }
         }
 
         /// The form a slot holds: in a chain cell U and U2 (and S0) are the stages as written, K is K_s and E is E_p; in the
-        /// forms cell the letters map U -> K_s, K -> K_f, U2 -> E_p, E -> E_s and S0 is a copy of K_s.
+        /// forms cell the letters map U -> K_s, K -> K_f, U2 -> E_p, E -> E_s and S0 is a copy of K_s. In a built cell U, U2 and
+        /// S0 are the stages as written, K is B and E is K_s (H); in the Q8 cell U and U2 (and S0) are E_p, K is E_b and E is E_s.
         fn form_of(&self, slot: Slot) -> Form {
-            match (self.forms, slot) {
-                (false, Slot::S0 | Slot::Arm(Letter::U | Letter::U2)) => Form::U,
-                (false, Slot::Arm(Letter::K)) => Form::Ks,
-                (false, Slot::Arm(Letter::E)) => Form::Ep,
-                (true, Slot::S0 | Slot::Arm(Letter::U)) => Form::Ks,
-                (true, Slot::Arm(Letter::K)) => Form::Kf,
-                (true, Slot::Arm(Letter::U2)) => Form::Ep,
-                (true, Slot::Arm(Letter::E)) => Form::Es,
+            match (self.kind, slot) {
+                (Kind::Chain, Slot::S0 | Slot::Arm(Letter::U | Letter::U2)) => Form::U,
+                (Kind::Chain, Slot::Arm(Letter::K)) => Form::Ks,
+                (Kind::Chain, Slot::Arm(Letter::E)) => Form::Ep,
+                (Kind::Forms, Slot::S0 | Slot::Arm(Letter::U)) => Form::Ks,
+                (Kind::Forms, Slot::Arm(Letter::K)) => Form::Kf,
+                (Kind::Forms, Slot::Arm(Letter::U2)) => Form::Ep,
+                (Kind::Forms, Slot::Arm(Letter::E)) => Form::Es,
+                (Kind::Built, Slot::S0 | Slot::Arm(Letter::U | Letter::U2)) => Form::U,
+                (Kind::Built, Slot::Arm(Letter::K)) => Form::B,
+                (Kind::Built, Slot::Arm(Letter::E)) => Form::Ks,
+                (Kind::Q8, Slot::S0 | Slot::Arm(Letter::U | Letter::U2)) => Form::Ep,
+                (Kind::Q8, Slot::Arm(Letter::K)) => Form::Eb,
+                (Kind::Q8, Slot::Arm(Letter::E)) => Form::Es,
+            }
+        }
+
+        /// The cells set the cell belongs to: `b` for the built chain series, `c` for the first series.
+        fn set(&self) -> &'static str {
+            match self.kind {
+                Kind::Built | Kind::Q8 => "b",
+                Kind::Chain | Kind::Forms => "c",
             }
         }
 
@@ -703,6 +819,15 @@ mod imp {
                 (Form::Es, 2, Weight::Light) => {
                     Box::new(on_gpu::es_light2(device, n, level).map_err(text)?)
                 }
+                (Form::B, 2, Weight::Light) => {
+                    Box::new(on_gpu::b_light2(device, n, level).map_err(text)?)
+                }
+                (Form::B, 2, Weight::Heavy) => {
+                    Box::new(on_gpu::b_heavy2(device, n, level).map_err(text)?)
+                }
+                (Form::Eb, 2, Weight::Light) => {
+                    Box::new(on_gpu::eb_light2(device, n, level).map_err(text)?)
+                }
                 _ => {
                     return Err(format!(
                         "no form {} for a chain of {} {}",
@@ -721,7 +846,7 @@ mod imp {
             chain,
             weight,
             n: 1 << rows_log2,
-            forms: false,
+            kind: Kind::Chain,
         }
     }
 
@@ -730,15 +855,43 @@ mod imp {
             chain: 2,
             weight: Weight::Light,
             n: 1 << 24,
-            forms: true,
+            kind: Kind::Forms,
+        }
+    }
+
+    /// A built cell: the chain of 2 of a weight at a row count, arms U, B, K_s (H) and U2.
+    fn built_cell(weight: Weight, rows_log2: u32) -> Cell {
+        Cell {
+            chain: 2,
+            weight,
+            n: 1 << rows_log2,
+            kind: Kind::Built,
+        }
+    }
+
+    /// The Q8 cell: E_p, E_b, E_s and a second E_p on the light chain of 2 at 2^24 rows.
+    fn q8_cell() -> Cell {
+        Cell {
+            chain: 2,
+            weight: Weight::Light,
+            n: 1 << 24,
+            kind: Kind::Q8,
         }
     }
 
     /// The cells of a group, in the order a call runs them (registration section 7): S the four small cells, L the seven large
-    /// ones, and the split tier's L1 and L2 (L2 first in the series' time order, the script does that).
+    /// ones, and the split tier's L1 and L2 (L2 first in the series' time order, the script does that) of the first series;
+    /// S1b and L1b of the built chain series (L1b in the order of registration section 7 item 4, the Q8 cell last).
     fn group_cells(group: &str) -> BenchResult<Vec<Cell>> {
         let (light, heavy) = (Weight::Light, Weight::Heavy);
         Ok(match group {
+            "S1b" => vec![built_cell(light, 10), built_cell(heavy, 10)],
+            "L1b" => vec![
+                built_cell(light, 22),
+                built_cell(light, 24),
+                built_cell(heavy, 24),
+                q8_cell(),
+            ],
             "S" => vec![
                 chain_cell(2, light, 10),
                 chain_cell(2, light, 16),
@@ -765,14 +918,16 @@ mod imp {
                 chain_cell(3, light, 24),
                 forms_cell(),
             ],
-            other => return Err(format!("--group is S, L, L1 or L2, not `{other}`").into()),
+            other => {
+                return Err(format!("--group is S, L, L1, L2, S1b or L1b, not `{other}`").into());
+            }
         })
     }
 
-    /// Every timed cell (S then L), the set `--cells` picks from.
+    /// Every timed cell of the built chain series (S1b then L1b), the set `--cells` picks from.
     fn all_cells() -> Vec<Cell> {
-        let mut all = group_cells("S").unwrap_or_default();
-        all.extend(group_cells("L").unwrap_or_default());
+        let mut all = group_cells("S1b").unwrap_or_default();
+        all.extend(group_cells("L1b").unwrap_or_default());
         all
     }
 
@@ -889,6 +1044,7 @@ mod imp {
         discard_times: bool,
         exact_only: bool,
         rows: u32,
+        cpu_only: bool,
     }
 
     fn parse(args: &[String]) -> BenchResult<Options> {
@@ -904,6 +1060,7 @@ mod imp {
             discard_times: false,
             exact_only: false,
             rows: 4096,
+            cpu_only: false,
         };
         let mut args = args.iter();
         while let Some(flag) = args.next() {
@@ -925,6 +1082,7 @@ mod imp {
                 "--rows" => options.rows = value()?.parse().map_err(text)?,
                 "--discard-times" => options.discard_times = true,
                 "--exact-only" => options.exact_only = true,
+                "--cpu-only" => options.cpu_only = true,
                 other => return Err(format!("unknown option `{other}`\n{USAGE}").into()),
             }
         }
@@ -1038,8 +1196,11 @@ mod imp {
     /// One cell-seed's validity from the GPU rounds (columns U, K, E, U2): the A/A band (or one tick where the tick is above 3 % of
     /// U), then the level rule (base the third smallest U round, high above 1.5 times the base; 0 to 2 high is one level, 3 to
     /// 27 mixed: a group under 5 rounds is not valid, and each of R_K, R_E, R_A and R_EK must agree between the high rounds and
-    /// the others within 0.03). The forms cell has no A/A band and tests K_f/K_s and E_s/E_p.
-    fn seed_validity(rounds: &[[f64; 4]], tick_ns: f64, forms: bool) -> Validity {
+    /// the others within 0.03). The forms cell has no A/A band and tests K_f/K_s and E_s/E_p. A built cell tests R_BU = K/U,
+    /// R_HU = E/U, R_A and R_BH = K/E (B over H, the reciprocal of the stored R_EK); the Q8 cell tests R_QB = K/U, R_QS = E/U and
+    /// R_QA = U2/U (registration section 4).
+    fn seed_validity(rounds: &[[f64; 4]], tick_ns: f64, kind: Kind) -> Validity {
+        let forms = kind == Kind::Forms;
         let u: Vec<f64> = rounds.iter().map(|round| round[0]).collect();
         let u_median = median(&u);
         let aa = median(&ratios(rounds, 3, 0));
@@ -1065,10 +1226,16 @@ mod imp {
         let mut label = String::new();
         if (3..=27).contains(&n_high) {
             label = format!("mixed, {n_high} high of {}", rounds.len());
-            let tested: &[(&str, usize, usize)] = if forms {
-                &[("K_f/K_s", 1, 0), ("E_s/E_p", 2, 3)]
-            } else {
-                &[("R_K", 1, 0), ("R_E", 2, 0), ("R_A", 3, 0), ("R_EK", 2, 1)]
+            let tested: &[(&str, usize, usize)] = match kind {
+                Kind::Forms => &[("K_f/K_s", 1, 0), ("E_s/E_p", 2, 3)],
+                Kind::Chain => &[("R_K", 1, 0), ("R_E", 2, 0), ("R_A", 3, 0), ("R_EK", 2, 1)],
+                Kind::Built => &[
+                    ("R_BU", 1, 0),
+                    ("R_HU", 2, 0),
+                    ("R_A", 3, 0),
+                    ("R_BH", 1, 2),
+                ],
+                Kind::Q8 => &[("R_QB", 1, 0), ("R_QS", 2, 0), ("R_QA", 3, 0)],
             };
             if n_high < MIN_GROUP || rounds.len() - n_high < MIN_GROUP {
                 reasons.push("a group under 5 rounds".to_owned());
@@ -1185,21 +1352,48 @@ mod imp {
     /// K_f with the twin, E_s with E_p, and E_p's column with the twin's last.
     fn exactness(cell: Cell, first: &[Vec<Vec<u32>>], twin: &[Vec<u32>]) -> Value {
         let last_of = |columns: &Vec<Vec<u32>>| columns.last().cloned();
-        if cell.forms {
-            json!({
+        match cell.kind {
+            Kind::Forms => json!({
                 "ks_vs_cpu": first[0].as_slice() == twin,
                 "kf_vs_cpu": first[1].as_slice() == twin,
                 "es_vs_ep": first[3] == first[2] && !first[2].is_empty(),
                 "ep_vs_cpu": last_of(&first[3]) == twin.last().cloned() && first[3].len() == 1,
-            })
-        } else {
-            json!({
+            }),
+            Kind::Chain => json!({
                 "u_vs_cpu": first[0].as_slice() == twin,
                 "u2_vs_u": first[3] == first[0],
                 "k_vs_u": first[1] == first[0],
                 "e_vs_u": last_of(&first[2]) == last_of(&first[0]) && first[2].len() == 1,
-            })
+            }),
+            // A built cell (registration section 6, K1): the whole buffers of B, H (K_s) and U2 equal U's, and U's equal the
+            // CPU twin's batch (the members as written).
+            Kind::Built => json!({
+                "u_vs_cpu": first[0].as_slice() == twin,
+                "u2_vs_u": first[3] == first[0],
+                "k_vs_u": first[1] == first[0],
+                "h_vs_u": first[2] == first[0],
+            }),
+            // The Q8 cell: `q` of every arm equals the twin's last column, and `p` of E_b is the buffer's initial content (zeros:
+            // no row stored). The later readings of `p` (after the unmeasured rounds, after the last round) are `measure`'s.
+            Kind::Q8 => json!({
+                "ep_q_vs_cpu": first[0].len() == 1 && last_of(&first[0]) == twin.last().cloned(),
+                "eb_q_vs_cpu": first[1].len() == 2 && last_of(&first[1]) == twin.last().cloned(),
+                "es_q_vs_cpu": first[2].len() == 1 && last_of(&first[2]) == twin.last().cloned(),
+                "ep2_vs_ep": first[3] == first[0],
+                "eb_p_initial": eb_p_unwritten(&first[1]),
+            }),
         }
+    }
+
+    /// E_b's `p` (its first returned column) was never written: every word is still the buffer's initial content, zero.
+    fn eb_p_unwritten(columns: &[Vec<u32>]) -> bool {
+        columns.len() == 2 && !columns[0].is_empty() && columns[0].iter().all(|&word| word == 0)
+    }
+
+    /// The built arm (slot K of a built cell) ran one dispatch, of the pass name the form probe recorded (K2).
+    fn built_fused(cell: Cell, passes: &[Option<Vec<String>>]) -> bool {
+        cell.kind != Kind::Built
+            || passes[Letter::K.index()].as_deref() == Some(&[B_PASS_NAME.to_owned()][..])
     }
 
     fn all_true(correct: &Value) -> bool {
@@ -1247,7 +1441,7 @@ mod imp {
             list
         };
         let mut document = json!({
-            "id": id, "form": if cell.forms { "forms" } else { "chain" },
+            "id": id, "form": cell.form_field(),
             "chain": cell.chain, "weight": cell.weight.name(), "n": cell.n, "mode": mode,
             "protocol": if large { "scrub, one frame per visit" } else { "steady state, median frame of a visit" },
             "order": rig.row.iter().map(|letter| letter.name()).collect::<Vec<_>>(),
@@ -1258,15 +1452,34 @@ mod imp {
             "dispatches_per_frame": counts_json(&passes_before),
             "passes": names_json(&passes_before),
         });
-        if cell.forms {
-            document["letters"] = json!({
-                "U": Form::Ks.name(), "K": Form::Kf.name(), "U2": Form::Ep.name(), "E": Form::Es.name(),
-            });
+        if matches!(cell.kind, Kind::Forms | Kind::Built | Kind::Q8) {
+            let mut letters = serde_json::Map::new();
+            for letter in Letter::ALL {
+                letters.insert(
+                    letter.name().to_owned(),
+                    json!(cell.form_of(Slot::Arm(letter)).name()),
+                );
+            }
+            document["letters"] = Value::Object(letters);
         }
         if !all_true(&document["correct"]) {
-            document["void"] = json!(
-                "the whole buffers differ: U from the CPU twin's, or K, E or U2 from U's (the forms cell: K_s or K_f from the twin's, or E_s from E_p)"
-            );
+            document["void"] = json!(match cell.kind {
+                Kind::Q8 => {
+                    "the whole buffers differ: q of E_p, E_b, E_s or the second E_p from the CPU twin's last column, or p of E_b is not its initial content"
+                }
+                Kind::Built => {
+                    "the whole buffers differ: U from the CPU twin's, or B, K_s (H) or U2 from U's"
+                }
+                _ => {
+                    "the whole buffers differ: U from the CPU twin's, or K, E or U2 from U's (the forms cell: K_s or K_f from the twin's, or E_s from E_p)"
+                }
+            });
+            return Ok(document);
+        }
+        if !built_fused(cell, &passes_before) {
+            document["void"] = json!(format!(
+                "the built arm did not fuse: B is not one dispatch of the pass `{B_PASS_NAME}` (registration section 6, K2)"
+            ));
             return Ok(document);
         }
         if !counts_ok(cell, &passes_before) {
@@ -1289,6 +1502,18 @@ mod imp {
                     large,
                     options,
                 )?;
+            }
+        }
+        // The Q8 cell (registration section 6, K1): `p` of E_b is still its initial content after the unmeasured rounds.
+        if cell.kind == Kind::Q8 {
+            let again = rig.arms[Letter::K.index()].frame(Read::All)?.outputs;
+            let kept = eb_p_unwritten(&again) && again == first[Letter::K.index()];
+            document["correct"]["eb_p_after_unmeasured_rounds"] = json!(kept);
+            if !kept {
+                document["void"] = json!(
+                    "p of E_b is not its initial content after the unmeasured rounds: a row stored"
+                );
+                return Ok(document);
             }
         }
         let mut gpu_rounds: Vec<[f64; 4]> = Vec::new();
@@ -1324,12 +1549,16 @@ mod imp {
         let passes_after = passes_of_all(cell, &rig.devices)?;
         let dispatch_stable = counts_ok(cell, &passes_after) && passes_after == passes_before;
         document["correct"]["after_last_round"] = json!(still_correct);
+        let eb_kept = cell.kind != Kind::Q8 || eb_p_unwritten(&second[Letter::K.index()]);
+        if cell.kind == Kind::Q8 {
+            document["correct"]["eb_p_after_last_round"] = json!(eb_kept);
+        }
         document["dispatches_after_last_visit"] = counts_json(&passes_after);
         document["passes_after_last_visit"] = names_json(&passes_after);
         if options.discard_times {
             document["times_discarded"] = json!(true);
         } else {
-            let validity = seed_validity(&gpu_rounds, tick_ns, cell.forms);
+            let validity = seed_validity(&gpu_rounds, tick_ns, cell.kind);
             document["gpu"] = rounds_json(&gpu_rounds);
             document["host"] = rounds_json(&host_rounds);
             document["R"] = ratio_record(&gpu_rounds);
@@ -1347,6 +1576,13 @@ mod imp {
             document["void"] = json!(
                 "the whole buffers changed between the check before the timing and the one after the last round"
             );
+        } else if !eb_kept {
+            document["void"] =
+                json!("p of E_b is not its initial content after the last round: a row stored");
+        } else if !built_fused(cell, &passes_after) {
+            document["void"] = json!(format!(
+                "the built arm did not fuse: B is not one dispatch of the pass `{B_PASS_NAME}` after the last visit (registration section 6, K2)"
+            ));
         } else if !dispatch_stable {
             document["void"] =
                 json!("the dispatch counts changed or are wrong after the last visit");
@@ -1520,7 +1756,7 @@ mod imp {
         let mut document = json!({
             "schema": 1,
             "kind": "pfpc0-chain",
-            "cells_set": "c",
+            "cells_set": cells.first().map_or("c", Cell::set),
             "mode": if options.exact_only { "exact" } else if options.discard_times { "smoke" } else { "timed" },
             "group": options.group,
             "seed": options.seed,
@@ -1531,7 +1767,7 @@ mod imp {
             "warm_rounds": WARM_ROUNDS,
             "order": row.iter().map(|letter| letter.name()).collect::<Vec<_>>(),
             "creation_order": creation_names(row),
-            "rule": "R_K = K/U, R_E = E/U, R_A = U2/U, R_EK = E/K per round, median over rounds; a seed is not valid when |U2/U - 1| > 0.03 (or one tick) or the level rule fails",
+            "rule": "R_K = K/U, R_E = E/U, R_A = U2/U, R_EK = E/K per round, median over rounds (cells set b: K is B or E_b, E is K_s (H) or E_s, the judge reads R_BH = K/E); a seed is not valid when |U2/U - 1| > 0.03 (or one tick) or the level rule fails",
             "cells": firsts,
             "reruns": reruns,
         });
@@ -1567,14 +1803,18 @@ mod imp {
             let (ins, outs) = arm.shape();
             let all = arm.frame(Read::All)?.outputs;
             let last = arm.frame(Read::Final)?.outputs;
+            let again = arm.frame(Read::All)?.outputs;
             let passes = cell.gpu_arm(form, device, FrameTiming::Passes)?.passes()?;
-            // The columns equal the twin's: every one (U, K_s, K_f), or the final one (E_p, E_s).
-            let exact = if outs == twin.len() {
+            // The columns equal the twin's: every one (U, B, K_s, K_f), or the final one (E_p, E_s). E_b returns `p` and `q`: its
+            // `q` is the twin's last column and its `p` was never written.
+            let exact = if form == Form::Eb {
+                all.len() == 2 && twin.last() == all.last() && eb_p_unwritten(&all)
+            } else if outs == twin.len() {
                 all.as_slice() == twin
             } else {
                 all.len() == 1 && twin.last() == all.last()
             };
-            Ok(json!({
+            let mut record = json!({
                 "compiled": true,
                 "exact": exact,
                 "ticketed_columns": all.len(),
@@ -1583,7 +1823,18 @@ mod imp {
                 "returned_columns": outs,
                 "dispatches": passes.as_ref().map(Vec::len),
                 "passes": passes,
-            }))
+                "second_frame_equal": again == all,
+            });
+            if form == Form::B {
+                record["pass_is_registered"] =
+                    json!(passes.as_deref() == Some(&[B_PASS_NAME.to_owned()][..]));
+            }
+            if form == Form::Eb {
+                // `p` unwritten: every word is the buffer's initial content, and the second frame left it so.
+                record["p_all_zero"] = json!(eb_p_unwritten(&all));
+                record["p_unchanged_by_the_second_frame"] = json!(again == all);
+            }
+            Ok(record)
         })();
         match outcome {
             Ok(Value::Object(map)) => {
@@ -1605,11 +1856,36 @@ mod imp {
             && entry.get("exact") == Some(&json!(true))
             && entry.get("final_column_ticketed") == Some(&json!(true))
             && entry.get("dispatches") == Some(&json!(expected))
+            && entry.get("second_frame_equal") == Some(&json!(true))
+            && entry
+                .get("pass_is_registered")
+                .is_none_or(|value| value == &json!(true))
     }
 
-    /// `chain form-probe`: untimed, no time field. The CPU twin first, then the GPU: K_s for the three chain kinds, the stages
-    /// as written beside them, and K_f, E_p, E_s on the light chain of 2.
-    fn form_probe(options: &Options) -> BenchResult<bool> {
+    /// The host's own arithmetic of the light chain at row `i` (wrapping u32, as the kernels): `a`, `q`.
+    fn light_host(i: u32) -> (u32, u32) {
+        let x = word(0, i, LIGHT_MODULUS);
+        let y = word(1, i, LIGHT_MODULUS);
+        let a = x.wrapping_add(3).wrapping_mul(x ^ 5);
+        (a, a.wrapping_add(7).wrapping_mul(y.wrapping_add(11)))
+    }
+
+    /// FNV-1a over the words of a column: a short stand-in for the column in a record.
+    fn fnv(column: &[u32]) -> String {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for word in column {
+            for byte in word.to_le_bytes() {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        format!("{hash:016x}")
+    }
+
+    /// `chain form-probe --cpu-only`: the CPU twin's side of the probe, no GPU and no lock. The twin's columns of the light and the
+    /// heavy chain at the probe's rows, the light twin against the host's own arithmetic, and the never-taken condition of E_b
+    /// (`a` equal to the largest word) over the rows of the probe and over the 2^24 rows of the Q8 cell.
+    fn form_probe_cpu(options: &Options) -> BenchResult<bool> {
         if cfg!(not(gust_dual)) {
             return Err(
                 "`chain form-probe` needs the CPU twin: build with RUSTFLAGS=--cfg=gust_dual"
@@ -1617,21 +1893,85 @@ mod imp {
             );
         }
         let n = options.rows;
+        let mut entries = Vec::new();
+        let mut ok = true;
+        for weight in [Weight::Light, Weight::Heavy] {
+            let twin = twin_outputs(2, weight, n)?;
+            let mut entry = json!({
+                "cell": format!("C2-{}", weight.name()), "n": n, "twin_columns": twin.len(),
+                "twin_checksums": twin.iter().map(|column| fnv(column)).collect::<Vec<_>>(),
+                "twin_p_is_not_q": twin.len() == 2 && twin[0] != twin[1],
+            });
+            if weight == Weight::Light {
+                let host_equal = twin.len() == 2
+                    && (0..n).all(|i| {
+                        let (a, q) = light_host(i);
+                        twin[0][i as usize] == a && twin[1][i as usize] == q
+                    });
+                entry["twin_equals_host_formula"] = json!(host_equal);
+                ok &= host_equal;
+            }
+            ok &= entry["twin_p_is_not_q"] == json!(true);
+            entries.push(entry);
+        }
+        let never = |rows: u32| -> (u32, u32) {
+            (0..rows).fold((0, 0), |(hits, largest), i| {
+                let a = light_host(i).0;
+                (hits + u32::from(a == u32::MAX), largest.max(a))
+            })
+        };
+        let (small_hits, small_largest) = never(n);
+        let (big_hits, big_largest) = never(1 << 24);
+        ok &= small_hits == 0 && big_hits == 0;
+        let document = json!({
+            "schema": 1,
+            "kind": "pfcm1b-form-probe-cpu",
+            "rows": n,
+            "times_discarded": true,
+            "entries": entries,
+            "e_b_never_taken": {
+                "condition": "a == 4294967295",
+                "rows_probe": n, "hits_probe": small_hits, "largest_a_probe": small_largest,
+                "rows_q8": 1u32 << 24, "hits_q8": big_hits, "largest_a_q8": big_largest,
+            },
+        });
+        std::fs::write(
+            &options.out,
+            serde_json::to_string_pretty(&document)? + "\n",
+        )?;
+        eprintln!("wrote {}", options.out);
+        Ok(ok)
+    }
+
+    /// `chain form-probe`: untimed, no time field. The CPU twin first (`--cpu-only` is its own step; this run computes the twin
+    /// again in process), then the GPU: B, the stages as written and K_s (H) on the light and the heavy chain of 2, and E_p, E_b
+    /// (accepted by the macro: it compiled) and E_s on the light chain of 2.
+    fn form_probe(options: &Options) -> BenchResult<bool> {
+        if cfg!(not(gust_dual)) {
+            return Err(
+                "`chain form-probe` needs the CPU twin: build with RUSTFLAGS=--cfg=gust_dual"
+                    .into(),
+            );
+        }
+        if options.cpu_only {
+            return form_probe_cpu(options);
+        }
+        let n = options.rows;
         let (device, record) = device_for(options)?;
         eprintln!("adapter: {}", device.adapter_info().name);
         let mut entries = Vec::new();
         let mut ok = true;
-        for (chain, weight) in [(2, Weight::Light), (2, Weight::Heavy), (3, Weight::Light)] {
+        for weight in [Weight::Light, Weight::Heavy] {
             let cell = Cell {
-                chain,
+                chain: 2,
                 weight,
                 n,
-                forms: false,
+                kind: Kind::Built,
             };
-            let twin = twin_outputs(chain, weight, n)?;
-            let mut forms = vec![Form::U, Form::Ks, Form::Ep];
-            if chain == 2 && weight == Weight::Light {
-                forms.extend([Form::Kf, Form::Es]);
+            let twin = twin_outputs(2, weight, n)?;
+            let mut forms = vec![Form::U, Form::B, Form::Ks];
+            if weight == Weight::Light {
+                forms.extend([Form::Ep, Form::Eb, Form::Es]);
             }
             for form in forms {
                 let entry = probe_form(cell, form, &twin, &device);
@@ -1642,10 +1982,12 @@ mod imp {
         drop(device);
         let document = json!({
             "schema": 1,
-            "kind": "pfpc0-form-probe",
+            "kind": "pfcm1b-form-probe",
             "adapter": record,
             "rows": n,
             "times_discarded": true,
+            "b_pass_name_registered": B_PASS_NAME,
+            "e_b_macro": "accepted: the block compiled",
             "entries": entries,
         });
         std::fs::write(
@@ -1724,9 +2066,6 @@ mod imp {
         for (index, cell) in cells.into_iter().enumerate() {
             println!("{index} {}", cell.id());
         }
-        if options.group.is_none() {
-            println!("control CX-light-n{CONTROL_ROWS} (untimed)");
-        }
         Ok(true)
     }
 
@@ -1781,8 +2120,35 @@ mod imp {
         }
 
         #[test]
-        fn the_cells_are_the_ten_timed_ones_and_the_forms_cell() {
+        fn the_built_series_cells_are_the_five_main_cells_and_the_q8_cell() {
             let ids: Vec<String> = all_cells().iter().map(Cell::id).collect();
+            assert_eq!(
+                ids,
+                vec![
+                    "B2-light-n1024",
+                    "B2-heavy-n1024",
+                    "B2-light-n4194304",
+                    "B2-light-n16777216",
+                    "B2-heavy-n16777216",
+                    "BE-light-n16777216",
+                ]
+            );
+            let small: Vec<String> = group_cells("S1b")
+                .unwrap_or_default()
+                .iter()
+                .map(Cell::id)
+                .collect();
+            assert_eq!(small, vec!["B2-light-n1024", "B2-heavy-n1024"]);
+            assert!(all_cells().iter().all(|cell| cell.set() == "b"));
+            assert_eq!(all_cells()[3].form_field(), "chain");
+            assert_eq!(all_cells()[5].form_field(), "forms");
+        }
+
+        #[test]
+        fn the_first_series_cells_are_the_ten_timed_ones_and_the_forms_cell() {
+            let mut first_series = group_cells("S").unwrap_or_default();
+            first_series.extend(group_cells("L").unwrap_or_default());
+            let ids: Vec<String> = first_series.iter().map(Cell::id).collect();
             assert_eq!(
                 ids,
                 vec![
@@ -1840,6 +2206,75 @@ mod imp {
         }
 
         #[test]
+        fn a_built_cell_holds_u_b_h_and_u2_and_the_q8_cell_holds_the_elided_forms() {
+            let built = built_cell(Weight::Light, 10);
+            assert_eq!(built.form_of(Slot::Arm(Letter::U)), Form::U);
+            assert_eq!(built.form_of(Slot::Arm(Letter::K)), Form::B);
+            assert_eq!(built.form_of(Slot::Arm(Letter::E)), Form::Ks);
+            assert_eq!(built.form_of(Slot::Arm(Letter::U2)), Form::U);
+            assert_eq!(built.form_of(Slot::S0), Form::U);
+            let counts: Vec<usize> = Letter::ALL
+                .iter()
+                .map(|&letter| built.expected_dispatches(built.form_of(Slot::Arm(letter))))
+                .collect();
+            assert_eq!(counts, vec![2, 1, 1, 2]);
+            let q8 = q8_cell();
+            assert_eq!(q8.form_of(Slot::Arm(Letter::U)), Form::Ep);
+            assert_eq!(q8.form_of(Slot::Arm(Letter::K)), Form::Eb);
+            assert_eq!(q8.form_of(Slot::Arm(Letter::E)), Form::Es);
+            assert_eq!(q8.form_of(Slot::Arm(Letter::U2)), Form::Ep);
+            assert_eq!(q8.form_of(Slot::S0), Form::Ep);
+            assert!(
+                Letter::ALL
+                    .iter()
+                    .all(|&letter| q8.expected_dispatches(q8.form_of(Slot::Arm(letter))) == 1)
+            );
+        }
+
+        #[test]
+        fn the_built_arm_must_be_one_dispatch_of_the_registered_pass() {
+            let passes = |k: Option<Vec<&str>>| -> Vec<Option<Vec<String>>> {
+                let own = |names: &[&str]| Some(names.iter().map(|s| (*s).to_owned()).collect());
+                vec![
+                    own(&["p", "q"]),
+                    k.map(|names| names.iter().map(|s| (*s).to_owned()).collect()),
+                    own(&["_stage"]),
+                    own(&["p", "q"]),
+                ]
+            };
+            let built = built_cell(Weight::Light, 10);
+            assert!(built_fused(built, &passes(Some(vec![B_PASS_NAME]))));
+            assert!(!built_fused(built, &passes(Some(vec!["p", "q"]))));
+            assert!(!built_fused(built, &passes(Some(vec!["other"]))));
+            assert!(!built_fused(built, &passes(None)));
+            // only a built cell is checked
+            assert!(built_fused(
+                chain_cell(2, Weight::Light, 10),
+                &passes(Some(vec!["p", "q"]))
+            ));
+        }
+
+        #[test]
+        fn e_b_p_is_unwritten_only_while_every_word_is_zero() {
+            assert!(eb_p_unwritten(&[vec![0, 0, 0], vec![1, 2, 3]]));
+            assert!(!eb_p_unwritten(&[vec![0, 1, 0], vec![1, 2, 3]]));
+            assert!(!eb_p_unwritten(&[vec![0, 0, 0]]));
+            assert!(!eb_p_unwritten(&[vec![], vec![]]));
+        }
+
+        #[test]
+        fn no_row_of_the_light_chain_meets_the_never_taken_condition_of_e_b() {
+            let largest = (0..LIGHT_MODULUS)
+                .map(|x| (x + 3) * (x ^ 5))
+                .max()
+                .unwrap_or(0);
+            assert!(largest < 50_000, "{largest}");
+            assert!(largest != u32::MAX);
+            let first = word(0, 0, LIGHT_MODULUS);
+            assert_eq!(light_host(0).0, (first + 3) * (first ^ 5));
+        }
+
+        #[test]
         fn the_light_chain_of_three_stays_under_two_to_the_thirty_two() {
             let largest = (0..LIGHT_MODULUS).max().unwrap_or(0);
             let p = u64::from(largest + 3) * u64::from(largest ^ 5).max(u64::from(255u32));
@@ -1851,16 +2286,16 @@ mod imp {
         #[test]
         fn a_steady_seed_is_valid_and_an_a_a_failure_is_not() {
             let rounds: Vec<[f64; 4]> = (0..30).map(|k| flat(100_000.0 + k as f64)).collect();
-            let verdict = seed_validity(&rounds, 32.0, false);
+            let verdict = seed_validity(&rounds, 32.0, Kind::Chain);
             assert!(verdict.valid && verdict.label.is_empty() && verdict.n_high == 0);
             let skewed: Vec<[f64; 4]> = rounds
                 .iter()
                 .map(|round| [round[0], round[1], round[2], round[3] * 1.05])
                 .collect();
-            let verdict = seed_validity(&skewed, 32.0, false);
+            let verdict = seed_validity(&skewed, 32.0, Kind::Chain);
             assert!(!verdict.valid);
             // the same on the forms cell, which has no A/A band
-            assert!(seed_validity(&skewed, 32.0, true).valid);
+            assert!(seed_validity(&skewed, 32.0, Kind::Forms).valid);
         }
 
         #[test]
@@ -1875,12 +2310,12 @@ mod imp {
                     })
                     .collect()
             };
-            let ok = seed_validity(&mixed(10, 0.8), 32.0, false);
+            let ok = seed_validity(&mixed(10, 0.8), 32.0, Kind::Chain);
             assert!(ok.valid && ok.label == "mixed, 10 high of 30" && ok.n_high == 10);
-            let apart = seed_validity(&mixed(10, 0.86), 32.0, false);
+            let apart = seed_validity(&mixed(10, 0.86), 32.0, Kind::Chain);
             assert!(!apart.valid && apart.reasons.iter().any(|r| r.starts_with("R_K")));
             for n_high in [3, 4, 26, 27] {
-                let small = seed_validity(&mixed(n_high, 0.8), 32.0, false);
+                let small = seed_validity(&mixed(n_high, 0.8), 32.0, Kind::Chain);
                 assert!(
                     !small.valid && small.reasons == vec!["a group under 5 rounds".to_owned()],
                     "{n_high}: {:?}",
@@ -1888,16 +2323,48 @@ mod imp {
                 );
             }
             // 2 high rounds are one level (not mixed)
-            assert!(seed_validity(&mixed(2, 0.8), 32.0, false).label.is_empty());
+            assert!(
+                seed_validity(&mixed(2, 0.8), 32.0, Kind::Chain)
+                    .label
+                    .is_empty()
+            );
+        }
+
+        #[test]
+        fn a_built_cell_tests_b_over_h_and_the_q8_cell_does_not() {
+            // K/U stays 0.8 on both levels and E/U goes from 0.6 to 0.585 on the high rounds: E/U moves by 0.015 (inside 0.03) and
+            // E/K by 0.019 (inside), but K/E by 0.034, so only a built cell (R_BH = K/E) reads the seed as not valid.
+            let rounds: Vec<[f64; 4]> = (0..30)
+                .map(|k| {
+                    let high = k < 10;
+                    let base = 100_000.0 * if high { 2.0 } else { 1.0 } * (1.0 + (k as f64) * 1e-6);
+                    [
+                        base,
+                        base * 0.8,
+                        base * if high { 0.585 } else { 0.6 },
+                        base,
+                    ]
+                })
+                .collect();
+            assert!(seed_validity(&rounds, 32.0, Kind::Chain).valid);
+            assert!(seed_validity(&rounds, 32.0, Kind::Q8).valid);
+            let built = seed_validity(&rounds, 32.0, Kind::Built);
+            assert!(!built.valid && built.reasons.iter().any(|r| r.starts_with("R_BH")));
+            // the A/A band applies to both new kinds
+            let skewed: Vec<[f64; 4]> = rounds
+                .iter()
+                .map(|round| [round[0], round[1], round[2], round[3] * 1.05])
+                .collect();
+            assert!(!seed_validity(&skewed, 32.0, Kind::Q8).valid);
         }
 
         #[test]
         fn one_tick_stands_in_for_the_band_where_the_tick_is_above_three_percent() {
             // U about 800 ns: a tick of 32 ns is 4 %, and U2 - U within one tick is valid though U2/U is 1.04
             let rounds: Vec<[f64; 4]> = (0..30).map(|_| [800.0, 640.0, 480.0, 832.0]).collect();
-            assert!(seed_validity(&rounds, 32.0, false).valid);
+            assert!(seed_validity(&rounds, 32.0, Kind::Chain).valid);
             let off: Vec<[f64; 4]> = (0..30).map(|_| [800.0, 640.0, 480.0, 840.0]).collect();
-            assert!(!seed_validity(&off, 32.0, false).valid);
+            assert!(!seed_validity(&off, 32.0, Kind::Chain).valid);
         }
 
         #[test]

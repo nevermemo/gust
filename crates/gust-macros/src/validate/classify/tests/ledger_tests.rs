@@ -535,7 +535,7 @@ fn names_between(source: &str, anchor: &str, end: &str) -> Vec<String> {
 
 #[test]
 fn the_ledger_lists_exactly_the_built_in_methods_of_the_dialect() {
-    let visitor = include_str!("../../visit_impl.rs");
+    let visitor = include_str!("../../calls.rs");
     let tables = include_str!("../../tables.rs");
     let math = include_str!("../../../math_types.rs");
     let texture = include_str!("../../../slang/texture.rs");

@@ -31,6 +31,7 @@ use crate::slang::texture;
 
 mod barrier;
 mod callgraph;
+mod calls;
 pub(crate) mod classify;
 mod closures;
 pub(crate) mod const_arrays;

@@ -23,10 +23,16 @@ one focused check per move. Start with extracting the Result/Result-match
 regressions from `crates/gust-macros/src/tests/regression.rs` into a feature-owned
 test module; do not mix that mechanical move with behavior changes. The Result move is
 done (m14.dx20, now `crates/gust-macros/src/tests/result.rs`), and so is the Option
-move (m14.dx20c, now `crates/gust-macros/src/tests/option.rs`); the next candidate is
-macro validation by concern. The `task.rs` split of the single-stage plan emission
-(the fused kernel, the kernel body statements, the host function and the value of the
-call, now `task/emit.rs` and the batch emission) is done (m14.dx20b, m14.dx20d).
+move (m14.dx20c, now `crates/gust-macros/src/tests/option.rs`). The atomics
+regressions moved too (m14.dx20f, now `crates/gust-macros/src/tests/atomics.rs`). The
+`task.rs` split of the plan emission (the fused kernel, the kernel body statements,
+the host function and the value of the call, for a single stage and for a stage of a
+batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). Macro validation by concern
+has started: the call checks of the restricted-body visitor (`visit_expr_call` and
+`visit_expr_method_call`) moved from `validate/visit_impl.rs` to `validate/calls.rs`
+(m14.dx20e), and its statement and `let` checks (`visit_stmt` and `visit_local`) to
+`validate/statements.rs` (m14.dx20g); the next candidate is another concern of
+`validate/visit_impl.rs`.
 
 ## Later engine proofs
 

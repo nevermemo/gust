@@ -9,7 +9,7 @@ use crate::gpu_jobs::{
     test_executables,
 };
 use crate::{
-    checks::{CPU_TESTS, GPU_SEMANTICS_TESTS, REFLECTION_TESTS},
+    checks::{CPU_TESTS, GPU_SEMANTICS_TESTS, REFLECTION_TESTS, cpu_prebuild_args},
     cpu_target::{Dirs, all_calls},
     difftest::{DifftestStep, Mode, Options, batch_args, short_circuit_args, steps},
     process::{TestTotals, sum_test_results},
@@ -1038,7 +1038,9 @@ fn cargo_calls(step: Step) -> Vec<Vec<String>> {
         // `adapter_info` is a `cargo run` of an example; its call is `ADAPTER_INFO_ARGS`, pinned in verify.
         Step::DebugGpu => vec![owned(&super::DEBUG_GPU_ARGS)],
         Step::NameAdapter => Vec::new(),
-        Step::CheckCpu => CPU_TESTS.iter().map(|args| owned(args)).collect(),
+        Step::CheckCpu => std::iter::once(owned(&cpu_prebuild_args().unwrap()))
+            .chain(CPU_TESTS.iter().map(|args| owned(args)))
+            .collect(),
         // The calls of `check-cpu-target` are listed by its own data (and pinned by its own tests).
         Step::CheckCpuTarget => all_calls(&Dirs::under("TARGET"))
             .into_iter()

@@ -740,9 +740,22 @@ pub(crate) fn check_cpu_output(package: &str, stdout: &str) -> Result<(), String
     ))
 }
 
+/// The one `cargo test --locked --no-run -p a -p b ...` call that builds the test binaries of every [`CPU_TESTS`] package
+/// at once, so the counted per-package calls find them fresh instead of compiling one package after another.
+pub(crate) fn cpu_prebuild_args() -> Result<Vec<&'static str>, String> {
+    let mut args = vec!["test", "--locked", "--no-run"];
+    for call in CPU_TESTS {
+        let package = cpu_test_package(call)
+            .ok_or_else(|| format!("check-cpu: no `-p <package>` in the call {call:?}"))?;
+        args.extend(["-p", package]);
+    }
+    Ok(args)
+}
+
 /// `cargo xtask check-cpu`: the CPU-twin evidence, needing neither slangc nor a GPU.
 pub(crate) fn check_cpu() -> Result<(), String> {
     let root = workspace_root()?;
+    run_direct(&root, "cargo", &cpu_prebuild_args()?)?;
     // Counted: `cargo test` exits 0 with no test at all, so a package whose tests vanished (or were
     // all marked `#[ignore]`) must fail here instead of passing. The twin tests are also required by name:
     // the count passes while a sibling test of the package still runs.

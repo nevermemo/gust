@@ -7,6 +7,9 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Tests only (m14.tmaw, D328): the browser page of `web-vector-add` runs the `map_async` of a function with a
+  tuple result (the run D319 owed), and a GPU test observes `a * b + c` as fused, unfused or rounded to the other
+  neighbour (D326); no library or emitter change.
 - Internal tooling (m14.gsb1, D327): `cargo xtask test --suite Unit` and `--suite Slangc` take `--skip-bench`, which
   leaves out the four steps of the benchmark workspace `bench/`, and `--only-bench`, which runs only them.
 - `map` with several outputs, slice 2 (m14.mapmo2, D324): under `GUST_PROFILE=cpu` a map whose function

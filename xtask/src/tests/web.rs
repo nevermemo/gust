@@ -900,13 +900,13 @@ fn example_manifest() -> String {
         .replace("\r\n", "\n")
 }
 
-const PAGE_LABEL: &str = "nvidia blackwell | selected vector_add.add_pixel=05f35ef1abaf4118:-:0 vector_add.add=52e85c5f03f72272:-:0 double_add.map_kernel=5f5fc9afb786701a:-:0 | split ran | split fallback DeviceLimit | subgroups MissingCapability";
+const PAGE_LABEL: &str = "nvidia blackwell | selected vector_add.add_pixel=05f35ef1abaf4118:-:0 vector_add.add=52e85c5f03f72272:-:0 double_add.map_kernel=5f5fc9afb786701a:-:0 quotient_remainder.map_kernel=9c9d79ee63805fb5:-:0 | split ran | split fallback DeviceLimit | subgroups MissingCapability";
 
 #[test]
 fn the_page_label_is_split_into_the_adapter_and_the_selected_kernels() {
     let (adapter, selected) = split_page_label(PAGE_LABEL).unwrap();
     assert_eq!(adapter, "nvidia blackwell");
-    assert_eq!(selected.len(), 3);
+    assert_eq!(selected.len(), 4);
     assert_eq!(
         (
             selected[1].module.as_str(),

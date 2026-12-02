@@ -23,6 +23,12 @@
 //!   the (rounded) product `a * b` plus one ULP at `max(|exact|, |actual|)`. The twin is Rust's fused result: it must
 //!   equal the `f64` reference rounded once, and the GPU is never asserted bit-equal to it (the count is printed).
 //!
+//! One test is an observation, never a bound: `a * b + c` (D326). GUST forbids no contraction, so a backend may fuse
+//! the multiply and the add, or round the product first (to either neighbour of the exact one). The test feeds rows
+//! where the three host forms differ (fused, unfused, other neighbour), requires each GPU result to be one of them
+//! (anything else fails) and prints how many rows were which with the line `GUST_CONTRACTION <adapter> fused=<n>
+//! unfused=<n> other=<n> of <total>`; no count is a failure. The twin must be the unfused form on every row.
+//!
 //! The inputs stay inside the domain each bound states; NaN, infinity and subnormal inputs are not fed.
 
 mod common;
@@ -84,6 +90,21 @@ mod math3 {
         let i: uint = id.x;
         if i < out.len() {
             out[i] = a[i].mul_add(b[i], c[i]);
+        }
+    }
+
+    /// The plain `a * b + c`, which GUST does not forbid a backend to contract (D326): see the observation test.
+    #[kernel(workgroup_size(64, 1, 1))]
+    pub fn contract_rows(
+        id: SV_DispatchThreadID,
+        a: StructuredBuffer<float>,
+        b: StructuredBuffer<float>,
+        c: StructuredBuffer<float>,
+        mut out: RWStructuredBuffer<float>,
+    ) {
+        let i: uint = id.x;
+        if i < out.len() {
+            out[i] = a[i] * b[i] + c[i];
         }
     }
 }
@@ -666,5 +687,130 @@ fn mul_add_is_within_the_unfused_bound_on_the_gpu_and_the_twin_is_fused() {
         over.is_empty(),
         "rows over the unfused bound:\n{}",
         over.join("\n")
+    );
+}
+
+/// Rows for the contraction observation: `a` and `b` in `[1, 2)`, and `c` the negated rounded product, so the unfused
+/// `a * b + c` is zero and the fused one is the rounding error of the product (exactly representable). Only rows where
+/// the two host forms differ are kept (an exact product has no error), so a form can be told from the other on every row.
+fn contraction_rows() -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    // The row `(1 + 2^-12)^2 = 1 + 2^-11 + 2^-24` first: a product that rounds (to even) to `1 + 2^-11`, so the unfused
+    // sum is zero and the fused one is `2^-24`.
+    let first = 1.0 + 2f32.powi(-12);
+    let (mut a, mut b, mut c) = (vec![first], vec![first], vec![-(first * first)]);
+    let mut stream = Stream(0x5eed_0326);
+    while a.len() < 2048 {
+        let x = stream.range(1.0, 2.0);
+        let y = stream.range(1.0, 2.0);
+        let z = -(x * y);
+        if x.mul_add(y, z).to_bits() != (x * y + z).to_bits() {
+            a.push(x);
+            b.push(y);
+            c.push(z);
+        }
+    }
+    (a, b, c)
+}
+
+/// An observation, not a bound (D326): GUST forbids no contraction of `a * b + c`. Each GPU result must be one of three
+/// host forms: fused (`f32::mul_add`), unfused (the product rounded to nearest even, then the sum) or other (the
+/// product rounded to the other neighbour of the exact one, then the sum, which WGSL's "correctly rounded" allows); a
+/// result that matches none of them fails. How many rows were each is printed and never asserted, so a fused adapter
+/// and an unfused one both pass. The CPU twin must be the unfused form on every row.
+#[test]
+fn a_times_b_plus_c_is_either_the_fused_or_the_unfused_form_on_the_gpu() {
+    let device = device();
+    let (a, b, c) = contraction_rows();
+    let total = a.len();
+    let fused: Vec<f32> = (0..total).map(|i| a[i].mul_add(b[i], c[i])).collect();
+    let unfused: Vec<f32> = (0..total).map(|i| a[i] * b[i] + c[i]).collect();
+    // The product rounded to the other neighbour of the exact one (WGSL allows either, section 15.7.4 of SEMANTICS),
+    // then added. The products are positive, so the neighbours are the adjacent bit patterns; no row has an exact product.
+    let other: Vec<f32> = (0..total)
+        .map(|i| {
+            let exact = f64::from(a[i]) * f64::from(b[i]);
+            let rounded = a[i] * b[i];
+            let bits = rounded.to_bits();
+            let neighbour = if f64::from(rounded) > exact {
+                f32::from_bits(bits - 1)
+            } else {
+                f32::from_bits(bits + 1)
+            };
+            neighbour + c[i]
+        })
+        .collect();
+    // The rows tell the three forms apart.
+    assert!(
+        (0..total).all(|i| {
+            let forms = [fused[i].to_bits(), unfused[i].to_bits(), other[i].to_bits()];
+            forms[0] != forms[1] && forms[0] != forms[2] && forms[1] != forms[2]
+        }),
+        "a row where two of the three host forms are equal"
+    );
+    let (a_buf, b_buf, c_buf) = (
+        buffer(&device, "a", &a),
+        buffer(&device, "b", &b),
+        buffer(&device, "c", &c),
+    );
+    let out = device.create_typed_buffer("out", &vec![0f32; total], GpuBufferAccess::ReadWrite);
+    device
+        .dispatch_buffers(
+            &math3::contract_rows::DESCRIPTOR,
+            total as u32,
+            &[
+                BufferBinding::read_only(&a_buf),
+                BufferBinding::read_only(&b_buf),
+                BufferBinding::read_only(&c_buf),
+                BufferBinding::read_write(&out),
+            ],
+        )
+        .unwrap();
+    let gpu = device.read_typed_buffer(&out).unwrap();
+    assert_eq!(gpu.len(), total);
+    // The CPU twin never contracts (Rust has no contraction): it is the unfused form on every row. Not GPU evidence.
+    let cpu = CpuDevice::new();
+    let (ca, cb, cc) = (cpu.buffer(&a), cpu.buffer(&b), cpu.buffer(&c));
+    let cout = cpu.buffer(&vec![0f32; total]);
+    math3::contract_rows::dispatch(&cpu, total as u32, &ca, &cb, &cc, &cout).unwrap();
+    let twin = cout.read();
+    for i in 0..total {
+        assert_eq!(
+            twin[i].to_bits(),
+            unfused[i].to_bits(),
+            "twin a * b + c[{i}]: {} * {} + {}",
+            a[i],
+            b[i],
+            c[i]
+        );
+    }
+    let (mut fused_rows, mut unfused_rows, mut other_rows) = (0usize, 0usize, 0usize);
+    let mut neither = Vec::new();
+    for i in 0..total {
+        if gpu[i].to_bits() == fused[i].to_bits() {
+            fused_rows += 1;
+        } else if gpu[i].to_bits() == unfused[i].to_bits() {
+            unfused_rows += 1;
+        } else if gpu[i].to_bits() == other[i].to_bits() {
+            other_rows += 1;
+        } else {
+            neither.push(format!(
+                "row {i}: {} * {} + {} = {} on the GPU, fused {}, unfused {}, other neighbour {}",
+                a[i], b[i], c[i], gpu[i], fused[i], unfused[i], other[i]
+            ));
+        }
+    }
+    let adapter = device
+        .adapter_info()
+        .name
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-");
+    eprintln!(
+        "GUST_CONTRACTION {adapter} fused={fused_rows} unfused={unfused_rows} other={other_rows} of {total}"
+    );
+    assert!(
+        neither.is_empty(),
+        "rows that match none of the fused, unfused and other-neighbour forms:\n{}",
+        neither.join("\n")
     );
 }

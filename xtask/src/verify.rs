@@ -1641,8 +1641,13 @@ pub(crate) struct GpuSuitePin {
 /// Slice m14.mapmo1: 754 over 78 became 758 over 78. It adds four tests to the existing `tests/map.rs` (tuple results),
 /// so the number of `test result:` lines is unchanged. The 758 is the measured sum of the whole Gpu suite on the RTX
 /// 5090 (78 lines, 0 failed), not the arithmetic 754 + 4 (the Radeon 890M half is owed).
+///
+/// Slice m14.tmaw: 758 over 78 became 759 over 78. It adds one test to the existing `tests/math3.rs` (the observation of
+/// `a * b + c`), so the number of `test result:` lines is unchanged. The 759 is the count the whole Gpu suite printed on
+/// the RTX 5090 (78 lines, 0 failed): the first run passed 759 tests and failed only the pin check, and a rerun on the new
+/// pin passed. The Radeon 890M half is owed.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 758,
+    passed: 759,
     result_lines: 78,
 };
 

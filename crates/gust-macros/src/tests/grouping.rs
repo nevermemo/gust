@@ -55,6 +55,7 @@ fn stages(read: &BatchRead) -> Vec<(String, String)> {
                     .iter()
                     .map(|element| match element {
                         syn::Pat::Ident(pat) => pat.ident.to_string(),
+                        syn::Pat::Wild(_) => "_".to_owned(),
                         other => panic!("a name in a fused pattern: {other:?}"),
                     })
                     .collect::<Vec<_>>()
@@ -494,8 +495,11 @@ const CHAIN: &str = "let a = gpu_task!(N, |i| -> u32 { src[i] + 1u32 }); let c =
 
 #[test]
 fn a_chain_under_fuse_on_is_one_fused_stage_that_keeps_the_first_value_in_a_local() {
-    let read = read(&format!("{SRC} {CHAIN}"));
-    assert_eq!(lets(&read), ["a+c"]);
+    // A later stage reads the first result, so the kernel stores it (the kept form, as before m14.pfcm2).
+    let read = read(&format!(
+        "{SRC} {CHAIN} let d = gpu_task!(N, |i| -> u32 {{ a[i] + c[i] }});"
+    ));
+    assert_eq!(lets(&read), ["a+c", "d"]);
     assert_eq!(lines(&read), ["  fused chain: a->c"]);
     let (_, tokens) = &stages(&read)[0];
     assert!(
@@ -558,8 +562,12 @@ fn a_chain_whose_consumer_reads_another_input_at_another_index_is_still_one_kern
         "{SRC} let x = b.input::<u32>(N); let a = gpu_task!(N, |i| -> u32 {{ src[i] + 1u32 }});
          let c = gpu_task!(N, |i| -> u32 {{ a[i] + x[i + 1u32] }});"
     ));
-    assert_eq!(lets(&read), ["a+c"], "{:?}", lines(&read));
-    assert_eq!(lines(&read), ["  fused chain: a->c"]);
+    // Nothing names `a` after the pair: its store is dropped (m14.pfcm2).
+    assert_eq!(lets(&read), ["_+c"], "{:?}", lines(&read));
+    assert_eq!(
+        lines(&read),
+        ["  fused chain: a->c, first result not stored"]
+    );
 }
 
 #[test]
@@ -627,8 +635,11 @@ fn a_chain_is_fused_up_to_the_binding_cap_and_says_binding_cap_past_it() {
              let c = gpu_task!(N, |i| -> u32 {{ a[i] + s0[i] }});"
         ));
         if fused {
-            assert_eq!(lets(&read), ["a+c"], "{k} inputs: {:?}", lines(&read));
-            assert_eq!(lines(&read), ["  fused chain: a->c"]);
+            assert_eq!(lets(&read), ["_+c"], "{k} inputs: {:?}", lines(&read));
+            assert_eq!(
+                lines(&read),
+                ["  fused chain: a->c, first result not stored"]
+            );
             let (_, tokens) = &stages(&read)[0];
             assert_eq!(
                 check_fused(tokens.parse().expect("tokens"), &Environment::default()),
@@ -661,7 +672,7 @@ fn a_chain_is_positional_so_a_refused_chain_still_takes_its_chunk() {
         stage("c"),
         stage("d")
     ));
-    assert_eq!(lets(&read), ["a+b2", "c+d"], "{:?}", lines(&read));
+    assert_eq!(lets(&read), ["_+b2", "c+d"], "{:?}", lines(&read));
 }
 
 #[test]
@@ -860,6 +871,13 @@ fn the_choice_code_of_the_hidden_fused_clause_is_the_reviewed_golden() {
             "fused(\"c\", chain)",
             "batch_fused_chain.golden",
             include_str!("batch_fused_chain.golden"),
+            "fuses",
+            chain,
+        ),
+        (
+            "fused(\"c\", elide)",
+            "batch_fused_elide.golden",
+            include_str!("batch_fused_elide.golden"),
             "fuses",
             chain,
         ),
@@ -1334,4 +1352,228 @@ fn the_report_file_of_a_deferred_block_is_the_fixture_that_cargo_gust_prints() {
         .to_json("deferred");
     let fixture = include_str!("../../tests/golden/deferred.fusion.json");
     assert_eq!(json, fixture.replace("\r\n", "\n"));
+}
+
+// ---- m14.pfcm2: a chain whose first result nothing names after the pair does not store it ----
+
+/// A stage over `N` that reads `from` at its own index.
+fn consumer(name: &str, from: &str) -> String {
+    format!("let {name} = gpu_task!(N, |i| -> u32 {{ {from}[i] * 2u32 }});")
+}
+
+#[test]
+fn a_chain_whose_first_result_nothing_names_again_is_written_with_the_elide_clause() {
+    let read = read(&format!("{SRC} {CHAIN}"));
+    assert_eq!(lets(&read), ["_+c"]);
+    assert_eq!(
+        lines(&read),
+        ["  fused chain: a->c, first result not stored"]
+    );
+    let (_, tokens) = &stages(&read)[0];
+    assert!(
+        tokens.starts_with("batch (b , \"a\") ; fused (\"c\" , elide) ;"),
+        "{tokens}"
+    );
+    // The kept pair's cap check is the elided one's: the first result is still a bound buffer.
+    assert_eq!(
+        check_fused(tokens.parse().expect("tokens"), &Environment::default()),
+        Ok(3)
+    );
+    // A run `a, b, c` where `c` reads only `b`: `a` is not stored, `b` is, and `c` is as written.
+    let run = read_with(
+        &format!(
+            "{SRC} {} {} {}",
+            stage("a"),
+            consumer("b", "a"),
+            consumer("c", "b")
+        ),
+        "fuse(on);",
+        Vec::new(),
+    )
+    .expect("a block");
+    assert_eq!(lets(&run), ["_+b", "c"], "{:?}", lines(&run));
+    // An earlier binding named `a` before the pair and no later mention.
+    let earlier = self::read(&format!("{SRC} let a = b.input::<u32>(N); {CHAIN}"));
+    assert_eq!(lets(&earlier)[earlier_pair(&earlier)], "_+c");
+}
+
+/// The position of the fused pair among the lets of a read.
+fn earlier_pair(read: &BatchRead) -> usize {
+    lets(read)
+        .iter()
+        .position(|name| name.contains('+'))
+        .unwrap_or_else(|| panic!("a fused pair: {:?} {:?}", lets(read), lines(read)))
+}
+
+#[test]
+fn a_chain_whose_first_result_is_named_after_the_pair_expands_as_before() {
+    // Each row adds what follows the pair; the first result is named, so the store is kept: the word is `chain`, the
+    // pattern `(a, c)`, the line the one slice 1 pinned.
+    let rows: [(&str, &str); 13] = [
+        ("the tail", "(a, c)"),
+        (
+            "a later stage",
+            "let d = gpu_task!(N, |i| -> u32 { a[i] + c[i] });",
+        ),
+        ("a let directly after the pair", "let d = a;"),
+        ("a nested block", "{ let d = a; }"),
+        ("an if", "if true { let d = a; }"),
+        ("a tuple", "let d = (a, 1u32);"),
+        ("a macro's tokens", "dbg!(a);"),
+        ("a later binding of the same name", "let a = 7u32;"),
+        ("a raw name", "let d = r#a;"),
+        (
+            "the stage of a later pair that is fused itself",
+            "let e = gpu_task!(N, |i| -> u32 { a[i] + 1u32 }); let f = gpu_task!(N, |i| -> u32 { e[i] * 2u32 });",
+        ),
+        (
+            "a later macro definition",
+            "macro_rules! m { () => { a }; }",
+        ),
+        ("an expose-style call", "b.expose(&a);"),
+        ("a closure", "let d = move || a;"),
+    ];
+    for (what, extra) in rows {
+        let read = read(&format!("{SRC} {CHAIN} {extra}"));
+        let Some(at) = lets(&read).iter().position(|name| name.contains('+')) else {
+            // An item in the block (a macro definition) keeps the whole block as written: no pair, so no elision. A
+            // macro that names `a` in its tokens may mutate it, so the analysis no longer tracks `a` and finds no chain.
+            assert!(
+                matches!(what, "a later macro definition" | "a macro's tokens"),
+                "{what}"
+            );
+            assert_eq!(lets(&read), ["a", "c"], "{what}");
+            assert!(!read.decisions.iter().any(|d| d.elided), "{what}");
+            continue;
+        };
+        assert_eq!(lets(&read)[at], "a+c", "{what}: {:?}", lines(&read));
+        assert_eq!(lines(&read)[0], "  fused chain: a->c", "{what}");
+        let (_, tokens) = &stages(&read)[at];
+        assert!(
+            tokens.starts_with("batch (b , \"a\") ; fused (\"c\" , chain) ;"),
+            "{what}: {tokens}"
+        );
+    }
+    // An earlier binding of the same name before the pair, and a later mention.
+    let shadow = read(&format!(
+        "{SRC} let a = b.input::<u32>(N); {CHAIN} let d = a;"
+    ));
+    assert_eq!(lets(&shadow)[earlier_pair(&shadow)], "a+c");
+}
+
+#[test]
+fn a_chain_whose_first_result_is_named_in_a_string_literal_or_an_include_keeps_its_store() {
+    // A format template reads `a` by its name (`{a}`), so after the pair a literal that holds the name as a whole word,
+    // in any form and at any depth, keeps the store; so does `include!`, whose file the scan cannot see.
+    let rows: [(&str, &str); 11] = [
+        ("an inline capture", "let s = format!(\"{a}\");"),
+        (
+            "an inline capture with a spec",
+            "let s = format!(\"{a:?}\");",
+        ),
+        ("a width capture", "let s = format!(\"{:a$}\", 1u32);"),
+        ("a raw string", "let s = format!(r\"{a}\");"),
+        ("a raw string with hashes", "let s = format!(r#\"{a}\"#);"),
+        ("an escape", "let s = format!(\"{\\u{61}}\");"),
+        ("the tail", "format!(\"{a}\")"),
+        ("a nested macro", "let s = vec![vec![format!(\"{a}\")]];"),
+        ("a nested block", "{ { let s = format!(\"{a}\"); } }"),
+        ("a plain word", "let s = \"the a of it\";"),
+        ("include", "let s = include!(\"rows.rs\");"),
+    ];
+    for (what, extra) in rows {
+        let read = read(&format!("{SRC} {CHAIN} {extra}"));
+        assert_eq!(lets(&read)[earlier_pair(&read)], "a+c", "{what}");
+        assert!(!read.decisions.iter().any(|d| d.elided), "{what}");
+        assert_eq!(lines(&read)[0], "  fused chain: a->c", "{what}");
+        let (_, tokens) = &stages(&read)[earlier_pair(&read)];
+        assert!(
+            tokens.starts_with("batch (b , \"a\") ; fused (\"c\" , chain) ;"),
+            "{what}: {tokens}"
+        );
+    }
+}
+
+#[test]
+fn a_literal_that_holds_the_name_only_inside_a_longer_word_drops_the_store() {
+    let rows: [(&str, &str); 7] = [
+        ("a longer name", "let s = format!(\"{ab}\");"),
+        ("a prefix", "let s = format!(\"{ba}\");"),
+        ("a word with the letter inside", "let s = \"step\";"),
+        ("an underscore", "let s = \"_a\";"),
+        ("a digit", "let s = \"a1\";"),
+        ("a byte string", "let s = b\"{a}\";"),
+        ("the word include in a literal", "let s = \"include!\";"),
+    ];
+    for (what, extra) in rows {
+        let read = read(&format!("{SRC} {CHAIN} {extra}"));
+        assert_eq!(lets(&read)[earlier_pair(&read)], "_+c", "{what}");
+        assert!(read.decisions.iter().all(|d| d.elided), "{what}");
+        assert_eq!(
+            lines(&read)[0],
+            "  fused chain: a->c, first result not stored",
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn fuse_auto_and_fuse_off_never_drop_a_store() {
+    let body = format!("{SRC} {CHAIN}");
+    let auto = read_with(&body, "fuse(auto);", Vec::new()).expect("a block");
+    assert_eq!(lets(&auto), ["a", "c"]);
+    assert_eq!(
+        lines(&auto),
+        ["  not fused: a chain has no measured bound (a->c)"]
+    );
+    let nothing = read_with(&body, "", Vec::new()).expect("a block");
+    assert_eq!(auto.expansion.to_string(), nothing.expansion.to_string());
+    let off = read_with(&body, "fuse(off);", Vec::new()).expect("a block");
+    assert_eq!(lets(&off), ["a", "c"]);
+    assert!(off.decisions.is_empty());
+    assert_eq!(off.expansion.to_string(), nothing.expansion.to_string());
+}
+
+#[test]
+fn a_u32_and_an_i32_chain_never_take_the_kept_fallback_of_a_refused_elide_clause() {
+    let u32_chain = read(&format!("{SRC} {CHAIN}"));
+    assert!(u32_chain.decisions.iter().all(|d| d.elided), "u32");
+    let i32_chain = read(
+        "let sx = b.input::<i32>(N); let a = gpu_task!(N, |i| -> i32 { sx[i] - 1i32 }); \
+         let c = gpu_task!(N, |i| -> i32 { a[i] * 2i32 });",
+    );
+    assert_eq!(lets(&i32_chain), ["_+c"], "{:?}", lines(&i32_chain));
+    assert!(i32_chain.decisions.iter().all(|d| d.elided), "i32");
+}
+
+#[test]
+fn an_f32_chain_with_no_later_reader_keeps_the_kept_clause_and_the_kept_line() {
+    // The elided tokens are refused for f32 (the fused kernel could contract across the stage boundary), so the
+    // grouping falls back to the kept form: kept clause, kept line. Nothing names `a` after the pair, so the kept
+    // pair binds `_` for it (the user's `a` is not left unused by the expansion).
+    const F32: &str = "let srcf = b.input::<f32>(N); \
+         let a = gpu_task!(N, |i| -> f32 { srcf[i] * 2.0f32 }); \
+         let c = gpu_task!(N, |i| -> f32 { a[i] + 1.0f32 });";
+    let unnamed = read(F32);
+    assert!(
+        unnamed.decisions.iter().all(|d| !d.elided),
+        "{:?}",
+        lines(&unnamed)
+    );
+    assert_eq!(lets(&unnamed), ["_+c"], "{:?}", lines(&unnamed));
+    assert_eq!(lines(&unnamed), ["  fused chain: a->c"]);
+    let (_, tokens) = &stages(&unnamed)[0];
+    assert!(
+        tokens.starts_with("batch (b , \"a\") ; fused (\"c\" , chain) ;"),
+        "{tokens}"
+    );
+    // A later mention keeps the pair as written: `(a, c)`.
+    let named = read(&format!("{F32} let d = a;"));
+    assert_eq!(
+        lets(&named)[earlier_pair(&named)],
+        "a+c",
+        "{:?}",
+        lines(&named)
+    );
+    assert_eq!(lines(&named)[0], "  fused chain: a->c");
 }

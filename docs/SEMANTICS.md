@@ -107,9 +107,23 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   way: the second stage reads the first one's result by its name and every such read is at its own index, and the
   first result's element is `u32`, `i32` or `f32`. The kernel keeps the first stage's value in a local of its own,
   stores it to the first result as before, and the second stage takes its reads of that result from the local; the first
-  result stays a result (returned, read by a ticket or by a later stage). Under `fuse(on);` a chain of two free stages,
-  where the second reads the first's result at its own index, runs as one kernel that still stores both results.
-  Measured as built, on the RTX 5090 only, `u32` columns: at 2^24 rows the fused pair's GPU time read 0.84 of the block as
+  result stays a result (returned, read by a ticket or by a later stage). When nothing after the pair mentions the first
+  stage's name, in code or in a string literal that holds the name as a word (the macro scans the tokens of every later
+  statement and of the block's tail, and `include!` counts as a mention; an `include!` under another name or inside
+  another macro, or a name that a proc macro builds, is not seen: rustc refuses the block, or an earlier binding of
+  that name is read), the kernel does not store the first value at all and the report line says
+  `first result not stored`; the first buffer is still allocated and bound, and the member fallback still runs both
+  stages. A `u32` or `i32` chain only: an `f32` chain keeps its store, because without it the compiler contracted the
+  product across the stage boundary (read as built on the RTX 5090, slangc 2026.22.1: 288 of 1000 rows differed for a
+  sum, 268 for a difference, none for a multiply-add). Measured as built, on the RTX 5090 only, `u32` columns: at 2^24
+  rows the GPU time of a light pair with the store dropped read 0.73 of the same pair with the store kept (seeds 0.714
+  to 0.742) and 0.62 of the block as written; for a pair of 64-step stages it read 0.99 of the kept form and 0.97 of
+  the block as written, which is the limit of the saving when the stages do real work. This is GPU time of the pass;
+  the frame's host time read the same in the bench at that size, and at 1024 rows the two fused forms read alike. Not
+  measured on the Radeon 890M. The twin runs both stages as written, so it still computes the first
+  result. A chain whose first result is named after the pair runs as one kernel that still stores both results.
+  Measured as built, on the RTX 5090 only, `u32` columns: at 2^24 rows the fused pair's GPU time of that kept form read
+  0.84 of the block as
   written for a light pair (seeds 0.826 to 0.851) and 0.98 for a pair of 64-step stages. This is GPU time of the pass;
   the frame's host time read the same in the bench at that size. `f32` chains are offered and were not timed. Not
   measured on the Radeon 890M. There is no default and no bound: `fuse(auto);` keeps a chain as written (its
@@ -120,8 +134,8 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   floats under the rule of section 4, and `Batch::stages()`, `Batch::report()` and every error name the stages as
   written (only frame timing calls the pass `a+c`). For an f32 chain that means: equal bit for bit to the stages as
   written as read on the RTX 5090 (slangc 2026.22.1) for the tested shapes (`p + z`, `p - z` and `p * w + z` over a
-  producer that ends in a product), and not promised on another adapter, driver or compiler; it is read again if the
-  kept store is dropped. A device whose storage-buffer limit is below the fused kernel's
+  producer that ends in a product), and not promised on another adapter, driver or compiler; the
+  store is kept for `f32` for that reason. A device whose storage-buffer limit is below the fused kernel's
   count runs the two stages. Grouping is opt-in: a block without `fuse(on);`, or with `fuse(off);` (the default
   written out), keeps every stage separate. A block that says `fuse(auto);` groups the same pairs, and a frame runs
   such a pair as the one kernel only when its launch has at least the device's row bound (4 194 304 rows on a native
@@ -2465,11 +2479,11 @@ documentation. Write the effect as a statement before the assert and test the va
 validator runs the emitter's own check on the condition of every `gpu_assert!`, with the switch on or off, so a
 construct the emitter has no lowering for is refused with the same code and text in both builds: a block, whatever it
 holds (`gpu_assert!({ let y = x + 1u32; y < 4u32 })`, a statement macro inside it included), an `if` that gives a value
-and a comparison of arrays (a local, a constant or a field) are GUST-E0811 with the switch off as well, where before a
-block was accepted and ran on the twin only. A macro as the whole condition is the validator's GUST-E0313 in both
-builds. Limit: a `Workgroup<[T; N]>` parameter compared in a condition is refused with the switch on only (under the
-`spirv-route` guards), because the validator's array table does not hold it. A
-`return`, a `break` or a `continue` that leaves the condition (`gpu_assert!({ if c { return; } true })`) keeps its own
+and a comparison of arrays (a local, a constant, a field or, under the `spirv-route` guards, a `Workgroup<[T; N]>`
+parameter) are GUST-E0811 with the switch off as well, where before a block was accepted and ran on the twin only.
+Without the guards the macro refuses a comparison of a `Workgroup<[T; N]>` parameter in neither build, and slangc does.
+A macro as the whole condition is the validator's GUST-E0313 in both builds. A `return`, a `break` or a `continue` that
+leaves the condition (`gpu_assert!({ if c { return; } true })`) keeps its own
 text, GUST-E0760, in both builds: its meaning on the twin (a return from the kernel or a jump in its loop) has no
 counterpart on the GPU. A `break` or `continue` in the iterable of a `for` or the test of a `while` belongs to the
 code around that loop, so it leaves the condition. A loop or a labelled block written inside the condition keeps its

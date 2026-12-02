@@ -190,8 +190,17 @@ pub(super) fn validate_function(
                             .workgroup_types
                             .insert(std::ptr::from_ref(path) as usize);
                     }
-                    if let Err(message) = workgroup_array(&argument.ty) {
-                        visitor.reject(Code::WorkgroupShape, &argument.ty, &message);
+                    match workgroup_array(&argument.ty) {
+                        Ok((_, length)) => {
+                            if crate::slang::guards::enabled() {
+                                visitor
+                                    .workgroup_lens
+                                    .insert(name.ident.unraw().to_string(), Some(length));
+                            }
+                        }
+                        Err(message) => {
+                            visitor.reject(Code::WorkgroupShape, &argument.ty, &message);
+                        }
                     }
                 }
                 ParameterFlavor::StorageRead => {

@@ -1727,6 +1727,9 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
     - m14.wgcmp merged (D331): a `gpu_assert!` comparison of a `Workgroup<[T; N]>` parameter under the
       `spirv-route` guards is refused alike with the switch on and off (closes D323's limit). Opus review: merge
       after fixes; one fix round. Queued: the emitter's guards table keys renamed `Workgroup` parameters wrongly.
+    - m14.pfcm2 read ELIDED PAYS (5090 half) and merged (D332): elided `fuse(on);` chain, GPU time 0.73 of the
+      kept form and 0.62 of as written at 2^24 light, 0.99 and 0.97 heavy; host time unchanged at size. Owed:
+      the 890M half.
     - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
       guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
       2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no

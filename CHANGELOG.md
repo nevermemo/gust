@@ -7,6 +7,10 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed: `^` and `^=` are emitted as the plain operators, and the `__gust_xor` and `__gust_xor_assign` helpers are
+  gone, because the pinned Slang (2026.22.1) writes `^` on `bool` as `!=` in its WGSL. A kernel that uses `^` is a few
+  lines smaller and its generated Slang text changes, so its content key changes: run `cargo gust build` again under
+  the strict profile to refresh the committed precompiled artifacts (m14.xorrm, D3xx).
 - Changed: the hidden generated host code (`render_wgpu_source`) takes a `wgpu::BufferBinding` for every buffer
   parameter instead of a `&wgpu::Buffer`, so a pooled `GpuVec` passed as `vec.as_buffer().as_binding()` shows a kernel
   its live length as `arrayLength`, not its size class (m14.arrlen, D330); a uniform or a raw exact-size buffer passes

@@ -4,7 +4,7 @@
 //! invocation runs (a dead branch, `7 / (i * 0)`, a wrapping `/=`). The same operation behind a call compiles in every
 //! shape the spike probed, on WGSL and on SPIR-V. So every `/` and `%` whose divisor is not a literal lowers to the
 //! overloaded call `__gust_div(a, b)` or `__gust_rem(a, b)`, and `/=` and `%=` to `__gust_div_assign(place, b)` and
-//! `__gust_rem_assign(place, b)` with the place `inout` (as `__gust_xor_assign`), so the place is evaluated once. The
+//! `__gust_rem_assign(place, b)` with the place `inout`, so the place is evaluated once. The
 //! macro sees syntax and not types, so the float and vector operands take the overloads too.
 //!
 //! The body is the plain operator, with no `[noinline]`: slangc inlines the helper in SPIR-V (the same `OpSDiv`,

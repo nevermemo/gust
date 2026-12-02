@@ -5,13 +5,6 @@ bool __gust_not(bool value) { return !value; }
 int __gust_not(int value) { return ~value; }
 uint __gust_not(uint value) { return ~value; }
 
-bool __gust_xor(bool a, bool b) { return a != b; }
-int __gust_xor(int a, int b) { return a ^ b; }
-uint __gust_xor(uint a, uint b) { return a ^ b; }
-void __gust_xor_assign(inout bool a, bool b) { a = a != b; }
-void __gust_xor_assign(inout int a, int b) { a = a ^ b; }
-void __gust_xor_assign(inout uint a, uint b) { a = a ^ b; }
-
 float __gust_div(float a, float b) { return a / b; }
 int __gust_div(int a, int b) { return a / b; }
 uint __gust_div(uint a, uint b) { return a / b; }
@@ -122,9 +115,9 @@ void gpu_coretests_ints(uint3 id : SV_DispatchThreadID)
         int t14 = zl;
         (t14 |= zr);
         out[14] = t14;
-        out[15] = __gust_xor(zl, zr);
+        out[15] = (zl ^ zr);
         int t16 = zl;
-        __gust_xor_assign(t16, zr);
+        (t16 ^= zr);
         out[16] = t16;
         out[17] = (zl << sh);
         int t18 = zl;
@@ -172,7 +165,7 @@ void gpu_coretests_ints(uint3 id : SV_DispatchThreadID)
         out[42] = ((lo + hi) + int(1));
         out[43] = (m12 | m10);
         out[44] = (m12 & m10);
-        out[45] = __gust_xor(m12, m10);
+        out[45] = (m12 ^ m10);
         out[46] = (m7 << uint(1));
         out[47] = (m14 >> uint(1));
         out[48] = ((-m3) - int(1));
@@ -185,13 +178,6 @@ void gpu_coretests_ints(uint3 id : SV_DispatchThreadID)
 bool __gust_not(bool value) { return !value; }
 int __gust_not(int value) { return ~value; }
 uint __gust_not(uint value) { return ~value; }
-
-bool __gust_xor(bool a, bool b) { return a != b; }
-int __gust_xor(int a, int b) { return a ^ b; }
-uint __gust_xor(uint a, uint b) { return a ^ b; }
-void __gust_xor_assign(inout bool a, bool b) { a = a != b; }
-void __gust_xor_assign(inout int a, int b) { a = a ^ b; }
-void __gust_xor_assign(inout uint a, uint b) { a = a ^ b; }
 
 float __gust_div(float a, float b) { return a / b; }
 int __gust_div(int a, int b) { return a / b; }
@@ -297,9 +283,9 @@ void gpu_coretests_uints(uint3 id : SV_DispatchThreadID)
         uint t13 = zl;
         (t13 |= zr);
         out[13] = t13;
-        out[14] = __gust_xor(zl, zr);
+        out[14] = (zl ^ zr);
         uint t15 = zl;
-        __gust_xor_assign(t15, zr);
+        (t15 ^= zr);
         out[15] = t15;
         out[16] = (zl << sh);
         uint t17 = zl;
@@ -332,7 +318,7 @@ void gpu_coretests_uints(uint3 id : SV_DispatchThreadID)
         }
         out[27] = (m12 | m10);
         out[28] = (m12 & m10);
-        out[29] = __gust_xor(m12, m10);
+        out[29] = (m12 ^ m10);
         out[30] = (m7 << uint(1));
         out[31] = (m14 >> uint(1));
         out[32] = (hi - m11);
@@ -345,13 +331,6 @@ void gpu_coretests_uints(uint3 id : SV_DispatchThreadID)
 bool __gust_not(bool value) { return !value; }
 int __gust_not(int value) { return ~value; }
 uint __gust_not(uint value) { return ~value; }
-
-bool __gust_xor(bool a, bool b) { return a != b; }
-int __gust_xor(int a, int b) { return a ^ b; }
-uint __gust_xor(uint a, uint b) { return a ^ b; }
-void __gust_xor_assign(inout bool a, bool b) { a = a != b; }
-void __gust_xor_assign(inout int a, int b) { a = a ^ b; }
-void __gust_xor_assign(inout uint a, uint b) { a = a ^ b; }
 
 float __gust_div(float a, float b) { return a / b; }
 int __gust_div(int a, int b) { return a / b; }
@@ -459,13 +438,6 @@ void gpu_coretests_floats(uint3 id : SV_DispatchThreadID)
 bool __gust_not(bool value) { return !value; }
 int __gust_not(int value) { return ~value; }
 uint __gust_not(uint value) { return ~value; }
-
-bool __gust_xor(bool a, bool b) { return a != b; }
-int __gust_xor(int a, int b) { return a ^ b; }
-uint __gust_xor(uint a, uint b) { return a ^ b; }
-void __gust_xor_assign(inout bool a, bool b) { a = a != b; }
-void __gust_xor_assign(inout int a, int b) { a = a ^ b; }
-void __gust_xor_assign(inout uint a, uint b) { a = a ^ b; }
 
 float __gust_div(float a, float b) { return a / b; }
 int __gust_div(int a, int b) { return a / b; }
@@ -577,7 +549,7 @@ void gpu_coretests_bools(uint3 id : SV_DispatchThreadID)
         {
             out[4] = uint(0);
         }
-        if (__gust_xor(f1, f2))
+        if ((f1 ^ f2))
         {
             out[5] = uint(1);
         }
@@ -586,7 +558,7 @@ void gpu_coretests_bools(uint3 id : SV_DispatchThreadID)
             out[5] = uint(0);
         }
         bool t6 = f1;
-        __gust_xor_assign(t6, f2);
+        (t6 ^= f2);
         if (t6)
         {
             out[6] = uint(1);
@@ -603,13 +575,6 @@ void gpu_coretests_bools(uint3 id : SV_DispatchThreadID)
 bool __gust_not(bool value) { return !value; }
 int __gust_not(int value) { return ~value; }
 uint __gust_not(uint value) { return ~value; }
-
-bool __gust_xor(bool a, bool b) { return a != b; }
-int __gust_xor(int a, int b) { return a ^ b; }
-uint __gust_xor(uint a, uint b) { return a ^ b; }
-void __gust_xor_assign(inout bool a, bool b) { a = a != b; }
-void __gust_xor_assign(inout int a, int b) { a = a ^ b; }
-void __gust_xor_assign(inout uint a, uint b) { a = a ^ b; }
 
 float __gust_div(float a, float b) { return a / b; }
 int __gust_div(int a, int b) { return a / b; }

@@ -223,7 +223,7 @@ fn emit_list_of<'a>(
 /// The Slang of a subgroup operation (M8, D140). The macro sees no types, so an operation that Slang's own intrinsics
 /// overload by operand type is the intrinsic (`WaveActiveSum(x)` is `uint`, `int` or `float` by `x`), and an operation
 /// that needs a different form per type, or an operand twice, is a call of a helper that
-/// [`subgroup_helper_text`] defines in overloads (the `__gust_xor` pattern): the bitwise reductions (an `i32` goes
+/// [`subgroup_helper_text`] defines in overloads (the `__gust_not` pattern): the bitwise reductions (an `i32` goes
 /// through `asuint` and `asint`, which the DX12 compiler needs, S3), the inclusive scans and the count.
 ///
 /// `subgroup_broadcast(x, lane)` is `WaveBroadcastLaneAt` for an integer literal `lane`, which slangc requires to be

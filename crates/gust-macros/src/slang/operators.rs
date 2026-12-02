@@ -75,8 +75,7 @@ fn is_less_than(expression: &syn::Expr) -> bool {
 /// Whether the element at `index` of a comma-separated list of `len` elements goes through `__gust_keep`.
 ///
 /// A candidate opened in the last element ends at the `)` that closes the list, so only an element followed by
-/// another one can meet a later `>`. The rule is the same for call arguments, array elements and the two operands
-/// of `^`, which is a call to `__gust_xor`.
+/// another one can meet a later `>`. The rule is the same for call arguments and array elements.
 pub(super) fn needs_keep(expression: &syn::Expr, index: usize, len: usize) -> bool {
     index + 1 < len && is_less_than(expression)
 }

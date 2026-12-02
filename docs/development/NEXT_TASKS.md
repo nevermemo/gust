@@ -158,7 +158,8 @@ test module; do not mix that mechanical move with behavior changes.
   unchanged, with its authorship kept, and replaces that PR's emitted-text test with a run-time test on every target;
   #14198 was closed in its favour. Once it is in a Slang release the pin adopts, the bool overloads of `__gust_xor` and
   `__gust_xor_assign` can go (a pin bump with the usual re-bless; D46). Until then the overloads stay. Recorded here
-  because the repository did not mention it (sanity-fable and sanity-opus, 2026-11-02).
+  because the repository did not mention it (sanity-fable and sanity-opus, 2026-11-02). Done: the pin has the PR and
+  the overloads are removed (m14.xorrm, D3xx).
 - Gate the layouts of the emitted WGSL with naga's validator and `proc::Layouter`: closed, done in mx.n (merge `4d4dafe`,
   D98), through `wgpu::naga`, so the D02 allow-list is unchanged; it replaces m6.m2's by-hand run. Left: exported
   WGSL (`compile_reflected_clean`) is gated only through the one committed precompiled file.
@@ -596,7 +597,7 @@ test module; do not mix that mechanical move with behavior changes.
   search still sees module methods only, not atomics; refusing an atomic in both the index and the value would
   replace the note (and the form was not run on a GPU in m9.z, only read in slangc's WGSL).
 - Remove `__gust_xor`: with Slang 2026.22 (#14324) bool `^` is valid WGSL from naga's view; emit `^` directly and
-  re-bless the goldens that change (D173).
+  re-bless the goldens that change (D173). Done (m14.xorrm, D3xx).
 - m9.x1 nits (the compiler-tag check now reads the `{` lines of `crates/cargo-gust/src/testdata/schema3/expected.txt`
   and counts a tagged file that is not UTF-8 or holds a NUL as a problem, m9.z): a JSON top level that is not an
   object passes the tag check; no test shows that `lint_tracked_files` calls it (the pure `compiler_tag_check` is

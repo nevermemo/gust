@@ -758,9 +758,10 @@ impl<'ast> Visit<'ast> for RestrictedVisitor {
         if is_assign_op && self.reject_stale_index(&binary.left, &binary.right) {
             return;
         }
-        // `/=`, `%=` and `^=` lower to the `inout` helpers `__gust_div_assign`, `__gust_rem_assign` and
-        // `__gust_xor_assign` (no other operator does), and slangc computes the index of an indexed place before the
-        // value: `out[c.n] /= c.next()` would change another element than Rust (re-check m9.a2 R1). A place with no
+        // `/=` and `%=` lower to the `inout` helpers `__gust_div_assign` and `__gust_rem_assign`, and slangc computes
+        // the index of an indexed place before the value: `out[c.n] /= c.next()` would change another element than
+        // Rust (re-check m9.a2 R1). `^=` was an `inout` helper too until m14.xorrm and stays in the rule, since the
+        // plain `^=` has not been probed for the evaluation order of its two sides. A place with no
         // index (`e.n /= e.bump()`) has no address to compute early and stays accepted.
         if matches!(
             binary.op,

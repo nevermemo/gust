@@ -244,7 +244,7 @@ const OPERATIONS: &[(&str, &str, &str)] = &[
     (
         "subgroup_shuffle",
         "subgroup_shuffle(x, subgroup_lane() ^ 1u32)",
-        "WaveShuffle(x, __gust_xor(WaveGetLaneIndex(), uint(1)))",
+        "WaveShuffle(x, (WaveGetLaneIndex() ^ uint(1)))",
     ),
     (
         "subgroup_exclusive_add",

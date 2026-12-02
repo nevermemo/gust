@@ -23,7 +23,9 @@ one focused check per move. Start with extracting the Result/Result-match
 regressions from `crates/gust-macros/src/tests/regression.rs` into a feature-owned
 test module; do not mix that mechanical move with behavior changes. The Result move is
 done (m14.dx20, now `crates/gust-macros/src/tests/result.rs`); the next candidate is
-macro validation by concern.
+macro validation by concern. The `task.rs` split of the single-stage plan emission
+(the fused kernel, the kernel body statements, the host function and the value of the
+call, now `task/emit.rs`; the batch emission stays in `task.rs`) is done (m14.dx20b).
 
 ## Later engine proofs
 

@@ -7,6 +7,17 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed: `gpu_assert!` closes four of its open limits (m14.g3a2, D323). A condition that leaves itself with `return`,
+  `break` or `continue` (`gpu_assert!({ if c { return; } true })`) is refused by name, GUST-E0760, with the switch on or
+  off; before, the switch off accepted it and the twin returned from the function. Any other condition that the
+  switch-on build refuses (a block, whatever it holds, an `if` that gives a value, a comparison of arrays) is now
+  refused the same way with the switch off, with the same code and text (GUST-E0811); a macro as the whole condition
+  is GUST-E0313 in both builds. One array is not seen with the switch off: a `Workgroup<[T; N]>` parameter under the
+  `spirv-route` guards. GUST-E0761 (an assert in a closure of a generic kernel) and GUST-E0762 (no binding left) raised
+  inside an instance already named it since D315; that is now pinned by tests next to a hand-written kernel that
+  keeps its plain text. The host `assert!` twin of an asserting kernel now runs in the Unit suite, and the closure refusals of
+  GUST-E0761 (`par_for!`, `gpu_task!`, `gpu_batch!`) have `check-ui` fixtures. The switch-off build emits what it did
+  before; only a condition it used to accept and the switch-on build refuses is a new error.
 - Internal tooling (m14.gsp1, D321): `cargo xtask check-cpu` builds the test binaries of all its packages in one
   cargo call before the counted runs.
 - Added the `chain` command to `gust-bench` and read the built `fuse(on);` chain with it (m14.pfcm1b, D320). Measured

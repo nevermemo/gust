@@ -301,4 +301,69 @@ mod tests {
         words[1] = u32::MAX;
         assert!(decode("m::k", &INFO, &words).is_err());
     }
+
+    // The host twin of an asserting kernel (m14.g3a2). The Unit suite builds this with `GUST_DEBUG` unset, the build in
+    // which the GPU emits nothing for an assert, and the twin is `assert!` in that build and in the debug build alike
+    // (SEMANTICS section 20), so no switch is needed here.
+    #[gust::gpu_module]
+    mod asserting {
+        /// Copies `input + 1` to `out`, asserting each input is below 100.
+        #[kernel(workgroup_size(1, 1, 1))]
+        pub fn below_hundred(
+            id: SV_DispatchThreadID,
+            input: StructuredBuffer<uint>,
+            mut out: RWStructuredBuffer<uint>,
+        ) {
+            let i = id.x;
+            gpu_assert!(input[i] < 100u32);
+            out[i] = input[i] + 1u32;
+        }
+
+        /// The same copy without the assert.
+        #[kernel(workgroup_size(1, 1, 1))]
+        pub fn plain(
+            id: SV_DispatchThreadID,
+            input: StructuredBuffer<uint>,
+            mut out: RWStructuredBuffer<uint>,
+        ) {
+            let i = id.x;
+            out[i] = input[i] + 1u32;
+        }
+    }
+
+    #[test]
+    fn the_twin_of_an_asserting_kernel_is_assert_and_otherwise_the_kernel_without_it() {
+        use crate::cpu::CpuDevice;
+        let cpu = CpuDevice::new();
+        let passing: Vec<u32> = (0..16).collect();
+        let run = |values: &[u32], with_assert: bool| {
+            let input = cpu.buffer(values);
+            let out = cpu.buffer(&vec![0u32; values.len()]);
+            let count = values.len() as u32;
+            if with_assert {
+                asserting::below_hundred::dispatch(&cpu, count, &input, &out).unwrap();
+            } else {
+                asserting::plain::dispatch(&cpu, count, &input, &out).unwrap();
+            }
+            out.read()
+        };
+        // Passing input: what the kernel writes without the assert, which is the expected copy.
+        let expected: Vec<u32> = passing.iter().map(|value| value + 1).collect();
+        assert_eq!(run(&passing, true), expected);
+        assert_eq!(run(&passing, true), run(&passing, false));
+        // A failing element panics the twin like `assert!`, and the text names the condition.
+        let mut failing = passing.clone();
+        failing[5] = 100;
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&failing, true)))
+            .expect_err("the twin of a failing assert panics");
+        let text = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(text.contains("assertion failed"), "{text}");
+        assert!(text.contains("100u32"), "{text}");
+        // The same input without the assert is no panic.
+        assert_eq!(run(&failing, false)[5], 101);
+    }
 }

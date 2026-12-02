@@ -1,0 +1,6 @@
+# Keys matched against the one error of `cargo check --message-format json` (see task-form/expected.txt). A macro
+# error is a `compile_error!` and has no rustc code, so `code: none`; the line is the assert.
+code: none
+file: gpu-assert-task/src/main.rs
+line: 11
+message: [GUST-E0761] `gpu_assert!` stands in the body of a `#[kernel]` function

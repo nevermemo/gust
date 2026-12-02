@@ -2374,7 +2374,8 @@ of section 21 are lowered after the instances and before the validation, and tha
 error of it (GUST-E0129) for an instance ends in the same suffix, while the error of a hand-written kernel has no
 suffix. A generic kernel may take a `Columns<K>` parameter (section 21). The
 debug errors of section 20 (GUST-E0760 to GUST-E0763) name the instance in a generic kernel, found by the validator or by the walk. An
-error raised in a helper or a struct that several kernels share names whichever kernel was walked first. A generic kernel and its instances have no `#[variant]` and no `requires(..)` in this
+error the walk raises in a helper or a struct that several kernels share names whichever kernel was walked first; the
+validator's error there (GUST-E0761 for an assert in a helper among them) keeps the plain text. A generic kernel and its instances have no `#[variant]` and no `requires(..)` in this
 release. A method name that an instance type shares with an inherent method of its own, or with a method of another trait
 it implements, is GUST-E0328 (a module-wide rule): that is what keeps `row.key()` the same method in the generic original
 and in the Slang of each instance.
@@ -2415,7 +2416,10 @@ runs the body in element order, stops at the first.
 
 **On the twin.** `gpu_assert!(c)` is `assert!(c)` on the host, so the twin panics at the first failing element in
 ascending id. That is a difference of reporting, not of values: the GPU keeps going and reports every failing element up
-to the capacity. Under `GUST_DEBUG=1` the twin is unchanged.
+to the capacity. Under `GUST_DEBUG=1` the twin is unchanged. With the switch off the twin of an asserting kernel runs
+in the Unit suite (`gust::debug` test `the_twin_of_an_asserting_kernel_is_assert_and_otherwise_the_kernel_without_it`,
+m14.g3a2): it panics on a failing element with the `assert!` text, and writes what the kernel without the assert writes
+otherwise.
 
 **Limits of this slice.** A kernel built with `GUST_DEBUG=1` runs as one dispatch that the host waits for, on a native
 device (`HeadlessDevice::submit_batch` binds a leased buffer, waits, reads and decodes it; a batch of several
@@ -2429,12 +2433,26 @@ refused by the shape classifier as GUST-E0723 in both builds; the emitter keeps 
 defence, which no source reaches through `#[gpu_module]`. In an instance of a generic kernel (section 19) each of these
 errors names the instance, its generic kernel and its type map.
 
-**A condition with a side effect.** The condition is meant to be a pure test. If it has an effect (an atomic call, or a
-block that assigns a local, as in `gpu_assert!({ x += 1; x < 4u32 })`), the twin runs it always (`assert!` evaluates its
-condition), the GPU build with the switch off never runs it, and the GPU build with the switch on runs it. The GPU
-result then differs from the twin's in the same build, and the two GPU builds differ from each other. This slice does
-not refuse it; D39 allows a documented difference, and this is that documentation. Write the effect as a statement
-before the assert and test the value it left.
+**A condition with a side effect.** The condition is meant to be a pure test. If it has an effect (an atomic call), the
+twin runs it always (`assert!` evaluates its condition), the GPU build with the switch off never runs it, and the GPU
+build with the switch on runs it. The GPU result then differs from the twin's in the same build, and the two GPU builds
+differ from each other. This slice does not refuse it; D39 allows a documented difference, and this is that
+documentation. Write the effect as a statement before the assert and test the value it left.
+
+**What a condition may be (m14.g3a2).** Both builds accept exactly the conditions the switch-on emitter accepts. The
+validator runs the emitter's own check on the condition of every `gpu_assert!`, with the switch on or off, so a
+construct the emitter has no lowering for is refused with the same code and text in both builds: a block, whatever it
+holds (`gpu_assert!({ let y = x + 1u32; y < 4u32 })`, a statement macro inside it included), an `if` that gives a value
+and a comparison of arrays (a local, a constant or a field) are GUST-E0811 with the switch off as well, where before a
+block was accepted and ran on the twin only. A macro as the whole condition is the validator's GUST-E0313 in both
+builds. Limit: a `Workgroup<[T; N]>` parameter compared in a condition is refused with the switch on only (under the
+`spirv-route` guards), because the validator's array table does not hold it. A
+`return`, a `break` or a `continue` that leaves the condition (`gpu_assert!({ if c { return; } true })`) keeps its own
+text, GUST-E0760, in both builds: its meaning on the twin (a return from the kernel or a jump in its loop) has no
+counterpart on the GPU. A `break` or `continue` in the iterable of a `for` or the test of a `while` belongs to the
+code around that loop, so it leaves the condition. A loop or a labelled block written inside the condition keeps its
+own jumps, and a closure, an `async` block or a nested item keeps its own `return`; the condition is then judged by the
+emitter's check like any other (a block that holds them is GUST-E0811).
 
 ## 21. Column groups (m14.c1, D314)
 

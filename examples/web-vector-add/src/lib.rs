@@ -16,7 +16,9 @@
 //!   the same synchronous run, so deterministic) and `Complete` after the awaited readback, `wait` and `wait_timeout`
 //!   return `Error::WouldBlock`, and so does the generated `dispatch`; and when the element-wise `map_async` of a
 //!   function (which opens the default device itself) returns what the host computes, and its resident `map_gpu`
-//!   (which submits and does not wait there) reads back, through `to_vec_async`, the same; and when a device
+//!   (which submits and does not wait there) reads back, through `to_vec_async`, the same; and when the `map_async` of
+//!   a function with a tuple result (D319, `quotient_remainder`, a `u32` and an `f32` per element) returns a tuple of
+//!   two `Vec`s that equal a host reference, every element exactly ([`tuple_map`]); and when a device
 //!   opened with the `subgroups` capability is refused with `Error::MissingCapability` (wgpu's WebGPU backend maps no
 //!   subgroup feature, D142; M8, slice m8.e); and when a `grid` launch past a lowered per-dimension workgroup limit
 //!   (D208, D209; m11.web) runs as pieces of the kernel's split variant from the split's own precompiled artifact and
@@ -74,6 +76,14 @@ const LOWERED_LIMIT: u32 = 4;
 #[gpu_fn]
 pub fn double_add(a: f32, b: f32) -> f32 {
     a * 2.0 + b
+}
+
+/// A function with a tuple result (D319), run by [`quotient_remainder::map_async`] after the map path: one kernel, one
+/// output buffer per tuple element, a `u32` and an `f32` (two types), from two `u32` inputs. Four storage buffers, well
+/// within the default grant of eight. The remainder is a small integer, so the `f32` is exact.
+#[gpu_fn]
+pub fn quotient_remainder(a: u32, b: u32) -> (u32, f32) {
+    (a / b, (a % b) as f32)
 }
 
 #[gpu_module]
@@ -220,6 +230,7 @@ async fn vector_add_on_the_browser_gpu() -> Result<String, String> {
             doubled.len()
         ));
     }
+    tuple_map().await?;
     split_launch(device).await?;
     subgroups_are_refused().await?;
     Ok(format!(
@@ -227,6 +238,44 @@ async fn vector_add_on_the_browser_gpu() -> Result<String, String> {
         browser_adapter_label().await,
         selected_kernels()
     ))
+}
+
+/// The element-wise `map_async` of a function with a tuple result (D319): [`quotient_remainder`] returns a `u32` and an
+/// `f32` per element, and the call returns a tuple of two `Vec`s, which must equal a host reference computed here, every
+/// element exactly (the `f32` by its bits). The dividends are scattered values below 2^20 (a hash of the index) and
+/// the divisors cycle through 1 to 7, never zero; the length is [`LENGTH`], more than one workgroup and not a multiple of it.
+async fn tuple_map() -> Result<(), String> {
+    let a: Vec<u32> = (0..LENGTH as u32)
+        .map(|i| i.wrapping_mul(2_654_435_761) >> 12)
+        .collect();
+    let b: Vec<u32> = (0..LENGTH as u32).map(|i| i % 7 + 1).collect();
+    let quotients: Vec<u32> = a.iter().zip(&b).map(|(a, b)| a / b).collect();
+    let remainders: Vec<f32> = a.iter().zip(&b).map(|(a, b)| (a % b) as f32).collect();
+    let (got_quotients, got_remainders) = quotient_remainder::map_async(&a, &b)
+        .await
+        .map_err(|error| format!("tuple map_async failed: {error}"))?;
+    if got_quotients.len() != LENGTH || got_remainders.len() != LENGTH {
+        return Err(format!(
+            "tuple map_async returned {} and {} values for {LENGTH} elements",
+            got_quotients.len(),
+            got_remainders.len()
+        ));
+    }
+    if let Some(first) = got_quotients
+        .iter()
+        .zip(&quotients)
+        .position(|(got, want)| got != want)
+    {
+        return Err(format!(
+            "tuple map_async: the u32 output differs from the host reference, first at index {first}"
+        ));
+    }
+    if let Some(first) = first_difference(&got_remainders, &remainders) {
+        return Err(format!(
+            "tuple map_async: the f32 output differs from the host reference, first at index {first}"
+        ));
+    }
+    Ok(())
 }
 
 /// A `grid` launch past a lowered per-dimension workgroup limit (D208, D209), as `tests/precompiled/app` runs it
@@ -309,7 +358,11 @@ async fn split_launch(device: HeadlessDevice) -> Result<(), String> {
 /// manifest (M8, slice m8.e): the key must be one the manifest lists for that kernel, and a build for the browser may
 /// select no body that needs a capability.
 fn selected_kernels() -> String {
-    let modules = [vector_add::MODULE_DESCRIPTOR, double_add::MODULE_DESCRIPTOR];
+    let modules = [
+        vector_add::MODULE_DESCRIPTOR,
+        double_add::MODULE_DESCRIPTOR,
+        quotient_remainder::MODULE_DESCRIPTOR,
+    ];
     modules
         .iter()
         .flat_map(|module| module.kernels.iter())

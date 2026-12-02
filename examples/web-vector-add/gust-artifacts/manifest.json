@@ -49,6 +49,23 @@
       "shape": "grid"
     },
     {
+      "clean_sha256": "95a6687c75a21d106644c2d0406422a5c2ec6b632a56af3ad0afc353d42fe72f",
+      "entry_point": "gpu_quotient_remainder_map_kernel",
+      "formats": [
+        {
+          "file": "835f464a5d8a57cc.wgsl",
+          "format": "wgsl",
+          "reflection_sha256": "0d394ab865ca543a7664a04b1db28b23d9c88f80b3d3f299c21957a41bfa101c",
+          "sha256": "84a7cc71dba8060870c1a7ac16e5c580384dc5a7d12a93ec5f2c4655d9ce7287"
+        }
+      ],
+      "key": "835f464a5d8a57cc",
+      "module": "quotient_remainder",
+      "name": "map_kernel",
+      "shape": "grid",
+      "split_of": "9c9d79ee63805fb5"
+    },
+    {
       "clean_sha256": "d3e9047b66ede0da270b7848102f5e608fcc18ab70b6fa14a87337e2f92c7ff5",
       "entry_point": "gpu_vector_add_add",
       "formats": [
@@ -64,6 +81,22 @@
       "name": "add",
       "shape": "grid",
       "split_of": "52e85c5f03f72272"
+    },
+    {
+      "clean_sha256": "0f41c56502a99dd79cc70a8d40fca409de8aef35a3259ea79e7b726cda342742",
+      "entry_point": "gpu_quotient_remainder_map_kernel",
+      "formats": [
+        {
+          "file": "9c9d79ee63805fb5.wgsl",
+          "format": "wgsl",
+          "reflection_sha256": "2f3a2959bc57ae128dd107bf1d6723c5619497c3ca145c0a8b599846e320e43f",
+          "sha256": "1ef27e45b7e9b217973173bb73bd672f8c88e62fbfe7f49f893ab2b6480c5140"
+        }
+      ],
+      "key": "9c9d79ee63805fb5",
+      "module": "quotient_remainder",
+      "name": "map_kernel",
+      "shape": "grid"
     },
     {
       "clean_sha256": "1002e115cc8205ddd3d2400c79e35565b7431b567519d22003885ea6f6513692",

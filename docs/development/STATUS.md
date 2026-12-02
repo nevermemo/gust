@@ -1683,6 +1683,10 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       `BatchDevice::encoder_ran`); RTX 5090 dev profile: 8 / 32 stale stages 1.79 / 4.64 ms per frame before,
       0.97 / 1.64 ms after, not slower than the `submit()` bound (q 1.023 / 0.994, bound 1.03, nine rounds).
       The late-confirmation order is covered by unit tests only. The 890M half is owed.
+    - m14.mapmo1 merged (D319): a `#[gpu_fn]` may return a flat tuple of 2 to 8 map elements, one output buffer per
+      element; host calls return tuples of `Vec`s or resident `GpuVec`s; GUST-E0714 for the refused shapes; the `cpu`
+      profile runs a tuple map on one thread (slice 2: the parallel path). RTX 5090: four GPU tests and the
+      gust-compute-wgpu suite (758 over 78). The 890M half and the browser run of a tuple `map_async` are owed.
     - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
       guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
       2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no

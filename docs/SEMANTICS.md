@@ -2460,10 +2460,9 @@ documentation. Write the effect as a statement before the assert and test the va
 validator runs the emitter's own check on the condition of every `gpu_assert!`, with the switch on or off, so a
 construct the emitter has no lowering for is refused with the same code and text in both builds: a block, whatever it
 holds (`gpu_assert!({ let y = x + 1u32; y < 4u32 })`, a statement macro inside it included), an `if` that gives a value
-and a comparison of arrays (a local, a constant or a field) are GUST-E0811 with the switch off as well, where before a
-block was accepted and ran on the twin only. A macro as the whole condition is the validator's GUST-E0313 in both
-builds. Limit: a `Workgroup<[T; N]>` parameter compared in a condition is refused with the switch on only (under the
-`spirv-route` guards), because the validator's array table does not hold it. A
+and a comparison of arrays (a local, a constant, a field or a `Workgroup<[T; N]>` parameter) are GUST-E0811 with the
+switch off as well, where before a block was accepted and ran on the twin only. A macro as the whole condition is the
+validator's GUST-E0313 in both builds. A
 `return`, a `break` or a `continue` that leaves the condition (`gpu_assert!({ if c { return; } true })`) keeps its own
 text, GUST-E0760, in both builds: its meaning on the twin (a return from the kernel or a jump in its loop) has no
 counterpart on the GPU. A `break` or `continue` in the iterable of a `for` or the test of a `while` belongs to the

@@ -61,6 +61,9 @@ pub(super) struct RestrictedVisitor {
     /// The names of the function that hold an array and its length, `None` for a name bound otherwise or with another
     /// length (slice m9.r1; `crate::slang::array_lengths`, which the emitter reads as well).
     pub(super) array_lens: HashMap<String, Option<u32>>,
+    /// The `Workgroup<[T; N]>` parameters and their lengths, filled only with the `spirv-route` guards on: the emitter's
+    /// table holds them then, so the check of a `gpu_assert!` condition reads them too (m14.wgcmp).
+    pub(super) workgroup_lens: HashMap<String, Option<u32>>,
     /// How many `[..]` index operands enclose the node being visited, counting only the operators that carry a `usize`
     /// value on (see `visit_expr`): `as usize` and an array `.len()` stand there and nowhere else (GUST-E0334).
     pub(super) index_depth: usize,
@@ -103,6 +106,7 @@ impl RestrictedVisitor {
             enum_values: HashMap::new(),
             tuple_values: HashSet::new(),
             array_lens: HashMap::new(),
+            workgroup_lens: HashMap::new(),
             index_depth: 0,
             len_casts: HashSet::new(),
             closures: HashSet::new(),

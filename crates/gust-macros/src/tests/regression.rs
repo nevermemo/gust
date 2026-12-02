@@ -11582,6 +11582,52 @@ fn a_gpu_assert_condition_is_accepted_alike_with_the_switch_on_and_off() {
 }
 
 #[test]
+fn a_workgroup_array_compared_in_a_gpu_assert_is_refused_alike_with_the_switch_on_and_off() {
+    // m14.wgcmp: under the `spirv-route` guards the emitter's table holds the `Workgroup<[T; N]>` parameters, so it
+    // refuses a comparison of one with another array (GUST-E0811); the validator hands the same table to its check, so
+    // the switch off refuses it with the same text (a local, a constant and a parameter on the other side).
+    let _guards = crate::slang::guards::Forced::new(true);
+    let kernel = |item: &str, setup: &str, condition: &str| {
+        format!(
+            "mod m {{\n{item}\n#[kernel(workgroup_size(64, 1, 1), cpu = \"unsupported\")]\npub fn run(id: SV_DispatchThreadID, \
+             mut wg: Workgroup<[u32; 2]>, mut other: Workgroup<[u32; 2]>, mut out: RWStructuredBuffer<u32>) {{\n    \
+             {setup}\n    gpu_assert!({condition});\n    out[id.x] = 1u32;\n}}\n}}"
+        )
+    };
+    let outcome = |source: &str, switch: bool| {
+        let _forced = crate::slang::debug::force_switch(switch);
+        translate(source)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    };
+    let local = "let a: [u32; 2] = [1u32, 2u32];";
+    for source in [
+        kernel("", local, "wg == a"),
+        kernel("", local, "a != wg"),
+        kernel(
+            "const EXPECTED: [u32; 2] = [1u32, 2u32];",
+            "",
+            "wg == EXPECTED",
+        ),
+        kernel("", "", "wg == other"),
+        kernel("", "", "wg < other"),
+    ] {
+        let off = outcome(&source, false);
+        assert_eq!(off, outcome(&source, true), "{source}");
+        let text = off.expect_err(&source);
+        assert!(text.contains("GUST-E0811"), "{source}: {text}");
+        assert!(text.contains("arrays are not compared"), "{source}: {text}");
+    }
+    // A comparison of one element stays accepted by both builds.
+    for condition in ["wg[0u32] == other[1u32]", "wg[id.x % 2u32] < 4u32"] {
+        let source = kernel("", "", condition);
+        for switch in [false, true] {
+            outcome(&source, switch).unwrap_or_else(|error| panic!("{condition}: {error}"));
+        }
+    }
+}
+
+#[test]
 fn a_debug_kernel_with_eight_storage_buffers_has_no_binding_left() {
     let params = (0..8)
         .map(|n| format!("b{n}: StructuredBuffer<u32>"))

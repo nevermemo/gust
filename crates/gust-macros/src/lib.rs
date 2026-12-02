@@ -59,6 +59,10 @@ mod fusion_report_tests;
 mod regression_tests;
 
 #[cfg(test)]
+#[path = "tests/result.rs"]
+mod result_tests;
+
+#[cfg(test)]
 #[path = "tests/map.rs"]
 mod map_tests;
 

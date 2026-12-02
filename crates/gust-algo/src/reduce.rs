@@ -548,8 +548,12 @@ impl Parts<u32> {
 ///
 /// **A plan must outlive the GPU work of every dispatch appended from it**: dropping it returns its partial buffers
 /// to the device's pool, and a new owner may then write them while those dispatches still run. The plan may be
-/// appended more than once (to other buffers of the same length, or the same ones again); the appended runs share the
-/// partials, so two of them must not be in flight at the same time.
+/// appended more than once (to other buffers of the same length, or the same ones again). The appended runs share the
+/// partials, and every run writes a partial before it reads it, so runs of one plan may be in flight together: they
+/// behave as if they ran in the order they were submitted to the plan's device, whatever order they were encoded in
+/// (see the Ordering section of [`HeadlessDevice::encode_batch`](gust_wgpu::HeadlessDevice::encode_batch)), and a later
+/// run's writes cannot overtake an earlier run's reads. Two runs that write the same result overwrite each other in
+/// that order. A batch keeps such plans across its frames (the frame rule of decision D258).
 ///
 /// The result is one element and every run writes it whole, so it can be reused from run to run. An empty input has
 /// no plan ([`Error::Empty`]); the value of the reduction over it is [`Op::identity`]. The wrapping sum has its own
@@ -609,8 +613,8 @@ impl<T: Element> ReducePlan<T> {
 }
 
 /// The plan of the wrapping sum of a `u32` input (modulo 2^32, the `sum_wrapping` function): as [`ReducePlan`], with
-/// the same lifetime rule, length checks and `Error::Empty` for an empty input. Its empty-input value is that of
-/// [`Op::Sum`], `Some(0)`.
+/// the same lifetime and in-flight rules, length checks and `Error::Empty` for an empty input. Its empty-input value
+/// is that of [`Op::Sum`], `Some(0)`.
 pub struct SumWrappingPlan {
     parts: Parts<u32>,
     len: u32,

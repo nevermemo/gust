@@ -383,6 +383,133 @@ fn gpu_a_plan_held_without_a_borrow_appends_over_any_operand() {
     }
 }
 
+/// One plan each of a sum, a scan, a count and a compaction, appended into four submissions in a row, all submitted
+/// before any is waited for, over four different inputs: the runs share every plan's scratch, which the order of the
+/// submissions keeps apart (the docs of the plans). Each result equals the host reference of its own input and the
+/// result of the immediate function over it. The four expected values differ, so a run that read another run's data
+/// or left its result unwritten fails.
+#[test]
+fn gpu_runs_of_one_plan_submitted_before_any_wait_equal_their_own_results() {
+    let device = device();
+    for n in [4096, 1000, 100_003, 1 << 20] {
+        let len = n as u32;
+        let reduce_plan = ReducePlan::<u32>::new(&device, Variant::V1, Op::Sum, len).unwrap();
+        let scan_plan = ScanPlan::new(&device, Variant::V1, len, false).unwrap();
+        let count_plan = CountPlan::new(&device, None, len).unwrap();
+        let compact_plan = CompactPlan::new(&device, None, len).unwrap();
+
+        // Each run has its own input and its own results, which start at a sentinel.
+        // The value ranges differ (0..2, 0..3, 0..4, 0..5), so the sums and the counts of the runs differ at every size.
+        let make_run = |(seed, below): (u64, u64)| {
+            let values = random(n, seed, below);
+            let sentinel =
+                |len: usize| GpuVec::from_slice_on(&device, &vec![0xDEAD_BEEF_u32; len]).unwrap();
+            let input = GpuVec::from_slice_on(&device, &values).unwrap();
+            (
+                values,
+                input,
+                sentinel(1),
+                sentinel(n),
+                sentinel(1),
+                sentinel(n),
+                sentinel(1),
+            )
+        };
+        let runs: Vec<_> = [(101, 2), (202, 3), (303, 4), (404, 5)]
+            .into_iter()
+            .map(make_run)
+            .collect();
+
+        // The host references, and a check that the runs have different expected values.
+        let expected: Vec<(u32, Vec<u32>, u32)> = runs
+            .iter()
+            .map(|(values, ..)| {
+                let sum = values
+                    .iter()
+                    .fold(0u32, |sum, value| sum.wrapping_add(*value));
+                let live = values.iter().filter(|value| **value != 0).count() as u32;
+                (sum, reference_scan(values, false), live)
+            })
+            .collect();
+        for (a, b) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
+            assert_ne!(
+                expected[a].0, expected[b].0,
+                "size {n}: runs {a} and {b} have the same sum"
+            );
+            assert_ne!(
+                expected[a].2, expected[b].2,
+                "size {n}: runs {a} and {b} have the same count"
+            );
+            assert_ne!(
+                expected[a].1.last(),
+                expected[b].1.last(),
+                "size {n}: runs {a} and {b} end their prefix on the same value"
+            );
+        }
+
+        let sinks: Vec<Sink<'_>> = runs
+            .iter()
+            .map(|(_, input, total, prefix, counted, indices, live)| {
+                let mut sink = Sink::new();
+                reduce_plan.append(&mut sink, input, total).unwrap();
+                scan_plan.append(&mut sink, input, prefix).unwrap();
+                count_plan.append(&mut sink, input, counted).unwrap();
+                compact_plan
+                    .append(&mut sink, input, indices, live)
+                    .unwrap();
+                sink
+            })
+            .collect();
+        // Every run is submitted before any is waited for.
+        let jobs: Vec<_> = sinks
+            .iter()
+            .map(|sink| sink.with(|batch| device.submit_batch(batch)).unwrap())
+            .collect();
+        for job in &jobs {
+            job.wait().unwrap();
+        }
+
+        for (k, ((values, input, total, prefix, counted, indices, live), (sum, scanned, count))) in
+            runs.iter().zip(&expected).enumerate()
+        {
+            let label = format!("size {n}, run {k}");
+            assert_eq!(total.to_vec().unwrap(), [*sum], "sum, {label}");
+            assert_eq!(
+                total.to_vec().unwrap(),
+                [reduce::sum(input).unwrap()],
+                "immediate sum, {label}"
+            );
+            assert_same(
+                &prefix.to_vec().unwrap(),
+                scanned,
+                &format!("scan, {label}"),
+            );
+            assert_same(
+                &prefix.to_vec().unwrap(),
+                &scan::inclusive(input).unwrap().to_vec().unwrap(),
+                &format!("immediate scan, {label}"),
+            );
+            assert_eq!(counted.to_vec().unwrap(), [*count], "count, {label}");
+            assert_eq!(
+                counted.to_vec().unwrap(),
+                compact::count(input).unwrap().to_vec().unwrap(),
+                "immediate count, {label}"
+            );
+            assert_eq!(
+                live.to_vec().unwrap(),
+                [*count],
+                "compaction count, {label}"
+            );
+            let expected_indices = reference_indices(values);
+            assert_same(
+                &indices.to_vec().unwrap()[..expected_indices.len()],
+                &expected_indices,
+                &format!("compaction indices, {label}"),
+            );
+        }
+    }
+}
+
 /// An operand whose length is not the plan's is `Error::Length` at the append, and nothing is appended.
 #[test]
 fn gpu_plans_refuse_operands_of_the_wrong_length_and_empty_shapes() {

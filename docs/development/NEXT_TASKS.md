@@ -27,6 +27,7 @@ move (m14.dx20c, now `crates/gust-macros/src/tests/option.rs`); the next candida
 macro validation by concern. The `task.rs` split of the single-stage plan emission
 (the fused kernel, the kernel body statements, the host function and the value of the
 call, now `task/emit.rs`; the batch emission stays in `task.rs`) is done (m14.dx20b).
+The validator's call checks (`visit_expr_call` and `visit_expr_method_call`, now in `validate/calls.rs`) moved out of `validate/visit_impl.rs` (m14.dx20e).
 
 ## Later engine proofs
 

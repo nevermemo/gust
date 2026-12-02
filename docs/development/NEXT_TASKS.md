@@ -159,7 +159,7 @@ test module; do not mix that mechanical move with behavior changes.
   #14198 was closed in its favour. Once it is in a Slang release the pin adopts, the bool overloads of `__gust_xor` and
   `__gust_xor_assign` can go (a pin bump with the usual re-bless; D46). Until then the overloads stay. Recorded here
   because the repository did not mention it (sanity-fable and sanity-opus, 2026-11-02). Done: the pin has the PR and
-  the overloads are removed (m14.xorrm, D3xx).
+  the overloads are removed (m14.xorrm, D333).
 - Gate the layouts of the emitted WGSL with naga's validator and `proc::Layouter`: closed, done in mx.n (merge `4d4dafe`,
   D98), through `wgpu::naga`, so the D02 allow-list is unchanged; it replaces m6.m2's by-hand run. Left: exported
   WGSL (`compile_reflected_clean`) is gated only through the one committed precompiled file.
@@ -597,7 +597,7 @@ test module; do not mix that mechanical move with behavior changes.
   search still sees module methods only, not atomics; refusing an atomic in both the index and the value would
   replace the note (and the form was not run on a GPU in m9.z, only read in slangc's WGSL).
 - Remove `__gust_xor`: with Slang 2026.22 (#14324) bool `^` is valid WGSL from naga's view; emit `^` directly and
-  re-bless the goldens that change (D173). Done (m14.xorrm, D3xx); needs slangc 2026.22 or newer, so release/0.1
+  re-bless the goldens that change (D173). Done (m14.xorrm, D333); needs slangc 2026.22 or newer, so release/0.1
   (2026.20) must not take it.
 - Let `^=` match `+=` in the E0421 rule (`validate/visit_impl.rs`): measure the evaluation order of the plain `^=` on an
   indexed place with a `&mut self` call on the right with a GPU order test, then drop `BitXorAssign` from the rule and

@@ -7,6 +7,9 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Docs and a test (m14.s2f2d, D329): the plans of `gust-algo` (`ReducePlan`, `ScanPlan`, `CountPlan`) say that runs
+  appended from one plan may be in flight together and behave as if they ran in the order they were submitted, and a
+  GPU test submits four runs of one plan before waiting for any; no behaviour change.
 - Tests only (m14.tmaw, D328): the browser page of `web-vector-add` runs the `map_async` of a function with a
   tuple result (the run D319 owed), and a GPU test observes `a * b + c` as fused, unfused or rounded to the other
   neighbour (D326); no library or emitter change.

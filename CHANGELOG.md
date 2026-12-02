@@ -7,6 +7,8 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Internal tooling (m14.gsb1, D327): `cargo xtask test --suite Unit` and `--suite Slangc` take `--skip-bench`, which
+  leaves out the four steps of the benchmark workspace `bench/`, and `--only-bench`, which runs only them.
 - `map` with several outputs, slice 2 (m14.mapmo2, D324): under `GUST_PROFILE=cpu` a map whose function
   returns a tuple now runs in parallel chunks of the output like a plain result, with the same `GUST_CPU_THREADS` rule
   and errors and the same lowest-index panic rule; each chunk writes element `i` of every output at once and the

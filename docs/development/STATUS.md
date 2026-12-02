@@ -1739,8 +1739,12 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
     - m14.dx20 and m14.dx20b merged (DX20, no behaviour change, no D-row): the six `Result` regression tests moved
       to `tests/result.rs`, and the single-stage plan emission of `task.rs` moved to `task/emit.rs` (verbatim, one
       visibility change; no golden moved). Opus reviews: merge; merge after fixes (a NEXT_TASKS conflict).
-      m14.dx20c merged too: the two `Option` tests moved to `tests/option.rs` (Opus review: merge). Next: the batch
-      emission follows into `task/emit.rs` (m14.dx20d), then macro validation by concern.
+      m14.dx20c merged too: the two `Option` tests moved to `tests/option.rs` (Opus review: merge).
+    - m14.dx20d, m14.dx20e, m14.dx20f and m14.dx20g merged (DX20, no behaviour change, no D-row): the batch
+      emission joined `task/emit.rs`; the call checks of the restricted-body visitor moved to `validate/calls.rs`
+      and its statement and `let` checks to `validate/statements.rs` (one-line delegates, bodies verbatim); the
+      atomics regression tests moved to `tests/atomics.rs`. Opus reviews: merge, all four. Next: the matrix and
+      vector operator-overload tests leave `tests/regression.rs` (m14.dx20h).
     - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
       guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
       2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no

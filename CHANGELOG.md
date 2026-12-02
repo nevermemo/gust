@@ -9,7 +9,9 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 - Fixed: a comparison of arrays in a `gpu_assert!` condition where one side is a `Workgroup<[T; N]>` parameter is
   refused with GUST-E0811 with `GUST_DEBUG` off as well, under the `spirv-route` guards, with the text the switch-on
-  build gives; before, only the switch-on build refused it (m14.wgcmp, D323). No accepted program's output changes.
+  build gives; before, only the switch-on build refused it (m14.wgcmp, D331). No accepted program's output changes;
+  a guarded program that compared a Workgroup parameter whose name the emitter renames (for example `max`) now gets
+  the macro's refusal instead of a later one.
 - Docs and a test (m14.s2f2d, D329): the plans of `gust-algo` (`ReducePlan`, `ScanPlan`, `CountPlan`) say that runs
   appended from one plan may be in flight together and behave as if they ran in the order they were submitted, and a
   GPU test submits four runs of one plan before waiting for any; no behaviour change.

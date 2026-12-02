@@ -7,6 +7,10 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added the `chain` command to `gust-bench` and read the built `fuse(on);` chain with it (m14.pfcm1b, D320). Measured
+  as built, on the RTX 5090 only, `u32` columns: at 2^24 rows the GPU time of the fused pair read 0.84 of the block as
+  written for a light pair (seeds 0.826 to 0.851) and 0.98 for a pair of 64-step stages. This is GPU time of the pass,
+  not a frame, host or end-to-end time; `f32` chains were not timed and the Radeon 890M is not measured.
 - `map` with several outputs, slice 1 (m14.mapmo1, D319): a `#[gpu_fn]` function, free or inside a `#[gpu_module]`
   module, may return a flat tuple of 2 to 8 elements, each an element a single result may be (`f32`, `i32`, `u32`,
   `bool`, a vector or matrix buffer element, and a struct of the module). One kernel runs the function once per
@@ -50,9 +54,8 @@ breaks existing code bumps the minor version, and the promise is described in th
   kernel that keeps the first value in a register and still stores it; the first result stays a result. A block that had
   such a pair gets a new fused kernel and, under a strict profile, needs its artifact (`cargo gust build`).
   `fuse(auto);` keeps a chain as written and says why in `cargo gust fusion` (a chain has no measured bound);
-  `fuse(off);` and a block with no clause are unchanged. Measured on the RTX 5090 only, by hand-written kernels (the
-  light chain of two stages at 2^24 rows read 0.83 of the as-written GPU time, 0.53 at 1024 rows); the built kernel has
-  no reading yet, and the Radeon 890M is not measured, so chains have no default and no row bound. For an `f32` chain
+  `fuse(off);` and a block with no clause are unchanged. Measured as built (m14.pfcm1b, below), on the RTX 5090 only,
+  `u32` columns; the Radeon 890M is not measured, so chains have no default and no row bound. For an `f32` chain
   the fused kernel was read equal to the stages as written, bit for bit, on the RTX 5090 (slangc 2026.22.1) for the
   tested shapes (`p + z`, `p - z` and `p * w + z` over a producer that ends in a product); that is not promised on
   another adapter, driver or compiler, and slice 2, which drops the kept store, must read `f32` again. In this

@@ -109,7 +109,12 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   way: the second stage reads the first one's result by its name and every such read is at its own index, and the
   first result's element is `u32`, `i32` or `f32`. The kernel keeps the first stage's value in a local of its own,
   stores it to the first result as before, and the second stage takes its reads of that result from the local; the first
-  result stays a result (returned, read by a ticket or by a later stage). `fuse(auto);` keeps a chain as written (its
+  result stays a result (returned, read by a ticket or by a later stage). Under `fuse(on);` a chain of two free stages,
+  where the second reads the first's result at its own index, runs as one kernel that still stores both results.
+  Measured as built, on the RTX 5090 only, `u32` columns: at 2^24 rows the fused pair's GPU time read 0.84 of the block as
+  written for a light pair (seeds 0.826 to 0.851) and 0.98 for a pair of 64-step stages. This is GPU time of the pass;
+  the frame's host time read the same in the bench at that size. `f32` chains are offered and were not timed. Not
+  measured on the Radeon 890M. There is no default and no bound: `fuse(auto);` keeps a chain as written (its
   report line says a chain has no measured bound). A run is taken left to right in pairs that do not
   overlap, so the third stage of a run of three stays alone and a refused pair does not move the pairs after it.
   Nothing a pair reads or writes differs from the two stages: the twin runs each stage as written (the twin that fuses

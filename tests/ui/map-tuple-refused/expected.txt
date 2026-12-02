@@ -1,0 +1,4 @@
+code: none
+file: map-tuple-refused/src/main.rs
+line: 7
+message: [GUST-E0714] element 1 of the result is a tuple

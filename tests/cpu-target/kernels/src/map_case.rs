@@ -27,6 +27,12 @@ pub fn both(a: u32, b: u32, c: u32) -> u32 {
     a % b + a / c
 }
 
+/// A tuple result (m14.mapmo1): three output buffers of three types from one call of the function per element.
+#[gust::gpu_fn]
+pub fn divmod(a: u32, b: u32) -> (u32, u32, bool) {
+    (a / b, a % b, a % b < 1)
+}
+
 #[gust::gpu_fn]
 pub fn is_multiple(a: u32, b: u32) -> bool {
     a % b == 0
@@ -83,8 +89,48 @@ pub fn run() -> Result<(), String> {
     parallel()?;
     structs()?;
     wide_structs()?;
-    println!("CPU target: map calls match (scale_add, pick, {ELEMENTS} elements)");
+    tuples()?;
+    println!("CPU target: map calls match (scale_add, pick, divmod tuple, {ELEMENTS} elements)");
     Ok(())
+}
+
+/// A tuple result on the `cpu` profile (m14.mapmo1, slice 1): `map` and `map_on` run the generated kernel's `Run` impl
+/// on one thread and return a tuple of `Vec`s, each against a host reference, at no element, one, a short call and a
+/// call long enough for several threads on a plain result.
+fn tuples() -> Result<(), String> {
+    for count in [0, 1, ELEMENTS, MANY] {
+        let numbers: Vec<u32> = (0..count as u32).map(|i| i.wrapping_mul(2_654_435_761) >> 8).collect();
+        let divisors: Vec<u32> = (0..count as u32).map(|i| i % 7 + 1).collect();
+        let quotients: Vec<u32> = numbers.iter().zip(&divisors).map(|(a, b)| a / b).collect();
+        let remainders: Vec<u32> = numbers.iter().zip(&divisors).map(|(a, b)| a % b).collect();
+        let multiples: Vec<bool> = numbers.iter().zip(&divisors).map(|(a, b)| a % b == 0).collect();
+        let expected = (quotients, remainders, multiples);
+        let mapped = divmod::map(&numbers, &divisors).map_err(|error| format!("divmod::map: {error}"))?;
+        if mapped != expected {
+            return Err(format!("divmod::map differs from the host reference ({count} elements)"));
+        }
+        let on = divmod::map_on(&CpuDevice::new(), &numbers, &divisors).map_err(|error| format!("divmod::map_on: {error}"))?;
+        if on != expected {
+            return Err(format!("divmod::map_on differs from the host reference ({count} elements)"));
+        }
+    }
+    // A broadcast in the second position, and a mismatched length is an error before any element is computed.
+    let numbers: Vec<u32> = (0..ELEMENTS as u32).collect();
+    let (quotients, remainders, multiples) = divmod::map(&numbers, Broadcast(4)).map_err(|error| format!("divmod::map: {error}"))?;
+    if quotients != numbers.iter().map(|a| a / 4).collect::<Vec<_>>()
+        || remainders != numbers.iter().map(|a| a % 4).collect::<Vec<_>>()
+        || multiples != numbers.iter().map(|a| a % 4 == 0).collect::<Vec<_>>()
+    {
+        return Err("divmod::map with a broadcast differs from the host reference".to_owned());
+    }
+    match divmod::map(&numbers, &numbers[..10]) {
+        Err(Error::LengthMismatch {
+            parameter: "b",
+            expected: ELEMENTS,
+            found: 10,
+        }) => Ok(()),
+        other => Err(format!("divmod::map with a short argument returned {other:?}")),
+    }
 }
 
 /// The parallel path (a long input, several chunks on a machine with the threads), the `bool` result, the lowest

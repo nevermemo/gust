@@ -7,6 +7,17 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- `map` with several outputs, slice 1 (m14.mapmo1, D319): a `#[gpu_fn]` function, free or inside a `#[gpu_module]`
+  module, may return a flat tuple of 2 to 8 elements, each an element a single result may be (`f32`, `i32`, `u32`,
+  `bool`, a vector or matrix buffer element, and a struct of the module). One kernel runs the function once per
+  element and stores element `i` of the tuple into output buffer `i`. `map`, `map_on`, `map_async` and `map_on_async`
+  return a tuple of `Vec`s in tuple order (`bool` stays `bool`), `map_gpu` and `map_gpu_on` a tuple of resident
+  `GpuVec`s that the next map takes without a round trip; a failed call returns `Err` and no partial tuple. A nested
+  tuple, a 1-tuple, more than 8 elements, a tuple parameter and a `&mut` out parameter are GUST-E0714; the refusals of
+  a result element are worded per element. A single result is unchanged, byte for byte in its Slang. Under
+  `GUST_PROFILE=cpu` a tuple map runs on one thread (the parallel chunks of several outputs are not built yet); the
+  values are the same. Run on the GPU (RTX 5090) equal to the CPU twin and to a host reference; the Radeon 890M half
+  and the browser run of a tuple `map_async` are owed.
 - The generic form of a read-only column group (m14.c1g, D317): a generic kernel with an instance list may take `keys:
   Columns<K>` with `K` a type parameter (also spelled `gust::Columns<K>`). Each instance is lowered as the kernel
   written by hand over its own struct, so `place_a(K = KeyA)` and `place_b(K = KeyB)` bind the columns of `KeyA` and of

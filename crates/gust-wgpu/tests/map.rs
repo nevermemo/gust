@@ -714,3 +714,256 @@ fn a_struct_with_a_struct_field_keeps_every_field() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Tuple results (m14.mapmo1, D221): one kernel, one output buffer per tuple element, in tuple order. Every comparison is
+// the GPU, the CPU twin (`map_on` over `CpuDevice`) and a host reference written here with plain Rust, exactly (integer
+// valued floats). The Radeon 890M half of this evidence is owed.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Three outputs of three types from two inputs: a `u32`, an `f32` and a `bool`.
+#[gust::gpu_fn]
+pub fn divide(a: u32, b: u32) -> (u32, f32, bool) {
+    (a / b, (a % b) as f32, a % b < 1u32)
+}
+
+#[gust::gpu_module]
+pub mod splits {
+    pub struct Probe {
+        pub pos: Vec2,
+        pub id: u32,
+        pub weight: f32,
+    }
+
+    // A struct and a broadcast scalar in; a struct, a scalar and a `bool` out.
+    #[gust::gpu_fn]
+    pub fn split(probe: Probe, k: f32) -> (Probe, f32, bool) {
+        let mut moved = probe;
+        moved.pos = Vec2::new(probe.pos.x * k, probe.pos.y + k);
+        moved.id = probe.id + 1u32;
+        (moved, probe.weight * k, (probe.id & 1u32) == 0u32)
+    }
+}
+
+use splits::Probe;
+
+/// Dividends and divisors: the divisor is never zero, and the dividends are large and different in every position.
+fn dividends(len: usize) -> (Vec<u32>, Vec<u32>) {
+    (
+        (0..len as u32)
+            .map(|i| i.wrapping_mul(2_654_435_761) >> 12)
+            .collect(),
+        (0..len as u32).map(|i| i % 7 + 1).collect(),
+    )
+}
+
+/// The host reference of `divide`: three vectors, one per tuple element.
+fn divide_reference(a: &[u32], b: &[u32]) -> (Vec<u32>, Vec<f32>, Vec<bool>) {
+    (
+        a.iter().zip(b).map(|(a, b)| a / b).collect(),
+        a.iter().zip(b).map(|(a, b)| (a % b) as f32).collect(),
+        a.iter().zip(b).map(|(a, b)| a % b == 0).collect(),
+    )
+}
+
+#[test]
+fn a_tuple_of_three_types_matches_the_host_and_the_cpu_twin_on_every_size() {
+    let cpu = CpuDevice::new();
+    for len in SIZES {
+        let (a, b) = dividends(len);
+        let expected = divide_reference(&a, &b);
+        let gpu = divide::map(&a, &b).unwrap();
+        assert_eq!(gpu, expected, "GPU, {len} elements");
+        let twin = divide::map_on(&cpu, &a, &b).unwrap();
+        assert_eq!(twin, expected, "CPU twin, {len} elements");
+    }
+    // A broadcast in the second position is read at index zero for every element.
+    let (a, _) = dividends(300);
+    let expected = divide_reference(&a, &vec![5; 300]);
+    assert_eq!(divide::map(&a, Broadcast(5)).unwrap(), expected, "GPU");
+    assert_eq!(
+        divide::map_on(&cpu, &a, Broadcast(5)).unwrap(),
+        expected,
+        "CPU twin"
+    );
+    // A mismatched length is the usual error, before any device work, and no tuple comes back.
+    assert!(matches!(
+        divide::map(&a, &[1u32, 2]),
+        Err(MapError::LengthMismatch { .. })
+    ));
+}
+
+/// The fields of probes, which have no `PartialEq`: position, id, weight.
+fn probe_fields(probes: &[Probe]) -> Vec<(f32, f32, u32, f32)> {
+    probes
+        .iter()
+        .map(|probe| (probe.pos.x, probe.pos.y, probe.id, probe.weight))
+        .collect()
+}
+
+fn probes(len: usize, salt: u32) -> Vec<Probe> {
+    let x = floats(len, salt);
+    let y = floats(len, salt + 100);
+    let w = floats(len, salt + 200);
+    (0..len)
+        .map(|i| Probe {
+            pos: Vec2::new(x[i], y[i]),
+            id: (i as u32).wrapping_mul(7) % 5000,
+            weight: w[i],
+        })
+        .collect()
+}
+
+/// What `splits::split` returns, with the probes as their fields: the moved probes, the weights and the parities.
+type SplitResult = (Vec<(f32, f32, u32, f32)>, Vec<f32>, Vec<bool>);
+
+/// The host reference of `splits::split`.
+fn split_reference(probes: &[Probe], k: f32) -> SplitResult {
+    (
+        probes
+            .iter()
+            .map(|p| (p.pos.x * k, p.pos.y + k, p.id + 1, p.weight))
+            .collect(),
+        probes.iter().map(|p| p.weight * k).collect(),
+        probes.iter().map(|p| p.id % 2 == 0).collect(),
+    )
+}
+
+#[test]
+fn a_tuple_of_a_struct_a_scalar_and_a_bool_from_a_module_function() {
+    let cpu = CpuDevice::new();
+    for len in SIZES {
+        let input = probes(len, 5);
+        let expected = split_reference(&input, 3.0);
+        let (moved, weights, even) = splits::split::map(&input, Broadcast(3.0)).unwrap();
+        assert_eq!(
+            probe_fields(&moved),
+            expected.0,
+            "GPU struct, {len} elements"
+        );
+        assert_eq!(weights, expected.1, "GPU scalar, {len} elements");
+        assert_eq!(even, expected.2, "GPU bool, {len} elements");
+        let (moved, weights, even) = splits::split::map_on(&cpu, &input, Broadcast(3.0)).unwrap();
+        assert_eq!(
+            probe_fields(&moved),
+            expected.0,
+            "twin struct, {len} elements"
+        );
+        assert_eq!(weights, expected.1, "twin scalar, {len} elements");
+        assert_eq!(even, expected.2, "twin bool, {len} elements");
+    }
+    // The struct is the broadcast and the scalar varies.
+    let probe = Probe {
+        pos: Vec2::new(5.0, -7.0),
+        id: 41,
+        weight: 11.0,
+    };
+    let ks = floats(300, 6);
+    let (moved, weights, even) = splits::split::map(Broadcast(probe), &ks).unwrap();
+    assert_eq!(
+        probe_fields(&moved),
+        ks.iter()
+            .map(|k| (5.0 * k, -7.0 + k, 42, 11.0))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(weights, ks.iter().map(|k| 11.0 * k).collect::<Vec<_>>());
+    assert_eq!(even, vec![false; 300]);
+}
+
+#[test]
+fn map_gpu_of_a_tuple_returns_resident_vectors_that_feed_the_next_map() {
+    let (a, b) = dividends(5000);
+    let (quotients, remainders, multiples) = divide::map_gpu(&a, &b).unwrap();
+    assert_eq!(
+        (quotients.len(), remainders.len(), multiples.len()),
+        (5000, 5000, 5000)
+    );
+    let expected = divide_reference(&a, &b);
+    // Each resident vector is the argument of the next call as it is (a `bool` element is a `u32` word on the device,
+    // which a `bool` parameter takes), and the host reads only the last results.
+    let next_quotient = add_one::map_gpu(&quotients).unwrap();
+    assert_eq!(
+        next_quotient.to_vec().unwrap(),
+        expected.0.iter().map(|q| q + 1).collect::<Vec<_>>()
+    );
+    let y = floats(5000, 12);
+    assert_eq!(
+        saxpy::map(Broadcast(2.0), &remainders, &y).unwrap(),
+        saxpy_reference(2.0, &expected.1, &y)
+    );
+    let even_and_multiple: Vec<bool> = expected
+        .0
+        .iter()
+        .zip(&expected.2)
+        .map(|(q, m)| q % 2 == 0 && *m)
+        .collect();
+    assert_eq!(
+        even_and::map(&quotients, &multiples).unwrap(),
+        even_and_multiple
+    );
+    // The words themselves are 0 and 1 in tuple order.
+    assert_eq!(
+        multiples.to_vec().unwrap(),
+        expected.2.iter().map(|m| u32::from(*m)).collect::<Vec<_>>()
+    );
+    // An empty call returns three empty resident vectors; a failing call returns no partial tuple.
+    let none: Vec<u32> = Vec::new();
+    let (q, r, m) = divide::map_gpu(&none, &none).unwrap();
+    assert_eq!((q.len(), r.len(), m.len()), (0, 0, 0));
+    assert!(matches!(
+        divide::map_gpu(&a, &[1u32]),
+        Err(MapError::LengthMismatch { .. })
+    ));
+}
+
+#[test]
+fn the_async_calls_return_the_tuple_and_the_descriptor_has_every_output() {
+    let (a, b) = dividends(3000);
+    let expected = divide_reference(&a, &b);
+    assert_eq!(drive(divide::map_async(&a, &b)).unwrap(), expected);
+    let default = default_device().unwrap();
+    assert_eq!(
+        drive(divide::map_on_async(&*default, &a, &b)).unwrap(),
+        expected
+    );
+    assert_eq!(
+        drive(divide::map_on_async(&CpuDevice::new(), &a, &b)).unwrap(),
+        expected
+    );
+    // Errors come back from the future, before any device work.
+    assert!(matches!(
+        drive(divide::map_async(&a, &[1u32])),
+        Err(MapError::LengthMismatch { .. })
+    ));
+    // The descriptor is the generated kernel's: the inputs, then one output per tuple element in tuple order.
+    let descriptor = divide::DESCRIPTOR;
+    assert_eq!(descriptor.name, "map_kernel");
+    assert_eq!(descriptor.entry_point, "gpu_divide_map_kernel");
+    assert_eq!(descriptor.workgroup_size, [256, 1, 1]);
+    let names: Vec<&str> = descriptor.parameters.iter().map(|p| p.name).collect();
+    assert_eq!(
+        names,
+        [
+            "__gust_gid",
+            "a",
+            "b",
+            "__gust_out0",
+            "__gust_out1",
+            "__gust_out2"
+        ]
+    );
+    const { assert!(divide::OWN_INDEX) };
+    let descriptor = splits::split::DESCRIPTOR;
+    let names: Vec<&str> = descriptor.parameters.iter().map(|p| p.name).collect();
+    assert_eq!(
+        names,
+        [
+            "__gust_gid",
+            "probe",
+            "k",
+            "__gust_out0",
+            "__gust_out1",
+            "__gust_out2"
+        ]
+    );
+}

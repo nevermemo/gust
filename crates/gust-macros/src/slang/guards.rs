@@ -41,10 +41,13 @@ impl Drop for Forced {
     }
 }
 
-/// One `Workgroup<[T; N]>` parameter: its emitted name, the Slang type of one element and the length.
+/// One `Workgroup<[T; N]>` parameter: its emitted name, its Rust name (the key the index lowering looks the length
+/// up by; it differs from the emitted name when the emitter renames the parameter), the Slang type of one element and
+/// the length.
 #[derive(Clone, Debug)]
 pub(crate) struct WorkgroupArray {
     pub(crate) name: String,
+    pub(crate) rust_name: String,
     pub(crate) element: String,
     pub(crate) length: u32,
 }
@@ -131,6 +134,7 @@ mod tests {
     fn array(name: &str, element: &str, length: u32) -> WorkgroupArray {
         WorkgroupArray {
             name: name.to_owned(),
+            rust_name: name.to_owned(),
             element: element.to_owned(),
             length,
         }
@@ -232,6 +236,46 @@ mod tests {
             2,
             "{text}"
         );
+    }
+
+    /// A `Workgroup<[T; N]>` parameter whose name the emitter renames (`max` is emitted as `__gust_r_max`).
+    const RENAMED: &str = "mod t {
+        #[kernel(workgroup_size(64, 1, 1), cpu = \"unsupported\")]
+        pub fn k(id: SV_DispatchThreadID, lid: LocalId, src: StructuredBuffer<i32>, mut out: RWStructuredBuffer<i32>,
+                 mut max: Workgroup<[i32; 64]>) {
+            let k = src[id.x];
+            max[lid.x] = k;
+            workgroup_barrier();
+            out[id.x] = max[(lid.x + 1u32) as usize] + max[7u32];
+        }
+    }";
+
+    #[test]
+    fn a_renamed_workgroup_parameter_is_clamped_with_the_guards_on() {
+        let text = emitted(RENAMED, true);
+        assert!(text.contains("groupshared int __gust_r_max[64];"), "{text}");
+        // The dynamic indices are clamped under the emitted name; the literal index is not.
+        assert!(
+            text.contains("__gust_r_max[min(uint(lid.x), 63u)] = "),
+            "{text}"
+        );
+        assert_eq!(text.matches("__gust_r_max[min(uint(").count(), 2, "{text}");
+        assert!(text.contains("__gust_r_max[uint(7)]"), "{text}");
+    }
+
+    #[test]
+    fn a_renamed_workgroup_parameter_has_no_clamp_with_the_guards_off() {
+        let text = emitted(RENAMED, false);
+        assert!(text.contains("    __gust_r_max[lid.x] = k;\n"), "{text}");
+        assert!(
+            text.contains(
+                "    out[id.x] = (__gust_r_max[uint(((lid.x + uint(1))))] + __gust_r_max[uint(7)]);\n"
+            ),
+            "{text}"
+        );
+        for absent in ["min(uint(", "__gust_zero"] {
+            assert!(!text.contains(absent), "{absent}\n{text}");
+        }
     }
 
     #[test]

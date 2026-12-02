@@ -1652,8 +1652,12 @@ pub(crate) struct GpuSuitePin {
 /// hand-built bind group of `as_binding()` shows a pooled `GpuVec`'s live length), so the number of `test result:`
 /// lines is unchanged. The 760 is the count the whole Gpu suite printed on the RTX 5090 (78 lines, 0 failed). The
 /// Radeon 890M half is owed.
+///
+/// Slice m14.wgname: 760 over 78 became 761 over 78. It adds one test to the existing `tests/workgroup_zero.rs` (a
+/// renamed `Workgroup<[T; N]>` parameter read past its length gives the clamped value), so the number of `test result:`
+/// lines is unchanged. The 761 is the count the whole Gpu suite printed on the RTX 5090. The Radeon 890M half is owed.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 760,
+    passed: 761,
     result_lines: 78,
 };
 

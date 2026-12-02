@@ -7,6 +7,10 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Fixed: on the SPIR-V route (the `spirv-route` feature), a dynamic index into a `Workgroup<[T; N]>` parameter whose
+  name GUST renames for Slang (a name of a Slang built-in such as `max`, `min` or `dot`) was not clamped to the array
+  length, so an index past the end read or wrote outside the array instead of reaching the last element as on the WGSL
+  route; it is clamped now, like every other workgroup array. Without the feature nothing changes (m14.wgname, D334).
 - Changed: `^` and `^=` are emitted as the plain operators, and the `__gust_xor` and `__gust_xor_assign` helpers are
   gone, because the pinned Slang (2026.22.1) writes `^` on `bool` as `!=` in its WGSL. Every kernel of a module that uses `^` or `^=`
   anywhere (a helper function counts) is a few lines smaller and its generated Slang text changes, so its content key

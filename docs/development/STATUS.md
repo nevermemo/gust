@@ -1743,8 +1743,15 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
     - m14.dx20d, m14.dx20e, m14.dx20f and m14.dx20g merged (DX20, no behaviour change, no D-row): the batch
       emission joined `task/emit.rs`; the call checks of the restricted-body visitor moved to `validate/calls.rs`
       and its statement and `let` checks to `validate/statements.rs` (one-line delegates, bodies verbatim); the
-      atomics regression tests moved to `tests/atomics.rs`. Opus reviews: merge, all four. Next: the matrix and
-      vector operator-overload tests leave `tests/regression.rs` (m14.dx20h).
+      atomics regression tests moved to `tests/atomics.rs`. Opus reviews: merge, all four.
+    - m14.dx20h and m14.dx20i merged (DX20, no behaviour change, no D-row): the matrix and vector operator-overload
+      tests moved to `tests/operators.rs`, and the type checks of the restricted-body visitor to
+      `validate/type_checks.rs`. Opus reviews: merge, both. Next: the arrays tests (m14.dx20j, with the operators
+      review's leftovers) and the control-flow checks (m14.dx20k).
+    - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
+      its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
+      fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target
+      directory (m14.rflip). The 890M half is owed.
     - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
       guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
       2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no

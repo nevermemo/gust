@@ -25,14 +25,17 @@ test module; do not mix that mechanical move with behavior changes. The Result m
 done (m14.dx20, now `crates/gust-macros/src/tests/result.rs`), and so is the Option
 move (m14.dx20c, now `crates/gust-macros/src/tests/option.rs`). The atomics
 regressions moved too (m14.dx20f, now `crates/gust-macros/src/tests/atomics.rs`). The
-`task.rs` split of the plan emission (the fused kernel, the kernel body statements,
-the host function and the value of the call, for a single stage and for a stage of a
-batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). Macro validation by concern
-has started: the call checks of the restricted-body visitor (`visit_expr_call` and
-`visit_expr_method_call`) moved from `validate/visit_impl.rs` to `validate/calls.rs`
-(m14.dx20e), and its statement and `let` checks (`visit_stmt` and `visit_local`) to
-`validate/statements.rs` (m14.dx20g); the next candidate is another concern of
-`validate/visit_impl.rs`.
+matrix and vector operator overloads followed (m14.dx20h, now
+`crates/gust-macros/src/tests/operators.rs`). The `task.rs` split of the plan emission
+(the fused kernel, the kernel body statements, the host function and the value of the
+call, for a single stage and for a stage of a batch, now `task/emit.rs`) is done
+(m14.dx20b, m14.dx20d). Macro validation by concern has started: the call checks of
+the restricted-body visitor (`visit_expr_call` and `visit_expr_method_call`) moved
+from `validate/visit_impl.rs` to `validate/calls.rs` (m14.dx20e), its statement
+and `let` checks (`visit_stmt` and `visit_local`) to `validate/statements.rs`
+(m14.dx20g), and its type checks (`visit_type_path`, `visit_type_array`,
+`visit_type_slice` and `visit_type_tuple`) to `validate/type_checks.rs` (m14.dx20i);
+the next candidate is another concern of `validate/visit_impl.rs`.
 
 ## Later engine proofs
 

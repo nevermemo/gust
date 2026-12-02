@@ -278,8 +278,9 @@ pub(crate) fn emit_kernel_in(
     // The `Workgroup<[T; N]>` parameters (name, Slang element type, length), for the guards of the SPIR-V route.
     let mut workgroup_arrays: Vec<guards::WorkgroupArray> = Vec::new();
     for argument in &kernel.sig.inputs {
-        let (name, ty) = typed_argument(argument)?;
-        let name = emit_ident(name);
+        let (rust_ident, ty) = typed_argument(argument)?;
+        let rust_name = rust_ident.unraw().to_string();
+        let name = emit_ident(rust_ident);
         let flavor = parameter_flavor_in(stage, ty);
         match flavor {
             ParameterFlavor::Invocation => invocation = Some(name),
@@ -292,6 +293,7 @@ pub(crate) fn emit_kernel_in(
                 writeln!(output, "groupshared {element_type} {name}[{length}];").unwrap();
                 workgroup_arrays.push(guards::WorkgroupArray {
                     name: name.clone(),
+                    rust_name,
                     element: element_type,
                     length,
                 });
@@ -474,7 +476,7 @@ pub(crate) fn emit_kernel_in(
     // Only with the guards on: with them off the tables, and with them every diagnostic and text, are what they were.
     for array in workgroup_arrays.iter().filter(|_| guards::enabled()) {
         kernel_arrays
-            .entry(array.name.clone())
+            .entry(array.rust_name.clone())
             .or_insert(Some(array.length));
     }
     let _arrays = ArrayScope::enter(kernel_arrays);

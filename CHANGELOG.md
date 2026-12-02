@@ -7,6 +7,21 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Encoded frames stop re-recording every parameter (m14.s2cs, D318): a frame recorded into a caller's encoder
+  (`FrameRun::encode`) used to record again, in every later frame, the extent records of each parameter that an encoded
+  frame had set, until a frame made by `submit` cleared the list. Now the parameters of a reported frame are recorded
+  again only until the epoch word of that frame, or of a later one, says that its encoder ran; the device is asked
+  without waiting (on the CPU twin the answer is known at the next frame, on the GPU a few frames later). A stream of
+  encoded frames that reserves no ticket and reads through a `View` therefore stops recording parameters it has
+  already put on the device. A frame that was dropped or failed needs a frame after it, and a refused one is never
+  confirmed. New provided, hidden method `BatchDevice::encoder_ran` (default `None`: the stale parameters are then
+  recorded in every frame, as before, and up to four submissions are kept alive). `FrameRun::encode` and `submit` may
+  now poll the device (at most one non-blocking poll per watched frame), which runs the mapping and work-done
+  callbacks of other users of the device on the calling thread. Behaviour change: a dropped or refused encoder that is
+  submitted after a later frame was begun (which breaks the order rule of D258) can now leave a parameter wrong until
+  its next `set`; the next frame no longer repairs it. Speed: on the RTX 5090, dev profile: 8 stale stages cost 1.79 ms
+  against 0.97 ms per frame with the fix, 32 stages 4.64 ms against 1.64 ms; not slower than a stream that uses
+  `submit()` (nine rounds, median ratio 1.023 and 0.994, bound 1.03); the Radeon 890M half is owed.
 - The generic form of a read-only column group (m14.c1g, D317): a generic kernel with an instance list may take `keys:
   Columns<K>` with `K` a type parameter (also spelled `gust::Columns<K>`). Each instance is lowered as the kernel
   written by hand over its own struct, so `place_a(K = KeyA)` and `place_b(K = KeyB)` bind the columns of `KeyA` and of
@@ -308,7 +323,8 @@ breaks existing code bumps the minor version, and the promise is described in th
   1.02 at 2^20 (three runs, D269). One-machine figures, not a speed claim (D189). New public names: `gust::batch::Encoded`
   and `gust::cpu::CpuEncoder`. Follow-up (m14.s2cf): a frame recorded into a caller's encoder records again only the
   extent records of the stages whose parameters were set in it or left stale by an earlier such frame (a frame made by
-  `submit` clears the list), counted by a hidden counter for tests; the names of the eight CPU twin tests of the
+  `submit` clears the list; since m14.s2cs it is also cleared once the device says that the encoder of that frame or of
+  a later one ran), counted by a hidden counter for tests; the names of the eight CPU twin tests of the
   frames-in-flight and encode scenarios, and of two for these follow-ups, are required by `check-cpu`, and xtask's
   pin check now reads a package's `tests/` folder too; a dropped CPU frame whose submission failed after its records
   ran also marks its parameters stale; the retirement of a staging buffer is counted on the GPU. Radeon 890M only;

@@ -358,6 +358,21 @@ impl HeadlessDevice {
         }
     }
 
+    /// Whether the encoder of a frame recorded into a caller's encoder ran whole, asked without waiting: the epoch word
+    /// if its read has landed, else after one non-blocking poll of the device (the callbacks of the mappings run in a
+    /// poll). The batch's own submission has no epoch: it is assumed to have run, as `submit` always did, and not
+    /// checked. A failed mapping is `Some(false)`, the safe answer.
+    pub(super) fn encoder_ran_of(&self, submission: &GpuSubmission) -> Option<bool> {
+        let Some(epoch) = submission.epoch.as_ref() else {
+            return Some(true);
+        };
+        let word = epoch.peek().or_else(|| {
+            let _ = self.device.poll(wgpu::PollType::Poll);
+            epoch.peek()
+        });
+        word.map(|word| word.unwrap_or(false))
+    }
+
     /// A future that completes when `submission` has run: the queue's callback of that submission, completed while the
     /// future's polls poll the device (as a read-back's mapping is). It never waits.
     pub(super) fn completion_of(
@@ -443,6 +458,14 @@ impl Epoch {
             landed.done.finish();
         });
         epoch
+    }
+
+    /// What the word said, if it has been read: nothing is registered and nothing waits.
+    pub(super) fn peek(&self) -> Option<Result<bool, String>> {
+        self.outcome
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Whether the encoder ran, once the word has been read.

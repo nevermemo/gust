@@ -10,9 +10,10 @@
 //! views are per kernel.
 //!
 //! The pass runs in [`super::prepare_user_module`] after the instances of a generic kernel (slice m14.g1) and before
-//! [`super::variant::lower`] and [`super::pad::apply`]. The generic form of a group (`Columns<K>` in a generic kernel)
-//! is not available yet: the signature rule of m14.g1 (`validate::generics`) refuses `Columns<K>` in a generic kernel
-//! with GUST-E0114 before this pass runs, until a later round allows it there. The pass lowers the `#[kernel]` and
+//! [`super::variant::lower`] and [`super::pad::apply`]. The generic form of a group (`Columns<K>` in a generic kernel,
+//! slice m14.c1g) needs no code of its own here: the signature rule of m14.g1 (`validate::generics`) admits a bare `K`
+//! as the view, the instance pass replaces it by each instance's struct, and this pass lowers each instance as the
+//! kernel written by hand; an error of the pass names that kernel (the instance's own name). The pass lowers the `#[kernel]` and
 //! `#[variant]` functions of a module and refuses every other place a `Columns<..>` type could stand (GUST-E0129), so
 //! that no `Columns` type ever reaches the validator, where it would read as a value parameter. The generated names are
 //! host-visible (descriptor, typed call order), so the naming rule is permanent surface.
@@ -222,7 +223,9 @@ pub(crate) fn lower(mut module: syn::ItemMod) -> syn::Result<(syn::ItemMod, Grou
     for item in items.iter_mut() {
         if let syn::Item::Fn(function) = item
             && function.attrs.iter().any(is_kernel_or_variant)
-            && let Some(found) = lower_kernel(function, &context)?
+            && let name = function.sig.ident.unraw().to_string()
+            && let Some(found) =
+                lower_kernel(function, &context).map_err(|error| name_the_kernel(&error, &name))?
         {
             groups.kernels.push(found);
         }
@@ -238,6 +241,20 @@ pub(crate) fn lower(mut module: syn::ItemMod) -> syn::Result<(syn::ItemMod, Grou
         }
     }
     Ok((module, groups))
+}
+
+/// The error of a kernel that the pass refused, with the kernel named: an instance of a generic kernel is a kernel of
+/// its own by the time the pass runs (slice m14.c1g), so this is the name the instance goes by. A message that already
+/// names the kernel is left as it is.
+fn name_the_kernel(error: &syn::Error, kernel: &str) -> syn::Error {
+    let quoted = format!("`{kernel}`");
+    diagnostics::map_messages(error, |text| {
+        if text.contains(&quoted) {
+            text.to_owned()
+        } else {
+            format!("{text} (in kernel {quoted})")
+        }
+    })
 }
 
 fn is_kernel_or_variant(attribute: &syn::Attribute) -> bool {
@@ -515,6 +532,11 @@ fn lower_kernel(
         );
     }
     function.sig.inputs = inputs;
+    // A column the kernel never reads is a bound buffer and an unread local of the lowered kernel; rustc would warn about it
+    // under the generated name, which the user did not write. The attribute emits nothing in the Slang.
+    function
+        .attrs
+        .push(syn::parse_quote!(#[allow(unused_variables)]));
 
     let mut rewriter = Rewriter {
         groups: &data,

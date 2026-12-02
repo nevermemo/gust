@@ -7,12 +7,18 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- The generic form of a read-only column group (m14.c1g, D3xx): a generic kernel with an instance list may take
+  `keys: Columns<K>` with `K` a type parameter (also spelled `gust::Columns<K>`). Each instance is lowered as the kernel
+  written by hand over its own struct, so `place_a(K = KeyA)` and `place_b(K = KeyB)` bind the columns of `KeyA` and of
+  `KeyB`, in the same Slang, byte for byte, as the hand-flattened kernels. `K` nested in another type
+  (`Columns<[K; N]>`, `Columns<Option<K>>`) stays GUST-E0114, and an instance whose struct a group cannot hold is
+  GUST-E0129 with the instance's kernel named. Run on the GPU (RTX 5090) bit-identical to the CPU twin and to the
+  hand-flattened kernels; the Radeon 890M half is owed.
 - A read-only column group in kernels (m14.c1, D314): a parameter `keys: Columns<K>`, with `K` a struct of the module,
   is lowered by the macro to one read-only buffer per field of `K`, named `{param}_{field}` in field order (`keys_hp`,
   `keys_ty`), and read as `let k: K = keys[i];`, `keys[i].field` or `keys.len()` with an index that is a local name, a
   literal or a field path. The lowered kernel is the hand-flattened kernel (same Slang, byte for byte), and a view
-  struct binds exactly the columns it names. The generic form (one body over several view structs) is not available
-  yet: `Columns<K>` in a generic kernel is GUST-E0114 until a later round allows it in the signature rule of m14.g1.
+  struct binds exactly the columns it names.
   A column is a 32-bit scalar, a buffer-layout vector or matrix, or a struct of the
   module (`bool` and enums are refused). A macro that names the group, such as `gpu_assert!(keys[i].hp < 64u32)`, is
   refused: read the column into a local first. New code GUST-E0129 for the column group errors (a `#[gpu_fn]`

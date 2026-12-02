@@ -2301,7 +2301,7 @@ Slang scope, which slangc refuses (section 9, measured for every `let`; not re-m
 A kernel with type parameters lists its instances on its attribute (`instances(place_a(K = KeyA), place_b(K = KeyB))`),
 each a name and a map from every type parameter to one struct or field-less enum of the module. The bounds are traits
 of the module (GUST-E0125), as for a generic helper. `T` stands as a whole type only: the element type of a `StructuredBuffer` or
-`RWStructuredBuffer` parameter, the type of a `let`, a whole value parameter (`k: T`, which is then judged as the kernel written by hand is) and any other whole type of the body that the rewrite reaches;
+`RWStructuredBuffer` parameter, the view of a read-only column group (`Columns<T>`, section 21), the type of a `let`, a whole value parameter (`k: T`, which is then judged as the kernel written by hand is) and any other whole type of the body that the rewrite reaches;
 the body uses it through the methods of its bounds. The other options of the attribute apply to every instance.
 
 ### Lowering
@@ -2438,7 +2438,7 @@ out-of-range rules. The Rust shadow (one slice, one length) cannot show the case
 ### Refused, with codes
 
 Every column-group error is `GUST-E0129` except two, where the rule of another front end fires first (a struct
-field's own errors and the portable limit, `GUST-E0746`, keep their codes), and the generic form below. `#[gpu_module]`
+field's own errors and the portable limit, `GUST-E0746`, keep their codes), and the nested-parameter case of the generic form below. `#[gpu_module]`
 lowers the group; `par_for!`, `gpu_task!` and the free `#[gpu_fn]`, which build a module of their own, refuse the
 angle-bracket spelling `Columns<..>` / `RWColumns<..>` (a closure parameter or a `let` type in their bodies). The two
 exceptions: a `Columns<..>` parameter of a `#[gpu_fn]`, the free function and the function inside a `#[gpu_module]`
@@ -2457,14 +2457,25 @@ group, and a clash of a generated name.
 assert on the local: `let hp: u32 = keys[i].hp; gpu_assert!(hp < 64u32);`. The local form is accepted with
 `GUST_DEBUG` on and off (section 20).
 
-**The generic form is not available yet.** `Columns<K>` in a generic kernel (one with `instances(..)`, section 19) is
-`GUST-E0114`: the signature rule of m14.g1 lets a bare type parameter stand only inside `StructuredBuffer` and
-`RWStructuredBuffer`, and it fires before the column pass. A later round allows `Columns` in that rule. Until then write
-one non-generic kernel per view struct.
+**The generic form (m14.c1g).** A generic kernel (one with `instances(..)`, section 19) may take `keys: Columns<K>`
+with `K` a type parameter: the signature rule admits a bare `K` as the view of a group the way it admits it as the
+element of a buffer (the spelling `Columns<K>` or `gust::Columns<K>`). The instance pass replaces `K` by each instance's
+struct, and the column pass then lowers each instance exactly as the kernel written by hand, so the instance's columns
+are the fields of its own struct: `place_a(K = KeyA)` binds `keys_hp` and `keys_ty`, `place_b(K = KeyB)` binds
+`keys_state`, `keys_ty` and `keys_weight`, and the Slang of each is byte for byte that of the hand-flattened kernel. The
+refusals are those of the non-generic form, judged per instance: an instance whose struct a group cannot hold (a `bool`
+or an enum field, a struct that is an enum) is `GUST-E0129`, and the message names the instance's own kernel (the error
+of the column pass is not given the type map of the generic kernel, so it names the instance and not the map); a scalar
+is not an instance type at all (section 19, `GUST-E0128`). `K` stays a whole type: `Columns<[K; N]>`,
+`Columns<Option<K>>` and `Columns<(K, K)>` are `GUST-E0114`, and a `K` that is both the view of a group and the
+element of a buffer in one kernel is two positions that are each allowed. The generic original is kept for rustc as the
+private `__gpu_typecheck_<name>` function, so rustc checks its body against the bounds of `K` through
+`gust::Columns<'a, K>`.
+
 
 ### Evidence
 
 Tests: the macro tests in `crates/gust-macros/src/tests/column_group.rs` (the lowering, token and Slang identity with the
 hand-flattened kernels, every refusal), the fixture `tests/fixtures/column_group.rs` and its golden, the descriptor
-check and the GPU test `crates/gust-wgpu/tests/column_group.rs` (bit-identical to the CPU twin, integer keys), and the UI
+check and the GPU test `crates/gust-wgpu/tests/column_group.rs` (bit-identical to the CPU twin, integer keys), the generic form in `crates/gust-macros/src/tests/column_group.rs` and the GPU test `crates/gust-wgpu/tests/generic_column_group.rs` (two instances over structs of different widths and types, each bit-identical to the CPU twin and to its hand-flattened kernel), and the UI
 fixtures `column-group-ok` and `column-group-refused`. The Radeon 890M half is owed: nothing here ran on it.

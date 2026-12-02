@@ -187,8 +187,8 @@ pub(crate) fn expand_in_routed(
 /// structs each instance reaches, and the generic function itself goes back as a private function for rustc, in the
 /// returned tokens beside the `#[pad]` constructors; the column groups of the kernels become one buffer per field next
 /// (m14.c1), after the instances, so that the pass reads the kernels the instances made (the generic form of a group,
-/// `Columns<K>` in a generic kernel, is not available yet: the signature rule of m14.g1 refuses it with GUST-E0114
-/// before this pass runs, until a later round allows it); the variants become kernels next (M8, D139), so that every
+/// `Columns<K>` in a generic kernel, works because the signature rule of m14.g1 admits a bare `K` as the view and
+/// each instance then reads as a hand-written kernel, slice m14.c1g); the variants become kernels next (M8, D139), so that every
 /// body is validated and lowered like any kernel; the `#[pad]` structs are padded after them (m14.pad, D239), so that the
 /// validator, the layout assertions, the `GpuPod` impls and the Slang emitter all read the padded struct; then the
 /// declared limits (before E0718, m8.f) and the validation. This is the one place a user's module is prepared:

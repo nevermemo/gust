@@ -553,7 +553,10 @@ mod tests {
         let source = render_wgpu_source(&descriptor).expect("render source");
         assert!(source.contains("pub struct PolynomialEvaluatePipeline"));
         assert!(source.contains("pub fn encode("));
-        assert!(source.contains("input.as_entire_binding()"));
-        assert!(source.contains("out.as_entire_binding()"));
+        assert!(source.contains("input: wgpu::BufferBinding<'_>,"));
+        assert!(source.contains("out: wgpu::BufferBinding<'_>,"));
+        assert!(source.contains("resource: wgpu::BindingResource::Buffer(input),"));
+        assert!(source.contains("resource: wgpu::BindingResource::Buffer(out),"));
+        assert!(!source.contains("as_entire_binding()"));
     }
 }

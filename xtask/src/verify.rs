@@ -1647,8 +1647,13 @@ pub(crate) struct GpuSuitePin {
 /// `a * b + c`), so the number of `test result:` lines is unchanged. The 759 is the count the whole Gpu suite printed on
 /// the RTX 5090 (78 lines, 0 failed): the first run passed 759 tests and failed only the pin check, and a rerun on the new
 /// pin passed. The Radeon 890M half is owed.
+///
+/// Slice m14.arrlen: 759 over 78 became 760 over 78. It adds one test to the existing `tests/gpu_vec.rs` (a
+/// hand-built bind group of `as_binding()` shows a pooled `GpuVec`'s live length), so the number of `test result:`
+/// lines is unchanged. The 760 is the count the whole Gpu suite printed on the RTX 5090 (78 lines, 0 failed). The
+/// Radeon 890M half is owed.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 759,
+    passed: 760,
     result_lines: 78,
 };
 

@@ -106,6 +106,12 @@ fn renders_descriptor_specific_wgpu_source() {
     assert!(source.contains("pub fn encode("));
     assert!(source.contains("binding: 0,"));
     assert!(source.contains("read_only: false"));
+    assert!(source.contains("out: wgpu::BufferBinding<'_>,"), "{source}");
+    assert!(
+        source.contains("resource: wgpu::BindingResource::Buffer(out),"),
+        "{source}"
+    );
+    assert!(!source.contains("as_entire_binding()"), "{source}");
     assert!(source.contains("gust::slang::compile_wgsl"));
     assert!(source.contains("gust::artifact::verify_artifact(descriptor, artifact)"));
     assert!(source.contains("artifact.format == gust::Format::Wgsl"));
@@ -516,4 +522,12 @@ fn the_generated_host_text_names_the_std140_rule_and_the_uniform_binding_of_a_un
         "{source}"
     );
     assert!(!source.contains("BufferBindingType::Storage"), "{source}");
+    assert!(
+        source.contains("factor: wgpu::BufferBinding<'_>,"),
+        "{source}"
+    );
+    assert!(
+        source.contains("resource: wgpu::BindingResource::Buffer(factor),"),
+        "{source}"
+    );
 }

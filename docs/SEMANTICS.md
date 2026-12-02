@@ -1186,7 +1186,12 @@ numbers of this page are kept, so this section carries the number 5a.
   `BufferLength` instead; and a node with a zero y or z axis is refused, not `Ok` as in every other path. Graph nodes
   with a y or z extent are a follow-up. The host code that `render_wgpu_source` generates takes `element_count: u32`
   for a kernel with a one-dimensional workgroup (no y or z extent can be given to it) and `extent: [u32; 3]` for a
-  kernel with a two- or three-dimensional workgroup; it checks no launch limit.
+  kernel with a two- or three-dimensional workgroup; it checks no launch limit. Each buffer parameter (storage and
+  uniform) is a `wgpu::BufferBinding<'_>` bound as `wgpu::BindingResource::Buffer(..)` (m14.arrlen, D330): a GUST
+  buffer passes `buffer.as_binding()` and a `GpuVec` passes `vec.as_buffer().as_binding()`, so a kernel's
+  `arrayLength` is the live length and not the pooled size class; a uniform passes
+  `uniform.as_wgpu_buffer().as_entire_buffer_binding()`, and so does a raw `wgpu::Buffer` of exactly its data's size
+  (`buffer.as_entire_buffer_binding()`). Textures and samplers are unchanged. The rendered text is not compiled or run anywhere in the repository.
 - **A device shared with a renderer (m14.devshare.1, D247, D248).** `HeadlessDevice::adopt` wraps a device the caller
   opened, so that a renderer presents from the device GUST runs on. Surface, adapter, device and queue must come from
   one `wgpu::Instance`: a device from another instance given to `Surface::configure` panics inside wgpu-core, or

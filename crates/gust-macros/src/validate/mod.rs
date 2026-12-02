@@ -13,8 +13,9 @@
 //! - `items`: struct and enum declarations
 //! - `functions`: function items and the workgroup rules
 //! - `closures`: closure checks and capture scans
-//! - `visitor`, `visitor_checks`, `visit_impl`, `calls` and `statements`: the restricted-body visitor (state and
-//!   `match` checks; the other checks; the `Visit` implementation; the call checks; the statement and `let` checks)
+//! - `visitor`, `visitor_checks`, `visit_impl`, `calls`, `statements` and `type_checks`: the restricted-body visitor
+//!   (state and `match` checks; the other checks; the `Visit` implementation; the call checks; the statement and `let`
+//!   checks; the type checks)
 //! - `barrier`, `callgraph`, `classify`, `const_arrays`, `generics`, `limits`, `traits`: existing rules and tables
 
 use std::collections::{HashMap, HashSet};
@@ -50,6 +51,7 @@ mod tables;
 #[cfg(test)]
 mod tests;
 pub(crate) mod traits;
+mod type_checks;
 mod visit_impl;
 mod visitor;
 mod visitor_checks;

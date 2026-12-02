@@ -597,7 +597,11 @@ test module; do not mix that mechanical move with behavior changes.
   search still sees module methods only, not atomics; refusing an atomic in both the index and the value would
   replace the note (and the form was not run on a GPU in m9.z, only read in slangc's WGSL).
 - Remove `__gust_xor`: with Slang 2026.22 (#14324) bool `^` is valid WGSL from naga's view; emit `^` directly and
-  re-bless the goldens that change (D173). Done (m14.xorrm, D3xx).
+  re-bless the goldens that change (D173). Done (m14.xorrm, D3xx); needs slangc 2026.22 or newer, so release/0.1
+  (2026.20) must not take it.
+- Let `^=` match `+=` in the E0421 rule (`validate/visit_impl.rs`): measure the evaluation order of the plain `^=` on an
+  indexed place with a `&mut self` call on the right with a GPU order test, then drop `BitXorAssign` from the rule and
+  from the difftest generator (`tests/difftest/src/generator/array_gen.rs`, which mirrors it).
 - m9.x1 nits (the compiler-tag check now reads the `{` lines of `crates/cargo-gust/src/testdata/schema3/expected.txt`
   and counts a tagged file that is not UTF-8 or holds a NUL as a problem, m9.z): a JSON top level that is not an
   object passes the tag check; no test shows that `lint_tracked_files` calls it (the pure `compiler_tag_check` is

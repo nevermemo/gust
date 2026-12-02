@@ -4079,7 +4079,8 @@ fn xor_lowers_to_the_plain_operator() {
     assert!(source.contains("((a & b) | a)"), "{source}");
     assert!(!source.contains("__gust_xor"), "{source}");
 
-    // One module per operand type: no helper in the text, and the operator is where the source put it.
+    // One module per operand type: no helper in the text, and the operator is where the source put it. The macro sees
+    // syntax and not types, so the text is the same for the three; the loop pins that no type brings a helper back.
     for (ty, one, two) in [
         ("bool", "true", "false"),
         ("int", "1i32", "2i32"),

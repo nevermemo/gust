@@ -760,9 +760,9 @@ impl<'ast> Visit<'ast> for RestrictedVisitor {
         }
         // `/=` and `%=` lower to the `inout` helpers `__gust_div_assign` and `__gust_rem_assign`, and slangc computes
         // the index of an indexed place before the value: `out[c.n] /= c.next()` would change another element than
-        // Rust (re-check m9.a2 R1). `^=` was an `inout` helper too until m14.xorrm and stays in the rule, since the
-        // plain `^=` has not been probed for the evaluation order of its two sides. A place with no
-        // index (`e.n /= e.bump()`) has no address to compute early and stays accepted.
+        // Rust (re-check m9.a2 R1). `^=` is the plain operator since m14.xorrm and stays in the rule only as a
+        // conservative refusal until its evaluation order is measured (the difftest generator mirrors it in
+        // `array_gen.rs`). A place with no index (`e.n /= e.bump()`) has no address to compute early and stays accepted.
         if matches!(
             binary.op,
             syn::BinOp::DivAssign(_) | syn::BinOp::RemAssign(_) | syn::BinOp::BitXorAssign(_)
@@ -773,7 +773,7 @@ impl<'ast> Visit<'ast> for RestrictedVisitor {
                 Code::ForBoundSideEffect,
                 call,
                 &format!(
-                    "the value of `/=`, `%=` or `^=` on an indexed place calls `.{}(..)`, which takes `&mut self`: these operators lower to an `inout` helper and Slang computes the index before the call, so another element than Rust's would change; call the method first (`let v = c.next(); out[i] /= v;`)",
+                    "the value of `/=`, `%=` or `^=` on an indexed place calls `.{}(..)`, which takes `&mut self`: Slang computes the index before the call (`/=` and `%=` lower to an `inout` helper; `^=` stays in this rule until its order is measured), so another element than Rust's would change; call the method first (`let v = c.next(); out[i] /= v;`)",
                     call.method.unraw()
                 ),
             );

@@ -1,6 +1,7 @@
 //! `bool ^ bool`, `bool ^= bool` and the other boolean binary operators on the GPU (slice fx.bxor).
 //!
-//! WGSL defines `^` only on integers, so a `bool ^` passed through to slangc fails at shader creation. The kernel
+//! WGSL defines `^` only on integers; Slang 2026.22 and newer writes a `bool ^` as `!=` (before m14.xorrm the emitter
+//! used `__gust_xor` helpers for that). The kernel
 //! computes every input pair of each operator in both spellings, next to integer `^` and `^=` that must keep their
 //! meaning. The expected values are Rust literals worked out by hand, and the CPU twin must agree with them too.
 

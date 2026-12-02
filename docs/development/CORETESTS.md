@@ -418,7 +418,7 @@ What the runs show and what they do not:
 - Both adapters converted 16777217 and -16777217 to the nearest even neighbour (16777216 and -16777216), which is the
   twin's value; the set also accepts 16777218 and -16777218, and neither adapter used that slack. This is an
   observation of two adapters, not a bound, and it changes no label of `docs/SEMANTICS.md` section 2.
-- CT-30 (`bool ^`) runs on both adapters, which is the regression for the `__gust_xor` lowering.
+- CT-30 (`bool ^`) runs on both adapters, which is the regression for `^` on `bool`.
 - Nothing here changes a statement of `docs/SEMANTICS.md`; the values are inside the defined domain, so a difference on
   any adapter would have been a failure to investigate, not a second observation.
 

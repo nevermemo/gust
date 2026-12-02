@@ -1,5 +1,6 @@
 //! What a [`TaskPlan`] makes of itself (m14.dx20b, a split of `task.rs`): the fused kernel of two stages, the statements
-//! of the kernel body, the type items, the markers, and the host function and the value of the call.
+//! of the kernel body, the type items, the markers, and the host function and the value of the call, for a single stage
+//! and for a stage of a batch.
 
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
@@ -7,7 +8,7 @@ use syn::{ext::IdentExt as _, visit_mut::VisitMut};
 
 use super::{
     ChainLocal, ChainReads, DeferredStores, Extent, OUT, OUT2, Second, TaskPlan, VAL, WIN,
-    batch_form, enum_decoder, find_name, mentions_name, mentions_return,
+    batch_form, enum_decoder, find_name, mentions_name, mentions_return, rank_type, width_name,
 };
 use crate::par_for::{Binding, Kind, Plan, Scalar};
 
@@ -460,7 +461,7 @@ impl TaskPlan {
             .expect("the plan holds the output binding")
     }
 
-    pub(super) fn output_element(&self, plan: &Plan) -> TokenStream {
+    fn output_element(&self, plan: &Plan) -> TokenStream {
         match &self.output(plan).kind {
             Kind::Slice { element, .. } => element.host.clone(),
             _ => unreachable!("the output of a stage is a slice binding"),
@@ -744,6 +745,526 @@ impl TaskPlan {
                 ::gust::task::Task::new(move || {
                     #module::__gust_task(#device, #(#shape_arguments,)* #(#arguments),*)
                 })
+            }
+        }
+    }
+}
+
+fn scalar_tokens(scalar: Scalar) -> TokenStream {
+    match scalar {
+        Scalar::U32 => quote!(::core::primitive::u32),
+        Scalar::I32 => quote!(::core::primitive::i32),
+        Scalar::F32 => quote!(::core::primitive::f32),
+        Scalar::Bool => quote!(::core::primitive::bool),
+    }
+}
+
+fn binding_of<'a>(plan: &'a Plan, name: &syn::Ident) -> &'a Binding {
+    plan.bindings
+        .iter()
+        .find(|binding| binding.name == *name)
+        .expect("the plan holds every capture")
+}
+
+impl TaskPlan {
+    /// The host function of a stage of a batch, in the module of its kernel: it takes the handles and parameters the
+    /// stage captures, makes the extent record and its uniform, and seals the kernel call into the batch
+    /// (`StageDraft::finish`). The record is made again, from the parameters' values, when a frame sets one of them.
+    fn batch_items(&self, plan: &Plan) -> TokenStream {
+        let batch = self.batch.as_ref().expect("a stage of a batch");
+        let record = format_ident!("{}", "__GustExtent");
+        let count = proc_macro2::Literal::usize_unsuffixed(1 + plan.buffers().count());
+        let output_element = self.output_element(plan);
+        let output_rank = rank_type(self.rank);
+        let out = format_ident!("{}", OUT);
+        let out2 = format_ident!("{}", OUT2);
+        let fused = self.second.as_deref();
+        let output2_element = fused.map(|_| match &binding_of(plan, &out2).kind {
+            Kind::Slice { element, .. } => element.host.clone(),
+            _ => unreachable!("the second output of a fused stage is a slice binding"),
+        });
+        let abandon = if fused.is_some() {
+            quote!(__gust_draft.abandon_pair())
+        } else {
+            quote!(__gust_draft.abandon())
+        };
+        let returns = match &output2_element {
+            Some(second) => quote!((
+                ::gust::batch::Stage<#output_element, #output_rank>,
+                ::gust::batch::Stage<#second, #output_rank>
+            )),
+            None => quote!(::gust::batch::Stage<#output_element, #output_rank>),
+        };
+        let finish_head = match &output2_element {
+            Some(second) => {
+                quote!(finish_pair::<#output_element, #second, #output_rank, run, _, #count>)
+            }
+            None => quote!(finish::<#output_element, #output_rank, run, _, #count>),
+        };
+        // The buffers each stage of a fused kernel reads, by their numbers (the order the stage bound them in).
+        let fused_reads = fused.map(|second| {
+            let ids = |names: &[syn::Ident]| -> Vec<TokenStream> {
+                names
+                    .iter()
+                    .map(|name| {
+                        let index = plan
+                            .buffers()
+                            .position(|(buffer, ..)| buffer == name)
+                            .expect("a read handle is a binding of the stage");
+                        quote!(__gust_ids[#index])
+                    })
+                    .collect()
+            };
+            let (first, next) = (ids(&second.first_reads), ids(&second.second_reads));
+            quote!(__gust_draft.fused_reads(&[#(#first),*], &[#(#next),*]);)
+        });
+        let element_of = |name: &syn::Ident| match &binding_of(plan, name).kind {
+            Kind::Slice { element, .. } => element.host.clone(),
+            _ => unreachable!("a handle is a slice binding"),
+        };
+        let scalar_of = |name: &syn::Ident| match binding_of(plan, name).kind {
+            Kind::Scalar(scalar) => scalar,
+            _ => unreachable!("a parameter is a scalar binding"),
+        };
+        let param_id = |name: &syn::Ident| format_ident!("__gust_p_{}", name.unraw());
+
+        let view_parameters = batch.views.iter().map(|view| {
+            let element = match &self.deferred {
+                // The writer's kernel binds the target's name as the bins' `u32` words; its host function takes the
+                // target's own handle.
+                Some(deferred) if !deferred.sync && view.name == deferred.target => {
+                    self.output_element(plan)
+                }
+                _ => element_of(&view.name),
+            };
+            let (name, rank) = (&view.name, rank_type(view.rank));
+            quote!(#name: &::gust::batch::Stage<#element, #rank>)
+        });
+        // An enum parameter is generic: the user's own type, which the stage's module cannot name (it declares a copy of
+        // the enum under the same name), is whatever the call passes, and the bound is the derive's trait.
+        let enum_generic = |name: &syn::Ident| {
+            let position = batch
+                .enum_params
+                .iter()
+                .position(|(param, _)| param == name)
+                .expect("an enum parameter has a generic");
+            format_ident!("__GustP{}", position)
+        };
+        let enum_generics: Vec<syn::Ident> = batch
+            .enum_params
+            .iter()
+            .map(|(name, _)| enum_generic(name))
+            .collect();
+        let param_parameters = batch.params.iter().map(|name| {
+            let ty = if batch.is_enum(name) {
+                let generic = enum_generic(name);
+                quote!(#generic)
+            } else {
+                scalar_tokens(scalar_of(name))
+            };
+            quote!(#name: &::gust::batch::Param<#ty>)
+        });
+        let scalar_parameters = batch.scalars.iter().map(|name| {
+            let ty = scalar_tokens(scalar_of(name));
+            quote!(#name: #ty)
+        });
+        let bounds = plan.buffers().map(|(_, _, element, _)| {
+            let element = &element.host;
+            quote!(<__GustD as ::gust::map::MapHost>::Buffer<#element>: 'static,)
+        });
+        let locals: Vec<syn::Ident> = (0..plan.buffers().count())
+            .map(|index| format_ident!("__gust_b{}", index))
+            .collect();
+        let acquire = plan
+            .buffers()
+            .zip(&locals)
+            .map(|((name, _, element, _), local)| {
+                let element = &element.host;
+                if let Some(deferred) = self
+                    .deferred
+                    .as_ref()
+                    .filter(|deferred| !deferred.sync && *name == deferred.target)
+                {
+                    let target = &deferred.target;
+                    quote!(let #local = __gust_draft.deferred_win(#target);)
+                } else if let Some(deferred) = self
+                    .deferred
+                    .as_ref()
+                    .filter(|deferred| deferred.sync && *name == WIN)
+                {
+                    let target = &deferred.target;
+                    quote!(let #local = __gust_draft.deferred_win(#target);)
+                } else if *name == out {
+                    quote!(let #local = __gust_draft.output::<#element>();)
+                } else if let (Some(second), true) = (fused, *name == out2) {
+                    let second_name = &second.name;
+                    quote!(let #local = __gust_draft.output_named::<#element>(#second_name);)
+                } else if batch
+                    .views
+                    .iter()
+                    .any(|view| view.name == *name && view.scatter)
+                {
+                    quote!(let #local = __gust_draft.scatter_target(#name);)
+                } else if batch
+                    .views
+                    .iter()
+                    .any(|view| view.name == *name && view.target)
+                {
+                    quote!(let #local = __gust_draft.target(#name);)
+                } else {
+                    quote!(let #local = __gust_draft.view(#name);)
+                }
+            });
+        let param_ids = batch.params.iter().map(|name| {
+            let id = param_id(name);
+            quote!(let #id = __gust_draft.param(#name);)
+        });
+        // The number of each 2-D view's buffer, taken when the stage is recorded; the width is read from the frame's
+        // extents each time the record is made, so a resize changes it.
+        let width_ids = batch
+            .views
+            .iter()
+            .filter(|view| view.rank == 2)
+            .map(|view| {
+                let (name, id) = (
+                    &view.name,
+                    format_ident!("__gust_wid_{}", view.name.unraw()),
+                );
+                quote!(let #id = #name.index();)
+            });
+        let width_lets = batch
+            .views
+            .iter()
+            .filter(|view| view.rank == 2)
+            .map(|view| {
+                let (width, id) = (
+                    width_name(&view.name),
+                    format_ident!("__gust_wid_{}", view.name.unraw()),
+                );
+                quote!(let #width = __gust_values.dims(#id)[0];)
+            });
+        let remade = plan
+            .buffers()
+            .enumerate()
+            .map(|(index, (_, _, element, _))| {
+                let element = &element.host;
+                quote!(__gust_layout.buffer::<__GustD, #element>(__gust_ids[#index]))
+            });
+        let scalar_fields = plan.scalars().map(|(name, scalar)| {
+            let value = if batch.is_enum(name) {
+                let (id, generic) = (param_id(name), enum_generic(name));
+                quote!(::gust::GpuEnum::to_word(__gust_values.get::<#generic>(#id)))
+            } else if batch.params.contains(name) {
+                let (id, ty) = (param_id(name), scalar_tokens(scalar));
+                quote!(__gust_values.get::<#ty>(#id))
+            } else {
+                // A host scalar, or the width local of a 2-D view: a local of the function with the field's name.
+                quote!(#name)
+            };
+            if scalar == Scalar::Bool {
+                quote!(#name: ::core::primitive::u32::from(#value))
+            } else {
+                quote!(#name: #value)
+            }
+        });
+        let pads = (0..(4 - (3 + plan.scalars().count()) % 4) % 4).map(|index| {
+            let pad = format_ident!("__gust_pad{}", index);
+            quote!(#pad: 0u32)
+        });
+        let resources = locals
+            .iter()
+            .map(|local| quote!(::gust::Independent(&**#local)));
+        let some_locals = locals
+            .iter()
+            .map(|local| quote!(::core::option::Option::Some(#local),));
+
+        // Where the stage's extents come from: the buffer it writes, or (a scatter stage, whose targets are not its
+        // rows) the rule of its own shape.
+        let scatter = !self.scatter.is_empty();
+        let (extents_let, dims_of_values, dims_of_layout) = if scatter {
+            (
+                quote!(let __gust_extents = __gust_draft.extents();),
+                quote!(__gust_extents.dims(__gust_values)),
+                quote!(__gust_extents.dims_in(__gust_layout)),
+            )
+        } else {
+            (
+                quote!(let __gust_write = __gust_draft.written();),
+                quote!(__gust_values.dims(__gust_write)),
+                quote!(__gust_layout.dims(__gust_write)),
+            )
+        };
+
+        // The update and the remake closures are the same for a counted stage, which also checks and hands over its count.
+        let counted_index = plan.options.count.as_ref().map(|name| {
+            plan.buffers()
+                .position(|(buffer, ..)| buffer == name)
+                .expect("the count is a binding of the stage")
+        });
+        let (require_count, counted_bounds) = match counted_index {
+            Some(index) => (
+                quote! {
+                    __gust_draft.require_count(__gust_ids[#index]);
+                    if !__gust_draft.ok() {
+                        return __gust_draft.abandon();
+                    }
+                },
+                quote!(+ ::gust::batch::CountedDevice + ::gust::Run<run_args, 3>),
+            ),
+            None => (TokenStream::new(), TokenStream::new()),
+        };
+        let finish = match counted_index {
+            Some(index) => {
+                let count_local = &locals[index];
+                let workgroup = proc_macro2::Literal::u32_suffixed(plan.workgroup[0]);
+                quote! {
+                    let __gust_count = ::std::sync::Arc::clone(&#count_local);
+                    __gust_draft.finish_counted::<#output_element, #output_rank, run, run_args, _, #count, 3>(
+                        (__gust_uniform, #(#locals,)*),
+                        __gust_count,
+                        __gust_x,
+                        #workgroup,
+                        |__gust_keep, __gust_extent| {
+                            let (__gust_uniform, #(#locals,)*) = __gust_keep;
+                            run::call_extent(__gust_extent, &**__gust_uniform, #(#resources,)*)
+                        },
+                        |__gust_keep, __gust_grid| {
+                            let (__gust_uniform, #(#locals,)*) = __gust_keep;
+                            run_args::call_extent(
+                                ::gust::Extent::new(1u32, 1u32, 1u32),
+                                &**__gust_uniform,
+                                ::gust::Independent(&**#count_local),
+                                ::gust::Independent(__gust_grid),
+                            )
+                        },
+                        move |__gust_device, __gust_frame, __gust_values| {
+                            ::gust::batch::BatchDevice::frame_uniform(
+                                __gust_device,
+                                __gust_frame,
+                                &__gust_rewritten,
+                                __gust_record(__gust_values),
+                            )
+                        },
+                        // The same stage over the buffers of a resized frame: the new capacity and the new buffers.
+                        move |__gust_layout| {
+                            let [__gust_nx, __gust_ny] = #dims_of_layout;
+                            #[cfg(not(target_arch = "wasm32"))]
+                            {
+                                if let ::core::result::Result::Err(__gust_error) =
+                                    __gust_check_cap::<__GustD>(::gust::Extent::new(__gust_nx, __gust_ny, 1u32))
+                                {
+                                    return ::core::result::Result::Err(
+                                        ::gust::batch::Error::Device(__gust_error),
+                                    );
+                                }
+                            }
+                            ::core::result::Result::Ok((
+                                (::std::sync::Arc::clone(&__gust_again), #(#remade,)*),
+                                __gust_layout.buffer::<__GustD, u32>(__gust_ids[#index]),
+                                __gust_nx,
+                            ))
+                        },
+                    )
+                }
+            }
+            None => quote! {
+                __gust_draft.#finish_head(
+                    (__gust_uniform, __gust_extent, #(#locals,)*),
+                    |__gust_keep| {
+                        let (__gust_uniform, __gust_extent, #(#locals,)*) = __gust_keep;
+                        run::call_extent(*__gust_extent, &**__gust_uniform, #(#resources,)*)
+                    },
+                    move |__gust_device, __gust_frame, __gust_values| {
+                        ::gust::batch::BatchDevice::frame_uniform(
+                            __gust_device,
+                            __gust_frame,
+                            &__gust_rewritten,
+                            __gust_record(__gust_values),
+                        )
+                    },
+                    // The same stage over the buffers of a resized frame: the new extent and the new buffers.
+                    move |__gust_layout| {
+                        let [__gust_nx, __gust_ny] = #dims_of_layout;
+                        let __gust_extent = ::gust::Extent::new(__gust_nx, __gust_ny, 1u32);
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            if let ::core::result::Result::Err(__gust_error) =
+                                __gust_check_cap::<__GustD>(__gust_extent)
+                            {
+                                return ::core::result::Result::Err(
+                                    ::gust::batch::Error::Device(__gust_error),
+                                );
+                            }
+                        }
+                        ::core::result::Result::Ok((
+                            ::std::sync::Arc::clone(&__gust_again),
+                            __gust_extent,
+                            #(#remade,)*
+                        ))
+                    },
+                )
+            },
+        };
+
+        quote! {
+            /// Record the stage into the batch being built: seal its kernel call and return the handle of its result.
+            #[doc(hidden)]
+            #[allow(clippy::too_many_arguments)]
+            pub fn __gust_batch<'__gust_b, __GustD #(, #enum_generics)*>(
+                mut __gust_draft: ::gust::batch::StageDraft<'__gust_b, __GustD>,
+                #(#view_parameters,)*
+                #(#param_parameters,)*
+                #(#scalar_parameters,)*
+            ) -> #returns
+            where
+                __GustD: ::gust::batch::BatchDevice + __GustPfHost + ::gust::Run<run, #count> #counted_bounds,
+                #(#enum_generics: ::gust::GpuEnum,)*
+                #(#bounds)*
+            {
+                let __gust_dims = __gust_draft.dims();
+                let (__gust_x, __gust_y) = (__gust_dims[0], __gust_dims[1]);
+                #(#acquire)*
+                #(#param_ids)*
+                #(#width_ids)*
+                if !__gust_draft.ok() {
+                    return #abandon;
+                }
+                let (#(#some_locals)*) = (#(#locals,)*) else {
+                    return #abandon;
+                };
+                #extents_let
+                let __gust_ids = __gust_draft.bound();
+                #fused_reads
+                #require_count
+                let __gust_extent = ::gust::Extent::new(__gust_x, __gust_y, 1u32);
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    if let ::core::result::Result::Err(__gust_error) = __gust_check_cap::<__GustD>(__gust_extent) {
+                        __gust_draft.fail_map(__gust_error);
+                        return #abandon;
+                    }
+                }
+                // The extent record is made from the frame's extents and parameters, so a resize changes it.
+                let __gust_record = move |__gust_values: &::gust::batch::Values| {
+                    let [__gust_x, __gust_y] = #dims_of_values;
+                    #(#width_lets)*
+                    #record {
+                        __gust_ex: __gust_x,
+                        __gust_ey: __gust_y,
+                        __gust_ez: 1u32,
+                        #(#scalar_fields,)*
+                        #(#pads,)*
+                    }
+                };
+                let __gust_device = __gust_draft.device();
+                // The uniform is shared by the stage and its update; the CPU twin's is single-threaded.
+                #[allow(clippy::arc_with_non_send_sync)]
+                let __gust_uniform = match <__GustD as __GustPfHost>::__gust_uniform(
+                    &*__gust_device,
+                    __gust_record(&__gust_draft.values()),
+                ) {
+                    ::core::result::Result::Ok(uniform) => ::std::sync::Arc::new(uniform),
+                    ::core::result::Result::Err(__gust_error) => {
+                        __gust_draft.fail_map(__gust_error);
+                        return #abandon;
+                    }
+                };
+                let __gust_rewritten = ::std::sync::Arc::clone(&__gust_uniform);
+                let __gust_again = ::std::sync::Arc::clone(&__gust_uniform);
+                #finish
+            }
+        }
+    }
+
+    /// The value of a stage of a batch: its draft (named by the stage's `let`, sized by its shape) handed to the host
+    /// function with the handles, parameters and scalars it captures.
+    fn batch_value(&self, module: &syn::Ident) -> TokenStream {
+        let batch = self.batch.as_ref().expect("a stage of a batch");
+        let builder = &batch.builder;
+        let name = batch
+            .name
+            .as_ref()
+            .map(|name| quote!(#builder.next_name(#name);));
+        let rank = rank_type(self.rank);
+        let shape = match (&self.extent, &self.target) {
+            (Extent::Shape(shape), _) => quote!(#shape),
+            // The target's own shape (a rule that follows its buffer through a resize, not the extents it had at the seal).
+            (Extent::Target, Some((name, _))) => quote!(&#name),
+            (Extent::Target, None) => unreachable!("an in-place stage has its target"),
+        };
+        // A view of enum elements is handed to the stage as the handle of its words.
+        let views = batch.views.iter().map(|view| {
+            let name = &view.name;
+            if batch.is_enum_view(name) {
+                quote!(&#name.words())
+            } else {
+                quote!(&#name)
+            }
+        });
+        let params = &batch.params;
+        let scalars = &batch.scalars;
+        let checks = &batch.enum_checks;
+        // The stage records its result as words; the handle is the enum's again for everyone who holds it.
+        let retype = batch
+            .enum_result
+            .as_ref()
+            .map(|(ty, _)| quote!(.retype::<#ty>()));
+        if let Some(deferred) = &self.deferred {
+            let target = &deferred.target;
+            if deferred.sync {
+                // The sync is no stage of the list: the builder records it where a stage touches the target.
+                return quote! {
+                    {
+                        #(#checks)*
+                        #builder.deferred_sync(&#target, move |__gust_b| {
+                            let __gust_draft = __gust_b.draft::<_, #rank>(&(#shape));
+                            let _ = #module::__gust_batch(__gust_draft, #(#views,)* #(&#params,)* #(#scalars,)*);
+                        });
+                    }
+                };
+            }
+            // The writer's value is `()`, like a scatter stage's: its row values are hidden bins no handle names. Its
+            // sync is the stage `gpu_task!` generates next, which keeps them.
+            let (element, val) = (&deferred.element, format_ident!("{}", VAL));
+            let structs = &deferred.structs;
+            let handed = if structs.is_empty() {
+                TokenStream::new()
+            } else {
+                quote!(enums { #(#structs)* })
+            };
+            return quote! {
+                {
+                    #(#checks)*
+                    #name
+                    let __gust_draft = #builder.draft::<_, #rank>(&(#shape));
+                    let #val = #module::__gust_batch(__gust_draft, #(#views,)* #(&#params,)* #(#scalars,)*);
+                    ::gust::gpu_task!(
+                        batch(#builder, ""); defer("sync"); #handed
+                        &#target, deferred(&mut #target),
+                        [#target: &mut Stage<#element>, #val: Stage<#element>],
+                        |par_for_k| {}
+                    );
+                }
+            };
+        }
+        if !self.scatter.is_empty() {
+            // A scatter stage has no handle of its own to give: its value is `()`, and the targets are the handles
+            // that already exist.
+            return quote! {
+                {
+                    #(#checks)*
+                    #name
+                    let __gust_draft = #builder.draft::<_, #rank>(&(#shape));
+                    let _ = #module::__gust_batch(__gust_draft, #(#views,)* #(&#params,)* #(#scalars,)*);
+                }
+            };
+        }
+        quote! {
+            {
+                #(#checks)*
+                #name
+                let __gust_draft = #builder.draft::<_, #rank>(&(#shape));
+                #module::__gust_batch(__gust_draft, #(#views,)* #(&#params,)* #(#scalars,)*) #retype
             }
         }
     }

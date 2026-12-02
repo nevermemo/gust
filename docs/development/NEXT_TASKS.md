@@ -25,7 +25,7 @@ test module; do not mix that mechanical move with behavior changes. The Result m
 done (m14.dx20, now `crates/gust-macros/src/tests/result.rs`); the next candidate is
 macro validation by concern. The `task.rs` split of the single-stage plan emission
 (the fused kernel, the kernel body statements, the host function and the value of the
-call, now `task/emit.rs`; the batch emission stays in `task.rs`) is done (m14.dx20b).
+call, now `task/emit.rs` and the batch emission) is done (m14.dx20b, m14.dx20d).
 
 ## Later engine proofs
 

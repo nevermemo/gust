@@ -1674,6 +1674,11 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       (column_group golden registered). The 890M half is owed.
     - m14.g1d merged (D315, amends D312 P5): errors raised while an instance is walked (classifier, emitter,
       descriptor, twin, debug errors) name the instance; errors before validation and `compile_error!` items do not.
+    - m14.pfcm merged (D316): the chain pair with the store kept under `fuse(on);` (u32, i32, f32; f32 bit-equal
+      for the tested shapes on the RTX 5090 only); gust-bench W-rows F now three passes. Next: the 1b reading of
+      the built kernel (registered, judge built), then slice 2 (store elision). The 890M half is owed.
+    - m14.c1g merged (D317): generic `Columns<K>` in a kernel with an instance list, each instance lowered as the
+      hand-written kernel; column-pass errors of an instance carry D315's suffix. The 890M half is owed.
     - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
       guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
       2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no

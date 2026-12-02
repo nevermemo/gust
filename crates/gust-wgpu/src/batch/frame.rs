@@ -360,7 +360,8 @@ impl HeadlessDevice {
 
     /// Whether the encoder of a frame recorded into a caller's encoder ran whole, asked without waiting: the epoch word
     /// if its read has landed, else after one non-blocking poll of the device (the callbacks of the mappings run in a
-    /// poll). The batch's own submission has no epoch: it ran. A failed mapping is `Some(false)`, the safe answer.
+    /// poll). The batch's own submission has no epoch: it is assumed to have run, as `submit` always did, and not
+    /// checked. A failed mapping is `Some(false)`, the safe answer.
     pub(super) fn encoder_ran_of(&self, submission: &GpuSubmission) -> Option<bool> {
         let Some(epoch) = submission.epoch.as_ref() else {
             return Some(true);

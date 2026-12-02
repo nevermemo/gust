@@ -561,14 +561,16 @@ fn expand_kernel(
     })
 }
 
-/// What names an instance in an error the expansion raises after the validation: the kernel's name and the error in,
-/// the error out (the hook of `module::KernelErrors`, which knows nothing of generics).
+/// What names an instance in an error the expansion raises: the kernel's name and the error in, the error out (the
+/// hook of `module::KernelErrors`, which knows nothing of generics). It serves the errors raised after the validation
+/// and also the column-group pass, which runs before it.
 pub(crate) type Attribution = Box<dyn Fn(&str, syn::Error) -> syn::Error>;
 
 /// The hook for a module whose generic kernels made `instances`: an error raised while one of them is expanded (the
-/// classifier, the Slang emitter, the descriptor, the twin, the records' parameter layouts) names the instance as the validator's errors
-/// do, with the same suffix on every part of the error; an error of any other kernel, or of no kernel, is returned as
-/// it is, and so is every error of a module without instances.
+/// column-group pass, which runs before the validation, the classifier, the Slang emitter, the descriptor, the twin,
+/// the records' parameter layouts) names the instance as the validator's errors do, with the same suffix on every part
+/// of the error; an error of any other kernel, or of no kernel, is returned as it is, and so is every error of a
+/// module without instances.
 pub(crate) fn attribution(instances: Vec<Instance>) -> Attribution {
     Box::new(
         move |kernel, error| match instances.iter().find(|instance| instance.name == kernel) {

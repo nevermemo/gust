@@ -555,9 +555,19 @@ pub trait BatchDevice: MapHost + Sized + 'static {
 
     /// Whether the encoder that carried this frame has run whole, asked without waiting. `None` (the default): not
     /// known yet, or never known. `Some(true)`: the frame ran, so every record it carried, and every one before it in
-    /// queue order, is on the device. `Some(false)`: it did not, or the check failed. A frame made by `submit_frame` is
-    /// `Some(true)`. The batch uses it to stop recording a parameter again once the device holds it; an answer that
-    /// never comes only costs the records.
+    /// queue order, is on the device. `Some(false)`: it did not, or the check failed. A frame made by `submit_frame`
+    /// should answer `Some(true)` (the batch's own command buffer is assumed to have run, as `submit` always did; it is
+    /// not checked). The batch uses it to stop recording a parameter again once the device holds it.
+    ///
+    /// The contract for implementors:
+    ///
+    /// * Answer `Some(true)` only on evidence carried by that frame's own encoder (a word its last step wrote, as the
+    ///   GPU's epoch copy and the twin's flag do), never from the token the caller reported or from the submission's
+    ///   index: a reported token says nothing about the encoder, which may have been dropped or never submitted.
+    /// * It must not block. It may do a non-blocking poll of the device.
+    /// * A device that answers `None` keeps up to four submissions (and what they own, such as staging buffers) alive
+    ///   until a frame made by `submit` clears them, and the stale parameters are then recorded in every frame, as
+    ///   before this method existed.
     fn encoder_ran(&self, _submission: &Self::Submission) -> Option<bool> {
         None
     }

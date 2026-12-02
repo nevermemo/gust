@@ -8,6 +8,8 @@
 //! (the caller may still submit its encoder, which would write the value the host discarded) and only a later frame's
 //! record puts the host's value back. Marking an entry again keeps the larger need.
 
+use super::WATCHED_FRAMES;
+
 /// The stale entries of a batch.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Stale {
@@ -34,6 +36,14 @@ impl Stale {
     /// Whether a confirmation of the frame numbered `frame` would remove an entry.
     pub(crate) fn clears(&self, frame: u64) -> bool {
         self.entries.iter().any(|&(_, need)| need <= frame)
+    }
+
+    /// Whether a reported encoded frame numbered `frame` joins the watch, which already holds `watched` frames: only
+    /// while an entry is left that its confirmation would remove, and only below the cap (the oldest frames are kept,
+    /// so an answer that is slow to come cannot starve the list, and the batch keeps at most `WATCHED_FRAMES`
+    /// submissions alive).
+    pub(crate) fn admits_watch(&self, frame: u64, watched: usize) -> bool {
+        self.clears(frame) && watched < WATCHED_FRAMES
     }
 
     /// Whether the entry of `id` exists.
@@ -106,6 +116,27 @@ mod tests {
         assert!(stale.contains(2));
         stale.confirm(6);
         assert!(!stale.contains(2));
+    }
+
+    #[test]
+    fn the_watch_admits_at_most_four_frames() {
+        // A device that never answers (`None`) leaves every reported frame watched: the cap keeps the oldest four and
+        // refuses the fifth and every one after it, while the entry stays.
+        let mut stale = Stale::default();
+        stale.mark([1].into_iter(), 1);
+        let mut watched = 0;
+        for frame in 1..=8 {
+            if stale.admits_watch(frame, watched) {
+                watched += 1;
+            }
+        }
+        assert_eq!(watched, 4);
+        assert!(stale.admits_watch(5, 3));
+        assert!(!stale.admits_watch(5, 4));
+        assert!(
+            !Stale::default().admits_watch(5, 0),
+            "nothing to clear, nothing watched"
+        );
     }
 
     #[test]

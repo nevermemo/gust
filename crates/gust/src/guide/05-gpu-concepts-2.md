@@ -137,8 +137,8 @@ compile error. With `fuse(on);`, over a run of plain `let name = gpu_task!(..)` 
 right in pairs that do not overlap (a run of three groups the first two and leaves the third alone; a run of four
 groups two pairs). Only a plain statement at the top of the block counts: a free, one-dimensional stage with no
 attribute or type on its `let`, which is not counted, in place, a scatter or an atomic stage. Stages that share only
-some of their inputs, or none, are never offered, and a stage that reads the first one's result is a chain, not a
-pair. The pair is still two stages to everything you read: `stages()`, `report()` and the errors name `a` and `c` as
+some of their inputs, or none, are never offered as siblings; a stage that reads the first one's result is a chain
+(below). The pair is still two stages to everything you read: `stages()`, `report()` and the errors name `a` and `c` as
 written, the CPU twin runs them one by one, and only a frame's timing calls the pass `a+c`. A pair that is offered
 and cannot be one kernel stays two stages, and `cargo gust fusion` prints a line for it, `fused: a+c` or
 `not fused: <reason> (a+c)`: the reasons are a shared input read at an index other than the stage's own, the fused
@@ -161,6 +161,24 @@ as written. On a browser device `fuse(auto);` runs the stages as written. For a 
 `cargo gust fusion` prints `grouped at or above the device's row bound: a+c` in place of `fused: a+c`; the fused
 kernel has its artifact, so the crate needs `cargo gust build` again, and under the strict profile a missing one is a
 build error that names `cargo gust build`, or writing `fuse(off);`, as the two cures.
+
+Under `fuse(on);` the same grouping also takes a chain: two directly consecutive stages where the second reads the
+first one's result by its name and every such read is at the second's own index (`q[i] = p[i] + z[i]`). The kernel
+keeps the first stage's value in a register, stores it to the first result as before, and the second stage takes it
+from the register where it would have loaded it again, so the first result is still a result: it can be returned,
+read by a ticket or read by a later stage. The first stage's element has to be `u32`, `i32` or `f32`; a struct, an
+enum or a vector element is not grouped, and neither is a second stage that reads the first one's result at another
+index, through a copy or passed on. The second stage may read other inputs at any index. The pair is two stages to
+everything you read, as a sibling pair is, and the same limits apply (the 8 storage buffers, one launch shape, an
+artifact of its own for the fused kernel). `fuse(auto);` keeps a chain as written, because a chain has no measured
+bound for the row count: `cargo gust fusion` prints `not fused: a chain has no measured bound (a->b)`, and a fused
+chain prints `fused chain: a->b`. A block that had such a pair under `fuse(on);` before this change gets a new fused
+kernel. Measured on the RTX 5090 only, with hand-written kernels (the kernel the macro builds has no reading yet): a
+light chain of two stages (`u32`) ran at 0.83 of the GPU time of the stages as written at 2^24 rows and 0.53 at 1024
+rows, and a heavy one (64 loop steps in each stage) at 0.98 at 2^24 rows; the Radeon 890M was not measured, so chains
+have no default and no row bound. For `f32`, the tests compare the fused kernel with the stages as written bit for bit
+for the tested shapes on the RTX 5090 with slangc 2026.22.1, and a chain over `f32` is not a promise of that equality
+on another adapter, driver or compiler; slice 2 reads `f32` again.
 
 The names that frame timing gives the passes of one batch can differ between two of its frames. A pair that
 `fuse(auto);` guards is the pass `a+c` in a frame whose launch has at least the bound and the passes `a` and `c`

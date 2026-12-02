@@ -917,9 +917,11 @@ where
     counts
 }
 
-/// T5: frame k sets `gain` and runs, frame k + 1 sets it again and is refused; no ticket is awaited in between, so on the
-/// GPU the confirmation of frame k can arrive after frame k + 1 was reported and must not clear what k + 1 may have
-/// left. The next frames record `gain`, and the values hold the value of frame k + 1.
+/// T5: frame k sets `gain` and runs, frame k + 1 sets it again and is refused. The next frames record `gain`, and the
+/// values hold the value of frame k + 1. The case it is named for, the confirmation of frame k arriving after frame
+/// k + 1 was reported, cannot be shown to be reached here: on the GPU `refresh_stale` itself polls the device during the
+/// record of frame k + 1, so the answer of frame k usually lands before k + 1 is reported, and nothing in this test
+/// observes the order. That case is covered by the unit tests in `stale.rs` only; this test checks the values.
 fn a_late_confirmation_does_not_clear_a_later_set<D: Caller>(
     device: &D,
     mut batch: Batch<D>,
@@ -1014,6 +1016,39 @@ fn twin_a_dropped_encoder_is_never_confirmed_by_a_later_job() {
     );
     let mut last = FIRST8;
     last[1] = 4;
+    assert_eq!(values.unwrap(), reference8(&x, &last));
+}
+
+/// A frame made by `submit` counts as confirmed at once (ruling 3.2 of m14.s2cs): a refused frame leaves `p1` stale,
+/// the `submit` frame after it records it (one record) and confirms it, so the encoded frame after that records nothing.
+/// Deleting the `submit` frame's confirmation makes that last count 1.
+#[test]
+fn twin_a_submitted_frame_confirms_what_it_recorded() {
+    let cpu = Arc::new(CpuDevice::new());
+    let (mut batch, h) = build8_cpu(&cpu).unwrap();
+    let x = data(25);
+    encoded8(&*cpu, &mut batch, &h, false, |f| set_all(f, &h, &x));
+    refused8(&*cpu, &mut batch, |f| f.set(&h.p[1], 4).unwrap());
+
+    let before = batch.extent_records();
+    let mut frame = block_on(batch.begin()).unwrap();
+    let ticket = frame.ticket(&h.z).unwrap();
+    let _submitted = frame.submit().unwrap();
+    let recorded = batch.extent_records() - before;
+    let values = block_on(ticket).unwrap();
+    let mut last = FIRST8;
+    last[1] = 4;
+    assert_eq!(
+        recorded, 1,
+        "the refused frame never ran: the `submit` frame records `p1`"
+    );
+    assert_eq!(values, reference8(&x, &last));
+
+    let (recorded, values) = encoded8(&*cpu, &mut batch, &h, true, |_| {});
+    assert_eq!(
+        recorded, 0,
+        "the `submit` frame recorded `p1` and confirmed it"
+    );
     assert_eq!(values.unwrap(), reference8(&x, &last));
 }
 

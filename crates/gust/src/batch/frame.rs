@@ -13,8 +13,7 @@ use super::FrameTime;
 use super::timing::{Recorded, TimeCell, TimePlan, TimedFrame};
 use super::{
     BatchDevice, BoxFuture, Core, Element, Empty, Error, FrameTiming, Layout, OpPlan, Operands,
-    PLANS_KEPT, Param, ParamType, RunState, Stage, StageRec, Value, Values, WATCHED_FRAMES, map,
-    rows_of, typed,
+    PLANS_KEPT, Param, ParamType, RunState, Stage, StageRec, Value, Values, map, rows_of, typed,
 };
 use crate::GpuPod;
 
@@ -912,6 +911,10 @@ impl<D: BatchDevice> FrameRun<D> {
 
     /// Run the frame: one queue submission on the GPU whatever the number of tickets. Returns at once.
     ///
+    /// When earlier frames were recorded into a caller's encoder (see [`FrameRun::encode`]), recording may ask the device
+    /// about their encoders, without waiting: at most one non-blocking poll of the device per watched frame, which runs
+    /// the mapping and work-done callbacks of every user of the device that are ready, on the calling thread.
+    ///
     /// # Errors
     ///
     /// [`Error::Empty`] when a `min` or `max` stage is over zero elements, and the device's failures. The frame's
@@ -937,6 +940,11 @@ impl<D: BatchDevice> FrameRun<D> {
     /// [`Encoded::submitted`]; one queue submission can then carry the frame and the caller's own passes. Returns at
     /// once.
     ///
+    /// Recording may ask the device about the encoders of earlier encoded frames, without waiting: at most one
+    /// non-blocking poll of the device per watched frame (at most four) that has not answered yet. A poll runs the
+    /// mapping and work-done callbacks of every user of the device that are ready, on the calling thread, so do not hold
+    /// a lock around `encode` that one of those callbacks takes.
+    ///
     /// A pass the caller records into `encoder` after this call reads this frame's results through a
     /// [`View`](super::View), and a pass recorded before it reads the frame before (see
     /// [`Batch::view`](super::Batch::view) for the rule).
@@ -946,7 +954,7 @@ impl<D: BatchDevice> FrameRun<D> {
     /// caller's submissions, so with `in_flight(n)` up to `n` reported frames may still be running on the GPU while the
     /// next one is encoded, as long as the caller submits them in the order it began them (decision D258; GUST does
     /// not check the order, and results are wrong if it is broken). A frame that was dropped, refused or never submitted
-    /// has its parameters recorded again by the next frame, and by no frame after that once one at or after it is known
+    /// has its parameters recorded again by the next frame, and by no frame after that once one after it is known
     /// to have run, so an encoder of such a frame that is submitted after a later frame was begun can leave a parameter
     /// wrong until the next `set` of it; nothing repairs that any more.
     ///
@@ -1168,7 +1176,7 @@ impl<D: BatchDevice> FrameRun<D> {
                 // device says that this frame's encoder or a later one ran whole.
                 run.stale
                     .mark(self.pending.iter().map(|(id, _)| *id), self.number);
-                if run.stale.clears(self.number) && run.watch.len() < WATCHED_FRAMES {
+                if run.stale.admits_watch(self.number, run.watch.len()) {
                     run.watch.push((self.number, submission.clone()));
                 }
             } else {
@@ -1205,7 +1213,9 @@ impl<D: BatchDevice> Drop for FrameRun<D> {
         if self.encoded || self.frame.is_none() {
             // The frame was recorded: the caller may still submit its encoder, or a CPU submission failed after its
             // extent records ran. Either way the device can hold this frame's parameters and writes.
-            // No confirmation of this frame can come, so a frame after it has to record them.
+            // No confirmation of this frame can come, so a frame after it has to record them. The `+ 1` is defensive:
+            // today the number of a dropped frame is never confirmed, so `self.number` would do the same (an equivalent
+            // mutant); keep it, so that a change that confirms dropped numbers does not break the rule.
             self.core
                 .run
                 .lock()

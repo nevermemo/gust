@@ -13,6 +13,14 @@ breaks existing code bumps the minor version, and the promise is described in th
   still allocated and bound and the member fallback still works. A block that returns or later reads the first result
   expands as before. An `f32` chain keeps its store: without it the fused kernel contracted across the stage boundary
   on the RTX 5090 (288 of 1000 rows differed for a sum). Not timed as built.
+- Changed: the hidden generated host code (`render_wgpu_source`) takes a `wgpu::BufferBinding` for every buffer
+  parameter instead of a `&wgpu::Buffer`, so a pooled `GpuVec` passed as `vec.as_buffer().as_binding()` shows a kernel
+  its live length as `arrayLength`, not its size class (m14.arrlen, D330); a uniform or a raw exact-size buffer passes
+  `as_entire_buffer_binding()`.
+  The generated text is not compiled or run in the repository.
+- Docs and a test (m14.s2f2d, D329): the plans of `gust-algo` (`ReducePlan`, `ScanPlan`, `CountPlan`) say that runs
+  appended from one plan may be in flight together and behave as if they ran in the order they were submitted, and a
+  GPU test submits four runs of one plan before waiting for any; no behaviour change.
 - Tests only (m14.tmaw, D328): the browser page of `web-vector-add` runs the `map_async` of a function with a
   tuple result (the run D319 owed), and a GPU test observes `a * b + c` as fused, unfused or rounded to the other
   neighbour (D326); no library or emitter change.

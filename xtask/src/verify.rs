@@ -1288,7 +1288,7 @@ pub(crate) const ALGO_GPU_CALL: [&str; 4] = ["test", "--locked", "-p", "gust-alg
 /// reported `ok`, and no other test of those three modules whose name starts `gpu` may exist
 /// ([`check_algo_gpu_counts`]), so a deleted or an unpinned adapter test fails the gate. The twins would still satisfy
 /// a plain "at least one test ran". Adding or removing such a test changes this list in the same commit.
-pub(crate) const ALGO_GPU_TESTS: [&str; 82] = [
+pub(crate) const ALGO_GPU_TESTS: [&str; 83] = [
     "tests::batch::gpu_an_identity_rule_over_nothing_writes_its_value_through_submit_and_encode",
     "tests::batch::gpu_an_op_reads_the_output_of_another_op_in_the_same_frame",
     "tests::batch::gpu_compact_over_frames_with_a_shrinking_count",
@@ -1369,6 +1369,7 @@ pub(crate) const ALGO_GPU_TESTS: [&str; 82] = [
     "tests::record::gpu_a_recorded_scan_list_equals_the_immediate_results",
     "tests::record::gpu_plans_refuse_operands_of_the_wrong_length_and_empty_shapes",
     "tests::record::gpu_recording_refuses_what_it_cannot_record",
+    "tests::record::gpu_runs_of_one_plan_submitted_before_any_wait_equal_their_own_results",
     // The integration tests of `crates/gust-algo/tests/compact_split_flags.rs` (m14.lim-b): no module prefix.
     "gpu_nine_buffers_on_a_default_device_are_refused_and_the_packed_form_runs",
     "gpu_nine_buffers_on_a_raised_device_equal_the_packed_form_and_the_reference",
@@ -1646,8 +1647,13 @@ pub(crate) struct GpuSuitePin {
 /// `a * b + c`), so the number of `test result:` lines is unchanged. The 759 is the count the whole Gpu suite printed on
 /// the RTX 5090 (78 lines, 0 failed): the first run passed 759 tests and failed only the pin check, and a rerun on the new
 /// pin passed. The Radeon 890M half is owed.
+///
+/// Slice m14.arrlen: 759 over 78 became 760 over 78. It adds one test to the existing `tests/gpu_vec.rs` (a
+/// hand-built bind group of `as_binding()` shows a pooled `GpuVec`'s live length), so the number of `test result:`
+/// lines is unchanged. The 760 is the count the whole Gpu suite printed on the RTX 5090 (78 lines, 0 failed). The
+/// Radeon 890M half is owed.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 759,
+    passed: 760,
     result_lines: 78,
 };
 

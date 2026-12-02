@@ -358,7 +358,12 @@ impl Parts {
 ///
 /// **A plan must outlive the GPU work of every dispatch appended from it**: dropping it returns its totals to the
 /// device's pool, and a new owner may then write them while those dispatches still run. The plan may be appended
-/// more than once; the appended runs share the totals, so two of them must not be in flight at the same time.
+/// more than once. The appended runs share the totals, and every run writes a total before it reads it, so runs of
+/// one plan may be in flight together: they behave as if they ran in the order they were submitted to the plan's
+/// device, whatever order they were encoded in (see the Ordering section of
+/// [`HeadlessDevice::encode_batch`](gust_wgpu::HeadlessDevice::encode_batch)), and a later run's writes cannot
+/// overtake an earlier run's reads. Two runs that write the same `out` overwrite each other in that order. A batch
+/// keeps such plans across its frames (the frame rule of decision D258).
 ///
 /// An empty input has no plan ([`Error::Empty`]; a scan of nothing has nothing to dispatch and nothing to leave
 /// stale, and [`Recording`](crate::record::Recording) records nothing for it).

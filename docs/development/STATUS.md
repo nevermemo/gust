@@ -1687,6 +1687,10 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       element; host calls return tuples of `Vec`s or resident `GpuVec`s; GUST-E0714 for the refused shapes; the `cpu`
       profile runs a tuple map on one thread (slice 2: the parallel path). RTX 5090: four GPU tests and the
       gust-compute-wgpu suite (758 over 78). The 890M half and the browser run of a tuple `map_async` are owed.
+    - m14.pfcm1b read AS BUILT (5090 half) and merged (D320), 2026-12-02: `fuse(on);` chain of two, GPU time 0.84 of
+      as written at 2^24 light, 0.98 heavy; host time unchanged at size; `gust-bench chain` is in dev. Slice 2 (store
+      elision, M form) is open to start. Owed: the 890M half of the built chain (its own registration first); the
+      f32 word is read again in slice 2.
     - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
       guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
       2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no

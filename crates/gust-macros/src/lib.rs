@@ -123,6 +123,10 @@ mod uniforms_tests;
 mod vectors_tests;
 
 #[cfg(test)]
+#[path = "tests/raw_identifiers.rs"]
+mod raw_identifiers_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

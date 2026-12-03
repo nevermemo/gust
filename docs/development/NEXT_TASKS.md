@@ -39,6 +39,8 @@ regressions of non-capturing closures followed (m14.dx20u, now
 `crates/gust-macros/src/tests/gpu_assert.rs`). The regressions of textures and
 samplers followed (m14.dx20n, now `crates/gust-macros/src/tests/textures.rs`). The
 tuple regressions came next (m14.dx21a, now `crates/gust-macros/src/tests/tuples.rs`).
+The uniform regressions followed (m14.dx21c, now
+`crates/gust-macros/src/tests/uniforms.rs`).
 The `task.rs` split of the plan emission (the fused kernel, the kernel body
 statements, the host function and the value of the call, for a single stage and for a
 stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). Macro validation

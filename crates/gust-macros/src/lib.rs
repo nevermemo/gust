@@ -103,6 +103,10 @@ mod math_tests;
 mod closures_tests;
 
 #[cfg(test)]
+#[path = "tests/gpu_assert.rs"]
+mod gpu_assert_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

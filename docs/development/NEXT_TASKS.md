@@ -46,7 +46,9 @@ regressions followed (m14.dx21h, now
 `crates/gust-macros/src/tests/raw_identifiers.rs`). The CPU twin and build profile
 regressions came next (m14.dx21j, now `crates/gust-macros/src/tests/cpu_twin.rs`). The
 typed host API regressions followed (m14.dx21k, now
-`crates/gust-macros/src/tests/typed_host_api.rs`).
+`crates/gust-macros/src/tests/typed_host_api.rs`). The const layout assertion
+regressions came next (m14.dx21m, now
+`crates/gust-macros/src/tests/layout_asserts.rs`).
 The `task.rs` split of the plan emission (the fused kernel, the kernel body
 statements, the host function and the value of the call, for a single stage and for a
 stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). Macro validation

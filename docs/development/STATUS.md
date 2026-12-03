@@ -1820,6 +1820,9 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       `crates/gust-wgpu/src/graph.rs` to `graph/execute.rs` and the texture read-back joined the texture calls
       (Gpu and GpuRoute suites at their pins on the RTX 5090); the typed host API regressions (slices m2.d1, m7.d
       and m6.u2) moved to `tests/typed_host_api.rs` with no widening. Opus reviews: merge, and merge.
+    - m14.dx21m merged (DX20, no behaviour change, no D-row): the const layout assertion regressions
+      (`LAYOUT_MODULE` and seven tests of slices m2.d2, m6.m1 and m6.u2) moved to `tests/layout_asserts.rs`
+      with no widening. Opus review: merge after fixes (one comment fix).
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

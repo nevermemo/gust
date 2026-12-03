@@ -1,5 +1,6 @@
-//! `gpu_assert!` and the `GUST_DEBUG=1` switch in the macro (slice m14.g3a1 and its follow-ups, D240): the kernel with the
-//! switch off and on, the form and place rules, the condition rules, the binding budget and the export-mode refusal.
+//! `gpu_assert!` and the `GUST_DEBUG=1` switch in the macro (slices m14.g3a1, m14.g3a2 and m14.wgcmp, D240): the kernel
+//! with the switch off and on, the form and place rules, the condition rules, the workgroup array comparison, the
+//! binding budget, the export-mode refusal and the refusals in a closure, a method and a pixel kernel.
 
 use crate::{
     diagnostics::{

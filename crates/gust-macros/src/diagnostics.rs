@@ -1527,8 +1527,9 @@ mod tests {
         }
     }
 
-    /// Whether an assertion in `file` exercises the validator and emitter together as `#[gpu_module]`
-    /// does (the regression tests, the map tests, and the validator's own tests).
+    /// Whether an assertion in `file` exercises the validator, or the validator and emitter together as
+    /// `#[gpu_module]` does (the listed feature test files of `src/tests/`, `batch_ops.rs` and the validator's own
+    /// tests; a new test file counts only once listed here).
     fn is_pipeline_test_file(file: &str) -> bool {
         let file = file.replace('\\', "/");
         file.ends_with("src/tests/regression.rs")
@@ -1580,7 +1581,7 @@ mod tests {
                 }
             } else if !files_for(code).any(is_pipeline_test_file) {
                 problems.push(format!(
-                    "{code:?} is asserted by no test of tests/regression.rs or the validator tests: add an assert_rejected row, or list it in UNREACHABLE with a reason"
+                    "{code:?} is asserted by no pipeline test file (see `is_pipeline_test_file`): add an assert_rejected row, or list it in UNREACHABLE with a reason"
                 ));
             }
         }
@@ -1588,7 +1589,7 @@ mod tests {
     }
 
     /// Every code is asserted by a test that runs the validator or the validator and emitter
-    /// together as `#[gpu_module]` does (`tests/regression.rs` and the validator's own tests), or is
+    /// together as `#[gpu_module]` does (a pipeline test file, see `is_pipeline_test_file`), or is
     /// listed in `UNREACHABLE`; and a listed code is asserted directly by some test.
     ///
     /// "Asserted" is measured, not read from the source: the test binary runs again with

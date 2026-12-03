@@ -33,16 +33,12 @@
 
 use std::marker::PhantomData;
 
+#[cfg(doc)]
+use gust::texture::Filter;
 use gust::texture::{Format, SampleClass, SamplerOptions, TextureFormat, TextureUse};
 use gust::{Access, BindingKind, GpuPod, LengthRule, Resource, SamplerArg, SamplerDevice};
 
-#[cfg(doc)]
-use gust::texture::Filter;
-
-use crate::{
-    BufferBinding, Error, GpuBufferAccess, HeadlessDevice, MappingReady, PendingMapping, Raw,
-    pod_vec_from_bytes,
-};
+use crate::{BufferBinding, Error, GpuBufferAccess, HeadlessDevice, Raw};
 
 mod binding;
 mod calls;
@@ -337,51 +333,6 @@ impl<F: TextureFormat> Resource for GpuTexture2d<F> {
         _length: LengthRule,
     ) -> BufferBinding<'resources> {
         BufferBinding::new_texture(self, access)
-    }
-}
-
-/// A texture readback after its copy was submitted and its mapping requested.
-struct TextureReadback<T> {
-    mapping: PendingMapping,
-    height: usize,
-    /// The bytes of one row of texels.
-    row_bytes: usize,
-    /// The bytes of one row in the staging buffer: `row_bytes` rounded up to 256.
-    padded_row: usize,
-    texel: PhantomData<fn() -> T>,
-}
-
-impl<T: GpuPod> TextureReadback<T> {
-    /// Block until the device has finished the submitted work (see `TypedReadback::wait`).
-    #[cfg(not(target_arch = "wasm32"))]
-    fn wait(&self, device: &wgpu::Device) -> Result<(), Error> {
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|error| Error::Poll(error.to_string()))?;
-        Ok(())
-    }
-
-    /// Await the mapping, copy the rows out without their padding and unmap.
-    async fn finish(self, device: &wgpu::Device) -> Result<Vec<T>, Error> {
-        let Self {
-            mapping: PendingMapping { readback, mapped },
-            height,
-            row_bytes,
-            padded_row,
-            ..
-        } = self;
-        MappingReady { device, mapped }.await?;
-        let view = readback
-            .get_mapped_range(..)
-            .map_err(|error| Error::Map(error.to_string()))?;
-        let mut packed = Vec::with_capacity(row_bytes * height);
-        for row in 0..height {
-            let start = row * padded_row;
-            packed.extend_from_slice(&view[start..start + row_bytes]);
-        }
-        drop(view);
-        readback.unmap();
-        pod_vec_from_bytes(&packed)
     }
 }
 

@@ -143,6 +143,10 @@ mod layout_asserts_tests;
 mod keep_tests;
 
 #[cfg(test)]
+#[path = "tests/wrapping_methods.rs"]
+mod wrapping_methods_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

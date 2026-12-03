@@ -119,6 +119,10 @@ mod tuples_tests;
 mod uniforms_tests;
 
 #[cfg(test)]
+#[path = "tests/vectors.rs"]
+mod vectors_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

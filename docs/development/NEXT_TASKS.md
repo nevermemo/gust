@@ -31,7 +31,8 @@ matrix and vector operator overloads followed (m14.dx20h, now
 in `impl` blocks followed (m14.dx20o, now `crates/gust-macros/src/tests/methods.rs`).
 The regressions of traits and generic helpers came next (m14.dx20q, now
 `crates/gust-macros/src/tests/traits.rs`). The regressions of enums and `match`
-followed (m14.dx20r, now `crates/gust-macros/src/tests/enums.rs`).
+followed (m14.dx20r, now `crates/gust-macros/src/tests/enums.rs`). The scalar math
+regressions came next (m14.dx20s, now `crates/gust-macros/src/tests/math.rs`).
 The `task.rs` split of the plan emission (the fused kernel, the kernel body
 statements, the host function and the value of the call, for a single stage and for a
 stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). Macro validation
@@ -55,7 +56,10 @@ to `device/options.rs` (m14.dx20w). The pooled readback (`PooledReadback`,
 under the device's layout variant and the submit-time checks of their bindings) moved
 from `crates/gust-wgpu/src/texture.rs` to `texture/binding.rs` (m14.dx20t). The error
 messages (the `Display` impl of the public `Error`, one arm per variant) moved from
-`crates/gust-wgpu/src/error.rs` to `error/display.rs` (m14.dx20x).
+`crates/gust-wgpu/src/error.rs` to `error/display.rs` (m14.dx20x). A follow-up gave
+`device/options.rs` and `pool/readback.rs` explicit imports in place of `use super::*`
+and moved `HeadlessDevice::float32_filterable` from `texture/binding.rs` to
+`headless/accessors.rs`, among the other device capability accessors (m14.dx20y).
 
 ## Later engine proofs
 

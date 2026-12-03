@@ -1823,6 +1823,9 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
     - m14.dx21m merged (DX20, no behaviour change, no D-row): the const layout assertion regressions
       (`LAYOUT_MODULE` and seven tests of slices m2.d2, m6.m1 and m6.u2) moved to `tests/layout_asserts.rs`
       with no widening. Opus review: merge after fixes (one comment fix).
+    - m14.dx21n merged (DX20, no behaviour change, no D-row): the `__gust_keep` regressions (`keep_module` and
+      four tests of slices fx.wgsl and m9.f1) moved to `tests/keep.rs` with no widening. Opus review: merge
+      after fixes (one comment fix).
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

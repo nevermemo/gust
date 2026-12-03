@@ -44,7 +44,9 @@ The uniform regressions followed (m14.dx21c, now
 next (m14.dx21g, now `crates/gust-macros/src/tests/vectors.rs`). The raw-identifier
 regressions followed (m14.dx21h, now
 `crates/gust-macros/src/tests/raw_identifiers.rs`). The CPU twin and build profile
-regressions came next (m14.dx21j, now `crates/gust-macros/src/tests/cpu_twin.rs`).
+regressions came next (m14.dx21j, now `crates/gust-macros/src/tests/cpu_twin.rs`). The
+typed host API regressions followed (m14.dx21k, now
+`crates/gust-macros/src/tests/typed_host_api.rs`).
 The `task.rs` split of the plan emission (the fused kernel, the kernel body
 statements, the host function and the value of the call, for a single stage and for a
 stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). Macro validation
@@ -82,7 +84,11 @@ typed node derives and the validation of every node and edge) moved from
 the capability check of a set device) moved from `crates/gust-wgpu/src/device.rs` to
 `device/default.rs` (m14.dx21d). The texture calls of the device (creating, writing
 and reading back a texture, and creating a sampler) moved from
-`crates/gust-wgpu/src/texture.rs` to `texture/calls.rs` (m14.dx21f).
+`crates/gust-wgpu/src/texture.rs` to `texture/calls.rs` (m14.dx21f). The graph
+executor of the device (`execute_graph`, `execute_graph_timed` and the encode, submit
+and read-back path they share) moved from `crates/gust-wgpu/src/graph.rs` to
+`graph/execute.rs`, and the texture read-back (`TextureReadback`) joined the texture
+calls in `texture/calls.rs` (m14.dx21i).
 
 ## Later engine proofs
 

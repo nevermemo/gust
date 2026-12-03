@@ -1756,10 +1756,17 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       with the policies that shape them moved from `crates/gust-wgpu/src/device.rs` to `device/options.rs`, the first
       wgpu runtime internals move (public API unchanged; Gpu and GpuRoute suites at their pins on the RTX 5090). Opus
       reviews: merge, both. Next: a `pool.rs` move.
+    - m14.dx20p merged (DX20, no behaviour change, no D-row): the pooled readback moved from
+      `crates/gust-wgpu/src/pool.rs` to `pool/readback.rs` (no widening; Gpu and GpuRoute suites at their pins on the
+      RTX 5090). Opus review: merge. Next: a `texture.rs` move.
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target
       directory (m14.rflip). The 890M half is owed.
+    - m14.rsuite2 merged (D336): the GpuRoute suite builds and lists only the library and test targets and names the
+      adapter with the feature off (option (a) of the m14.rflip measurement), so it alternates with the Gpu suite in
+      one target directory with no "Compiling" line; on the RTX 5090 it passed twice at its pin after feature-off
+      listings. Opus review: merge after fixes; one fix round. Next: the merge gate step that runs it.
     - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
       guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
       2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no

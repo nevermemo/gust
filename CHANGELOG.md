@@ -7,10 +7,11 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Internal tooling (m14.rsuite, D335): `cargo xtask test --suite GpuRoute` runs the `gust-compute-wgpu` tests with
-  the `spirv-route` feature and the route required on a real GPU, with its own pin of passed, ignored and result-line
-  counts. It runs only when named: not in the Gpu suite, `--suite Full`, `check-full` or CI. The `gust-algo` half of
-  the route tests is left out.
+- Internal tooling (m14.rsuite, m14.rsuite2; D335, D336): `cargo xtask test --suite GpuRoute` runs the
+  `gust-compute-wgpu` tests with the `spirv-route` feature and the route required on a real GPU, with its own pin of
+  passed, ignored and result-line counts. It runs only when named: not in the Gpu suite, `--suite Full`, `check-full` or
+  CI. The `gust-algo` half of the route tests is left out. The suite builds only the library and test targets and names
+  the adapter with the feature off, so it alternates with the Gpu suite in one target directory without a rebuild.
 - Fixed: on the SPIR-V route (the `spirv-route` feature), a dynamic index into a `Workgroup<[T; N]>` parameter whose
   name GUST renames for Slang (a name of a Slang built-in such as `max`, `min` or `dot`) was not clamped to the array
   length, so an index past the end read or wrote outside the array instead of reaching the last element as on the WGSL

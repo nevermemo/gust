@@ -43,7 +43,10 @@ and `visit_expr_cast`) to `validate/operators.rs` (m14.dx20l). That ends the vis
 split: the rest of `validate/visit_impl.rs` (names, paths, fields, indexes, tuples and
 arrays) stays where it is. The wgpu runtime internals move by ownership has started
 too: the device options and the policies that shape them moved from
-`crates/gust-wgpu/src/device.rs` to `device/options.rs` (m14.dx20w).
+`crates/gust-wgpu/src/device.rs` to `device/options.rs` (m14.dx20w). The pooled
+readback (`PooledReadback`, `StagedReadback` and the `HeadlessDevice` methods that
+start and read them) moved from `crates/gust-wgpu/src/pool.rs` to `pool/readback.rs`
+(m14.dx20p).
 
 ## Later engine proofs
 

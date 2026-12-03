@@ -139,6 +139,10 @@ mod typed_host_api_tests;
 mod layout_asserts_tests;
 
 #[cfg(test)]
+#[path = "tests/keep.rs"]
+mod keep_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

@@ -7,7 +7,7 @@ use crate::{
     regression_tests::{VECTOR_ADD, count, expansion},
 };
 
-// ---- const layout assertions (roadmap M2, slice m2.d2) ----
+// ---- const layout assertions (roadmap M2 and M6, slices m2.d2, m6.m1 and m6.u2) ----
 
 /// Two structs with a nested one and a three-field one, so the earlier-field sums have 0, 1 and 2 terms.
 const LAYOUT_MODULE: &str = "mod layout { \

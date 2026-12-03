@@ -152,6 +152,13 @@ fn an_array_literal_or_repeat_without_a_lowering_is_gust_e0811() {
     );
 }
 
+/// The example the message of GUST-E0811 gives for an untyped array `let` is accepted as written.
+#[test]
+fn the_array_example_of_the_untyped_let_message_is_accepted() {
+    let body = "let a: [u32; 3] = [1, 2, 3]; out[id.x] = a[0];";
+    translate(&with_kernel("", body)).expect(body);
+}
+
 #[test]
 fn an_array_name_takes_the_reserved_prefix_check() {
     assert_rejected(

@@ -1,6 +1,6 @@
-//! Wrapping methods and the method table in the macro (slices m7.w and its review round 1; D87): `wrapping_add`,
-//! `wrapping_sub`, `wrapping_mul` and `wrapping_neg` lowered to the plain operators, the name and argument-count
-//! checks, the "not in the dialect" text and the table of accepted methods.
+//! Wrapping methods and the method table in the macro (slice m7.w and its review round 1; D87): `wrapping_add`,
+//! `wrapping_sub`, `wrapping_mul` and `wrapping_neg` lowered to the plain operators, the name, argument-count and
+//! type-argument checks, the "not in the dialect" text and the table of accepted methods.
 
 use crate::{
     diagnostics::Code,

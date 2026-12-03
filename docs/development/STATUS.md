@@ -1831,6 +1831,9 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       their pins on the RTX 5090); the test module of the CPU runtime moved from `crates/gust/src/cpu.rs` to
       `cpu/tests.rs` under the same test paths, and the xtask check that finds two of its tests reads the new
       file. Opus reviews: merge, and merge.
+    - m14.dx21p merged (DX20, no behaviour change, no D-row): the wrapping-method regressions (five tests of
+      slice m7.w, D87; the old header said m6.n) moved to `tests/wrapping_methods.rs` with no widening, and the
+      CPU twin comments point at `crates/gust/src/cpu/tests.rs`. Opus review: merge.
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

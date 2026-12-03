@@ -36,12 +36,14 @@ moved from `validate/visit_impl.rs` to `validate/calls.rs` (m14.dx20e), its stat
 and `let` checks (`visit_stmt` and `visit_local`) to `validate/statements.rs`
 (m14.dx20g), its type checks (`visit_type_path`, `visit_type_array`,
 `visit_type_slice` and `visit_type_tuple`) to `validate/type_checks.rs` (m14.dx20i),
-and its control-flow checks (`if`, `match` and `let` expressions, loops, blocks,
-ranges, `break`, `continue` and `.await`) to `validate/control_flow.rs` (m14.dx20k);
-the next candidate is the operator and cast checks (`visit_expr_binary`,
-`visit_expr_unary`, `visit_expr_assign` and `visit_expr_cast`), after which the rest
-of `validate/visit_impl.rs` (names, paths, fields, indexes, tuples and arrays) stays
-where it is.
+its control-flow checks (`if`, `match` and `let` expressions, loops, blocks, ranges,
+`break`, `continue` and `.await`) to `validate/control_flow.rs` (m14.dx20k), and its
+operator and cast checks (`visit_expr_binary`, `visit_expr_unary`, `visit_expr_assign`
+and `visit_expr_cast`) to `validate/operators.rs` (m14.dx20l). That ends the visitor
+split: the rest of `validate/visit_impl.rs` (names, paths, fields, indexes, tuples and
+arrays) stays where it is. The wgpu runtime internals move by ownership has started
+too: the device options and the policies that shape them moved from
+`crates/gust-wgpu/src/device.rs` to `device/options.rs` (m14.dx20w).
 
 ## Later engine proofs
 
@@ -189,10 +191,10 @@ where it is.
   edge (D02), and a licence check first. Follow-ups, not M6 (sanity-fable and sanity-opus, 2026-11-02).
 - "Default limits" has two meanings since m7.a0: `HeadlessDevice::new()` keeps wgpu's portable defaults
   (`LimitsPolicy::Default`), while `DeviceOptions::default()` and so `default_device()` take the adapter's own limits on
-  native (`LimitsPolicy::Adapter`; `LimitsPolicy` and `DeviceOptions` in `crates/gust-wgpu/src/device.rs`). A kernel
-  validated through one entry point can exceed the other's limits, for example in a browser. For 0.1.0 the docs of both
-  name the difference and nothing else changes (D132); whether they should agree stays in M8's portable-floor work
-  (sanity-fable and sanity-opus, 2026-11-02).
+  native (`LimitsPolicy::Adapter`; `LimitsPolicy` and `DeviceOptions` in `crates/gust-wgpu/src/device/options.rs`). A
+  kernel validated through one entry point can exceed the other's limits, for example in a browser. For 0.1.0 the docs
+  of both name the difference and nothing else changes (D132); whether they should agree stays in M8's portable-floor
+  work (sanity-fable and sanity-opus, 2026-11-02).
 - The crate-path question before m7.p: the macro writes `::gust::` in about 90 places
   (`crates/gust-macros/src`, tests excluded), MR renames the crates (D48) and m7.p adds more generated paths.
   Decide between `[lib] name = "gust"` on the renamed crate and a macro that resolves the imported crate path (the ROADMAP's MR row
@@ -619,7 +621,7 @@ where it is.
 - Remove `__gust_xor`: with Slang 2026.22 (#14324) bool `^` is valid WGSL from naga's view; emit `^` directly and
   re-bless the goldens that change (D173). Done (m14.xorrm, D333); needs slangc 2026.22 or newer, so release/0.1
   (2026.20) must not take it.
-- Let `^=` match `+=` in the E0421 rule (`validate/visit_impl.rs`): measure the evaluation order of the plain `^=` on an
+- Let `^=` match `+=` in the E0421 rule (`validate/operators.rs`): measure the evaluation order of the plain `^=` on an
   indexed place with a `&mut self` call on the right with a GPU order test, then drop `BitXorAssign` from the rule and
   from the difftest generator (`tests/difftest/src/generator/array_gen.rs`, which mirrors it).
 - m9.x1 nits (the compiler-tag check now reads the `{` lines of `crates/cargo-gust/src/testdata/schema3/expected.txt`

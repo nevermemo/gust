@@ -1751,6 +1751,11 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       `tests/arrays.rs` (with the product goldens and one star-assign test joining `tests/operators.rs`), and the
       control-flow checks of the restricted-body visitor to `validate/control_flow.rs`. Opus reviews: merge, both.
       Next: the operator and cast checks, the last visitor concern worth a move; then the wgpu runtime internals.
+    - m14.dx20l and m14.dx20w merged (DX20, no behaviour change, no D-row): the operator and cast checks of the
+      restricted-body visitor moved to `validate/operators.rs`, which ends the visitor split, and the device options
+      with the policies that shape them moved from `crates/gust-wgpu/src/device.rs` to `device/options.rs`, the first
+      wgpu runtime internals move (public API unchanged; Gpu and GpuRoute suites at their pins on the RTX 5090). Opus
+      reviews: merge, both. Next: a `pool.rs` move.
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

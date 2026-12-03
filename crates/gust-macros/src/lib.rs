@@ -83,6 +83,10 @@ mod arrays_tests;
 mod map_tests;
 
 #[cfg(test)]
+#[path = "tests/methods.rs"]
+mod methods_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

@@ -32,7 +32,9 @@ in `impl` blocks followed (m14.dx20o, now `crates/gust-macros/src/tests/methods.
 The regressions of traits and generic helpers came next (m14.dx20q, now
 `crates/gust-macros/src/tests/traits.rs`). The regressions of enums and `match`
 followed (m14.dx20r, now `crates/gust-macros/src/tests/enums.rs`). The scalar math
-regressions came next (m14.dx20s, now `crates/gust-macros/src/tests/math.rs`).
+regressions came next (m14.dx20s, now `crates/gust-macros/src/tests/math.rs`). The
+regressions of non-capturing closures followed (m14.dx20u, now
+`crates/gust-macros/src/tests/closures.rs`).
 The `task.rs` split of the plan emission (the fused kernel, the kernel body
 statements, the host function and the value of the call, for a single stage and for a
 stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). Macro validation

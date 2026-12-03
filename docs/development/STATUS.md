@@ -1780,6 +1780,9 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       5090, wasm32 lint clean); the regressions of the scalar math methods and of user names that collide with
       intrinsics (slices m11.math, m11.za, m11.math2, m11.math3) moved to `tests/math.rs`. Opus reviews: merge, and
       merge.
+    - m14.dx20u merged (DX20, no behaviour change, no D-row): the regressions of non-capturing closures (slice m9.c)
+      moved to `tests/closures.rs`, which the code-coverage test now counts as a pipeline test file. Opus review:
+      merge.
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

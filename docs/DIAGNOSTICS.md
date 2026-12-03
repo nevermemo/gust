@@ -834,7 +834,7 @@ A trait method follows the same rule: its name must not be a name of the dialect
 Reached through `#[gpu_module]`.
 Rejected: `impl S { fn len(&self) -> u32 { .. } }`, `fn xy(&self) -> f32`, `fn init(&self) -> u32`, `fn v(&self) -> u32` in `struct S { v: u32 }`; for a trait, `trait T { fn len(&self) -> u32; }`, `impl S { fn area(&self) -> u32 { .. } }` next to `impl Shape for S { fn area(&self) -> u32 { .. } }`, `trait A { fn go(&self); } trait B { fn go(&self); }` both implemented for `S`; for a closure, `let helper = |x: f32| -> f32 { x };` next to `fn helper`, `let x = 1.0f32; let x = |a: f32| -> f32 { a };`, two closures `f` in one function.
 Write instead: another name, `length`, `radius_value`, `get_v`; for a trait, another name for the inherent method, or one trait method; for a closure, a name that only this closure has.
-Fixture (code: none): `tests/ui/method-name-clash`; trait: `tests/ui/trait-inherent-clash` and `tests/ui/trait-reserved-name`; closure: none of its own, `each_closure_refusal_carries_its_code` in `tests/regression.rs` (the refusals; `closure_names_are_unique_per_function_and_a_slang_keyword_is_fine` is the acceptance).
+Fixture (code: none): `tests/ui/method-name-clash`; trait: `tests/ui/trait-inherent-clash` and `tests/ui/trait-reserved-name`; closure: none of its own, `each_closure_refusal_carries_its_code` in `tests/closures.rs` (the refusals; `closure_names_are_unique_per_function_and_a_slang_keyword_is_fine` is the acceptance).
 Decision: D154; the trait rule is P18 of spike m9.g0.
 
 ### GUST-E0329 closure captures
@@ -844,7 +844,7 @@ A `move` closure is the same error: `move` only decides how Rust captures.
 Reached through `#[gpu_module]`.
 Rejected: `let a = 2.0f32; let f = |x: f32| -> f32 { x * a };`, a closure that reads `out`, `id`, a `Workgroup` binding, an outer loop variable or `self`, `let quad = |x: f32| -> f32 { double(double(x)) };` with `double` a closure (spike X4), `let f = move |x: f32| -> f32 { x };`.
 Write instead: pass the value as a parameter, `let f = |x: f32, a: f32| -> f32 { x * a };` and `f(1.0f32, a)`, or write a helper function in the module.
-Fixtures: `tests/ui/x4-closure-calls-closure` and `tests/ui/closure-move` (code: none); the 22 rows (and two method bodies) of the capture table are `the_capture_table_of_closure_bodies` in `tests/regression.rs`.
+Fixtures: `tests/ui/x4-closure-calls-closure` and `tests/ui/closure-move` (code: none); the 22 rows (and two method bodies) of the capture table are `the_capture_table_of_closure_bodies` in `tests/closures.rs`.
 Decision: D154, D160.
 
 ### GUST-E0330 closure used as a value

@@ -1971,7 +1971,7 @@ argument, exactly like `out[c.n] = c.bump()`. The one added case is the bound of
 **Edge cases.** The arithmetic inside a closure has the contract of section 3 (D39), the same as in a helper. Closure
 parameters and results are the types of a helper, so the limits of those types apply (no `Option` of a buffer, no
 resource). Tests: `crates/gust-wgpu/tests/m9_closures.rs` (GPU and CPU twin at 1, 63, 64, 65 and 257 invocations, the
-values written by hand), the macro tests in `crates/gust-macros/src/tests/regression.rs`, the fixture
+values written by hand), the macro tests in `crates/gust-macros/src/tests/closures.rs`, the fixture
 `tests/fixtures/closures.rs` and its golden, and the UI fixtures `closure-*`, `x4-closure-calls-closure` and
 `for-bound-closure`.
 

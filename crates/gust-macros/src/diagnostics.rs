@@ -1552,6 +1552,7 @@ mod tests {
             || file.ends_with("src/tests/closures.rs")
             || file.ends_with("src/tests/gpu_assert.rs")
             || file.ends_with("src/tests/cpu_twin.rs")
+            || file.ends_with("src/tests/typed_host_api.rs")
             || file.ends_with("src/tests/methods.rs")
             || file.ends_with("src/tests/value_if.rs")
             || file.ends_with("src/tests/value_match_untyped.rs")

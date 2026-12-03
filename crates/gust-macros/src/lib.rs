@@ -115,6 +115,10 @@ mod textures_tests;
 mod tuples_tests;
 
 #[cfg(test)]
+#[path = "tests/uniforms.rs"]
+mod uniforms_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

@@ -36,7 +36,8 @@ regressions came next (m14.dx20s, now `crates/gust-macros/src/tests/math.rs`). T
 regressions of non-capturing closures followed (m14.dx20u, now
 `crates/gust-macros/src/tests/closures.rs`). The regressions of `gpu_assert!` and the
 `GUST_DEBUG=1` switch came next (m14.dx20v, now
-`crates/gust-macros/src/tests/gpu_assert.rs`).
+`crates/gust-macros/src/tests/gpu_assert.rs`). The regressions of textures and
+samplers followed (m14.dx20n, now `crates/gust-macros/src/tests/textures.rs`).
 The `task.rs` split of the plan emission (the fused kernel, the kernel body
 statements, the host function and the value of the call, for a single stage and for a
 stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). Macro validation
@@ -51,7 +52,10 @@ to `validate/calls.rs` (m14.dx20e), its statement and `let` checks (`visit_stmt`
 (`visit_expr_binary`, `visit_expr_unary`, `visit_expr_assign` and `visit_expr_cast`)
 to `validate/operators.rs` (m14.dx20l). That ends the visitor split: the rest of
 `validate/visit_impl.rs` (names, paths, fields, indexes, tuples and arrays) stays
-where it is. The wgpu runtime internals move by ownership has started too: the device
+where it is. Macro validation by concern went on in the shape classifier: its
+vocabulary (`Shape`, `AttributeFacts`, `ShapePin`, `Why`, `Exclusion` and
+`Classification`) moved from `validate/classify.rs` to `validate/classify/model.rs`
+(m14.dx20m). The wgpu runtime internals move by ownership has started too: the device
 options and the policies that shape them moved from `crates/gust-wgpu/src/device.rs`
 to `device/options.rs` (m14.dx20w). The pooled readback (`PooledReadback`,
 `StagedReadback` and the `HeadlessDevice` methods that start and read them) moved from

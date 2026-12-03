@@ -1788,6 +1788,10 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       moved from `crates/gust-wgpu/src/graph.rs` to `graph/hazards.rs` (Gpu and GpuRoute suites at their pins on the
       RTX 5090); the regressions of `gpu_assert!` and the `GUST_DEBUG=1` switch (slices m14.g3a1, m14.g3a2,
       m14.wgcmp) moved to `tests/gpu_assert.rs`. Opus reviews: merge, and merge.
+    - m14.dx20m and m14.dx20n merged (DX20, no behaviour change, no D-row): the vocabulary of the shape classifier
+      (`Shape`, `AttributeFacts`, `ShapePin`, `Why`, `Exclusion`, `Classification`) moved from
+      `validate/classify.rs` to `validate/classify/model.rs`; the regressions of textures and samplers (slice
+      mx.t3) moved to `tests/textures.rs`. Opus reviews: merge, and merge.
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

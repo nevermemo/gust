@@ -1645,7 +1645,7 @@ Decision: D62, D64.
 A texture method call with the wrong number of arguments, or with a coordinate that is visibly not the right type. A texel address (`load`, `store`) is two `u32`; a sample coordinate (`sample`) is two `f32`. The check is syntactic: a float literal or a float cast as an address, an integer literal or an integer cast as a sample coordinate, a negative address, a suffix of another type. Typing the rest is the Slang compiler's job.
 Reached through `#[gpu_module]`.
 Rejected: `image.load(0u32)`, `image.load(1.5f32, 0u32)`, `image.load(-1, 0u32)`, `image.store(0u32, 0u32)`, `image.sample(s, 1u32, 0.5f32)`, `image.width(1u32)`.
-No `check-ui` fixture: rustc reports its own type error beside the macro's, and `check-ui` pins exactly one error. The unit tests of `crates/gust-macros/src/tests/regression.rs` assert it.
+No `check-ui` fixture: rustc reports its own type error beside the macro's, and `check-ui` pins exactly one error. The unit tests of `crates/gust-macros/src/tests/textures.rs` assert it.
 Write instead: `load(x, y)` and `store(x, y, v)` with `u32` addresses, `sample(sampler, u, v)` with `f32` coordinates.
 Decision: D62.
 
@@ -1663,7 +1663,7 @@ Decision: D64.
 A `sample` on a texture whose texels are integers (`u32`, `i32` and their vectors): integer textures are never filtered.
 Reached through `#[gpu_module]`.
 Rejected: `ids.sample(filter, 0.5f32, 0.5f32)` on a `Texture2D<u32>`, `Texture2D<UVec4>` or `Texture2D<IVec2>`.
-No `check-ui` fixture: rustc reports its own type error beside the macro's, and `check-ui` pins exactly one error. The unit tests of `crates/gust-macros/src/tests/regression.rs` assert it.
+No `check-ui` fixture: rustc reports its own type error beside the macro's, and `check-ui` pins exactly one error. The unit tests of `crates/gust-macros/src/tests/textures.rs` assert it.
 Write instead: read the texel with `ids.load(x, y)`, or sample a texture of `f32`, `Vec2` or `Vec4` texels.
 Decision: D62.
 

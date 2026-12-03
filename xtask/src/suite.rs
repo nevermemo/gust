@@ -15,11 +15,11 @@ use crate::{
     },
     ui::check_ui,
     verify::{
-        ADAPTER_INFO_ARGS, ADAPTER_INFO_ROUTE_EXTRA, ALGO_GPU_CALL, GPU_ROUTE_CALL, GPU_ROUTE_ENV,
-        GPU_SUITE_CALL, GPU_SUITE_PIN, ProfileTestRunner, VerifyMode, check_algo_gpu_counts,
+        ADAPTER_INFO_ARGS, ALGO_GPU_CALL, GPU_ROUTE_CALL, GPU_ROUTE_ENV, GPU_SUITE_CALL,
+        GPU_SUITE_PIN, ProfileTestRunner, VerifyMode, check_algo_gpu_counts,
         check_gpu_route_counts, check_gpu_suite_counts, check_gpu_target_profile,
-        gpu_route_env_prefix, gpu_target_pin, name_adapter, name_adapter_with,
-        run_gpu_profile_suite, run_gpu_target, verify,
+        gpu_route_env_prefix, gpu_target_pin, name_adapter, run_gpu_profile_suite, run_gpu_target,
+        verify,
     },
     workspace::workspace_root,
 };
@@ -82,7 +82,9 @@ pub(crate) enum Step {
     /// does (m5.f1): the same guard, so `test --suite Gpu` cannot pass with a dropped Gpu test file.
     GpuSuite,
     /// [`GPU_ROUTE_CALL`] under [`GPU_ROUTE_ENV`], its `test result:` lines checked against `GPU_ROUTE_PIN` with exactly
-    /// one ignored test (m14.rsuite). Runs in parts like [`Step::GpuSuite`].
+    /// one ignored test (m14.rsuite). Runs in parts like [`Step::GpuSuite`]; in parts its listing is `--lib --tests`
+    /// (`GPU_ROUTE_LISTING_TARGETS`, m14.rsuite2), so no example is built. The single call (`--gpu-jobs 1`) is the plain
+    /// call, which cargo also builds the examples for (and `--doc` cannot be mixed with target selectors).
     GpuRoute,
     /// [`ALGO_GPU_CALL`], every test of `gust-algo`, with its `gpu::` tests required by name (`ALGO_GPU_TESTS` in
     /// verify.rs), as `verify --mode gpu` does (m7.r1). Not a Unit step: the `unit` CI job stays free of wgpu (R4.10).
@@ -96,9 +98,6 @@ pub(crate) enum Step {
     DebugGpu,
     /// Prints the adapter the Gpu suite's tests will open (`adapter_info`), so a log names the device it ran on.
     NameAdapter,
-    /// [`Step::NameAdapter`] with the `spirv-route` feature on (`ADAPTER_INFO_ROUTE_EXTRA`), the `GpuRoute` suite's: its
-    /// tests and the example are then one build of the package, with no recompile between them.
-    NameRouteAdapter,
     /// A tool on `PATH`; a missing tool fails the suite by name.
     RequireTool(&'static str),
     Lint,
@@ -819,7 +818,7 @@ impl Suite {
             Self::Full => vec![Step::Verify(VerifyMode::Full, true)],
             Self::GpuRoute => vec![
                 Step::RequireTool("slangc"),
-                Step::NameRouteAdapter,
+                Step::NameAdapter,
                 Step::GpuRoute,
             ],
         }
@@ -852,11 +851,6 @@ impl Step {
             },
             Self::DebugGpu => format!("GUST_DEBUG=1 cargo {}", DEBUG_GPU_ARGS.join(" ")),
             Self::NameAdapter => format!("name the adapter: cargo {}", ADAPTER_INFO_ARGS.join(" ")),
-            Self::NameRouteAdapter => format!(
-                "name the adapter: cargo {} {}",
-                ADAPTER_INFO_ARGS.join(" "),
-                ADAPTER_INFO_ROUTE_EXTRA.join(" ")
-            ),
             Self::RequireTool(tool) => format!("require {tool} on PATH"),
             Self::Lint => "cargo xtask lint".to_owned(),
             Self::DocsCheck => "cargo xtask docs-check".to_owned(),
@@ -958,13 +952,6 @@ impl Step {
             }
             Self::NameAdapter => {
                 println!("   {}", name_adapter(&root)?);
-                Ok(())
-            }
-            Self::NameRouteAdapter => {
-                println!(
-                    "   {}",
-                    name_adapter_with(&root, &ADAPTER_INFO_ROUTE_EXTRA)?
-                );
                 Ok(())
             }
             Self::RequireTool(tool) => require_command(tool),

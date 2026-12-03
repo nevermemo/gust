@@ -5,8 +5,8 @@ use super::{
 };
 use crate::gpu_jobs::{
     End, GPU_PARALLEL, JOB_TIME_LIMIT, Job, JobOutput, Process, ROUTE_PARALLEL, block, call_from,
-    is_package_variable, job_command, judge, library_path, package_of, plan_jobs, refuse_call,
-    run_in_order, start_order, supervise, test_executables,
+    is_package_variable, job_command, judge, library_path, listing_call, package_of, plan_jobs,
+    refuse_call, run_in_order, start_order, supervise, test_executables,
 };
 use crate::{
     checks::{CPU_TESTS, GPU_SEMANTICS_TESTS, REFLECTION_TESTS, cpu_prebuild_args},
@@ -1235,7 +1235,7 @@ fn cargo_calls(step: Step) -> Vec<Vec<String>> {
         Step::Named(tests) => vec![owned(tests.args)],
         // `adapter_info` is a `cargo run` of an example; its call is `ADAPTER_INFO_ARGS`, pinned in verify.
         Step::DebugGpu => vec![owned(&super::DEBUG_GPU_ARGS)],
-        Step::NameAdapter | Step::NameRouteAdapter => Vec::new(),
+        Step::NameAdapter => Vec::new(),
         Step::CheckCpu => std::iter::once(owned(&cpu_prebuild_args().unwrap()))
             .chain(CPU_TESTS.iter().map(|args| owned(args)))
             .collect(),
@@ -3531,15 +3531,12 @@ fn the_gpu_route_suite_is_the_feature_on_call_and_opt_in_by_name() {
         Suite::GpuRoute.steps(),
         vec![
             Step::RequireTool("slangc"),
-            Step::NameRouteAdapter,
+            Step::NameAdapter,
             Step::GpuRoute
         ]
     );
-    // The adapter is named with the same feature the tests are built with, so the package is built in one feature state.
-    assert_eq!(
-        Step::NameRouteAdapter.label(),
-        "name the adapter: cargo run --locked --quiet -p gust-compute-wgpu --example adapter_info --features spirv-route"
-    );
+    // The adapter is named feature-off, as in the Gpu suite: the route listing builds `--lib --tests` only, so the example
+    // executables stay in the one (feature-off) state and nothing rebuilds them under the lock.
     assert!(!Step::NameAdapter.label().contains("spirv-route"));
     assert_eq!(Suite::parse("GpuRoute"), Ok(Suite::GpuRoute));
     for suite in Suite::names().into_iter().map(|n| Suite::parse(n).unwrap()) {
@@ -3647,6 +3644,46 @@ fn the_gpu_route_pin_holds_the_counts_and_exactly_one_ignored_test() {
             GPU_SUITE_PIN
         )
         .is_err()
+    );
+}
+
+/// The `GpuRoute` listing call (and so a gate's prebuild) is the route call plus `--lib --tests --no-run`, so that no
+/// example is built; the Gpu suite's listing stays byte for byte the plain call plus `--no-run` (m14.rsuite2).
+#[test]
+fn the_gpu_route_listing_names_the_library_and_tests_only() {
+    assert_eq!(
+        listing_call(&ROUTE_PARALLEL),
+        strings(&[
+            "test",
+            "--locked",
+            "--no-fail-fast",
+            "-p",
+            "gust-compute-wgpu",
+            "--features",
+            "spirv-route",
+            "--lib",
+            "--tests",
+            "--no-run",
+            "--message-format=json",
+        ])
+    );
+    assert_eq!(
+        listing_call(&GPU_PARALLEL),
+        strings(&[
+            "test",
+            "--locked",
+            "-p",
+            "gust-compute-wgpu",
+            "--no-run",
+            "--message-format=json",
+        ])
+    );
+    // The call itself (the base of the doc-test call) carries no target selector: cargo refuses `--doc` with them.
+    assert!(
+        !ROUTE_PARALLEL
+            .call
+            .iter()
+            .any(|argument| matches!(*argument, "--lib" | "--tests" | "--doc"))
     );
 }
 

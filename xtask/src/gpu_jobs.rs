@@ -950,3 +950,7 @@ pub(crate) fn run_executable(
     command.args(arguments);
     run_command(command, limit, cancel)
 }
+
+#[cfg(test)]
+#[path = "tests/gpu_jobs.rs"]
+mod gpu_jobs_tests;

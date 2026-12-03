@@ -1,6 +1,6 @@
-//! Uniforms in the macro (slice m6.u2, M6): the refusals of a uniform element, of a struct that is both a uniform and a
-//! storage element, of the types and the padding a constant buffer cannot hold, and of a whole-value read, the
-//! `repr(C, align(16))` and Std140V1 asserts of the expansion, and the uniforms golden with its model offsets.
+//! Uniforms in the macro (slice m6.u2, D80): the refusals of a uniform element, of a struct that is both a uniform
+//! and a storage element, of the types and the padding a constant buffer cannot hold, and of a whole-value read or
+//! write, the `repr(C, align(16))` and Std140V1 asserts, and the golden with its model offsets.
 
 use crate::{
     diagnostics::Code,

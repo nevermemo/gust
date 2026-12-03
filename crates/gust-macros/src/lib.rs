@@ -87,6 +87,10 @@ mod map_tests;
 mod methods_tests;
 
 #[cfg(test)]
+#[path = "tests/traits.rs"]
+mod traits_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

@@ -1546,6 +1546,7 @@ mod tests {
             || file.ends_with("src/tests/routes.rs")
             || file.ends_with("src/tests/consts.rs")
             || file.ends_with("src/tests/pad.rs")
+            || file.ends_with("src/tests/traits.rs")
             || file.ends_with("tests/instances.rs")
             || file.ends_with("src/validate/tests.rs")
             || file.ends_with("src/validate/limits.rs")

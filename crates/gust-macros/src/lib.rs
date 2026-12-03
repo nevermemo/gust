@@ -127,6 +127,10 @@ mod vectors_tests;
 mod raw_identifiers_tests;
 
 #[cfg(test)]
+#[path = "tests/cpu_twin.rs"]
+mod cpu_twin_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

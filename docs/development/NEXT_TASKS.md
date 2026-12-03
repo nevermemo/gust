@@ -119,7 +119,11 @@ the tool's largest file, to `xtask/src/tests/gpu_jobs.rs`, the new test module o
 `gpu_jobs::gpu_jobs_tests::` (m14.dx21t). Back in the core crate, the sealed batch
 (`Batch` and the state its handles share: `Core`, `StageRec`, `RunState` and the
 buffer and parameter records) moved from `crates/gust/src/batch/mod.rs`, then the
-crate's largest file, to `batch/state.rs`, re-exported from `batch` (m14.dx21v).
+crate's largest file, to `batch/state.rs`, re-exported from `batch` (m14.dx21v). Back
+in xtask, the `check-dual` command (its steps as data, the judging of each step and
+the cargo command builder that E5 of `check-precompiled` shares) moved from
+`xtask/src/checks.rs`, then the tool's largest file outside its tests, to
+`checks/dual.rs`, re-exported from `checks` (m14.dx21y).
 
 ## Later engine proofs
 

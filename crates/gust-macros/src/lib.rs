@@ -147,6 +147,10 @@ mod keep_tests;
 mod wrapping_methods_tests;
 
 #[cfg(test)]
+#[path = "tests/recovery.rs"]
+mod recovery_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

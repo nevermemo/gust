@@ -91,6 +91,10 @@ mod methods_tests;
 mod traits_tests;
 
 #[cfg(test)]
+#[path = "tests/enums.rs"]
+mod enums_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

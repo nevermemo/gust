@@ -1,6 +1,7 @@
 //! Recovery of a refused `#[gpu_module]` in the macro (slices M1.4 and its review fixes, m11.diag and m11.r8fix): the
-//! `compile_error!` first, then the user's module with the kernel attributes stripped, the stand-ins of its structs,
-//! the facade path after refused arguments, and an item that is not a module returned as it came.
+//! `compile_error!` first, then the user's module with its attributes and visibility and with the kernel attributes
+//! stripped, the stand-ins of its structs, the facade path after refused arguments, the error alone for `mod m;`, an
+//! item that is not a module returned as it came, and an accepted module equal to its expansion.
 
 use crate::diagnostics::{Code, testing::assert_rendered_code};
 

@@ -151,6 +151,10 @@ mod wrapping_methods_tests;
 mod recovery_tests;
 
 #[cfg(test)]
+#[path = "tests/line_tables.rs"]
+mod line_tables_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

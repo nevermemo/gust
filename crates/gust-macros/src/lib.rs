@@ -99,6 +99,10 @@ mod enums_tests;
 mod math_tests;
 
 #[cfg(test)]
+#[path = "tests/closures.rs"]
+mod closures_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

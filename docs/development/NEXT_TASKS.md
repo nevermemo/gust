@@ -41,7 +41,9 @@ samplers followed (m14.dx20n, now `crates/gust-macros/src/tests/textures.rs`). T
 tuple regressions came next (m14.dx21a, now `crates/gust-macros/src/tests/tuples.rs`).
 The uniform regressions followed (m14.dx21c, now
 `crates/gust-macros/src/tests/uniforms.rs`). The vector and matrix regressions came
-next (m14.dx21g, now `crates/gust-macros/src/tests/vectors.rs`).
+next (m14.dx21g, now `crates/gust-macros/src/tests/vectors.rs`). The raw-identifier
+regressions followed (m14.dx21h, now
+`crates/gust-macros/src/tests/raw_identifiers.rs`).
 The `task.rs` split of the plan emission (the fused kernel, the kernel body
 statements, the host function and the value of the call, for a single stage and for a
 stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). Macro validation
@@ -77,7 +79,9 @@ typed node derives and the validation of every node and edge) moved from
 `crates/gust-wgpu/src/graph.rs` to `graph/hazards.rs` (m14.dx20z). The default device
 (the process-wide handle on native and in the browser, its options, its setters and
 the capability check of a set device) moved from `crates/gust-wgpu/src/device.rs` to
-`device/default.rs` (m14.dx21d).
+`device/default.rs` (m14.dx21d). The texture calls of the device (creating, writing
+and reading back a texture, and creating a sampler) moved from
+`crates/gust-wgpu/src/texture.rs` to `texture/calls.rs` (m14.dx21f).
 
 ## Later engine proofs
 
@@ -607,7 +611,7 @@ the capability check of a set device) moved from `crates/gust-wgpu/src/device.rs
   GUST-E0333 on a `&mut self` call (m9.z round 3 fixed the `let` shadow and its block scope only; Opus round 3 N5).
   The validator keys the by-value parameters by name and removes a name only at a `let`.
 - m9.x3 nits (Opus review and re-check): the comment on the raw Option/Result method test
-  (`crates/gust-macros/src/tests/regression.rs`) says it covers the Option and Result usage scans, which it cannot
+  (`crates/gust-macros/src/tests/raw_identifiers.rs`) says it covers the Option and Result usage scans, which it cannot
   (any program calling `is_some` or `is_ok` names the type elsewhere); drop the redundant method arms of those
   scans or reword the comment; `names.rs` has a 143-column line; the rc records of revert experiments say rc=0
   whatever the tests did (only the logs show it).

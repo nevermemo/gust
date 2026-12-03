@@ -1808,6 +1808,11 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       m6.m1) moved to `tests/vectors.rs`; the layout count helper became visible to it. The module name puts six
       more vector and matrix tests into `cargo xtask check-feature vectors` (47 macro tests, was 41). Opus
       review: merge after fixes (one fix round, a decision id in the module head).
+    - m14.dx21f and m14.dx21h merged (DX20, no behaviour change, no D-row): the texture calls of the device moved
+      from `crates/gust-wgpu/src/texture.rs` to `texture/calls.rs` (Gpu and GpuRoute suites at their pins on the
+      RTX 5090); the raw-identifier regressions (slices m9.z and m9.x3) moved to `tests/raw_identifiers.rs`, and
+      the order audit of indexed places stays in `tests/regression.rs`. Opus reviews: merge, and merge after fixes
+      (one fix round, comments only).
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

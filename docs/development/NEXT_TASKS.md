@@ -59,7 +59,12 @@ The `task.rs` split of the plan emission (the fused kernel, the kernel body
 statements, the host function and the value of the call, for a single stage and for a
 stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). The batch
 lowering (`lower_batch`, the enum and struct books, the host path helpers and the body
-rewrite, now `task/lowering.rs`) followed (m14.dx21u). Macro validation by concern has
+rewrite, now `task/lowering.rs`) followed (m14.dx21u). The test module of the artifact
+expansion (content keys, layouts, kernel and site records and their goldens) moved
+from `crates/gust-macros/src/expand/artifact.rs` to the sibling
+`expand/artifact_tests.rs`, wired with `#[path]` so that its `include_str!` paths and
+its `expand::artifact::tests::` paths stay as they were; like `fusion_tests.rs`, it is
+kept out of the package (m14.dx21w). Macro validation by concern has
 started: the call checks of the restricted-body visitor (`visit_expr_call` and
 `visit_expr_method_call`) moved from `validate/visit_impl.rs` to `validate/calls.rs`
 (m14.dx20e), its statement and `let` checks (`visit_stmt` and `visit_local`) to

@@ -1852,6 +1852,10 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
     - m14.dx21t merged (DX20, no behaviour change, no D-row): the tests of the parallel Gpu-suite runner moved
       from `xtask/src/tests/suite.rs` to `xtask/src/tests/gpu_jobs.rs`, the test module of `gpu_jobs.rs`, with
       no widening; their 12 test paths changed module. Opus review: merge.
+    - m14.dx21w merged (DX20, no behaviour change, no D-row): the test module of the artifact expansion moved
+      from `crates/gust-macros/src/expand/artifact.rs` to the `#[path]` sibling `expand/artifact_tests.rs`
+      (test paths and `include_str!` paths unchanged), excluded from the package like `fusion_tests.rs`. Opus
+      review: merge after one fix (the package exclude), applied.
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

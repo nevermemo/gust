@@ -73,7 +73,10 @@ and moved `HeadlessDevice::float32_filterable` from `texture/binding.rs` to
 `headless/accessors.rs`, among the other device capability accessors (m14.dx20y). The
 hazard check of the staged graph (the set and history types it runs on, the edges a
 typed node derives and the validation of every node and edge) moved from
-`crates/gust-wgpu/src/graph.rs` to `graph/hazards.rs` (m14.dx20z).
+`crates/gust-wgpu/src/graph.rs` to `graph/hazards.rs` (m14.dx20z). The default device
+(the process-wide handle on native and in the browser, its options, its setters and
+the capability check of a set device) moved from `crates/gust-wgpu/src/device.rs` to
+`device/default.rs` (m14.dx21d).
 
 ## Later engine proofs
 

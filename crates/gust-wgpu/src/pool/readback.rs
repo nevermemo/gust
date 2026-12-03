@@ -3,11 +3,19 @@
 //! `StagedReadback` holds a staging buffer before its copy is submitted and `PooledReadback` after the mapping was
 //! requested; the staging buffer's `Lease` returns it to the pool.
 
-use super::*;
+use std::{
+    marker::PhantomData,
+    sync::{Arc, Mutex, PoisonError},
+};
 
+use gust::GpuPod;
+
+use super::Lease;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::completion::blocking::block_on_mapping;
-use crate::{Completion, MappingReady, pod_vec_from_bytes};
+use crate::{
+    Completion, Error, GpuBuffer, GpuBufferAccess, HeadlessDevice, MappingReady, pod_vec_from_bytes,
+};
 
 impl HeadlessDevice {
     /// Copy `buffer` into a pooled staging buffer, submit the copy and request the mapping. The returned readback

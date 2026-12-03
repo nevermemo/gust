@@ -1,7 +1,13 @@
 //! Device options and the policies that shape them: which adapter, which limits and features, whether the runtime
 //! checks stay on, and the rules that turn them into a device request.
 
-use super::*;
+use gust::capability::Capability;
+
+#[cfg(doc)]
+use super::{default_device, set_default_options};
+use crate::Error;
+#[cfg(doc)]
+use crate::HeadlessDevice;
 
 /// Which adapter [`HeadlessDevice::new_async_with`] opens.
 ///

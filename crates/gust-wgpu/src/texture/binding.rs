@@ -106,15 +106,6 @@ pub(crate) fn sampler_parameter_is_valid(parameter: &ParameterDescriptor) -> boo
 }
 
 impl HeadlessDevice {
-    /// Whether this device enabled the `float32-filterable` feature, which a linear filter of a 32-bit float texture
-    /// needs. It reports the enabled state, not what the adapter offers: a device opened with
-    /// [`FeaturesPolicy::Default`](crate::FeaturesPolicy::Default) says `false` on an adapter that has the feature.
-    pub fn float32_filterable(&self) -> bool {
-        self.device
-            .features()
-            .contains(wgpu::Features::FLOAT32_FILTERABLE)
-    }
-
     /// The `wgpu` sample type of a sampled texture parameter of `class` under this device's layout variant (see the
     /// module documentation): wgpu's own `sample_type` for a format of the class, on the device's enabled features.
     pub(crate) fn sampled_sample_type(

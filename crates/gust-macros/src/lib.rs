@@ -107,6 +107,10 @@ mod closures_tests;
 mod gpu_assert_tests;
 
 #[cfg(test)]
+#[path = "tests/textures.rs"]
+mod textures_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

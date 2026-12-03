@@ -1763,6 +1763,11 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       m9.a1 and m9.a2) moved from `tests/regression.rs` to `tests/methods.rs`; the shared `with_kernel` helper and the
       `ORDER_ITEMS` fixture stay in `regression.rs`. A first pick, the evaluation-order tests alone, stopped at its
       kill rule (169 lines over four sections). Opus review: merge after fixes; one fix round.
+    - m14.dx20t and m14.dx20q merged (DX20, no behaviour change, no D-row): the texture binding moved from
+      `crates/gust-wgpu/src/texture.rs` to `texture/binding.rs` (Gpu and GpuRoute suites at their pins on the RTX
+      5090; one fix round restored a public doc line the move had changed), and the regressions of traits and generic
+      helpers (slices m9.g1 and m9.g2) moved to `tests/traits.rs`, which the code-coverage test now counts as a
+      pipeline test file. Opus reviews: merge after fixes, and merge.
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

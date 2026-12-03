@@ -2034,7 +2034,7 @@ module declares interfaces (`IFloat`, `IInteger`, ..); a user trait of such a na
 (`STDLIB_INTERFACES`, measured: the user's interface shadows the standard one on slangc 2026.21, so this is hygiene,
 not a class-1 failure). A missing impl method is rustc's E0046 on the twin, not a Slang error. Generics and bounds:
 section 14. Tests: `crates/gust-wgpu/tests/m9_traits.rs` (GPU and CPU twin at 1, 63, 64, 65 and 257 invocations), the
-macro tests in `crates/gust-macros/src/tests/regression.rs`, the fixture `tests/fixtures/traits.rs` and its golden,
+macro tests in `crates/gust-macros/src/tests/traits.rs`, the fixture `tests/fixtures/traits.rs` and its golden,
 and the UI fixtures `trait-*`.
 
 ## 14. Generic helpers and methods with trait bounds (M9, D170)
@@ -2087,7 +2087,7 @@ rows of D133 apply to the impls as to any helper.
 ### Evidence
 
 Tests: `crates/gust-wgpu/tests/m9_generics.rs` (GPU and CPU twin at 1, 63, 64, 65 and 257 invocations), the macro tests
-in `crates/gust-macros/src/tests/regression.rs`, the fixture `tests/fixtures/generics.rs` and its golden, and the UI
+in `crates/gust-macros/src/tests/traits.rs`, the fixture `tests/fixtures/generics.rs` and its golden, and the UI
 fixtures `generic-*`.
 
 ## 15. The SPIR-V route (M9, m9.rt2, D172, D174)

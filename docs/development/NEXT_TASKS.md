@@ -29,6 +29,8 @@ matrix and vector operator overloads followed (m14.dx20h, now
 `crates/gust-macros/src/tests/operators.rs`). The arrays regressions came next
 (m14.dx20j, now `crates/gust-macros/src/tests/arrays.rs`). The regressions of methods
 in `impl` blocks followed (m14.dx20o, now `crates/gust-macros/src/tests/methods.rs`).
+The regressions of traits and generic helpers came next (m14.dx20q, now
+`crates/gust-macros/src/tests/traits.rs`).
 The `task.rs` split of the plan emission (the fused kernel, the kernel body
 statements, the host function and the value of the call, for a single stage and for a
 stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). Macro validation
@@ -47,7 +49,10 @@ where it is. The wgpu runtime internals move by ownership has started too: the d
 options and the policies that shape them moved from `crates/gust-wgpu/src/device.rs`
 to `device/options.rs` (m14.dx20w). The pooled readback (`PooledReadback`,
 `StagedReadback` and the `HeadlessDevice` methods that start and read them) moved from
-`crates/gust-wgpu/src/pool.rs` to `pool/readback.rs` (m14.dx20p).
+`crates/gust-wgpu/src/pool.rs` to `pool/readback.rs` (m14.dx20p). The texture binding
+(the coherence of texture and sampler parameter descriptors, their layout entries
+under the device's layout variant and the submit-time checks of their bindings) moved
+from `crates/gust-wgpu/src/texture.rs` to `texture/binding.rs` (m14.dx20t).
 
 ## Later engine proofs
 

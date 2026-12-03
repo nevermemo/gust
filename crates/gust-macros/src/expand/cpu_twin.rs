@@ -7,10 +7,10 @@ use super::*;
 /// no `cfg` copy, so `cpu` plus `cfg(test)` or `--cfg gust_dual` still has exactly one). It calls the shadow body (the
 /// renamed typecheck function) as written, once per invocation, and reaches the bindings only through
 /// `::gust::cpu::{validate, read, write, invocations}`: no body copy, no rewrite, no IR and no downcast in the
-/// emitted code. `gust/src/cpu.rs` holds a hand-written impl of this exact shape in its tests, which is the
-/// specification. A `ScatterMut` parameter (a scatter target of a batch stage, slice s2sc) gets the marks of its stores
-/// and the name of the stage (`scatter_stage`, from the kernel's `__gust_scatter_stage` marker, empty when no `let`
-/// names the stage), so that a repeated slot panics with both.
+/// emitted code. `gust/src/cpu/tests.rs` holds a hand-written impl of this exact shape, which is the specification. A
+/// `ScatterMut` parameter (a scatter target of a batch stage, slice s2sc) gets the marks of its stores and the name of
+/// the stage (`scatter_stage`, from the kernel's `__gust_scatter_stage` marker, empty when no `let` names the stage),
+/// so that a repeated slot panics with both.
 ///
 /// Nothing is emitted for `cpu = "unsupported"`. A uniform parameter is read by copy (`::gust::cpu::read_uniform`) and
 /// passed as `::gust::Uniform(copy)` (D57). Locals take the user's parameter names (the validator reserves `__gust_`,

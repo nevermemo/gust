@@ -62,8 +62,8 @@ fn a_storage_kernel_gets_exactly_one_twin_behind_the_dual_cfg() {
 
 #[test]
 fn the_twin_has_the_exact_shape_of_the_hand_written_one_in_gust_cpu() {
-    // `crates/gust/src/cpu.rs` (its tests) holds the specification: validate, destructure, acquire, loop,
-    // complete; elided lifetimes; the shadow body called as written, once per invocation.
+    // `crates/gust/src/cpu/tests.rs` holds the specification: validate, destructure, acquire, loop, complete; elided
+    // lifetimes; the shadow body called as written, once per invocation.
     let text = expansion(VECTOR_ADD).to_string();
     let expected = quote::quote! {
         #[cfg(any(test, gust_dual))]

@@ -58,18 +58,18 @@ the E0811 array example joined `crates/gust-macros/src/tests/arrays.rs`.
 The `task.rs` split of the plan emission (the fused kernel, the kernel body
 statements, the host function and the value of the call, for a single stage and for a
 stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). The batch
-lowering (`lower_batch`, the enum and struct books, the host path helpers and the body
-rewrite, now `task/lowering.rs`) followed (m14.dx21u). The test module of the artifact
-expansion (content keys, layouts, kernel and site records and their goldens) moved
-from `crates/gust-macros/src/expand/artifact.rs` to the sibling
-`expand/artifact_tests.rs`, wired with `#[path]` so that its `include_str!` paths and
-its `expand::artifact::tests::` paths stay as they were; like `fusion_tests.rs`, it is
-kept out of the package (m14.dx21w). Macro validation by concern has
-started: the call checks of the restricted-body visitor (`visit_expr_call` and
-`visit_expr_method_call`) moved from `validate/visit_impl.rs` to `validate/calls.rs`
-(m14.dx20e), its statement and `let` checks (`visit_stmt` and `visit_local`) to
-`validate/statements.rs` (m14.dx20g), its type checks (`visit_type_path`,
-`visit_type_array`, `visit_type_slice` and `visit_type_tuple`) to
+lowering (`lower_batch`, the enum decoder, the enum and struct books, the host path
+helpers and the body rewrite, now `task/lowering.rs`) followed (m14.dx21u, m14.dx21x).
+The test module of the artifact expansion (content keys, layouts, kernel and site
+records and their goldens) moved from `crates/gust-macros/src/expand/artifact.rs` to
+the sibling `expand/artifact_tests.rs`, wired with `#[path]` so that its
+`include_str!` paths and its `expand::artifact::tests::` paths stay as they were; like
+`fusion_tests.rs`, it is kept out of the package (m14.dx21w). Macro validation by
+concern has started: the call checks of the restricted-body visitor (`visit_expr_call`
+and `visit_expr_method_call`) moved from `validate/visit_impl.rs` to
+`validate/calls.rs` (m14.dx20e), its statement and `let` checks (`visit_stmt` and
+`visit_local`) to `validate/statements.rs` (m14.dx20g), its type checks
+(`visit_type_path`, `visit_type_array`, `visit_type_slice` and `visit_type_tuple`) to
 `validate/type_checks.rs` (m14.dx20i), its control-flow checks (`if`, `match` and
 `let` expressions, loops, blocks, ranges, `break`, `continue` and `.await`) to
 `validate/control_flow.rs` (m14.dx20k), and its operator and cast checks
@@ -116,7 +116,10 @@ next to `create_typed_buffer`, and the `pool.rs` head names both pools and their
 output judge, scheduler and process supervisor) moved from `xtask/src/tests/suite.rs`,
 the tool's largest file, to `xtask/src/tests/gpu_jobs.rs`, the new test module of
 `gpu_jobs.rs`; their 12 paths changed from `suite::suite_tests::` to
-`gpu_jobs::gpu_jobs_tests::` (m14.dx21t).
+`gpu_jobs::gpu_jobs_tests::` (m14.dx21t). Back in the core crate, the sealed batch
+(`Batch` and the state its handles share: `Core`, `StageRec`, `RunState` and the
+buffer and parameter records) moved from `crates/gust/src/batch/mod.rs`, then the
+crate's largest file, to `batch/state.rs`, re-exported from `batch` (m14.dx21v).
 
 ## Later engine proofs
 

@@ -1856,6 +1856,15 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       from `crates/gust-macros/src/expand/artifact.rs` to the `#[path]` sibling `expand/artifact_tests.rs`
       (test paths and `include_str!` paths unchanged), excluded from the package like `fusion_tests.rs`. Opus
       review: merge after one fix (the package exclude), applied.
+    - m14.dx21x merged (DX20 follow-up of m14.dx21u, no behaviour change, no D-row): the four helpers used only
+      by the batch lowering (`is_scalar_type` and the enum decoder function, variant reader and copy check)
+      moved from `task.rs` to `task/lowering.rs`; `is_scalar_type` and `HOST_PATH_MARKER` became private, with
+      no widening. Opus review: merge.
+    - m14.dx21v merged (DX20, no behaviour change, no D-row): the sealed batch (`Batch`, `Core`, `StageRec`,
+      `RunState` and the buffer and parameter records) moved from `crates/gust/src/batch/mod.rs` to
+      `batch/state.rs`, with `pub use state::Batch` keeping the public path; five `pub(super)` widenings
+      (state.rs:125, 145, 175, 182, 189) keep the old in-`batch` reach. Rustdoc pass (`check-release
+      --docs-only`) green on the lane. Opus review: merge.
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

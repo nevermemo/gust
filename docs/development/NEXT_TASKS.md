@@ -34,7 +34,9 @@ The regressions of traits and generic helpers came next (m14.dx20q, now
 followed (m14.dx20r, now `crates/gust-macros/src/tests/enums.rs`). The scalar math
 regressions came next (m14.dx20s, now `crates/gust-macros/src/tests/math.rs`). The
 regressions of non-capturing closures followed (m14.dx20u, now
-`crates/gust-macros/src/tests/closures.rs`).
+`crates/gust-macros/src/tests/closures.rs`). The regressions of `gpu_assert!` and the
+`GUST_DEBUG=1` switch came next (m14.dx20v, now
+`crates/gust-macros/src/tests/gpu_assert.rs`).
 The `task.rs` split of the plan emission (the fused kernel, the kernel body
 statements, the host function and the value of the call, for a single stage and for a
 stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). Macro validation
@@ -61,7 +63,10 @@ messages (the `Display` impl of the public `Error`, one arm per variant) moved f
 `crates/gust-wgpu/src/error.rs` to `error/display.rs` (m14.dx20x). A follow-up gave
 `device/options.rs` and `pool/readback.rs` explicit imports in place of `use super::*`
 and moved `HeadlessDevice::float32_filterable` from `texture/binding.rs` to
-`headless/accessors.rs`, among the other device capability accessors (m14.dx20y).
+`headless/accessors.rs`, among the other device capability accessors (m14.dx20y). The
+hazard check of the staged graph (the set and history types it runs on, the edges a
+typed node derives and the validation of every node and edge) moved from
+`crates/gust-wgpu/src/graph.rs` to `graph/hazards.rs` (m14.dx20z).
 
 ## Later engine proofs
 
@@ -321,7 +326,7 @@ and moved `HeadlessDevice::float32_filterable` from `texture/binding.rs` to
   check the cpu-target `par_for` line.
 - Gate honesty (M7 sanity, Fable/Opus): xtask does not assert the cpu-target `par_for` line (m7.p, above); the
   lavapipe schedule skip shows only on stderr, so put it in the gate summary.
-- m7.d follow-ups: staged graphs are 1D only, and graph.rs validates with the x axis before `prepare_node`, so a
+- m7.d follow-ups: staged graphs are 1D only, and graph/hazards.rs validates with the x axis before `prepare_node`, so a
   16x16 dispatch with a shared buffer fails with `BufferLength` and a zero y or z axis is refused rather than `Ok`
   (still open); `Call::element_count()` is the x axis only, a trap for buffer sizing; for m7.g2 the
   twin walks the grid x-fastest, so a 2D workgroup is not contiguous and a lockstep twin must group by workgroup;

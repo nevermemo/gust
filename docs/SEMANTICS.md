@@ -1726,7 +1726,7 @@ arm keeps `GUST-E0421`.
 
 **Edge cases.** The integer arithmetic inside an arm has the wrapping contract of section 3 (D39). Tests:
 `crates/gust-wgpu/tests/m9_match_value.rs` (GPU and CPU twin at 1, 63, 64, 65 and 257 invocations) and the macro tests
-of the value form in `crates/gust-macros/src/tests/regression.rs` and `subgroup.rs`.
+of the value form in `crates/gust-macros/src/tests/enums.rs` and `subgroup.rs`.
 
 ### Refused, with codes
 
@@ -1918,7 +1918,7 @@ tuple element (`GUST-E0213`); `==` and `!=` on arrays (`GUST-E0811`); a barrier 
 ### Evidence
 
 Tests: `crates/gust-wgpu/tests/m9_arrays.rs` (GPU and CPU twin at 1, 63, 64, 65 and 257 invocations) and the macro tests
-in `crates/gust-macros/src/tests/regression.rs`.
+in `crates/gust-macros/src/tests/arrays.rs`.
 
 ## 12. Closures (M9, D154, D160)
 

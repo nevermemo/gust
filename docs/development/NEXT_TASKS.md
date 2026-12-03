@@ -30,7 +30,8 @@ matrix and vector operator overloads followed (m14.dx20h, now
 (m14.dx20j, now `crates/gust-macros/src/tests/arrays.rs`). The regressions of methods
 in `impl` blocks followed (m14.dx20o, now `crates/gust-macros/src/tests/methods.rs`).
 The regressions of traits and generic helpers came next (m14.dx20q, now
-`crates/gust-macros/src/tests/traits.rs`).
+`crates/gust-macros/src/tests/traits.rs`). The regressions of enums and `match`
+followed (m14.dx20r, now `crates/gust-macros/src/tests/enums.rs`).
 The `task.rs` split of the plan emission (the fused kernel, the kernel body
 statements, the host function and the value of the call, for a single stage and for a
 stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). Macro validation

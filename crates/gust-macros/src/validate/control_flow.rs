@@ -1,5 +1,5 @@
-//! The control-flow checks of the restricted-body visitor: `if`, `match`, `let` expressions, loops, blocks, ranges and
-//! jumps.
+//! The control-flow checks of the restricted-body visitor: `if`, `match`, `let` expressions, loops, blocks,
+//! ranges, jumps and `.await`.
 //!
 //! `visit_impl` delegates its `visit_expr_if`, `visit_expr_match`, `visit_expr_let`, `visit_expr_loop`,
 //! `visit_expr_for_loop`, `visit_block`, `visit_expr_while`, `visit_expr_range`, `visit_expr_break`,

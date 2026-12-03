@@ -5,6 +5,7 @@
 use proc_macro2::TokenStream;
 
 use super::*;
+use crate::diagnostics::Code;
 use crate::{
     diagnostics::testing::{assert_code, parse_str},
     expand::{Environment, Profile, expand, kernel_attribute_facts, map_kernel},

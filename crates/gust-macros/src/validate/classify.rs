@@ -53,8 +53,6 @@ use syn::visit::{self, Visit};
 use super::barrier::{is_barrier_call, subgroup_operation};
 use super::{atomic_buffer_names, atomic_operation_name};
 use crate::diagnostics;
-#[cfg(test)]
-use crate::diagnostics::Code;
 use crate::names::peel_expr;
 use crate::profile::StageProfile;
 use crate::slang::{

@@ -1,5 +1,6 @@
-//! Textures and samplers in the macro (slice mx.t3, D62, D64): the golden of the fixture, the expansion, the refusal codes
-//! GUST-E0731 to GUST-E0736, the helper-function refusal, the accepted lowering and the messages that fit the type.
+//! Textures and samplers in the macro (slice mx.t3, D62, D64): the golden of the fixture and its declarations, the
+//! expansion, the refusal codes GUST-E0731 to GUST-E0736, the helper-function refusal, the accepted lowering with a
+//! parenthesised receiver, and the messages that fit the type.
 
 use crate::{
     diagnostics::Code,

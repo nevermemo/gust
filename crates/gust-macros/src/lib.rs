@@ -131,6 +131,10 @@ mod raw_identifiers_tests;
 mod cpu_twin_tests;
 
 #[cfg(test)]
+#[path = "tests/typed_host_api.rs"]
+mod typed_host_api_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

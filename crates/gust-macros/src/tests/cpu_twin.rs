@@ -1,4 +1,4 @@
-//! The CPU twin and the build profile in the macro (slices m3.c, m5.e1 and m6.u2; D26, D51, D80, D137): the gated
+//! The CPU twin and the build profile in the macro (slices m3.c, m5.e1 and m6.u2; D26, D41, D51, D80, D137): the gated
 //! `impl Run<kernel, N> for CpuDevice` and its exact shape, the `cpu = "unsupported"` opt-out and its refusals, the
 //! `cpu` profile that ungates the impl and drops `capture`, and the twin of a uniform kernel.
 

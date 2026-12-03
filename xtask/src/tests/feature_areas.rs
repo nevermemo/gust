@@ -348,10 +348,10 @@ fn the_dispatch_tests_exist_where_the_area_looks_for_them() {
         assert!(path.is_file(), "{}", path.display());
     }
     // The gust tests of the filters: the dispatch module has tests of its own, and the two named CPU tests exist
-    // under the names the filters give.
+    // under the names the filters give (the module `cpu::tests` is the file `crates/gust/src/cpu/tests.rs`).
     let dispatch = std::fs::read_to_string(root.join("crates/gust/src/dispatch.rs")).unwrap();
     assert!(dispatch.contains("mod tests"));
-    let cpu = std::fs::read_to_string(root.join("crates/gust/src/cpu.rs")).unwrap();
+    let cpu = std::fs::read_to_string(root.join("crates/gust/src/cpu/tests.rs")).unwrap();
     for filter in &DISPATCH_CORE_FILTERS[1..] {
         let name = filter.strip_prefix("cpu::tests::").unwrap();
         assert!(cpu.contains(&format!("fn {name}(")), "{name}");

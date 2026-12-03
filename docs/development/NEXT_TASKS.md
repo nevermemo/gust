@@ -91,7 +91,13 @@ and reading back a texture, and creating a sampler) moved from
 executor of the device (`execute_graph`, `execute_graph_timed` and the encode, submit
 and read-back path they share) moved from `crates/gust-wgpu/src/graph.rs` to
 `graph/execute.rs`, and the texture read-back (`TextureReadback`) joined the texture
-calls in `texture/calls.rs` (m14.dx21i).
+calls in `texture/calls.rs` (m14.dx21i). The growable typed pool (`GpuPool`,
+`GrowthRecord` and the pool calls of the device, with `create_indirect_buffer`, which
+shared their impl block) moved from `crates/gust-wgpu/src/pool.rs` to
+`pool/growable.rs`, re-exported from `pool` (m14.dx21l). In the core crate, the test
+module of the CPU runtime (its hand-written kernels, the specification the macro's CPU
+twin follows) moved from `crates/gust/src/cpu.rs`, the crate's largest module, to
+`cpu/tests.rs`, under the same `cpu::tests::` paths (m14.dx21o).
 
 ## Later engine proofs
 

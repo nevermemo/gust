@@ -123,7 +123,11 @@ crate's largest file, to `batch/state.rs`, re-exported from `batch` (m14.dx21v).
 in xtask, the `check-dual` command (its steps as data, the judging of each step and
 the cargo command builder that E5 of `check-precompiled` shares) moved from
 `xtask/src/checks.rs`, then the tool's largest file outside its tests, to
-`checks/dual.rs`, re-exported from `checks` (m14.dx21y).
+`checks/dual.rs`, re-exported from `checks` (m14.dx21y). Back in the core crate, the
+test module of the typed call surface (its hand-written kernels, the recording device
+and the CPU `Run` impls in the macro's shape) moved from
+`crates/gust/src/dispatch.rs`, then the crate's largest file, to `dispatch/tests.rs`,
+under the same `dispatch::tests::` paths (m14.dx21z).
 
 ## Later engine proofs
 

@@ -1678,6 +1678,14 @@ pub(crate) const GPU_ROUTE_CALL: [&str; 7] = [
     "spirv-route",
 ];
 
+/// The target selectors of the `GpuRoute` suite's `--no-run` listing (m14.rsuite2): the library and the test targets, so
+/// that the two example executables (whose file names carry no hash on windows-msvc, so that the feature-on and
+/// feature-off builds overwrite each other) are never rebuilt by the route's feature. The test executables the call runs
+/// are the same 77 with or without them; the doc-test call stays [`GPU_ROUTE_CALL`] plus `--doc`, because cargo refuses
+/// `--doc` mixed with target selectors. A gate's prebuild is `cargo` + [`GPU_ROUTE_CALL`] + these + `--no-run`
+/// ([`crate::gpu_jobs::listing_call`] without `--message-format=json`).
+pub(crate) const GPU_ROUTE_LISTING_TARGETS: [&str; 2] = ["--lib", "--tests"];
+
 /// The variables the `GpuRoute` suite sets on its call and on every part of it, as the CI job `spirv-route` does:
 /// a software adapter may no longer fall back to WGSL where a test needs the route.
 pub(crate) const GPU_ROUTE_ENV: [(&str, &str); 1] = [("GUST_REQUIRE_SPIRV_ROUTE", "1")];
@@ -2026,21 +2034,14 @@ pub(crate) fn adapter_line(adapter: &AdapterRecord) -> String {
 
 /// Runs [`ADAPTER_INFO_ARGS`] and returns [`adapter_line`] of the adapter it names (`HeadlessDevice` picks the first
 /// Vulkan adapter, the one the Gpu suite's tests open). A run that fails or names no adapter is an error.
+///
+/// The `GpuRoute` suite names the adapter this way too, feature off: its listing builds `--lib --tests` only
+/// ([`GPU_ROUTE_LISTING_TARGETS`]), so the example executables (one file each, no hash, so a feature switch rebuilds
+/// them) keep the feature-off state the Gpu suite's build left, and no step of either suite rebuilds them.
 pub(crate) fn name_adapter(root: &Path) -> Result<String, String> {
-    name_adapter_with(root, &[])
-}
-
-/// The arguments the `GpuRoute` suite adds to [`ADAPTER_INFO_ARGS`]: the example is built with the feature the suite's
-/// tests are built with, so that the one package is never built in both feature states in a target directory (each
-/// switch recompiles the library, which a gate would see as a build under the lock).
-pub(crate) const ADAPTER_INFO_ROUTE_EXTRA: [&str; 2] = ["--features", "spirv-route"];
-
-/// [`name_adapter`] with `extra` cargo arguments after [`ADAPTER_INFO_ARGS`].
-pub(crate) fn name_adapter_with(root: &Path, extra: &[&str]) -> Result<String, String> {
     let output = run_capture(
         workspace_command("cargo")
             .args(ADAPTER_INFO_ARGS)
-            .args(extra)
             .current_dir(root)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::inherit()),
@@ -2049,12 +2050,7 @@ pub(crate) fn name_adapter_with(root: &Path, extra: &[&str]) -> Result<String, S
     if !output.status.success() {
         return Err(format!(
             "cargo {} failed (exit {})",
-            ADAPTER_INFO_ARGS
-                .iter()
-                .chain(extra)
-                .copied()
-                .collect::<Vec<_>>()
-                .join(" "),
+            ADAPTER_INFO_ARGS.join(" "),
             output.status.code().unwrap_or(-1)
         ));
     }

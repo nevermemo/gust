@@ -42,8 +42,8 @@ use crate::{
     json::{self, Json},
     process::{exit_code, set_workspace_profile, without_colors, workspace_command},
     verify::{
-        GPU_ROUTE_CALL, GPU_ROUTE_ENV, GPU_SUITE_CALL, GPU_SUITE_PIN, check_gpu_route_counts,
-        check_gpu_suite_counts, gpu_route_env_prefix,
+        GPU_ROUTE_CALL, GPU_ROUTE_ENV, GPU_ROUTE_LISTING_TARGETS, GPU_SUITE_CALL, GPU_SUITE_PIN,
+        check_gpu_route_counts, check_gpu_suite_counts, gpu_route_env_prefix,
     },
 };
 
@@ -461,7 +461,7 @@ pub(crate) fn step_label(width: usize) -> String {
 /// The header of the `GpuRoute` suite step when it runs as parts, `width` at a time.
 pub(crate) fn route_step_label(width: usize) -> String {
     format!(
-        "{}cargo {} as its test binaries and doc tests, {width} at a time",
+        "{}cargo {} as its test binaries (listing `--lib --tests`) and doc tests, {width} at a time",
         gpu_route_env_prefix(),
         GPU_ROUTE_CALL.join(" ")
     )
@@ -476,25 +476,39 @@ pub(crate) fn call_from(base: &[&str], extra: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// A `cargo test` call of `gust-compute-wgpu` that [`run_parallel`] runs as its parts: the call itself, and the variables
-/// every part (each test executable and the doc-test call) gets on top of the workspace's own.
+/// A `cargo test` call of `gust-compute-wgpu` that [`run_parallel`] runs as its parts: the call itself, the arguments its
+/// `--no-run` listing gets before `--no-run`, and the variables every part (each test executable and the doc-test call)
+/// gets on top of the workspace's own. The doc-test call is the plain `call` plus `--doc`: cargo refuses `--doc` mixed
+/// with target selectors, so `listing_targets` never reach it.
 #[derive(Clone, Copy)]
 pub(crate) struct ParallelCall {
     pub(crate) call: &'static [&'static str],
+    pub(crate) listing_targets: &'static [&'static str],
     pub(crate) env: &'static [(&'static str, &'static str)],
 }
 
-/// The Gpu suite's call: no further variable.
+/// The Gpu suite's call: no further variable, the listing is the plain call.
 pub(crate) const GPU_PARALLEL: ParallelCall = ParallelCall {
     call: &GPU_SUITE_CALL,
+    listing_targets: &[],
     env: &[],
 };
 
-/// The `GpuRoute` suite's call: the feature on, `GUST_REQUIRE_SPIRV_ROUTE=1`.
+/// The `GpuRoute` suite's call: the feature on, `GUST_REQUIRE_SPIRV_ROUTE=1`, and a listing of `--lib --tests` only
+/// ([`GPU_ROUTE_LISTING_TARGETS`]).
 pub(crate) const ROUTE_PARALLEL: ParallelCall = ParallelCall {
     call: &GPU_ROUTE_CALL,
+    listing_targets: &GPU_ROUTE_LISTING_TARGETS,
     env: &GPU_ROUTE_ENV,
 };
+
+/// The `--no-run` listing call of `parallel`: its call, its listing targets, then `--no-run --message-format=json`. The
+/// one source of the call the suite makes and of the prebuild a gate makes before it.
+pub(crate) fn listing_call(parallel: &ParallelCall) -> Vec<String> {
+    let mut extra = parallel.listing_targets.to_vec();
+    extra.extend(["--no-run", "--message-format=json"]);
+    call_from(parallel.call, &extra)
+}
 
 /// An error when a call cannot be run as parts: one with `--` arguments (a filter, `--nocapture`, `--include-ignored`)
 /// would lose them in the doc-test call or in the executables, so it stays one cargo call.
@@ -692,10 +706,10 @@ pub(crate) fn no_run_build(
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// The jobs of the call: the executables `cargo <GPU_SUITE_CALL> --no-run --message-format=json` names (its standard
-/// error is shown, so a build that happens under the lock is in the log) and the doc tests.
-fn read_jobs(root: &Path, package: &Package, base: &[&str]) -> Result<Vec<Job>, String> {
-    let call = call_from(base, &["--no-run", "--message-format=json"]);
+/// The jobs of the call: the executables [`listing_call`] names (its standard error is shown, so a build that happens
+/// under the lock is in the log; it does not refuse a build) and the doc tests.
+fn read_jobs(root: &Path, package: &Package, parallel: &ParallelCall) -> Result<Vec<Job>, String> {
+    let call = listing_call(parallel);
     test_executables(&no_run_build(root, &call, false)?, &package.manifest_dir).map(plan_jobs)
 }
 
@@ -828,7 +842,7 @@ pub(crate) fn run_parallel_route_suite(root: &Path, width: usize) -> Result<(), 
 fn run_parallel(root: &Path, width: usize, parallel: &ParallelCall) -> Result<String, String> {
     refuse_call(parallel.call)?;
     let package = read_package(root)?;
-    let jobs = read_jobs(root, &package, parallel.call)?;
+    let jobs = read_jobs(root, &package, parallel)?;
     println!(
         "   {} job(s): {} test executable(s) and the doc tests",
         jobs.len(),

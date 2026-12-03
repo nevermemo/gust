@@ -1,9 +1,16 @@
-//! `GpuPool<T>`: the first vector-like resident collection (T08).
+//! Device memory pools: the growable typed pool [`GpuPool`] (T08, in `pool/growable.rs`) and the [`BufferPool`] of
+//! recycled allocations (m7.a0) behind `GpuVec` and the element-wise map calls, with its pooled readback (in
+//! `pool/readback.rs`).
 //!
-//! One typed storage allocation plus separate host-tracked metadata, following
-//! the contract in `docs/ENGINE_HURRICANE.md`. Growth allocates a larger
-//! buffer, copies the live prefix GPU-to-GPU, and retires the old allocation
-//! behind the copy's submission fence. Nothing is read back to grow.
+//! A `GpuPool<T>` is one typed storage allocation plus separate host-tracked metadata, following the contract in
+//! `docs/ENGINE_HURRICANE.md`. Growth allocates a larger buffer, copies the live prefix GPU-to-GPU, and retires the
+//! old allocation behind the copy's submission fence. Nothing is read back to grow.
+
+use std::{
+    collections::HashMap,
+    marker::PhantomData,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use gust::{GpuPod, pod_slice_as_bytes};
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
@@ -11,22 +18,10 @@ use wgpu::util::{BufferInitDescriptor, DeviceExt};
 use crate::{Error, GpuBuffer, GpuBufferAccess, HeadlessDevice};
 
 mod growable;
-
-pub use growable::{GpuPool, GrowthRecord};
-
-// ---------------------------------------------------------------------------------------------------------------
-// `BufferPool` (m7.a0): recycled allocations for `GpuVec` and the element-wise map calls.
-// ---------------------------------------------------------------------------------------------------------------
-
 mod readback;
 
+pub use growable::{GpuPool, GrowthRecord};
 pub(crate) use readback::{PooledReadback, StagedReadback};
-
-use std::{
-    collections::HashMap,
-    marker::PhantomData,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-};
 
 /// Allocations of at most this many bytes are pooled by their exact size; larger ones by the next power of two (or
 /// by the device's `max_buffer_size` when that is smaller).

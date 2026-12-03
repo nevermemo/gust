@@ -52,6 +52,50 @@ impl HeadlessDevice {
         }
     }
 
+    /// Allocate a buffer that can drive `StagedGraph::dispatch_indirect`.
+    ///
+    /// `T` must be exactly three `u32` fields (`x`, `y`, `z` workgroup counts) so
+    /// it matches `wgpu::util::DispatchIndirectArgs`. Kernels write it as an
+    /// ordinary `RWStructuredBuffer<T>`.
+    pub fn create_indirect_buffer<T: GpuPod>(
+        &self,
+        label: &str,
+        values: &[T],
+    ) -> Result<GpuBuffer<T>, Error> {
+        if !crate::is_indirect_args_layout(T::LAYOUT) {
+            return Err(Error::IndirectArgsLayout(T::LAYOUT.name));
+        }
+        crate::assert_pod_matches_storage_layout::<T>();
+        let usage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::INDIRECT;
+        let raw = if values.is_empty() {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: u64::from(T::LAYOUT.stride),
+                usage,
+                mapped_at_creation: false,
+            })
+        } else {
+            self.device.create_buffer_init(&BufferInitDescriptor {
+                label: Some(label),
+                contents: pod_slice_as_bytes(values),
+                usage,
+            })
+        };
+        Ok(GpuBuffer {
+            raw,
+            len: values.len(),
+            access: GpuBufferAccess::ReadWrite,
+            layout: T::LAYOUT,
+            device_id: self.id,
+            indirect: true,
+            lease: None,
+            marker: std::marker::PhantomData,
+        })
+    }
+
     /// [`HeadlessDevice::create_typed_buffer`] for `f32` values.
     #[deprecated(since = "0.2.0", note = "use `create_typed_buffer`")]
     pub fn create_f32_buffer(

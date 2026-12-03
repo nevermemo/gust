@@ -165,6 +165,15 @@ impl HeadlessDevice {
             .contains(wgpu::Features::MEMORY_DECORATION_COHERENT)
     }
 
+    /// Whether this device enabled the `float32-filterable` feature, which a linear filter of a 32-bit float texture
+    /// needs. It reports the enabled state, not what the adapter offers: a device opened with
+    /// [`FeaturesPolicy::Default`](crate::FeaturesPolicy::Default) says `false` on an adapter that has the feature.
+    pub fn float32_filterable(&self) -> bool {
+        self.device
+            .features()
+            .contains(wgpu::Features::FLOAT32_FILTERABLE)
+    }
+
     /// Whether this device can measure compute passes with hardware timestamp queries.
     pub const fn supports_gpu_timestamps(&self) -> bool {
         self.timestamp_profiler.is_some()

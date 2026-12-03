@@ -111,6 +111,10 @@ mod gpu_assert_tests;
 mod textures_tests;
 
 #[cfg(test)]
+#[path = "tests/tuples.rs"]
+mod tuples_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

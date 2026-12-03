@@ -1,4 +1,5 @@
-//! Device options, the default device, and the fallible buffer allocations (m7.a0, `docs` plan section 2.2).
+//! Device options (in `device/options.rs`), the default device (in `device/default.rs`), and the fallible buffer
+//! allocations (m7.a0, `docs` plan section 2.2).
 //!
 //! [`DeviceOptions`] choose how a [`HeadlessDevice`] is opened: the backends, which adapter, and whether the adapter's
 //! own buffer limits are requested. [`default_device`] opens one device per process from the options set by

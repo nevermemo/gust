@@ -25,12 +25,11 @@
 use std::collections::HashSet;
 
 use proc_macro2::{Span, TokenStream};
-use quote::{ToTokens, format_ident, quote, quote_spanned};
+use quote::{ToTokens, format_ident, quote};
 use syn::{
     Token,
     ext::IdentExt as _,
     parse::{Parse, ParseStream},
-    spanned::Spanned as _,
     visit::Visit,
     visit_mut::VisitMut,
 };
@@ -603,7 +602,7 @@ struct BatchStage {
     /// The parameters that are enums: the parameter and the enum it holds. The kernel's record has the word, and the
     /// kernel turns it into the enum before the body runs.
     enum_params: Vec<(syn::Ident, syn::Ident)>,
-    /// Per enum path a parameter's type names, the statements that check the copy against it ([`enum_copy_check`]).
+    /// Per enum path a parameter's type names, the statements that check the copy against it ([`lowering::enum_copy_check`]).
     enum_checks: Vec<TokenStream>,
     /// The views whose elements are enums (D275): the view and the enum's name. The kernel binds the words (`u32`), and
     /// a load of an element decodes the word through the enum's one decoder.
@@ -641,86 +640,6 @@ impl BatchStage {
 /// enums that differ in case (`Mode` and `MODE`) keep two functions.
 fn enum_decoder(definition: &syn::Ident) -> syn::Ident {
     format_ident!("par_for_enum_{}", definition.unraw())
-}
-
-/// The function that decodes the word of `definition`: an `if` and `return` per discriminant, the last variant being
-/// what any other word gives. A parameter's word is always a variant's (`set` takes the enum); a stored element's word is
-/// whatever a stage or the host put there, so the last variant is the rule for it too (D275).
-fn enum_decoder_fn(definition: &syn::ItemEnum) -> syn::Result<syn::ItemFn> {
-    let name = &definition.ident;
-    let variants = enum_variants(definition)?;
-    let Some(((last, _), earlier)) = variants.split_last() else {
-        unreachable!("`enum_variants` refuses an enum with no variant")
-    };
-    let decoder = enum_decoder(name);
-    let (words, idents): (Vec<u32>, Vec<&syn::Ident>) =
-        earlier.iter().map(|(ident, word)| (*word, ident)).unzip();
-    Ok(syn::parse_quote! {
-        #[allow(non_snake_case)]
-        fn #decoder(word: u32) -> #name {
-            #(
-                if word == #words {
-                    return #name::#idents;
-                }
-            )*
-            #name::#last
-        }
-    })
-}
-
-/// The variants of a handed-over enum with their words, in order: each has a discriminant that is an integer literal
-/// (the derive writes them all out), and there is at least one.
-fn enum_variants(definition: &syn::ItemEnum) -> syn::Result<Vec<(syn::Ident, u32)>> {
-    let name = &definition.ident;
-    let mut variants = Vec::new();
-    for variant in &definition.variants {
-        let word = match &variant.discriminant {
-            Some((
-                _,
-                syn::Expr::Lit(syn::ExprLit {
-                    lit: syn::Lit::Int(literal),
-                    ..
-                }),
-            )) => literal.base10_parse::<u32>()?,
-            _ => {
-                return Err(batch_form(
-                    variant,
-                    "an enum a batch parameter holds has a discriminant written on each variant: derive it with \
-                     `#[derive(GpuEnum)]`",
-                ));
-            }
-        };
-        variants.push((variant.ident.clone(), word));
-    }
-    if variants.is_empty() {
-        return Err(batch_form(
-            name,
-            "an enum a batch parameter holds has a variant",
-        ));
-    }
-    Ok(variants)
-}
-
-/// The statements, in the user's scope, that check the enum a parameter's type names against the copy a stage was
-/// given: every variant of the copy is a variant of `path` with the same word (`P::V as u32 == W`), and every variant of
-/// `path` is one of the copy's (an exhaustive `match` in a `const fn`). The copy came from the macro that carries the
-/// enum's name, and rustc resolves a macro and a type apart, so the two can differ (a `type` alias, a glob import, the
-/// hidden form written by hand): the decoder would then read the words of one enum as the variants of another, with
-/// no error at all. This is a compile error at the parameter's type instead.
-fn enum_copy_check(path: &syn::Path, variants: &[(syn::Ident, u32)]) -> TokenStream {
-    let (idents, words): (Vec<&syn::Ident>, Vec<u32>) =
-        variants.iter().map(|(ident, word)| (ident, *word)).unzip();
-    quote_spanned! {path.span()=>
-        const _: () = {
-            #(::core::assert!(#path::#idents as ::core::primitive::u32 == #words);)*
-            #[allow(dead_code)]
-            const fn __gust_enum_variants(value: #path) {
-                match value {
-                    #(#path::#idents => {})*
-                }
-            }
-        };
-    }
 }
 
 /// A handle of the block that a batch stage reads or writes.
@@ -2309,12 +2228,6 @@ pub(crate) fn type_argument<'a>(ty: &'a syn::Type, name: &str) -> Option<&'a syn
         syn::GenericArgument::Type(inner) => Some(inner),
         _ => None,
     }
-}
-
-/// Whether `ty` is `u32`, `i32`, `f32` or `bool`.
-pub(crate) fn is_scalar_type(ty: &syn::Type) -> bool {
-    matches!(ty, syn::Type::Path(path) if path.qself.is_none()
-        && path.path.get_ident().is_some_and(|ident| matches!(ident.to_string().as_str(), "u32" | "i32" | "f32" | "bool")))
 }
 
 /// Whether a capture-list entry of a batch stage is a buffer view: `h: Stage<T>`, or the in-place or scatter target

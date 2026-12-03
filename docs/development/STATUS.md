@@ -1771,6 +1771,9 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
     - m14.dx20r merged (DX20, no behaviour change, no D-row): the regressions of enums and `match` (slices m9.e1,
       m9.e2 and its review r1) moved to `tests/enums.rs`. The code-coverage test's list of pipeline test files gains
       it and the three files it missed (`methods.rs`, `value_if.rs`, `value_match_untyped.rs`). Opus review: merge.
+    - m14.dx20x merged (DX20, no behaviour change, no D-row): the error messages (the `Display` impl of the public
+      `Error`) moved from `crates/gust-wgpu/src/error.rs` to `error/display.rs`; Gpu and GpuRoute suites at their pins
+      on the RTX 5090. Opus review: merge after fixes (a missing module doc line); one fix round.
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

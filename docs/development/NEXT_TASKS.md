@@ -53,7 +53,9 @@ to `device/options.rs` (m14.dx20w). The pooled readback (`PooledReadback`,
 `crates/gust-wgpu/src/pool.rs` to `pool/readback.rs` (m14.dx20p). The texture binding
 (the coherence of texture and sampler parameter descriptors, their layout entries
 under the device's layout variant and the submit-time checks of their bindings) moved
-from `crates/gust-wgpu/src/texture.rs` to `texture/binding.rs` (m14.dx20t).
+from `crates/gust-wgpu/src/texture.rs` to `texture/binding.rs` (m14.dx20t). The error
+messages (the `Display` impl of the public `Error`, one arm per variant) moved from
+`crates/gust-wgpu/src/error.rs` to `error/display.rs` (m14.dx20x).
 
 ## Later engine proofs
 

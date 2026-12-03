@@ -1759,6 +1759,10 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
     - m14.dx20p merged (DX20, no behaviour change, no D-row): the pooled readback moved from
       `crates/gust-wgpu/src/pool.rs` to `pool/readback.rs` (no widening; Gpu and GpuRoute suites at their pins on the
       RTX 5090). Opus review: merge. Next: a `texture.rs` move.
+    - m14.dx20o merged (DX20, no behaviour change, no D-row): the regressions of methods in `impl` blocks (slices
+      m9.a1 and m9.a2) moved from `tests/regression.rs` to `tests/methods.rs`; the shared `with_kernel` helper and the
+      `ORDER_ITEMS` fixture stay in `regression.rs`. A first pick, the evaluation-order tests alone, stopped at its
+      kill rule (169 lines over four sections). Opus review: merge after fixes; one fix round.
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

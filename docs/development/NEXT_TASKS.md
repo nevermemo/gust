@@ -27,26 +27,27 @@ move (m14.dx20c, now `crates/gust-macros/src/tests/option.rs`). The atomics
 regressions moved too (m14.dx20f, now `crates/gust-macros/src/tests/atomics.rs`). The
 matrix and vector operator overloads followed (m14.dx20h, now
 `crates/gust-macros/src/tests/operators.rs`). The arrays regressions came next
-(m14.dx20j, now `crates/gust-macros/src/tests/arrays.rs`). The `task.rs` split of the
-plan emission (the fused kernel, the kernel body statements, the host function and the
-value of the call, for a single stage and for a stage of a batch, now `task/emit.rs`)
-is done (m14.dx20b, m14.dx20d). Macro validation by concern has started: the call
-checks of the restricted-body visitor (`visit_expr_call` and `visit_expr_method_call`)
-moved from `validate/visit_impl.rs` to `validate/calls.rs` (m14.dx20e), its statement
-and `let` checks (`visit_stmt` and `visit_local`) to `validate/statements.rs`
-(m14.dx20g), its type checks (`visit_type_path`, `visit_type_array`,
-`visit_type_slice` and `visit_type_tuple`) to `validate/type_checks.rs` (m14.dx20i),
-its control-flow checks (`if`, `match` and `let` expressions, loops, blocks, ranges,
-`break`, `continue` and `.await`) to `validate/control_flow.rs` (m14.dx20k), and its
-operator and cast checks (`visit_expr_binary`, `visit_expr_unary`, `visit_expr_assign`
-and `visit_expr_cast`) to `validate/operators.rs` (m14.dx20l). That ends the visitor
-split: the rest of `validate/visit_impl.rs` (names, paths, fields, indexes, tuples and
-arrays) stays where it is. The wgpu runtime internals move by ownership has started
-too: the device options and the policies that shape them moved from
-`crates/gust-wgpu/src/device.rs` to `device/options.rs` (m14.dx20w). The pooled
-readback (`PooledReadback`, `StagedReadback` and the `HeadlessDevice` methods that
-start and read them) moved from `crates/gust-wgpu/src/pool.rs` to `pool/readback.rs`
-(m14.dx20p).
+(m14.dx20j, now `crates/gust-macros/src/tests/arrays.rs`). The regressions of methods
+in `impl` blocks followed (m14.dx20o, now `crates/gust-macros/src/tests/methods.rs`).
+The `task.rs` split of the plan emission (the fused kernel, the kernel body
+statements, the host function and the value of the call, for a single stage and for a
+stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). Macro validation
+by concern has started: the call checks of the restricted-body visitor
+(`visit_expr_call` and `visit_expr_method_call`) moved from `validate/visit_impl.rs`
+to `validate/calls.rs` (m14.dx20e), its statement and `let` checks (`visit_stmt` and
+`visit_local`) to `validate/statements.rs` (m14.dx20g), its type checks
+(`visit_type_path`, `visit_type_array`, `visit_type_slice` and `visit_type_tuple`) to
+`validate/type_checks.rs` (m14.dx20i), its control-flow checks (`if`, `match` and
+`let` expressions, loops, blocks, ranges, `break`, `continue` and `.await`) to
+`validate/control_flow.rs` (m14.dx20k), and its operator and cast checks
+(`visit_expr_binary`, `visit_expr_unary`, `visit_expr_assign` and `visit_expr_cast`)
+to `validate/operators.rs` (m14.dx20l). That ends the visitor split: the rest of
+`validate/visit_impl.rs` (names, paths, fields, indexes, tuples and arrays) stays
+where it is. The wgpu runtime internals move by ownership has started too: the device
+options and the policies that shape them moved from `crates/gust-wgpu/src/device.rs`
+to `device/options.rs` (m14.dx20w). The pooled readback (`PooledReadback`,
+`StagedReadback` and the `HeadlessDevice` methods that start and read them) moved from
+`crates/gust-wgpu/src/pool.rs` to `pool/readback.rs` (m14.dx20p).
 
 ## Later engine proofs
 

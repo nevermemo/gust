@@ -52,7 +52,9 @@ regressions came next (m14.dx21m, now
 followed (m14.dx21n, now `crates/gust-macros/src/tests/keep.rs`). The wrapping-method
 regressions came next (m14.dx21p, now
 `crates/gust-macros/src/tests/wrapping_methods.rs`). The module-recovery regressions
-followed (m14.dx21r, now `crates/gust-macros/src/tests/recovery.rs`).
+followed (m14.dx21r, now `crates/gust-macros/src/tests/recovery.rs`). The line-table
+regressions came next (m14.dx21s, now `crates/gust-macros/src/tests/line_tables.rs`);
+the E0811 array example joined `crates/gust-macros/src/tests/arrays.rs`.
 The `task.rs` split of the plan emission (the fused kernel, the kernel body
 statements, the host function and the value of the call, for a single stage and for a
 stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). Macro validation
@@ -101,6 +103,9 @@ shared their impl block) moved from `crates/gust-wgpu/src/pool.rs` to
 module of the CPU runtime (its hand-written kernels, the specification the macro's CPU
 twin follows) moved from `crates/gust/src/cpu.rs`, the crate's largest module, to
 `cpu/tests.rs`, under the same `cpu::tests::` paths (m14.dx21o).
+`create_indirect_buffer` then moved on from `pool/growable.rs` to `buffers/io.rs`,
+next to `create_typed_buffer`, and the `pool.rs` head names both pools and their files
+(m14.dx21q).
 
 ## Later engine proofs
 

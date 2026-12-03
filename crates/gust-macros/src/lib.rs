@@ -135,6 +135,10 @@ mod cpu_twin_tests;
 mod typed_host_api_tests;
 
 #[cfg(test)]
+#[path = "tests/layout_asserts.rs"]
+mod layout_asserts_tests;
+
+#[cfg(test)]
 #[path = "tests/workgroup.rs"]
 mod workgroup_tests;
 

@@ -1791,7 +1791,7 @@ has the bits of Rust's `as`. Annotating the `let` (`let (m, w): (Mode, u32) = f(
 
 **Edge cases.** The arithmetic inside an element has the wrapping contract of section 3 (D39). Tests:
 `crates/gust-wgpu/tests/m9_tuples.rs` (GPU and CPU twin at 1, 63, 64, 65 and 257 invocations) and the macro tests in
-`crates/gust-macros/src/tests/regression.rs`.
+`crates/gust-macros/src/tests/tuples.rs`.
 
 ### Refused, with codes
 

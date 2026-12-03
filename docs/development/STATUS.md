@@ -1792,6 +1792,11 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       (`Shape`, `AttributeFacts`, `ShapePin`, `Why`, `Exclusion`, `Classification`) moved from
       `validate/classify.rs` to `validate/classify/model.rs`; the regressions of textures and samplers (slice
       mx.t3) moved to `tests/textures.rs`. Opus reviews: merge, and merge.
+    - m14.dx21a and m14.dx21b merged (DX20, no behaviour change, no D-row): the regressions of tuples (slice m9.t)
+      moved to `tests/tuples.rs`; the docs and failure message of the code-coverage test now name the listed
+      pipeline test files, the `gpu_assert` and textures test modules name their slices, and the test-only `Code`
+      import of the shape classifier moved to its tests. Opus reviews: merge, and merge after fixes (one fix
+      round, a doc wording).
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

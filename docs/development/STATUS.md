@@ -1845,6 +1845,13 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
     - m14.dx21s merged (DX20, no behaviour change, no D-row): the line-table regressions (slices M1.1 and m9.f1)
       moved to `tests/line_tables.rs` with no widening, the E0811 array example joined `tests/arrays.rs`, and the
       `recovery.rs` head names every case it covers. Opus review: merge.
+    - m14.dx21u merged (DX20, no behaviour change, no D-row): the batch lowering of `gpu_task!` (`lower_batch`,
+      the enum and struct books, the host path helpers and the body rewrite) moved from
+      `crates/gust-macros/src/task.rs` to `task/lowering.rs` with six `pub(super)` widenings; emitted text is
+      unchanged. Opus review: merge, with one follow-up (four helpers used only by the lowering move next).
+    - m14.dx21t merged (DX20, no behaviour change, no D-row): the tests of the parallel Gpu-suite runner moved
+      from `xtask/src/tests/suite.rs` to `xtask/src/tests/gpu_jobs.rs`, the test module of `gpu_jobs.rs`, with
+      no widening; their 12 test paths changed module. Opus review: merge.
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

@@ -57,12 +57,14 @@ regressions came next (m14.dx21s, now `crates/gust-macros/src/tests/line_tables.
 the E0811 array example joined `crates/gust-macros/src/tests/arrays.rs`.
 The `task.rs` split of the plan emission (the fused kernel, the kernel body
 statements, the host function and the value of the call, for a single stage and for a
-stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). Macro validation
-by concern has started: the call checks of the restricted-body visitor
-(`visit_expr_call` and `visit_expr_method_call`) moved from `validate/visit_impl.rs`
-to `validate/calls.rs` (m14.dx20e), its statement and `let` checks (`visit_stmt` and
-`visit_local`) to `validate/statements.rs` (m14.dx20g), its type checks
-(`visit_type_path`, `visit_type_array`, `visit_type_slice` and `visit_type_tuple`) to
+stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). The batch
+lowering (`lower_batch`, the enum and struct books, the host path helpers and the body
+rewrite, now `task/lowering.rs`) followed (m14.dx21u). Macro validation by concern has
+started: the call checks of the restricted-body visitor (`visit_expr_call` and
+`visit_expr_method_call`) moved from `validate/visit_impl.rs` to `validate/calls.rs`
+(m14.dx20e), its statement and `let` checks (`visit_stmt` and `visit_local`) to
+`validate/statements.rs` (m14.dx20g), its type checks (`visit_type_path`,
+`visit_type_array`, `visit_type_slice` and `visit_type_tuple`) to
 `validate/type_checks.rs` (m14.dx20i), its control-flow checks (`if`, `match` and
 `let` expressions, loops, blocks, ranges, `break`, `continue` and `.await`) to
 `validate/control_flow.rs` (m14.dx20k), and its operator and cast checks
@@ -105,7 +107,11 @@ twin follows) moved from `crates/gust/src/cpu.rs`, the crate's largest module, t
 `cpu/tests.rs`, under the same `cpu::tests::` paths (m14.dx21o).
 `create_indirect_buffer` then moved on from `pool/growable.rs` to `buffers/io.rs`,
 next to `create_typed_buffer`, and the `pool.rs` head names both pools and their files
-(m14.dx21q).
+(m14.dx21q). In xtask, the tests of the parallel Gpu-suite runner (its job planner,
+output judge, scheduler and process supervisor) moved from `xtask/src/tests/suite.rs`,
+the tool's largest file, to `xtask/src/tests/gpu_jobs.rs`, the new test module of
+`gpu_jobs.rs`; their 12 paths changed from `suite::suite_tests::` to
+`gpu_jobs::gpu_jobs_tests::` (m14.dx21t).
 
 ## Later engine proofs
 

@@ -252,8 +252,19 @@ pub enum Error {
     },
     /// An indirect-arguments buffer is not a non-empty struct of exactly three `u32` fields. `create_indirect_buffer`
     /// returns it for another element type, and a graph returns it for an indirect dispatch whose arguments buffer was
-    /// not made by `create_indirect_buffer` or is empty. The text is the name of the struct that was given.
+    /// not made by `create_indirect_buffer` or is empty. `HeadlessDevice::encode_dispatch_indirect` also accepts a
+    /// `u32` vector created with `RenderUse::INDIRECT`, and returns this error for a buffer without the `INDIRECT`
+    /// usage, of another element type, or empty. The text is the name of the type that was given.
     IndirectArgsLayout(&'static str),
+    /// The three words of an indirect dispatch's arguments do not lie inside the buffer, or start off a 4-byte boundary
+    /// (`HeadlessDevice::encode_dispatch_indirect`). `offset` is the byte offset that was given; `available` is the
+    /// logical length of the buffer in bytes (never the pooled size class).
+    IndirectArgsRange {
+        /// The byte offset of the arguments that was given.
+        offset: u64,
+        /// The bytes of the buffer's logical length.
+        available: u64,
+    },
     /// A parameter of an indirect dispatch is not bound with an independent length and a non-empty buffer.
     IndirectBindingLength {
         /// The parameter's name.

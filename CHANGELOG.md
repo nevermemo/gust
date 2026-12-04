@@ -7,6 +7,13 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m14.indenc; D344 queue item): `HeadlessDevice::encode_dispatch_indirect` records one indirect compute dispatch
+  of a kernel into the caller's `wgpu::CommandEncoder` (native only), with the workgroup count read on the GPU from three
+  `u32` words at a byte offset of a buffer another kernel wrote: a `GpuVec<u32>` created with `RenderUse::INDIRECT`, or a
+  buffer from `create_indirect_buffer`. It returns the `EncodedJob` of `encode_batch`. `Error::IndirectArgsRange` is the
+  refusal of a misaligned or out-of-range offset. No existing signature changes and the staged graph still takes only
+  `create_indirect_buffer` buffers, but the text of `Error::IndirectArgsLayout` is extended to name the new form; the
+  items are provisional (D344).
 - Added (m15.adsupport, D353): `#[differentiable]` on a plain helper of a `#[gpu_module]` writes the helper as
   `[Differentiable]` Slang with `[MaxIters(n)]` on its literal-range loops, so slangc can differentiate it. There
   is no Rust gradient call yet. New diagnostics GUST-E0770 and GUST-E0818. Provisional (D344).

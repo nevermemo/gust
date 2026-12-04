@@ -1706,12 +1706,24 @@ pub(crate) struct GpuSuitePin {
 /// slice's three `tests/differentiable.rs` tests and its one result line. [`GPU_ROUTE_PIN`] moved 798 over 82 to
 /// 801 over 83 by the same three and one. The merge gate's Gpu suite and a `GpuRoute` run on the RTX 5090 check both.
 ///
+/// Slice m14.indenc (2026-12-04): 776 over 80 became 790 over 81, the slice's delta over b9f0f3de.
+/// `HeadlessDevice::encode_dispatch_indirect` adds the new test file `tests/indirect_encoder.rs` (thirteen GPU tests,
+/// one `test result:` line) and one doc test (its example, on the doc-test line). The first build of the slice
+/// measured 789 over 81 on the RTX 5090 with twelve GPU tests (the Radeon 890M half is owed); the thirteenth was added
+/// in the fix round and counted, not measured, and the merge re-sums and measures it. [`GPU_ROUTE_PIN`] moved 789 over
+/// 81 to 803 over 82 in the same change.
+///
+/// Merge of m14.indenc onto main (2026-12-04): 788 over 82 became 802 over 83, main's measured count plus the
+/// slice's fourteen (thirteen `tests/indirect_encoder.rs` tests and one doc test) and its one result line.
+/// [`GPU_ROUTE_PIN`] moved 801 over 83 to 815 over 84 by the same fourteen and one. The merge gate's Gpu suite and a
+/// `GpuRoute` run on the RTX 5090 check both.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 788,
-    result_lines: 82,
+    passed: 802,
+    result_lines: 83,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -1758,6 +1770,11 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// 80 was measured on the RTX 5090; the render-use slice adds the ten tests the Gpu pin gained (two unit tests, one doc
 /// test, seven GPU tests) and its test file's `test result:` line. The `GpuRoute` suite run on the merge measures it.
 ///
+/// Slice m14.indenc (2026-12-04): 789 over 81 became 803 over 82, the slice's delta over b9f0f3de: the fourteen tests and
+/// the one test file the Gpu pin gained (thirteen GPU tests and one doc test). The first build of the slice measured 802
+/// over 82 on the RTX 5090 with twelve GPU tests; the thirteenth was added in the fix round and counted, not measured.
+/// The merge re-sums and measures it.
+///
 /// Recompute it on a hardware adapter at the commit to be merged:
 ///
 /// ```text
@@ -1770,8 +1787,8 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// what the `GpuRoute` suite printed on the RTX 5090 before the review fixes (they add no test to this crate). Main has
 /// moved on since the base, so the merge re-sums and measures the merged numbers. The Radeon 890M half is owed.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 801,
-    result_lines: 83,
+    passed: 815,
+    result_lines: 84,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

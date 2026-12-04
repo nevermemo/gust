@@ -95,6 +95,7 @@ fixture!(
     "../../../tests/fixtures/arrays_storage.rs"
 );
 fixture!(f_atomics, atomics, "../../../tests/fixtures/atomics.rs");
+fixture!(f_bin, bin, "../../../tests/fixtures/bin.rs");
 fixture!(f_closures, closures, "../../../tests/fixtures/closures.rs");
 fixture!(
     f_column_group,
@@ -177,7 +178,7 @@ struct Golden {
     kernels: &'static [KernelDescriptor],
 }
 
-fn goldens() -> [Golden; 33] {
+fn goldens() -> [Golden; 34] {
     [
         Golden {
             file: "arrays.slang",
@@ -196,6 +197,12 @@ fn goldens() -> [Golden; 33] {
             text: include_str!("../../../tests/fixtures/atomics.slang"),
             entries: 1,
             kernels: f_atomics::KERNELS,
+        },
+        Golden {
+            file: "bin.slang",
+            text: include_str!("../../../tests/fixtures/bin.slang"),
+            entries: 6,
+            kernels: f_bin::KERNELS,
         },
         Golden {
             file: "closures.slang",
@@ -925,8 +932,8 @@ fn compare_kernel(kernel: &KernelDescriptor, module: &Module) -> Vec<String> {
     problems
 }
 
-/// The compute and fragment entries the thirty-three goldens hold in all (pinned per golden in [`goldens`]).
-const GOLDEN_ENTRIES: usize = 138;
+/// The compute and fragment entries the thirty-four goldens hold in all (pinned per golden in [`goldens`]).
+const GOLDEN_ENTRIES: usize = 144;
 
 /// The fixture kernels that no golden holds: the macro's golden test keeps only the first kernel of `atomics.rs`
 /// (`atomics.slang` has one entry for the ten kernels of the module) and of `numeric.rs` (one of two).

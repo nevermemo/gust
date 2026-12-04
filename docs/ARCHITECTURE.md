@@ -478,6 +478,15 @@ included as `kernels`, `scan_kernels` and `compact_kernels` and compiled at run 
 feature; the crate ships no precompiled artifact), and the host code only picks the schedule, takes one pooled
 `GpuVec` per level and submits the dispatches in one `dispatch_batch`.
 
+Its fourth member is `bin` (slice m14.bin1, D235): `BinPlan`, an owned plan of a counting sort of element indices by a
+`u32` key (the caller computes the cell of every element). A run clears the counts, counts the keys with an atomic add, takes
+the shipped exclusive scan of the counts and scatters; it writes per-cell `counts` and `starts` and the element indices in
+cell order (`order`) into buffers of the caller's, and the `append_gather_u32`, `append_gather_i32` and `append_gather_f32`
+forms also write one payload array in cell order in the same scatter. The set of elements of a cell is exact, their order
+inside it is not promised; a key past the number of cells is skipped and never writes out of bounds. The kernels are
+`tests/fixtures/bin.rs`, included as `bin_kernels`. The module documentation carries the contract and the one measured
+statement (a bench on the RTX 5090, not the library form; the Radeon 890M half is owed).
+
 Two variants exist for the reduce and the scan (slice m7.r4, `variant.rs`). v0 is block-strided and has CPU twins
 (`cpu.rs`, in test and dual builds): a reduction takes up to 4 dispatches and a scan 3, 5 or 7 dispatches by length. v1
 keeps a tree in `Workgroup<[T; 256]>` and uses `workgroup_barrier()`, so its kernels are `cpu = "unsupported"` and have

@@ -309,9 +309,20 @@ pub(crate) const COMPACT_GOLDEN_SPIRV: [&str; 5] = [
     "compact__scatter_indices_u32.spv",
 ];
 
+/// The golden of the binning fixture (m14.bin1): six kernels, sorted by name.
+pub(crate) const BIN_GOLDEN_STEMS: [&str; 1] = ["bin"];
+pub(crate) const BIN_GOLDEN_SPIRV: [&str; 6] = [
+    "bin__clear_bins.spv",
+    "bin__count_keys.spv",
+    "bin__scatter_gather_f32.spv",
+    "bin__scatter_gather_i32.spv",
+    "bin__scatter_gather_u32.spv",
+    "bin__scatter_keys.spv",
+];
+
 /// Every golden set `verify` exports and validates after the examples' SPIR-V: the area (the directory under the
 /// target directory's `golden-spirv`), the fixture stems and the expected file names.
-pub(crate) const GOLDEN_SPIRV_SETS: [(&str, &[&str], &[&str]); 23] = [
+pub(crate) const GOLDEN_SPIRV_SETS: [(&str, &[&str], &[&str]); 24] = [
     ("vectors", &VECTOR_GOLDEN_STEMS, &VECTOR_GOLDEN_SPIRV),
     ("uniforms", &UNIFORM_GOLDEN_STEMS, &UNIFORM_GOLDEN_SPIRV),
     ("map", &MAP_GOLDEN_STEMS, &MAP_GOLDEN_SPIRV),
@@ -325,6 +336,7 @@ pub(crate) const GOLDEN_SPIRV_SETS: [(&str, &[&str], &[&str]); 23] = [
     ("reduce", &REDUCE_GOLDEN_STEMS, &REDUCE_GOLDEN_SPIRV),
     ("scan", &SCAN_GOLDEN_STEMS, &SCAN_GOLDEN_SPIRV),
     ("compact", &COMPACT_GOLDEN_STEMS, &COMPACT_GOLDEN_SPIRV),
+    ("bin", &BIN_GOLDEN_STEMS, &BIN_GOLDEN_SPIRV),
     ("textures", &TEXTURES_GOLDEN_STEMS, &TEXTURES_GOLDEN_SPIRV),
     ("pixel", &PIXEL_GOLDEN_STEMS, &PIXEL_GOLDEN_SPIRV),
     ("variant", &VARIANT_GOLDEN_STEMS, &VARIANT_GOLDEN_SPIRV),

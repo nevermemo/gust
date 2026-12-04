@@ -1,15 +1,15 @@
 use std::collections::BTreeSet;
 
 use super::{
-    COMPACT_GOLDEN_SPIRV, COMPACT_GOLDEN_STEMS, DISPATCH_CORE_FILTERS, DISPATCH_GPU_TESTS,
-    DISPATCH_MACRO_MODULES, GOLDEN_SPIRV_SETS, GRID_GOLDEN_SPIRV, GRID_GOLDEN_STEMS,
-    MAP_GOLDEN_SPIRV, MAP_GOLDEN_STEMS, METHODS_GOLDEN_SPIRV, METHODS_GOLDEN_STEMS,
-    PAR_FOR_GOLDEN_SPIRV, PAR_FOR_GOLDEN_STEMS, PIXEL_GOLDEN_SPIRV, PIXEL_GOLDEN_STEMS,
-    REDUCE_GOLDEN_SPIRV, REDUCE_GOLDEN_STEMS, SCAN_GOLDEN_SPIRV, SCAN_GOLDEN_STEMS,
-    SUBGROUP_GOLDEN_SPIRV, SUBGROUP_GOLDEN_STEMS, UNIFORM_GOLDEN_SPIRV, UNIFORM_GOLDEN_STEMS,
-    UNIFORM_MACRO_FILTERS, VARIANT_GOLDEN_SPIRV, VARIANT_GOLDEN_STEMS, VECTOR_GOLDEN_SPIRV,
-    VECTOR_GOLDEN_STEMS, VECTOR_MACRO_FILTERS, WORKGROUP_GOLDEN_SPIRV, WORKGROUP_GOLDEN_STEMS,
-    explanation,
+    BIN_GOLDEN_SPIRV, BIN_GOLDEN_STEMS, COMPACT_GOLDEN_SPIRV, COMPACT_GOLDEN_STEMS,
+    DISPATCH_CORE_FILTERS, DISPATCH_GPU_TESTS, DISPATCH_MACRO_MODULES, GOLDEN_SPIRV_SETS,
+    GRID_GOLDEN_SPIRV, GRID_GOLDEN_STEMS, MAP_GOLDEN_SPIRV, MAP_GOLDEN_STEMS, METHODS_GOLDEN_SPIRV,
+    METHODS_GOLDEN_STEMS, PAR_FOR_GOLDEN_SPIRV, PAR_FOR_GOLDEN_STEMS, PIXEL_GOLDEN_SPIRV,
+    PIXEL_GOLDEN_STEMS, REDUCE_GOLDEN_SPIRV, REDUCE_GOLDEN_STEMS, SCAN_GOLDEN_SPIRV,
+    SCAN_GOLDEN_STEMS, SUBGROUP_GOLDEN_SPIRV, SUBGROUP_GOLDEN_STEMS, UNIFORM_GOLDEN_SPIRV,
+    UNIFORM_GOLDEN_STEMS, UNIFORM_MACRO_FILTERS, VARIANT_GOLDEN_SPIRV, VARIANT_GOLDEN_STEMS,
+    VECTOR_GOLDEN_SPIRV, VECTOR_GOLDEN_STEMS, VECTOR_MACRO_FILTERS, WORKGROUP_GOLDEN_SPIRV,
+    WORKGROUP_GOLDEN_STEMS, explanation,
 };
 use crate::{
     shader::{golden_file_name, shader_entries},
@@ -154,6 +154,7 @@ fn golden_text(stem: &str) -> &'static str {
         "reduce" => include_str!("../../../tests/fixtures/reduce.slang"),
         "scan" => include_str!("../../../tests/fixtures/scan.slang"),
         "compact" => include_str!("../../../tests/fixtures/compact.slang"),
+        "bin" => include_str!("../../../tests/fixtures/bin.slang"),
         "textures" => include_str!("../../../tests/fixtures/textures.slang"),
         "pixel" => include_str!("../../../tests/fixtures/pixel.slang"),
         "variant" => include_str!("../../../tests/fixtures/variant.slang"),
@@ -200,6 +201,7 @@ fn the_pinned_golden_spirv_names_are_the_ones_the_goldens_produce() {
     assert_eq!(names_of(&REDUCE_GOLDEN_STEMS), REDUCE_GOLDEN_SPIRV);
     assert_eq!(names_of(&SCAN_GOLDEN_STEMS), SCAN_GOLDEN_SPIRV);
     assert_eq!(names_of(&COMPACT_GOLDEN_STEMS), COMPACT_GOLDEN_SPIRV);
+    assert_eq!(names_of(&BIN_GOLDEN_STEMS), BIN_GOLDEN_SPIRV);
     assert_eq!(names_of(&PIXEL_GOLDEN_STEMS), PIXEL_GOLDEN_SPIRV);
     assert_eq!(names_of(&VARIANT_GOLDEN_STEMS), VARIANT_GOLDEN_SPIRV);
     assert_eq!(names_of(&SUBGROUP_GOLDEN_STEMS), SUBGROUP_GOLDEN_SPIRV);
@@ -219,6 +221,7 @@ fn the_pinned_golden_spirv_names_are_the_ones_the_goldens_produce() {
             "reduce",
             "scan",
             "compact",
+            "bin",
             "textures",
             "pixel",
             "variant",
@@ -270,9 +273,9 @@ fn every_golden_of_m7_is_in_a_set_and_the_file_names_are_unique() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), count, "two sets expect the same file name");
-    // 2 (vectors, products) + 1 + 5 + 3 + 2 + 10 + 30 + 11 + 5 + 8 (textures) + 3 (pixel) + 2 (variant) + 12 (subgroup) + 1 (methods) + 1 (methods_mut) + 1 (enums) + 1 (match_value) + 1 (tuples) + 1 (arrays) + 4 (arrays_storage) + 1 (closures) + 1 (traits) + 1 (generics) + 2 (map, records) + 2 (map, wide): one file per compute or fragment entry of the
+    // 2 (vectors, products) + 1 + 5 + 3 + 2 + 10 + 30 + 11 + 5 + 6 (bin) + 8 (textures) + 3 (pixel) + 2 (variant) + 12 (subgroup) + 1 (methods) + 1 (methods_mut) + 1 (enums) + 1 (match_value) + 1 (tuples) + 1 (arrays) + 4 (arrays_storage) + 1 (closures) + 1 (traits) + 1 (generics) + 2 (map, records) + 2 (map, wide): one file per compute or fragment entry of the
     // goldens.
-    assert_eq!(count, 111);
+    assert_eq!(count, 117);
 }
 
 // ---- `check-feature dispatch` and the parallel-map additions to `map` (m7.x1) ----

@@ -7,6 +7,10 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m14.bin1, D351): `gust_algo::bin::BinPlan` sorts items into cells by a `u32` key on the GPU (clear, count,
+  exclusive scan, scatter), with gather forms that carry a `u32`, `i32` or `f32` payload, and the kernels are in
+  `gust_algo::bin_kernels`. Keys outside the cell range are skipped; the order inside a cell is unspecified.
+  Nothing existing changes; the items are provisional (D344).
 - Added (m14.dbuf, D349): a batch can be prepared once and then encoded or submitted every frame with
   `HeadlessDevice::prepare_batch`, `encode_prepared` and `submit_prepared` (`gust_wgpu::PreparedBatch`);
   `gust_wgpu::PairedBatch` alternates two prepared halves, and `gust::DoubleBuffer` holds ping-pong state. GUST's

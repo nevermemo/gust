@@ -22,7 +22,7 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
 - The lock-stage steps of every merge gate that ran with the RTX 5090 as its adapter (the gate output marks them
   `OWED t<n>_lock890m`), and the gallery's GPU part with its browser page (it needs both adapter locks).
 - The 890M halves of the slices tmaw, gsb1, s2f2d, arrlen, wgcmp, pfcm1b, pfcm2, xorrm, wgname, rsuite, rsuite2
-  and dbuf, and the 890M and browser halves of renderuse.
+  and dbuf, the 890M and browser halves of renderuse, and bin1.
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
   `check-web` on the RTX 5090 (the M13 close ran `check-full --skip-web`, D249).
@@ -74,6 +74,7 @@ changed.
 | `gust_wgpu::DeviceOptions::unchecked_kernels` (`unsafe`), `ShaderChecks`, `DeviceOptions::shader_checks`, `HeadlessDevice::shader_checks` | method, enum, accessors | D339 (D273 item 4) | 2026-12-04 | recorded after the fact; owner asked for the track, no proxy row at build time |
 | `gust_wgpu::PreparedBatch`, `HeadlessDevice::{prepare_batch, encode_prepared, submit_prepared}`, `gust_wgpu::PairedBatch` (`new`, `encode`, `submit`), `gust::DoubleBuffer` | types, methods | D349 | 2026-12-04 | batch prepared once and run every frame; two halves alternated; ping-pong state |
 | `gust_wgpu::RenderUse` (`NONE`, `VERTEX`, `INDEX`, `INDIRECT`, `contains`, `is_empty`, `BitOr`, `BitOrAssign`), `GpuVec::{from_slice_with_use_on, zeroed_with_use_on, render_use}` | type, consts, methods | D350 | 2026-12-04 | vector bound directly as vertex, index or indirect-draw buffer |
+| `gust_algo::bin` (`BinPlan`: `new`, `len`, `is_empty`, `cells`, `append`, `append_gather_{u32,i32,f32}`), `gust_algo::bin_kernels` (six kernels) | modules, type, methods | D351 | 2026-12-04 | binning by key; order inside a cell unspecified |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

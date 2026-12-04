@@ -2,7 +2,7 @@
 
 use std::{fs, time::Instant};
 
-use super::{PRECOMPILED_DIR, e6_line, fixture::Fixture};
+use super::{PRECOMPILED_DIR, e6_line, fixture::Fixture, refusals::e6_profile_target_dir};
 use crate::{
     process::{PROFILE_VARIABLE, run_capture_in},
     ui::{Expectation, judge, parse_expectation},
@@ -139,14 +139,15 @@ pub(crate) fn e6_profile_problems(
 }
 
 /// E6k to E6o: `app` under `native+subgroups` and `dev+subgroups` compiles, and the build script refuses
-/// `web+subgroups`, `cpu+subgroups` and `native+f16` with its own text. Pushes the problems onto `problems` and
-/// returns the summary.
+/// `web+subgroups`, `cpu+subgroups` and `native+f16` with its own text. They run after the cases of `e6_cases`, in the
+/// directory of the debug cases (`e6_profile_target_dir`). Pushes the problems onto `problems` and returns the
+/// summary.
 pub(super) fn e6_profile_values(
     fixture: &Fixture,
     problems: &mut Vec<String>,
 ) -> Result<String, String> {
-    let scratch_target = fixture.scratch_target_dir();
-    let target_dir = Fixture::target_dir_arg(&scratch_target)?;
+    let profile_target = e6_profile_target_dir(fixture);
+    let target_dir = Fixture::target_dir_arg(&profile_target)?;
     let manifest = format!("{PRECOMPILED_DIR}/Cargo.toml");
     let path = fixture.root.join(PRECOMPILED_DIR).join(E6_PROFILE_EXPECTED);
     let expectation = fs::read_to_string(&path).map_err(|error| {

@@ -32,11 +32,11 @@ fn e6_has_the_cases_of_the_plan_and_leaves_e6f_to_e4() {
             "E6c",
             "E6c-release",
             "E6d",
-            "E6e",
             "E6g",
-            "E6h",
+            "E6j",
             "E6i",
-            "E6j"
+            "E6e",
+            "E6h"
         ]
     );
     // The refusals judge a message; the controls and the three dev-by-bridge cases compile.
@@ -445,11 +445,65 @@ fn fixture_at(target: &Path) -> Fixture {
 }
 
 #[test]
-fn e6_target_directories_follow_the_configuration_and_keep_clear_of_the_copies() {
+fn e6_runs_each_value_of_the_profile_variable_once_per_directory() {
+    // The directories are shared by mode, so a flip of `GUST_PROFILE` re-runs the build script of `gust`: the cases of
+    // one mode run grouped by value (unset, then dev, then native in release), and E6k to E6o follow the debug cases.
+    let cases = e6_cases();
+    let debug: Vec<&str> = cases
+        .iter()
+        .filter(|case| !case.release)
+        .map(|case| case.id)
+        .collect();
+    assert_eq!(debug, ["E6a", "E6b", "E6c"]);
+    let release: Vec<(&str, E6Profile)> = cases
+        .iter()
+        .filter(|case| case.release)
+        .map(|case| (case.id, case.profile))
+        .collect();
+    assert_eq!(
+        release,
+        [
+            ("E6c-release", E6Profile::Unset),
+            ("E6d", E6Profile::Unset),
+            ("E6g", E6Profile::Unset),
+            ("E6j", E6Profile::Unset),
+            ("E6i", E6Profile::Unset),
+            ("E6e", E6Profile::Dev),
+            ("E6h", E6Profile::Native),
+        ]
+    );
+    // A value never returns after another one has run in the same mode.
+    let mut seen: Vec<E6Profile> = Vec::new();
+    for (_, profile) in &release {
+        if seen.last() != Some(profile) {
+            assert!(!seen.contains(profile), "{profile:?} returns");
+            seen.push(*profile);
+        }
+    }
+}
+
+#[test]
+fn e6k_to_e6o_build_in_the_debug_directory_of_e6a_to_e6c_and_not_in_the_one_of_e3_and_e4() {
+    let fixture = fixture_at(Path::new("target-dir"));
+    let directory = e6_profile_target_dir(&fixture);
+    assert_eq!(directory, e6_target_dir(&fixture, false));
+    assert_ne!(directory, fixture.scratch_target_dir());
+}
+
+#[test]
+fn e6_target_directories_are_one_per_mode_and_keep_clear_of_the_copies() {
     let fixture = fixture_at(Path::new("target-dir"));
     let cases = e6_cases();
+    assert_eq!(
+        e6_target_dir(&fixture, false),
+        fixture.scratch.join("e6-target-debug")
+    );
+    assert_eq!(
+        e6_target_dir(&fixture, true),
+        fixture.scratch.join("e6-target-release")
+    );
     for case in &cases {
-        let directory = e6_target_dir(&fixture, case);
+        let directory = e6_target_dir(&fixture, case.release);
         assert_eq!(
             directory.parent(),
             Some(fixture.scratch.as_path()),
@@ -479,12 +533,9 @@ fn e6_target_directories_follow_the_configuration_and_keep_clear_of_the_copies()
         .iter()
         .flat_map(|one| cases.iter().map(move |other| (one, other)))
     {
-        let same_configuration = one.profile == other.profile
-            && one.release == other.release
-            && one.workspace == other.workspace;
         assert_eq!(
-            e6_target_dir(&fixture, one) == e6_target_dir(&fixture, other),
-            same_configuration,
+            e6_target_dir(&fixture, one.release) == e6_target_dir(&fixture, other.release),
+            one.release == other.release,
             "{} and {}",
             one.id,
             other.id

@@ -21,7 +21,8 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
 
 - The lock-stage steps of every merge gate that ran with the RTX 5090 as its adapter (the gate output marks them
   `OWED t<n>_lock890m`), and the gallery's GPU part with its browser page (it needs both adapter locks).
-- The 890M halves of the slices tmaw, gsb1, s2f2d, arrlen, wgcmp, pfcm1b, pfcm2, xorrm, wgname, rsuite and rsuite2.
+- The 890M halves of the slices tmaw, gsb1, s2f2d, arrlen, wgcmp, pfcm1b, pfcm2, xorrm, wgname, rsuite, rsuite2
+  and dbuf.
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341).
 - Local spikes of 2026-12-04, each with its registered rule: autodiff, MLP inference (rule (b)), neuroevolution,
@@ -70,6 +71,7 @@ changed.
 | `#[gpu_fn]` returning a flat tuple of 2 to 8; tuple results of `map`, `map_on`, `map_async`, `map_on_async`, `map_gpu`, `map_gpu_on` | language form, fns | D319, D324 | 2026-12-02 | multiple-output map; owner asked for the item in D221, proxy ruled the form |
 | `gust_wgpu::GpuBuffer::as_binding` (and `GpuVec::as_buffer().as_binding()`) | method | D261, D330 | 2026-12-02 | live-length `BufferBinding`; D330 makes generated host text use it |
 | `gust_wgpu::DeviceOptions::unchecked_kernels` (`unsafe`), `ShaderChecks`, `DeviceOptions::shader_checks`, `HeadlessDevice::shader_checks` | method, enum, accessors | D339 (D273 item 4) | 2026-12-04 | recorded after the fact; owner asked for the track, no proxy row at build time |
+| `gust_wgpu::PreparedBatch`, `HeadlessDevice::{prepare_batch, encode_prepared, submit_prepared}`, `gust_wgpu::PairedBatch` (`new`, `encode`, `submit`), `gust::DoubleBuffer` | types, methods | D349 | 2026-12-04 | batch prepared once and run every frame; two halves alternated; ping-pong state |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

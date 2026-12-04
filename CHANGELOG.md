@@ -7,6 +7,11 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m14.dbuf, D349): a batch can be prepared once and then encoded or submitted every frame with
+  `HeadlessDevice::prepare_batch`, `encode_prepared` and `submit_prepared` (`gust_wgpu::PreparedBatch`);
+  `gust_wgpu::PairedBatch` alternates two prepared halves, and `gust::DoubleBuffer` holds ping-pong state. GUST's
+  checks, pipelines and bind groups are built once; wgpu still records the compute passes each frame. Nothing
+  existing changes.
 - Internal tooling (m14.rsuite, m14.rsuite2; D335, D336): `cargo xtask test --suite GpuRoute` runs the
   `gust-compute-wgpu` tests with the `spirv-route` feature and the route required on a real GPU, with its own pin of
   passed, ignored and result-line counts. It runs only when named: not in the Gpu suite, `--suite Full`, `check-full` or

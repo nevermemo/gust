@@ -170,8 +170,8 @@ fn function_body<'a>(source: &'a str, signature: &str) -> &'a str {
 fn the_flag_is_the_text_the_compile_paths_of_gust_pass() {
     // `gust::slang::slangc_command` and `gust::reflect::slangc_reflection_command` each pass the flag as one string
     // literal; the xtask command must name the same layout. Only the bodies of the two functions are read, so a flag
-    // deleted from either one fails here (each file also repeats the literal in its own unit test, which would
-    // otherwise satisfy a search of the whole file).
+    // deleted from either one fails here (a search of the whole file would also accept a copy outside the function;
+    // the unit tests' copies of the literal are in `slang/tests.rs` and `reflect/tests/helper.rs`, not read here).
     let literal = format!("\"{MATRIX_LAYOUT_FLAG}\"");
     for (path, source, signature) in [
         (

@@ -491,3 +491,26 @@ fn e6_target_directories_follow_the_configuration_and_keep_clear_of_the_copies()
         );
     }
 }
+
+#[test]
+fn e6_line_keeps_the_case_and_the_text_and_appends_the_seconds() {
+    use std::time::Duration;
+
+    let whole = e6_line(
+        "E6a",
+        "check -p app (profile Native): refused",
+        Duration::from_secs(84),
+    );
+    assert_eq!(
+        whole,
+        "check-precompiled E6 E6a: check -p app (profile Native): refused (took 84.0 s)"
+    );
+    let fractional = e6_line("E6k", "text", Duration::from_millis(1340));
+    assert_eq!(fractional, "check-precompiled E6 E6k: text (took 1.3 s)");
+    let rounded = e6_line("E6l", "text", Duration::from_millis(98_760));
+    assert!(
+        rounded.starts_with("check-precompiled E6 E6l: text"),
+        "{rounded}"
+    );
+    assert!(rounded.ends_with("(took 98.8 s)"), "{rounded}");
+}

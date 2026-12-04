@@ -3,10 +3,11 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 use super::{
-    CONTROL_PROFILE, PRECOMPILED_DIR,
+    CONTROL_PROFILE, PRECOMPILED_DIR, e6_line,
     fixture::{Fixture, copy_fixture},
     profiles::e6_profile_values,
 };
@@ -571,7 +572,9 @@ pub(super) fn e6_refusals(fixture: &Fixture) -> Result<String, String> {
             E6Profile::Dev => fixture.cargo_under_profile(&arguments, CONTROL_PROFILE),
             E6Profile::Unset => fixture.cargo_without_profile(&arguments),
         };
+        let started = Instant::now();
         let output = run_capture_in(&mut command, "check-precompiled E6", "cargo")?;
+        let took = started.elapsed();
         let expectation = match case.outcome {
             E6Outcome::Refused { expected, .. } | E6Outcome::CompilesAsDev { expected, .. } => {
                 let path = fixture.root.join(PRECOMPILED_DIR).join(expected);
@@ -593,9 +596,8 @@ pub(super) fn e6_refusals(fixture: &Fixture) -> Result<String, String> {
             E6Outcome::Refused { .. } => "refused",
             E6Outcome::Compiles { .. } | E6Outcome::CompilesAsDev { .. } => "compiled",
         };
-        println!(
-            "check-precompiled E6 {}: {} (profile {:?}{}{}): {}",
-            case.id,
+        let text = format!(
+            "{} (profile {:?}{}{}): {}",
             args.join(" ")
                 .replace(copy_manifest, "<copy>/Cargo.toml")
                 .replace(tool_manifest, "<tool-copy>/Cargo.toml")
@@ -617,6 +619,7 @@ pub(super) fn e6_refusals(fixture: &Fixture) -> Result<String, String> {
                 "NOT AS EXPECTED"
             }
         );
+        println!("{}", e6_line(case.id, &text, took));
         lines.push(format!("{} {shown}", case.id));
         problems.extend(found);
     }

@@ -125,7 +125,10 @@ impl E6Case {
     }
 }
 
-/// The cases of E6, in order. E6f is E4 and is not repeated.
+/// The cases of E6, in order. E6f is E4 and is not repeated. The order is part of the design: the debug cases run first
+/// (E6k to E6o follow them from `profile_values`), and the release cases are grouped by the value of `GUST_PROFILE`
+/// (unset: E6c-release, E6d, E6g, E6j, E6i; then dev: E6e; then native: E6h) so that the shared release directory sees
+/// each value once (see `e6_target_dir`).
 pub(crate) fn e6_cases() -> [E6Case; 10] {
     let native = E6Outcome::Refused {
         expected: E6_NATIVE_EXPECTED,
@@ -188,45 +191,12 @@ pub(crate) fn e6_cases() -> [E6Case; 10] {
             },
         },
         E6Case {
-            id: "E6e",
-            features: Some("gust/slang-runtime"),
-            release: true,
-            profile: E6Profile::Dev,
-            bridge_user: false,
-            workspace: false,
-            tool_dependency: false,
-            outcome: E6Outcome::Compiles { warning: None },
-        },
-        E6Case {
             id: "E6g",
             features: Some(BRIDGE_FEATURES),
             release: true,
             profile: E6Profile::Unset,
             bridge_user: false,
             workspace: false,
-            tool_dependency: false,
-            outcome: E6Outcome::CompilesAsDev {
-                expected: E6_BRIDGE_EXPECTED,
-                ignored_tool: false,
-            },
-        },
-        E6Case {
-            id: "E6h",
-            features: Some(BRIDGE_FEATURES),
-            release: true,
-            profile: E6Profile::Native,
-            bridge_user: false,
-            workspace: false,
-            tool_dependency: false,
-            outcome: native,
-        },
-        E6Case {
-            id: "E6i",
-            features: None,
-            release: true,
-            profile: E6Profile::Unset,
-            bridge_user: false,
-            workspace: true,
             tool_dependency: false,
             outcome: E6Outcome::CompilesAsDev {
                 expected: E6_BRIDGE_EXPECTED,
@@ -245,6 +215,39 @@ pub(crate) fn e6_cases() -> [E6Case; 10] {
                 expected: E6_BRIDGE_EXPECTED,
                 ignored_tool: true,
             },
+        },
+        E6Case {
+            id: "E6i",
+            features: None,
+            release: true,
+            profile: E6Profile::Unset,
+            bridge_user: false,
+            workspace: true,
+            tool_dependency: false,
+            outcome: E6Outcome::CompilesAsDev {
+                expected: E6_BRIDGE_EXPECTED,
+                ignored_tool: false,
+            },
+        },
+        E6Case {
+            id: "E6e",
+            features: Some("gust/slang-runtime"),
+            release: true,
+            profile: E6Profile::Dev,
+            bridge_user: false,
+            workspace: false,
+            tool_dependency: false,
+            outcome: E6Outcome::Compiles { warning: None },
+        },
+        E6Case {
+            id: "E6h",
+            features: Some(BRIDGE_FEATURES),
+            release: true,
+            profile: E6Profile::Native,
+            bridge_user: false,
+            workspace: false,
+            tool_dependency: false,
+            outcome: native,
         },
     ]
 }
@@ -519,16 +522,26 @@ fn add_bridge_user(fixture: &Fixture, copy: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The target directory of `case`: one per (profile, release) pair, and one for the repository workspace, so that a
-/// case finds the objects of the same case in the previous run instead of the build script re-running after every flip
-/// of `GUST_PROFILE` (E3 and E4 stay in `scratch_target_dir`).
-fn e6_target_dir(fixture: &Fixture, case: &E6Case) -> PathBuf {
-    let profile = format!("{:?}", case.profile).to_lowercase();
-    let mode = if case.release { "release" } else { "debug" };
-    let scope = if case.workspace { "-workspace" } else { "" };
-    fixture
-        .scratch
-        .join(format!("e6-target-{profile}-{mode}{scope}"))
+/// The target directory of E6 for one mode: every debug call (E6a to E6c, E6k to E6o) shares one directory and every
+/// release call (E6c-release to E6j) another; E3 and E4 stay in `scratch_target_dir`. After a source change the first
+/// call in a directory rebuilds the `gust-compute-macros` proc-macro (5 to 8 s in debug and 15 to 20 s in release, even
+/// when the call is then refused), so a directory per profile and mode, plus the workspace and the scratch target, paid
+/// that rebuild six times (about 70 s of a 165 s E6 step after a change to that crate, measured without E3 and E4)
+/// where two directories pay it three times (E6i rebuilds it separately). The price is that a flip of
+/// `GUST_PROFILE` inside a directory re-runs the build script of `gust` (about 7 s more when nothing changed), and the
+/// call order keeps each value of the variable together to make that a single flip (see `e6_cases` and
+/// `e6_profile_values`). Per-value directories for E6k to E6o were measured worse (about 60 s) because
+/// each refused call then waits for its own rebuild. The copies of E6c and E6j share the units of the fixture; the
+/// repository workspace of E6i does not, and rebuilds the macro in the same directory.
+pub(super) fn e6_target_dir(fixture: &Fixture, release: bool) -> PathBuf {
+    let mode = if release { "release" } else { "debug" };
+    fixture.scratch.join(format!("e6-target-{mode}"))
+}
+
+/// The target directory of E6k to E6o: the debug directory of E6a to E6c, so that one rebuild of the proc-macro serves
+/// them all.
+pub(super) fn e6_profile_target_dir(fixture: &Fixture) -> PathBuf {
+    e6_target_dir(fixture, false)
 }
 
 /// E6a to E6j: the refusals of `gust`'s build script, their positive controls, and the three ways in which the internal
@@ -563,7 +576,7 @@ pub(super) fn e6_refusals(fixture: &Fixture) -> Result<String, String> {
         } else {
             fixture_manifest.as_str()
         };
-        let case_target = e6_target_dir(fixture, &case);
+        let case_target = e6_target_dir(fixture, case.release);
         let target_dir = Fixture::target_dir_arg(&case_target)?;
         let args = e6_args(&case, manifest, target_dir);
         let arguments: Vec<&str> = args.iter().map(String::as_str).collect();

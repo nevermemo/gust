@@ -17,6 +17,11 @@ breaks existing code bumps the minor version, and the promise is described in th
 - Added (m15.adsupport, D353): `#[differentiable]` on a plain helper of a `#[gpu_module]` writes the helper as
   `[Differentiable]` Slang with `[MaxIters(n)]` on its literal-range loops, so slangc can differentiate it. There
   is no Rust gradient call yet. New diagnostics GUST-E0770 and GUST-E0818. Provisional (D344).
+- Internal tooling (m14.e6speed): `check-precompiled`'s E6 step builds in two target directories (one debug, one
+  release) instead of six, in an order that keeps each `GUST_PROFILE` value together, so after a change to the macro
+  crate or its dependencies the proc-macro is rebuilt three times (debug, release, and release for the workspace case
+  E6i, whose root workspace hashes it differently) instead of six; every case, its flags and its expected text are
+  unchanged.
 - Internal tooling (m14.e6time): each `cargo check` of `check-precompiled`'s E6 step prints its wall seconds after
   the existing line, so a gate log shows which checks carry a rebuild.
 - Added (m14.bin1, D351): `gust_algo::bin::BinPlan` sorts items into cells by a `u32` key on the GPU (clear, count,

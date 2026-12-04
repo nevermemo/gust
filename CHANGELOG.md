@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Added (m14.indenc; D344 queue item): `HeadlessDevice::encode_dispatch_indirect` records one indirect compute dispatch
+- Added (m14.indenc, D354): `HeadlessDevice::encode_dispatch_indirect` records one indirect compute dispatch
   of a kernel into the caller's `wgpu::CommandEncoder` (native only), with the workgroup count read on the GPU from three
   `u32` words at a byte offset of a buffer another kernel wrote: a `GpuVec<u32>` created with `RenderUse::INDIRECT`, or a
   buffer from `create_indirect_buffer`. It returns the `EncodedJob` of `encode_batch`. `Error::IndirectArgsRange` is the

@@ -32,16 +32,21 @@ impl Scratch {
         Self(path)
     }
 
-    /// The Slang of every kernel exported, joined.
+    /// The Slang of every kernel exported, joined in file-name order. `read_dir` order differs between file systems
+    /// (sorted on NTFS, hash order on ext4), so the paths are sorted before joining.
     fn slang(&self) -> String {
         fs::read_dir(self.0.join("demo"))
             .map(|entries| {
-                entries
+                let mut paths: Vec<PathBuf> = entries
                     .map(|entry| entry.unwrap().path())
                     .filter(|path| {
                         path.extension()
                             .is_some_and(|extension| extension == "slang")
                     })
+                    .collect();
+                paths.sort();
+                paths
+                    .into_iter()
                     .map(|path| fs::read_to_string(path).unwrap().replace("\r\n", "\n"))
                     .collect::<Vec<_>>()
                     .join("\n")

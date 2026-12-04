@@ -1882,6 +1882,12 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       change to `dispatch/tests.rs` alone selects the dispatch area beside core, pinned by a new row of the
       dispatch routing test; no other area needle names a file with a child module. `mod dual;` and its re-export
       moved to just after the `use` block of `xtask/src/checks.rs`. Opus review: merge.
+    - m14.dx22c merged (DX20, no behaviour change, no D-row): the error type of `crates/gust/src/cpu.rs` (`Error`,
+      its `Display` and `std::error::Error` impls and its doctest) moved to `cpu/error.rs`, re-exported from `cpu`
+      with no widening; a `#[cfg(doc)]` import keeps its intra-doc links (rustdoc pass green on the lane). The
+      comment of `the_flag_is_the_text_the_compile_paths_of_gust_pass` in `xtask/src/tests/shader.rs` (m14.dx22a
+      review nit) now says where the unit tests keep their copies of the literal. Opus review: merge after one
+      comment fix, applied.
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

@@ -130,7 +130,9 @@ and the CPU `Run` impls in the macro's shape) moved from
 under the same `dispatch::tests::` paths (m14.dx21z). Next, the test module of the
 Slang runtime access (its `slangc` pin and retry checks, the diagnostic mapping and
 the `#line` copy) moved from `crates/gust/src/slang/mod.rs`, then the crate's largest
-file, to `slang/tests.rs`, under the same `slang::tests::` paths (m14.dx22a).
+file, to `slang/tests.rs`, under the same `slang::tests::` paths (m14.dx22a). Then the
+error type of the CPU runtime (`Error` with its `Display`) moved from
+`crates/gust/src/cpu.rs` to `cpu/error.rs`, re-exported from `cpu` (m14.dx22c).
 
 ## Later engine proofs
 

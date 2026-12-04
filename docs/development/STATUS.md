@@ -1898,6 +1898,12 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       older GUST commits. `gpu_assert!` also fails in a frame of several dispatches. Fixes: the owner's digest of
       the rulings on public surface since D258, and one docs slice for the batch tier. `unchecked_kernels` gets
       its decision row (D339).
+    - m14.docbatch merged (docs only, no D-row; must-fix M3 of the surface sanity check, D338): the `gpu_batch!`
+      rustdoc names all four options, with what `fuse(on|off|auto);` groups (chains under `on` only) and what
+      `crate(..);` is for; the guide's chapter 5 teaches tasks and batches under their own headings; the guide
+      index and the README name `gpu_task!` and `gpu_batch!`, and the README points to SEMANTICS for tuple maps,
+      `instances(..)` and `Columns<K>`. Gated on the lane (fmt, docs, lint, rustdoc, both doctest runs) and
+      covered by the next full merge gate. Opus review: merge after fixes; one fix round.
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

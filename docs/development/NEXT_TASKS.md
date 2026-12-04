@@ -127,7 +127,10 @@ the cargo command builder that E5 of `check-precompiled` shares) moved from
 test module of the typed call surface (its hand-written kernels, the recording device
 and the CPU `Run` impls in the macro's shape) moved from
 `crates/gust/src/dispatch.rs`, then the crate's largest file, to `dispatch/tests.rs`,
-under the same `dispatch::tests::` paths (m14.dx21z).
+under the same `dispatch::tests::` paths (m14.dx21z). Next, the test module of the
+Slang runtime access (its `slangc` pin and retry checks, the diagnostic mapping and
+the `#line` copy) moved from `crates/gust/src/slang/mod.rs`, then the crate's largest
+file, to `slang/tests.rs`, under the same `slang::tests::` paths (m14.dx22a).
 
 ## Later engine proofs
 

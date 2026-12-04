@@ -10,6 +10,7 @@ use super::closures::{ClosureNamesScope, ClosureScope, closure_names};
 use super::declarations::{
     emit_enum, emit_extension, emit_helper, emit_hoisted_closures, emit_interface, emit_struct,
 };
+use super::differentiable;
 use super::helpers::{
     FRACT_HELPER, HYPOT_HELPER_TEXT, KEEP_HELPER, POW_HELPER_TEXT, REM_EUCLID_HELPER_TEXT,
     ROUND_HELPER_TEXT, SIGNUM_HELPER_TEXT, dot_overload_text, subgroup_helper_text,
@@ -143,23 +144,33 @@ pub(crate) fn emit_kernel_in(
     // Rust `*` on a matrix is the matrix product, which Slang's `*` is not, and the macro does not know which operand
     // is a matrix. A module that names one sends every `*` and `*=` through the overloads of `__gust_mul`, one per
     // operand pair of the product table, and slangc resolves each call by the operand types.
+    // A module with a `#[differentiable]` helper marks the float overloads it can differentiate (m15.adsupport): the
+    // scalar rows of `__gust_div`, `__gust_mul` and `__gust_neg`, `__gust_hypot`, and `__gust_fract` with `no_diff` on
+    // the `trunc`. Any other module is emitted as it always was.
+    let differentiable = crate::validate::differentiable::module_has_differentiable(items);
+    let mark = |text: String, name: &str| {
+        if differentiable {
+            differentiable::mark_scalar_float(&text, name)
+        } else {
+            text
+        }
+    };
     if lowering.mul {
-        output.push_str(&mul_table::overload_text());
+        output.push_str(&mark(mul_table::overload_text(), "mul"));
     }
 
     // Unary `-` on a matrix is not valid WGSL in slangc's own lowering (`mat4x4<f32>(0) - m`), so a module that names
     // a matrix sends every unary `-` through the overloads of `__gust_neg` (see `neg_table`).
     if lowering.neg {
-        output.push_str(&neg_table::overload_text());
+        output.push_str(&mark(neg_table::overload_text(), "neg"));
     }
 
     // slangc folds integer `/` and `%` and refuses a divisor that folds to zero, even in dead code (D74), so every `/`
     // and `%` with a divisor that is not a literal is a call to `__gust_div` or `__gust_rem` (see `div_table`).
     if used.div {
-        output.push_str(&div_table::module_overload_text(
+        output.push_str(&mark(
+            div_table::module_overload_text("div", "/", div_table::DIV_ROWS),
             "div",
-            "/",
-            div_table::DIV_ROWS,
         ));
     }
     if used.rem {
@@ -171,9 +182,15 @@ pub(crate) fn emit_kernel_in(
     }
 
     if used.fract {
+        // `trunc` has no derivative: the whole part is held constant, so the derivative of `fract(x)` is that of `x`.
+        let (marker, whole) = if differentiable {
+            ("[Differentiable] ", "no_diff(trunc(x))")
+        } else {
+            ("", "trunc(x)")
+        };
         writeln!(
             output,
-            "float {FRACT_HELPER}(float x) {{ return x - trunc(x); }}\n"
+            "{marker}float {FRACT_HELPER}(float x) {{ return x - {whole}; }}\n"
         )
         .unwrap();
     }
@@ -191,6 +208,9 @@ pub(crate) fn emit_kernel_in(
     }
     // The helpers of `hypot` and the integer `pow` (slice m11.math3), defined only in a module that calls them.
     if used.hypot {
+        if differentiable {
+            output.push_str("[Differentiable] ");
+        }
         output.push_str(HYPOT_HELPER_TEXT);
     }
     if used.pow {

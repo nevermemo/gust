@@ -516,6 +516,11 @@ codes! {
     /// `GUST_DEBUG=1` together with `GUST_EXPORT_DIR`: the export record has no schema for a debug kernel yet.
     DebugWithExport = 763 => "GUST-E0763";
 
+    // E0770: `#[differentiable]` (m15.adsupport, D345; provisional, D344).
+    /// A `#[differentiable]` that is not on a plain helper function of the module: on a kernel, a method, a struct, an
+    /// enum, a trait, an `impl` block or a constant, with arguments, or on a generic helper.
+    DifferentiablePlacement = 770 => "GUST-E0770";
+
     // E08xx: rejections only the emitter makes, after validation passed.
     /// A kernel parameter that is neither a resource nor the dispatch thread.
     EntryPointParameter = 801 => "GUST-E0801";
@@ -551,6 +556,8 @@ codes! {
     ResourceElementArity = 816 => "GUST-E0816";
     /// A resource without an element type argument.
     ResourceElementMissing = 817 => "GUST-E0817";
+    /// A `for` loop of a `#[differentiable]` helper whose range bounds are not both integer literals (m15.adsupport).
+    DifferentiableLoopBound = 818 => "GUST-E0818";
 
     // E09xx: reserved names and shadowing.
     /// An identifier with a reserved `__gust_`, `__gpu_` or `__Gust` prefix.
@@ -1551,6 +1558,7 @@ mod tests {
             || file.ends_with("src/tests/enums.rs")
             || file.ends_with("src/tests/closures.rs")
             || file.ends_with("src/tests/gpu_assert.rs")
+            || file.ends_with("src/tests/differentiable.rs")
             || file.ends_with("src/tests/recovery.rs")
             || file.ends_with("src/tests/cpu_twin.rs")
             || file.ends_with("src/tests/typed_host_api.rs")

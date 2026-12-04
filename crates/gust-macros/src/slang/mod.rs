@@ -14,6 +14,7 @@
 //! - `types`: identifiers, parameter flavors and the Slang spelling of Rust types
 //! - `closures`: closure bindings, their hoisted functions and scopes
 //! - `arrays`: array lengths and the tables that hold them
+//! - `differentiable`: the text of a `#[differentiable]` helper (`[Differentiable]`, `[MaxIters(n)]`, `no_diff`)
 //! - `lowering`: the whole-module lowerings and the `Self` scope
 //! - `helpers`: the text of the helper functions a kernel defines on use
 //! - `usage`: the one walk that finds which helpers a kernel needs
@@ -36,6 +37,7 @@ mod calls;
 mod closures;
 mod control;
 mod declarations;
+mod differentiable;
 mod expressions;
 mod helpers;
 mod kernel;

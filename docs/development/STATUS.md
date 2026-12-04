@@ -76,6 +76,7 @@ changed.
 | `gust_wgpu::RenderUse` (`NONE`, `VERTEX`, `INDEX`, `INDIRECT`, `contains`, `is_empty`, `BitOr`, `BitOrAssign`), `GpuVec::{from_slice_with_use_on, zeroed_with_use_on, render_use}` | type, consts, methods | D350 | 2026-12-04 | vector bound directly as vertex, index or indirect-draw buffer |
 | `gust_algo::bin` (`BinPlan`: `new`, `len`, `is_empty`, `cells`, `append`, `append_gather_{u32,i32,f32}`), `gust_algo::bin_kernels` (six kernels) | modules, type, methods | D351 | 2026-12-04 | binning by key; order inside a cell unspecified |
 | `gust::texture::Format::{R16Float, Rgba16Float}`, markers `texture::R16Float`, `texture::Rgba16Float` (prelude), `TextureFormat::{quantize, encode, decode}` (provided, sealed trait) | enum variants, types, methods | D352 | 2026-12-04 | 16-bit float textures; stored f16, seen as f32 |
+| `#[differentiable]` on a helper of a `#[gpu_module]`; GUST-E0770, GUST-E0818 | attribute, diagnostics | D353 | 2026-12-04 | m15.adsupport: `[Differentiable]`, `[MaxIters(n)]` and float helper marks; no gradient call form yet (SEMANTICS section 22) |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

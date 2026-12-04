@@ -1845,6 +1845,14 @@ Rejected: a kernel with `gpu_assert!` expanded in export mode under `GUST_DEBUG=
 Write instead: export without `GUST_DEBUG`; run the debug build through the macro's own descriptor.
 Decision: D240.
 
+### GUST-E0770 `#[differentiable]` on something that is not a plain helper
+
+`#[differentiable]` (m15.adsupport, provisional, D344) goes on a helper function of the module, bare and not generic. It is refused on a `#[kernel]` (the entry point is not differentiated), on a method, a struct, an enum, a trait or a constant, with arguments, and on a generic helper. On an `impl` block itself the attribute list is judged first and the code is GUST-E0115, and a `#[gpu_fn]` inside a module is GUST-E0716 whatever else it carries.
+Reached through `#[gpu_module]`.
+Rejected: `#[differentiable] #[kernel] fn run(..)`, `#[differentiable]` on a method of an `impl` block or on a `struct`, `#[differentiable(forward)] fn f(..)`, `#[differentiable] fn f<T: Copy>(a: T) -> T`.
+Write instead: a concrete helper function, `#[differentiable] pub fn loss(w: f32, x: f32) -> f32 { .. }`, called from the kernel.
+Decision: D345.
+
 ### GUST-R0003 assertion failed (run time)
 
 Not a macro code: the text of a failed `gpu_assert!` that a `GUST_DEBUG=1` dispatch recorded and the host decoded (`gust::debug::DebugFault`): the line `GUST-R0003 assertion failed: <condition> at <file>:<line>:<column>, element (x, y, z)`, the condition between backticks. The file is the kernel module's recorded path, the position is the assert's own (counted from 1), and the element is the dispatch-thread id of the invocation that failed it. The invocation carries on (record, then run unchanged), a launch records at most 16 failures and counts the rest (`DebugReport::attempts`), and the order of the recorded ones is by element, not the order the GPU ran them. `HeadlessDevice::take_debug_reports` returns the reports.
@@ -2029,6 +2037,14 @@ Reached through `#[gpu_module]`.
 Rejected: `StructuredBuffer<'a>`, a resource with only a lifetime argument.
 Write instead: `StructuredBuffer<u32>`.
 Decision: D02.
+
+### GUST-E0818 a loop of a `#[differentiable]` helper has no literal bounds
+
+A `for` in a `#[differentiable]` helper whose range does not have an integer literal at both ends (a negated literal such as `-4i32` is one; m15.adsupport, provisional, D344). slangc differentiates a loop only when it knows a limit on the trips, and GUST's own bound is a local, so the emitter writes `[MaxIters(n)]` in front of the `for` with `n` the number of trips of the literal range. A bound that is a variable, a field, a `const` or an expression gives it no `n`.
+Reached through `#[gpu_module]`.
+Rejected: `for k in 0u32..n`, `for k in n..8u32` and `for k in 0u32..N` (a `const`) inside a `#[differentiable]` helper. The same loop in a helper without the marker is as accepted as before.
+Write instead: literal bounds (`0u32..4u32`), or take the loop out of the differentiable helper.
+Decision: D345.
 
 ## E09xx: reserved names and shadowing
 

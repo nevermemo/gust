@@ -2605,3 +2605,75 @@ keys), the generic form in the same macro test file and the GPU test `crates/gus
 (two instances over structs of different widths and types, an `i32` column with negative values, each
 bit-identical to the CPU twin and to its hand-flattened kernel), and the UI fixtures `column-group-ok` and
 `column-group-refused`. The Radeon 890M half is owed: nothing here ran on it.
+
+## 22. `#[differentiable]` helpers (m15.adsupport, D345; provisional, D344)
+
+This section does not say that GUST supports autodiff. It records the two things the m15.autodiff spike found slangc
+needs from the emitted text, and what GUST now writes for them. Nothing else of autodiff exists in GUST: there is no
+Rust spelling of a gradient call, no gradient buffer and no CPU twin of a gradient (D346).
+
+### Accepted
+
+`#[differentiable]` on a plain helper function of a `#[gpu_module]` (bare, not generic, not a kernel). The attribute is
+read and removed by `#[gpu_module]`, so the CPU twin and every other build see an ordinary function.
+
+### What it emits
+
+- The helper's Slang function is written with `[Differentiable]` in front. Nothing else of the function changes.
+- A `for` loop in that helper is written `[MaxIters(n)] for (..)` on the same line, where `n` is the number of trips of
+  the literal range (the end minus the start, at least 1; a negated literal such as `-4i32` is a literal, so
+  `-4i32..4i32` is `[MaxIters(8)]`). Nested loops and a `_` variable each get their own limit. slangc needs the limit
+  because GUST's own bound is a local, `__gust_end_N` (E30510 in the spike).
+- In a module that has such a helper, the float helper overloads slangc would otherwise refuse as unmarked callees
+  (E41022) are marked `[Differentiable]`: the scalar rows of `__gust_div`, `__gust_mul` (when the module defines it) and
+  `__gust_neg`, `__gust_hypot`, and `__gust_fract` written as `x - no_diff(trunc(x))`. A call of `round` or `signum`
+  from the marked helper is written under `no_diff(..)`, because slangc has no derivative for them. `rem_euclid` and
+  `fmod` are not marked yet. The vector rows of `__gust_div` are left as they were. The call of an integer `signum`
+  (`s.signum()` on an `i32`) is written under `no_diff(..)` too, because the emitter sees no types; slangc accepts it
+  (the fixture compiles for both targets).
+- A module with no `#[differentiable]` helper is emitted byte for byte as before: every golden is unchanged.
+
+### Refused
+
+- GUST-E0770: the attribute anywhere but a plain helper (a kernel, a method, a struct, an enum, a trait, a constant,
+  with arguments, on a generic helper). On an `impl` block itself the attribute list is judged first and the code is
+  GUST-E0115; a `#[gpu_fn]` inside a module is GUST-E0716 whatever else it carries. A free `#[gpu_fn]` with `#[differentiable]` outside a module is not
+  a form of this slice; the review found that rustc refuses it with no GUST code (not run here).
+- GUST-E0818: a loop of a marked helper whose range does not have an integer literal at both ends.
+
+### What slangc still refuses inside a marked helper
+
+This slice adds no GUST refusal for these; slangc answers, and the answer is slangc's, not a GUST code. Measured by the
+spike (E-numbers) where it says so; the others follow from what the emitter writes and are not yet measured.
+
+- A call of a user helper that is not itself `#[differentiable]` (E41022): the user marks every callee.
+- Closures and struct methods (a method of an `impl` block): not marked, so a call of one is E41022 as above.
+- `while` and `loop` (E30510): only a `for` with literal bounds gets a limit.
+- The vector rows of `__gust_mul` and `__gust_neg`, and the vector forms of `__gust_div`: left unmarked, so a call
+  with a vector operand is E41022.
+- `x /= y`, which is `__gust_div_assign` (not marked).
+- `%`, `floor`, `ceil` and `trunc` (no derivative; only `fract` is wrapped, because its `trunc` is written by GUST).
+
+### Differences from Rust and the CPU twin
+
+A cast to an integer silently detaches the gradient in slangc (measured by the spike); the emitter does not warn. The
+values of the helper are the same as without the attribute. A gradient is checked against finite differences on the
+host, not against a twin (D346).
+
+### Later
+
+A Rust spelling of the gradient call, gradient buffers, `const` bounds for loops, `rem_euclid` and `fmod`, and the
+Radeon 890M run are later slices. The GPU test `crates/gust-wgpu/tests/differentiable.rs` appends a hand-written Slang
+tail (`diffPair`, `bwd_diff`, the gradient writes) because the call form is not yet expressible in Rust; that tail is
+test scaffolding, and the emitted text of the helper has no hand edits.
+
+### Evidence
+
+The fixture `tests/fixtures/differentiable.rs` and its golden `tests/fixtures/differentiable.slang` (macros test
+`the_fixture_matches_its_golden`; the naga layout gate walks it as one more golden). There is no
+`differentiable.spirv-route.slang`: only the goldens of `gust-algo` have a route variant, and the macros crate's own
+tests emit without the route's guards, so no existing path reads a variant for a fixture of this kind. The route's text
+is covered by the GPU test, whose emitted-text and both-target compile tests run with the `spirv-route` feature on too.
+The macros tests in `crates/gust-macros/src/tests/differentiable.rs` (marks, byte identity of a module with no marker,
+nested loops, a negated bound, both refusals, the expansion), and the GPU test on the RTX 5090. The Radeon 890M half is
+owed.

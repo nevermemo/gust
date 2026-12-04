@@ -380,6 +380,8 @@ fn strip_kernel_attributes(items: &mut [syn::Item]) {
 
 fn strip_from(attributes: &mut Vec<syn::Attribute>) {
     attributes.retain(|attribute| {
-        !attribute.path().is_ident("kernel") && !attribute.path().is_ident("pad")
+        !attribute.path().is_ident("kernel")
+            && !attribute.path().is_ident("pad")
+            && !attribute.path().is_ident("differentiable")
     });
 }

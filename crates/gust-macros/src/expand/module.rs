@@ -174,6 +174,15 @@ fn expand_kernels(
         })
         .collect();
     let (_, items) = module.content.as_mut().expect("validated inline module");
+    // `#[differentiable]` is read by the emitter, from `original_module`; the module the twin and rustc see is the
+    // helper as written without it (m15.adsupport).
+    for item in items.iter_mut() {
+        if let syn::Item::Fn(function) = item {
+            function
+                .attrs
+                .retain(|attribute| !crate::validate::differentiable::is_differentiable(attribute));
+        }
+    }
     // A struct a batch stage got from the user's derive (D279) is the user's own type: the validator and the Slang have
     // read its definition above, and the Rust side is a `use` of the type, so that the handles the user holds and the
     // kernel's element are one type (the twin and the typed call tell elements apart by type, not by layout).

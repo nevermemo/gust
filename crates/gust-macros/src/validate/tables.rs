@@ -102,10 +102,19 @@ pub(super) const UNSUPPORTED_PRIMITIVES: &[&str] = &[
     "str",
 ];
 
-/// The attributes a function (and an `impl` block) may carry: documentation and lints, `derive` and `kernel` (judged
-/// elsewhere). Any other has no proven Rust-to-Slang meaning and cannot be dropped.
-pub(super) const ALLOWED_ATTRIBUTES: [&str; 7] =
-    ["doc", "allow", "warn", "deny", "forbid", "derive", "kernel"];
+/// The attributes a function (and an `impl` block) may carry: documentation and lints, `derive`, `kernel` and
+/// `differentiable` (the last two judged elsewhere: `differentiable::check_placement` says where the second may stand).
+/// Any other has no proven Rust-to-Slang meaning and cannot be dropped.
+pub(super) const ALLOWED_ATTRIBUTES: [&str; 8] = [
+    "doc",
+    "allow",
+    "warn",
+    "deny",
+    "forbid",
+    "derive",
+    "kernel",
+    "differentiable",
+];
 
 /// Why `attribute` is refused, or `None` when it is on the allowlist.
 pub(super) fn attribute_refusal(attribute: &syn::Attribute) -> Option<&'static str> {

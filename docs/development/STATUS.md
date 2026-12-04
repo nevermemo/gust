@@ -5,6 +5,16 @@
 Since 2026-11-22 (D226) everything is prerelease and no 0.1 or 0.2 release line is maintained; the dated records below
 that mention those lines are history. The `semver` CI job is retired until the first release (RELEASE.md).
 
+Work lands on `main` from 2026-12-04 (D348); `dev` is kept on GitHub as it was at the merge.
+
+CI fix (2026-12-04, m14.cisort): the `ci` workflow had failed on every push since the deferred-write slice (D298,
+2026-11-29). Two batch golden tests in gust-compute-macros joined the exported Slang files in `read_dir` order, which is
+sorted on NTFS and hash order on ext4, so the goldens written on Windows failed only on the Linux runner (the
+diagnostics completeness test failed as a consequence). The test helper now sorts the paths, as the `par_for` and
+`task` helpers do; the goldens are unchanged. Opus review: merge; no other `read_dir` use in the workspace is
+order-sensitive for its result. Merge gate t130 all green (890M steps and the gallery GPU part owed). The check-in now
+reads CI on the pushed head, since local gates run on Windows only.
+
 ### Owed on the Radeon 890M (standing list, D341)
 
 M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 890M is back (2026-12-04).

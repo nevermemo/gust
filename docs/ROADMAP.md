@@ -59,7 +59,8 @@ in STATUS, run when the 890M is back. The `GpuRoute` suite runs nightly and at m
 the Breeze session and the owner (D343). Building goes on while the review of proxy-added API waits for Breeze: every
 public item the proxy added is listed as provisional in STATUS, and new things are added rather than existing
 signatures changed (D344). Gradients have no CPU twin; they are checked against finite differences on the host
-(D346). M11 is retired; no release without the owner's word stays as a plain rule (D347).
+(D346). M11 is retired; no release without the owner's word stays as a plain rule (D347). Work lands on `main` from
+2026-12-04: `dev` is merged into `main` once, and lanes merge into `main` through the same gates afterwards (D348).
 
 **Performance track (D273).** Done: bind groups reused across a batch (D325), timestamp objects made lazily, one
 compute pass per batch, sibling fusion as an opt-in with `fuse(auto);` as a written option (D299 to D310),
@@ -182,7 +183,7 @@ owner holds the session, and the rulings are recorded as decision rows and folde
 Rulings so far (2026-11-20 and 2026-11-21): no release until GUST is mature, and the current phase is design (D199;
 M11 and the design phase name the same work, D206). A game that uses GPU resources and ECS well drives the design
 (D200), under drift guards: the plain `#[gpu_fn]` and `map` path stays the front door, every new concept reaches a GPU
-run in its first slice, and gate examples carry no game wording (D201). Work lands on the `dev` branch (D202); the GPU
+run in its first slice, and gate examples carry no game wording (D201). Work landed on the `dev` branch (D202) until 2026-12-04 and lands on `main` since (D348); the GPU
 for a run is the owner's call per night (D202, D207, D212). Kernel-language additions so far: float math, a
 deterministic hash generator shared by CPU and GPU, the old value of `atomic_add` (D203), module-level `const` items
 (D205; constant expressions, D210), `rem_euclid` and `mul_add`, and launches past the per-dimension workgroup

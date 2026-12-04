@@ -133,6 +133,8 @@ the `#line` copy) moved from `crates/gust/src/slang/mod.rs`, then the crate's la
 file, to `slang/tests.rs`, under the same `slang::tests::` paths (m14.dx22a). Then the
 error type of the CPU runtime (`Error` with its `Display`) moved from
 `crates/gust/src/cpu.rs` to `cpu/error.rs`, re-exported from `cpu` (m14.dx22c).
+Stopped on 2026-12-04 (D337): no further split is started on its own; a split rides along only with a slice
+that changes the file for another reason.
 
 ## Later engine proofs
 

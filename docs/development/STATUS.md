@@ -1,6 +1,6 @@
 # Current status
 
-## Active: roadmap M13, then M14 (D242), inside M11 (2026-11-17; M10 closed, D185; M11 is the owner's joint review, D198)
+## Active: roadmap M14 (its API surface landed, D337; M13's close owed), inside M11 (2026-11-17; M10 closed, D185; M11 is the owner's joint review, D198)
 
 Since 2026-11-22 (D226) everything is prerelease and no 0.1 or 0.2 release line is maintained; the dated records below
 that mention those lines are history. The `semver` CI job is retired until the first release (RELEASE.md).
@@ -1888,6 +1888,10 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       comment of `the_flag_is_the_text_the_compile_paths_of_gust_pass` in `xtask/src/tests/shader.rs` (m14.dx22a
       review nit) now says where the unit tests keep their copies of the literal. Opus review: merge after one
       comment fix, applied.
+    - Records of 2026-12-04 (D337, no code): D242 group (2) is recorded as landed, item by item, and D223's
+      runtime fixes as done; M14's surface part closes with an outside sanity check of the whole surface, not
+      run yet. DX20 ownership splits stop (m14.dx22d, `batch/mod.rs`, is not started). The roadmap's Now and
+      next is one screen again, with the older paragraphs kept below it as milestone notes.
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

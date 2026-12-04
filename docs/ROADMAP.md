@@ -33,6 +33,38 @@ framework, and Hurricane, the game engine (destination in
 
 ## Now and next
 
+Updated 2026-12-04 (D337). This section is the current state; the paragraphs under "Milestone notes" below it are
+history, kept as they were written.
+
+**Where GUST is.** M14's API surface, group (2) of D242, has landed: the D237 rename, `gpu_task!` and `gpu_batch!`
+with frames and tickets (D243, D244), device sharing for a renderer (D247) and `encode_batch` (D251), `#[pad]`
+(D239), the runtime fixes of D223, `map` over structs and with multiple outputs (D221), and D240's debugging minimum
+up to `gpu_assert!` (D313; a batch refuses it). Later rulings added generic kernels (D312), column groups (D314),
+deferred writes (D298) and the `fuse` options (D299, D305, D316, D332). Breeze has run on this surface since
+2026-11-23. The surface part of M14 closes after an outside sanity check of it as a whole, which has not run yet.
+
+**Hardware.** The Radeon 890M is away. Merge gates run on the RTX 5090 and lavapipe, the 890M halves are owed (the
+list is in STATUS), and M13's close with `check-full` on both adapters (D249) waits for the 890M or the owner's word.
+
+**Performance track (D273).** Done: bind groups reused across a batch (D325), timestamp objects made lazily, one
+compute pass per batch, sibling fusion as an opt-in with `fuse(auto);` as a written option (D299 to D310),
+producer-consumer chains with the store kept (D316) and elided (D332), the unchecked route for trusted kernels, and
+the cost of CPU-equivalent float semantics (D326). The default stays unfused; details are in the milestone notes.
+
+**Next, in order.**
+
+1. The outside sanity check of the M14 surface, read from Breeze's call sites.
+2. The prototype test of D230: one frame of the intended kind, written on the public surface only, with budgets and
+   kill rules registered before it runs; what it cannot do sets the next slices. Who builds it, and what "mature"
+   means in numbers, are open questions to the owner (2026-12-04).
+3. Breeze's open gaps (host overhead per batch; `gpu_assert!` inside a batch) and the owner's group (3) items of D242
+   (the sort spike, textures and render interop, the double buffer, D245 and D246), in the order the prototype
+   needs them.
+
+DX20 ownership splits stopped on 2026-12-04 (D337). Merges that change no behaviour are gated together.
+
+## Milestone notes
+
 **Done: M7, GPU concepts in Rust** (closed 2026-11-04, D126; plan adopted 2026-11-02, owner-delegated).
 Its runtime prerequisites are done (m7.a0, merge `bcb4da4`: device options, adapter limits, fallible buffers,
 the buffer pool, `GpuVec`, `MapHost`).
@@ -69,7 +101,7 @@ merge `2f96e69`) answer the two sanity checks: `cargo gust` exports the profile 
 kernel refuses a build whose profile differs, `check-full` runs the subgroup Gpu suite, and the two subgroup forms
 that had run nowhere ran on the RTX 5090 and lavapipe. M8 is closed (D153).
 
-**Now: M13, tidy, then M14, the API surface** (D242, 2026-11-22), inside M11's design phase. M13 finishes the build and test speed work and the cleanup: the difftest cache, a quiet-machine rerun of the merged test binary, the Slang 2026.22.1 pin if its spike says GO, the remaining duplication and split candidates, and a close with `check-full` on both adapters after the M13 sanity check. M14 then settles the surface that Breeze and Hurricane code will use: `#[pad]` (D239), the runtime fixes of D223, `map` with structs and multiple outputs (D221), D240's debugging minimum; D243 puts the D237 rename first and the stage and batch surface (`gpu_task!`, `gpu_batch!`) second. Everything else in the old M14 list waits. Done in M13 so far: the rulings records, every example's GPU tests gated per adapter, SEMANTICS and DIAGNOSTICS consolidated (D241 keeps their size), shared helpers in the proc macro and the runtime tests, the Slang emitter split, `check-cfg`, `check-ui` from one shared cargo call, budget-kit in `bench/`, faster dev builds (line tables, `rust-lld` on Windows MSVC), and the trail-step record.
+**M13, tidy, then M14, the API surface** (the plan of D242, 2026-11-22; where it stands is in Now and next), inside M11's design phase. M13 finishes the build and test speed work and the cleanup: the difftest cache, a quiet-machine rerun of the merged test binary, the Slang 2026.22.1 pin if its spike says GO, the remaining duplication and split candidates, and a close with `check-full` on both adapters after the M13 sanity check. M14 then settles the surface that Breeze and Hurricane code will use: `#[pad]` (D239), the runtime fixes of D223, `map` with structs and multiple outputs (D221), D240's debugging minimum; D243 puts the D237 rename first and the stage and batch surface (`gpu_task!`, `gpu_batch!`) second. Everything else in the old M14 list waits. Done in M13 so far: the rulings records, every example's GPU tests gated per adapter, SEMANTICS and DIAGNOSTICS consolidated (D241 keeps their size), shared helpers in the proc macro and the runtime tests, the Slang emitter split, `check-cfg`, `check-ui` from one shared cargo call, budget-kit in `bench/`, faster dev builds (line tables, `rust-lld` on Windows MSVC), and the trail-step record.
 
 **M14 performance track** (owner request, 2026-11-26, D273), from the comparison of GUST with hand-written kernels
 ([BENCHMARKS](BENCHMARKS.md), outcome D, D188). Speed work comes first in the lane order, so these items take lanes
@@ -112,7 +144,7 @@ ahead of the rest of M14, in this order:
    Reopening the default needs the 890M half, or the owner's word. Reordering, in-place members, rank 2 and
    groups of three stay in L.
    pf.onepass is merged (m14.onepass). Producer-consumer chains: the pair with the store kept is built under
-   `fuse(on);` (D316); eliding the store is the next slice.
+   `fuse(on);` (D316), and the elided store is built and reads ELIDED PAYS on the RTX 5090 (D332).
 4. **An unchecked route for trusted kernels (pf.trust): built.** m14.pftrust1: the unsafe opt-in
    `DeviceOptions::unchecked_kernels` builds the WGSL route's shader modules without wgpu's runtime checks, with its
    safety contract; the default stays checked. Closing series: unchecked/checked 0.80 to 0.81 on loop-heavy kernels
@@ -343,9 +375,9 @@ coordinator's plan file, and each landed slice is recorded in STATUS.
 | M8 Capability variants | Capability-keyed variants with platform aliases; exhaustiveness checked against the crate's declared target list, with CPU as a target; one rustc-checked signature; subgroup operations first (D23). Compile-time portable floor for workgroup size and storage counts; `with_limits` is the runtime half (D36). Build-time routing per function tag (D65 to D67) lands alongside, after m7.a. Precondition (M5 sanity check): decide how D65's CPU bodies in `dev`, `native` and `web` production builds meet D26 (the `typed-call-no-cpu-twin` fixture, check-dual E1 and E3) and the macro's one process-wide profile read | done (2026-11-09, D153); plan adopted 2026-11-06 (D136 to D147; owner-delegated): Fable plan, Codex rework, Opus adopt with changes, revisions 1 and 1.1; ships as 0.2.0; spikes M8-S0, S1 and S3 done; slices: m8.d, m8.a, m8.w1, m8.b1, m8.w2, m8.f, m8.b2, m8.s and m8.v merged (`e11a3f0`, D148), the Slang 2026.21 pin m8.p (`b6d7c61`, D150), routing at expansion m8.r1 (`b859af7`), subgroup evidence m8.e (`e9150ad`), the routing driver m8.r2 (`5238deb`, D151), the tidy pass's code half m8.x1 (`c245266`), the prose half m8.x2 (`4219bb5`, D152), the close fixes m8.z (`2f96e69`) |
 | M9 Language breadth II | Methods in `impl` blocks; user enums with `match`; tuples; fixed-size arrays; non-capturing closures; then traits mapped to Slang interfaces and generics | done (2026-11-14, D176); plan adopted 2026-11-09 (D154 to D164; owner-delegated); slices: m9.0 (`65e6bac`), m9.s0 (probes), m9.r2h (`80a0cf9`), m9.a1 (`cd44fa5`), m9.h1 (`b4ddc53`, D165), m9.a2 (`4f477ad`), m9.r1m (measurement), m9.r2b (`ea13399`), m9.e1 (`0f9bc16`), m9.d1a (`cce661d`), m9.e2 (`f6b6156`), m9.f1 (`b2d6826`), m9.t (`8a69d82`), m9.d1b (`ccc829e`), m9.r1 (`6d8ec45`), m9.d1c (`c0d5d27`), m9.r2a (`f8fef97`), m9.d1d (`c4a35ba`), m9.c (`ab19167`), m9.d1e (`13d2651`), m9.k (checkpoint), m9.shift (`bedb1de`), m9.sen (`92e8312`), m9.pa (`28eaf73`), m9.g1 (`6c875d6`), m9.p (`48b3bf3`), m9.g2 (`4090483`), m9.rt2 (`0e05776`), m9.d2 (`6e6d79c`), m9.x2 (`cfc5241`), m9.x1 (`ce0cf5c`), m9.z (`9c38524`), m9.x3 (`ef2a73b`) |
 | M10 Publication | Benchmarks against rayon, hand-written WGSL with wgpu, CubeCL and rust-gpu; a "Rust program to GPU" example gallery; docs and a book; the API stability pass toward 1.0; the crates.io releases after MR's first | done: closed 2026-11-17 (D185); plan adopted 2026-11-14 (D177 to D183) |
-| M11 Realignment | The owner's joint review of the whole project (D189, D198): its decisions, misalignments with the owner's vision, and drift between docs and code; the rulings recorded as decision rows and folded into the roadmap; the release hold lifted or kept by the owner. The milestones after M11 follow its rulings | active: from 2026-11-17 (D198) |
-| M13 Tidy | Build and test speed, duplication and file splits, gates for the runtime feature sets and wasm32, documentation consolidation, the Slang pin, closed with `check-full` on both adapters (D221 to D241, D242) | active: from 2026-11-22 |
-| M14 API surface | The D237 rename, the stage and batch surface, `#[pad]`, the runtime fixes of D223, `map` with structs and multiple outputs, the debugging minimum of D240; the rest of the maturity list after it (D242, D243); the stage and batch design is D244; device sharing for a renderer (D247); the performance track of D273 | planned |
+| M11 Realignment | The owner's joint review of the whole project (D189, D198): its decisions, misalignments with the owner's vision, and drift between docs and code; the rulings recorded as decision rows and folded into the roadmap; the release hold lifted or kept by the owner. The milestones after M11 follow its rulings | active: from 2026-11-17 (D198); the joint review has not run, and whether to hold or retire it was asked on 2026-12-04 |
+| M13 Tidy | Build and test speed, duplication and file splits, gates for the runtime feature sets and wasm32, documentation consolidation, the Slang pin, closed with `check-full` on both adapters (D221 to D241, D242) | active: from 2026-11-22; the close (`check-full` on both adapters, D249) waits for the Radeon 890M or the owner's word; DX20 splits stopped 2026-12-04 (D337) |
+| M14 API surface | The D237 rename, the stage and batch surface, `#[pad]`, the runtime fixes of D223, `map` with structs and multiple outputs, the debugging minimum of D240; the rest of the maturity list after it (D242, D243); the stage and batch design is D244; device sharing for a renderer (D247); the performance track of D273 | in progress (all lanes since 2026-11-23): the API surface of D242 group (2) has landed (D337); its outside sanity check is next |
 
 Order after M5 (owner, 2026-11-02, D75): M6, M7, MX (execution shapes and textures), MR (the first public
 crates.io release), then M8, M9 and M10. MX and MR keep letters so that the decisions naming M8 to M10 stay

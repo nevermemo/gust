@@ -4,10 +4,9 @@
 use std::marker::PhantomData;
 
 use gust::texture::{Address, Filter, SamplerOptions, TextureFormat, TextureUse};
-use gust::{GpuPod, pod_slice_as_bytes};
 
 use super::{GpuSampler, GpuTexture2d, allowed_uses, mapped_format, wgpu_usages};
-use crate::{Completion, Error, HeadlessDevice, MappingReady, PendingMapping, pod_vec_from_bytes};
+use crate::{Completion, Error, HeadlessDevice, MappingReady, PendingMapping};
 
 impl HeadlessDevice {
     /// Create a 2-D texture of format `F`, `width` by `height` texels, for the given uses.
@@ -127,7 +126,7 @@ impl HeadlessDevice {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            pod_slice_as_bytes(texels),
+            &F::encode(texels),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(texture.width * F::BYTES),
@@ -194,7 +193,7 @@ impl HeadlessDevice {
     fn start_texture_readback<F: TextureFormat>(
         &self,
         texture: &GpuTexture2d<F>,
-    ) -> Result<TextureReadback<F::Texel>, Error> {
+    ) -> Result<TextureReadback<F>, Error> {
         self.validate_texture_device(texture)?;
         let row_bytes = texture.width * F::BYTES;
         let padded_row = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -243,7 +242,7 @@ impl HeadlessDevice {
             height: texture.height as usize,
             row_bytes: row_bytes as usize,
             padded_row: padded_row as usize,
-            texel: PhantomData,
+            format: PhantomData,
         })
     }
 
@@ -287,17 +286,17 @@ impl HeadlessDevice {
 }
 
 /// A texture readback after its copy was submitted and its mapping requested.
-struct TextureReadback<T> {
+struct TextureReadback<F> {
     mapping: PendingMapping,
     height: usize,
     /// The bytes of one row of texels.
     row_bytes: usize,
     /// The bytes of one row in the staging buffer: `row_bytes` rounded up to 256.
     padded_row: usize,
-    texel: PhantomData<fn() -> T>,
+    format: PhantomData<fn() -> F>,
 }
 
-impl<T: GpuPod> TextureReadback<T> {
+impl<F: TextureFormat> TextureReadback<F> {
     /// Block until the device has finished the submitted work (see `TypedReadback::wait`).
     #[cfg(not(target_arch = "wasm32"))]
     fn wait(&self, device: &wgpu::Device) -> Result<(), Error> {
@@ -308,7 +307,7 @@ impl<T: GpuPod> TextureReadback<T> {
     }
 
     /// Await the mapping, copy the rows out without their padding and unmap.
-    async fn finish(self, device: &wgpu::Device) -> Result<Vec<T>, Error> {
+    async fn finish(self, device: &wgpu::Device) -> Result<Vec<F::Texel>, Error> {
         let Self {
             mapping: PendingMapping { readback, mapped },
             height,
@@ -327,6 +326,6 @@ impl<T: GpuPod> TextureReadback<T> {
         }
         drop(view);
         readback.unmap();
-        pod_vec_from_bytes(&packed)
+        Ok(F::decode(&packed))
     }
 }

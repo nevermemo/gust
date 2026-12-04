@@ -47,7 +47,7 @@ Textures and samplers are kernel parameters too:
 | --- | --- | --- |
 | `Texture2D<T>` | sampled | `load`, `sample` (float `T` only), `width`, `height` |
 | `StorageTexture2D<F>` | read and write, `F` is `R32Float`, `R32Uint` or `R32Sint` | `load`, `store`, `width`, `height` |
-| `WriteTexture2D<F>` | write only, nine formats | `store`, `width`, `height` |
+| `WriteTexture2D<F>` | write only, ten formats | `store`, `width`, `height` |
 | `Sampler` | none | the first argument of `sample` |
 
 G5, `image-threshold`, writes the same decision twice. `binarize` is a `grid` kernel on a storage texture, in place, and

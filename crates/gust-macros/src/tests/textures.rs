@@ -117,6 +117,10 @@ fn texture_and_sampler_types_outside_the_dialect_are_e0731() {
         // `StorageTexture2D` is the read-write spelling, which three formats have.
         "mut image: StorageTexture2D<Rgba32Float>",
         "mut image: StorageTexture2D<Rg32Uint>",
+        // `R16Float` has no storage use in GUST (D232): neither spelling, and `Rgba16Float` is write-only.
+        "mut image: WriteTexture2D<R16Float>",
+        "mut image: StorageTexture2D<R16Float>",
+        "mut image: StorageTexture2D<Rgba16Float>",
         // An unknown format, and a sampled texel type in the place of a format.
         "mut image: WriteTexture2D<Rgba8Unorm>",
         "mut image: WriteTexture2D<f32>",
@@ -126,6 +130,29 @@ fn texture_and_sampler_types_outside_the_dialect_are_e0731() {
     ] {
         assert_rejected(&texture_kernel(parameters, ""), Code::TextureType);
     }
+}
+
+/// The refusal of `WriteTexture2D<R16Float>` says why, and does not suggest the spelling it refuses; the 16-bit format
+/// with a storage use is accepted write-only.
+#[test]
+fn a_write_only_r16_float_texture_is_refused_with_its_reason() {
+    let source = texture_kernel("mut image: WriteTexture2D<R16Float>", "");
+    let text = translate(&source)
+        .expect_err("R16Float has no storage use")
+        .to_string();
+    assert!(text.contains("no storage use"), "{text}");
+    assert!(!text.contains("write-only spelling"), "{text}");
+    let source = texture_kernel("mut image: StorageTexture2D<R16Float>", "");
+    let text = translate(&source)
+        .expect_err("R16Float cannot be read and written")
+        .to_string();
+    assert!(!text.contains("write-only spelling"), "{text}");
+    let source = texture_kernel("mut image: WriteTexture2D<Rgba16Float>", "");
+    let slang = translate(&source).expect("Rgba16Float is write-only storage");
+    assert!(
+        slang.contains("[format(\"rgba16f\")] WTexture2D<float4>"),
+        "{slang}"
+    );
 }
 
 #[test]

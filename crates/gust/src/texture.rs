@@ -3,7 +3,7 @@
 //! This module holds three things, none of which names a `wgpu` type (D02):
 //!
 //! - **The formats.** [`Format`] is the closed list of texel formats of the dialect and [`TextureFormat`] the sealed
-//!   trait of its marker types ([`R32Uint`] to [`Rgba32Float`]), which tie a format to the Rust type of one texel.
+//!   trait of its marker types ([`R32Uint`] to [`Rgba16Float`]), which tie a format to the Rust type of one texel.
 //!   `gust-compute-wgpu` maps [`Format`] to `wgpu::TextureFormat` in one place.
 //! - **The host-side vocabulary.** [`TextureUse`] (what a texture may be used for), [`SamplerOptions`], [`Filter`] and
 //!   [`Address`].
@@ -29,10 +29,11 @@
 use core::fmt;
 use core::marker::PhantomData;
 use core::ops::BitOr;
+use std::borrow::Cow;
 
-use crate::GpuPod;
 use crate::cpu::texture::{sample_2d, texel_index};
 use crate::math::{IVec2, IVec4, UVec2, UVec4, Vec2, Vec4};
+use crate::{GpuPod, pod_slice_as_bytes};
 
 mod sealed {
     pub trait Sealed {}
@@ -69,8 +70,11 @@ impl SampleClass {
     }
 }
 
-/// A texel format of the dialect: the nine 32-bit formats whose store is unconverted (decisions D62 and D64). The 8- and
-/// 16-bit formats convert on store and are outside D22's exact contract, so they are not in the list.
+/// A texel format of the dialect: the nine 32-bit formats, whose store is unconverted (decisions D62 and D64), and the
+/// two 16-bit float formats `R16Float` and `Rgba16Float` (D232, D345). A 16-bit float format converts on store: a
+/// kernel and the host see `f32` lanes (`f32`, [`Vec4`]) and the texture keeps `f16`. A value representable in `f16`
+/// is exact; any other is rounded by the device on a kernel store (not specified by WGSL, so a documented limitation,
+/// D39), and by the host and the twin to nearest even. The 8-bit formats are not in the list.
 ///
 /// The names follow WebGPU's format names, so `gust-compute-wgpu` maps a variant to a `wgpu::TextureFormat` with one
 /// `match` arm each. The enum is `#[non_exhaustive]`: a later format is not a breaking change.
@@ -82,10 +86,12 @@ impl SampleClass {
 /// assert_eq!(Format::from_name("r32uint"), Some(Format::R32Uint));
 /// assert_eq!(Format::Rgba32Float.channels(), 4);
 /// assert_eq!(Format::Rgba32Float.texel_bytes(), 16);
-/// // Only the one-channel formats are readable and writable by a kernel.
+/// assert_eq!(Format::Rgba16Float.texel_bytes(), 8);
+/// // Only the one-channel 32-bit formats are readable and writable by a kernel.
 /// assert!(Format::R32Float.read_write());
 /// assert!(!Format::Rg32Float.read_write());
-/// assert_eq!(Format::ALL.len(), 9);
+/// assert!(!Format::R16Float.read_write());
+/// assert_eq!(Format::ALL.len(), 11);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -108,6 +114,11 @@ pub enum Format {
     Rgba32Sint,
     /// Four `f32` channels.
     Rgba32Float,
+    /// One `f16` channel, seen as `f32` by a kernel and the host. Sampled and a render target; no storage use in
+    /// GUST, because wgpu guarantees none and GUST reads only the guaranteed table.
+    R16Float,
+    /// Four `f16` channels, seen as `Vec4` by a kernel and the host. Sampled, a render target and write-only storage.
+    Rgba16Float,
 }
 
 impl Format {
@@ -122,6 +133,8 @@ impl Format {
         Self::Rgba32Uint,
         Self::Rgba32Sint,
         Self::Rgba32Float,
+        Self::R16Float,
+        Self::Rgba16Float,
     ];
 
     /// WebGPU's name of the format, which is also its WGSL storage-texture format name: `r32uint`, `rg32float`, ...
@@ -136,6 +149,8 @@ impl Format {
             Self::Rgba32Uint => "rgba32uint",
             Self::Rgba32Sint => "rgba32sint",
             Self::Rgba32Float => "rgba32float",
+            Self::R16Float => "r16float",
+            Self::Rgba16Float => "rgba16float",
         }
     }
 
@@ -159,21 +174,26 @@ impl Format {
             Self::Rgba32Uint => "rgba32ui",
             Self::Rgba32Sint => "rgba32i",
             Self::Rgba32Float => "rgba32f",
+            Self::R16Float => "r16f",
+            Self::Rgba16Float => "rgba16f",
         }
     }
 
     /// The number of channels: 1, 2 or 4.
     pub const fn channels(self) -> u32 {
         match self {
-            Self::R32Uint | Self::R32Sint | Self::R32Float => 1,
+            Self::R32Uint | Self::R32Sint | Self::R32Float | Self::R16Float => 1,
             Self::Rg32Uint | Self::Rg32Sint | Self::Rg32Float => 2,
-            Self::Rgba32Uint | Self::Rgba32Sint | Self::Rgba32Float => 4,
+            Self::Rgba32Uint | Self::Rgba32Sint | Self::Rgba32Float | Self::Rgba16Float => 4,
         }
     }
 
-    /// The size of one texel in bytes: four per channel.
+    /// The size of one stored texel in bytes: four per channel, two per channel of a 16-bit format.
     pub const fn texel_bytes(self) -> u32 {
-        self.channels() * 4
+        match self {
+            Self::R16Float | Self::Rgba16Float => self.channels() * 2,
+            _ => self.channels() * 4,
+        }
     }
 
     /// The class of value a read of the format yields.
@@ -181,14 +201,20 @@ impl Format {
         match self {
             Self::R32Uint | Self::Rg32Uint | Self::Rgba32Uint => SampleClass::Uint,
             Self::R32Sint | Self::Rg32Sint | Self::Rgba32Sint => SampleClass::Sint,
-            Self::R32Float | Self::Rg32Float | Self::Rgba32Float => SampleClass::Float,
+            Self::R32Float
+            | Self::Rg32Float
+            | Self::Rgba32Float
+            | Self::R16Float
+            | Self::Rgba16Float => SampleClass::Float,
         }
     }
 
     /// Whether a storage texture of the format may be read and written (`read_write`): WebGPU's baseline allows it
-    /// for the `r32` formats only (decision D120 keeps the wider forms write-only). Every format may be written.
+    /// for the `r32` formats only (decision D120 keeps the wider forms write-only). Every format but `R16Float` may be
+    /// written in the dialect; `R16Float` has no storage use in GUST, because wgpu guarantees none and GUST reads only
+    /// the guaranteed table.
     pub const fn read_write(self) -> bool {
-        self.channels() == 1
+        matches!(self, Self::R32Uint | Self::R32Sint | Self::R32Float)
     }
 }
 
@@ -198,8 +224,8 @@ impl fmt::Display for Format {
     }
 }
 
-/// The marker type of one [`Format`]: it ties the format to the Rust type of one texel. Sealed: the nine markers of
-/// this module ([`R32Uint`] to [`Rgba32Float`]) are the only implementors.
+/// The marker type of one [`Format`]: it ties the format to the Rust type of one texel. Sealed: the eleven markers of
+/// this module ([`R32Uint`] to [`Rgba32Float`], [`R16Float`] and [`Rgba16Float`]) are the only implementors.
 ///
 /// ```
 /// use gust::texture::{Format, R32Float, TextureFormat};
@@ -219,10 +245,145 @@ pub trait TextureFormat: sealed::Sealed + 'static {
     const FORMAT: Format;
     /// Slang's spelling of the format ([`Format::slang_name`]).
     const SLANG: &'static str;
-    /// The size of one texel in bytes; equal to `size_of::<Self::Texel>()` (a build-time assertion per marker).
+    /// The size of one STORED texel in bytes: `size_of::<Self::Texel>()` for the 32-bit formats and half of it for the
+    /// 16-bit float ones, whose texel is the `f32` form of the stored `f16` (a build-time assertion per marker).
     const BYTES: u32;
     /// Whether a storage texture of this format may be read and written ([`Format::read_write`]).
     const READ_WRITE: bool;
+
+    /// The texel the format holds after a store of `texel`: the value itself for a 32-bit format, the value rounded to
+    /// `f16` (nearest, ties to even) and widened again for a 16-bit float one. The CPU twin applies it on every write
+    /// and store, so a twin texture only ever holds values the GPU texture can hold.
+    ///
+    /// ```
+    /// use gust::texture::{R16Float, R32Float, TextureFormat};
+    ///
+    /// assert_eq!(R32Float::quantize(0.1), 0.1);
+    /// assert_eq!(R16Float::quantize(1.0 + 2.0_f32.powi(-12)), 1.0);
+    /// ```
+    fn quantize(texel: Self::Texel) -> Self::Texel {
+        texel
+    }
+
+    /// The bytes of `texels` as stored in the texture (native, which is little endian on every target wgpu supports; row-major, `BYTES` per texel): the texels
+    /// themselves for a 32-bit format, their `f16` forms for a 16-bit float one. What a host upload sends.
+    ///
+    /// ```
+    /// use gust::texture::{R16Float, TextureFormat};
+    ///
+    /// assert_eq!(R16Float::encode(&[1.0, -2.0]).as_ref(), [0x00, 0x3c, 0x00, 0xc0]);
+    /// ```
+    fn encode(texels: &[Self::Texel]) -> Cow<'_, [u8]> {
+        Cow::Borrowed(pod_slice_as_bytes(texels))
+    }
+
+    /// The texels of stored bytes (the inverse of [`encode`](Self::encode)); `bytes` holds a whole number of stored
+    /// texels. What a host readback decodes.
+    ///
+    /// ```
+    /// use gust::texture::{R16Float, TextureFormat};
+    ///
+    /// assert_eq!(R16Float::decode(&[0x00, 0x3c, 0x00, 0xc0]), [1.0, -2.0]);
+    /// ```
+    fn decode(bytes: &[u8]) -> Vec<Self::Texel> {
+        let size = size_of::<Self::Texel>();
+        assert!(
+            bytes.len().is_multiple_of(size),
+            "{} bytes are not a whole number of {size}-byte texels",
+            bytes.len()
+        );
+        let len = bytes.len() / size;
+        let mut texels = Vec::<Self::Texel>::with_capacity(len);
+        // SAFETY: `texels` owns correctly aligned storage for `len` values and `bytes` holds `len * size` bytes.
+        // `GpuPod` guarantees every bit pattern is a valid value with no padding.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                texels.as_mut_ptr().cast::<u8>(),
+                bytes.len(),
+            );
+            texels.set_len(len);
+        }
+        texels
+    }
+}
+
+/// `value` as `f16` bits, rounded to nearest with ties to even; an overflow is an infinity, and a NaN stays a NaN.
+fn f16_bits_from_f32(value: f32) -> u16 {
+    let bits = value.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exponent = ((bits >> 23) & 0xff) as i32;
+    let mantissa = bits & 0x007f_ffff;
+    if exponent == 0xff {
+        let payload = if mantissa == 0 {
+            0
+        } else {
+            0x0200 | (mantissa >> 13) as u16
+        };
+        return sign | 0x7c00 | payload;
+    }
+    let unbiased = exponent - 127;
+    if unbiased > 15 {
+        return sign | 0x7c00;
+    }
+    if unbiased < -25 {
+        return sign;
+    }
+    let (mut half, remainder, halfway) = if unbiased >= -14 {
+        let half = (((unbiased + 15) as u32) << 10) | (mantissa >> 13);
+        (half, mantissa & 0x1fff, 0x1000)
+    } else {
+        // A subnormal `f16`: the 24-bit significand shifted down to units of 2^-24.
+        let shift = (-unbiased - 1) as u32;
+        let full = mantissa | 0x0080_0000;
+        (full >> shift, full & ((1 << shift) - 1), 1 << (shift - 1))
+    };
+    // A carry out of the mantissa lands in the exponent, which is the right result (up to infinity).
+    if remainder > halfway || (remainder == halfway && half & 1 == 1) {
+        half += 1;
+    }
+    sign | half as u16
+}
+
+/// The `f32` of `f16` bits: exact for every pattern.
+fn f32_from_f16_bits(bits: u16) -> f32 {
+    let sign = u32::from(bits & 0x8000) << 16;
+    let exponent = u32::from((bits >> 10) & 0x1f);
+    let mantissa = u32::from(bits & 0x03ff);
+    match exponent {
+        0 => {
+            // Zero or subnormal: `mantissa * 2^-24`, exact in `f32`.
+            let magnitude = mantissa as f32 * (1.0 / 16_777_216.0);
+            f32::from_bits(magnitude.to_bits() | sign)
+        }
+        31 => f32::from_bits(sign | 0x7f80_0000 | (mantissa << 13)),
+        _ => f32::from_bits(sign | ((exponent + 112) << 23) | (mantissa << 13)),
+    }
+}
+
+/// The stored bytes of `f16` lanes, little endian.
+fn encode_f16_lanes(lanes: impl Iterator<Item = f32>) -> Vec<u8> {
+    lanes
+        .flat_map(|lane| f16_bits_from_f32(lane).to_le_bytes())
+        .collect()
+}
+
+/// The `f32` lanes of stored `f16` bytes, little endian; `bytes` holds a whole number of lanes.
+fn decode_f16_lanes(bytes: &[u8]) -> impl Iterator<Item = f32> + '_ {
+    assert!(
+        bytes.len().is_multiple_of(2),
+        "{} bytes are not a whole number of f16 lanes",
+        bytes.len()
+    );
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| f32_from_f16_bits(u16::from_le_bytes(*pair)))
+}
+
+fn quantize_f16(value: f32) -> f32 {
+    f32_from_f16_bits(f16_bits_from_f32(value))
 }
 
 /// A format a kernel may read and write through a [`StorageTexture2D`]: `R32Uint`, `R32Sint` and `R32Float`. Sealed.
@@ -238,8 +399,10 @@ pub trait TextureFormat: sealed::Sealed + 'static {
 /// ```
 pub trait ReadWriteFormat: TextureFormat {}
 
+// One row per marker: the texel type, how many Rust texel bytes make one stored byte (1, or 2 for a 16-bit float
+// format whose texel is the `f32` form), and the items of the `TextureFormat` impl that replace the defaults.
 macro_rules! texture_formats {
-    ($($(#[$meta:meta])* $Marker:ident => $Texel:ty;)+) => {$(
+    ($($(#[$meta:meta])* $Marker:ident => $Texel:ty, $widening:literal { $($item:item)* };)+) => {$(
         $(#[$meta])*
         #[doc = concat!(
             "\n```\nuse gust::texture::{Format, TextureFormat, ", stringify!($Marker), "};\n\n",
@@ -256,34 +419,82 @@ macro_rules! texture_formats {
             const SLANG: &'static str = Format::$Marker.slang_name();
             const BYTES: u32 = Format::$Marker.texel_bytes();
             const READ_WRITE: bool = Format::$Marker.read_write();
+            $($item)*
         }
 
-        // The bytes the format says and the bytes the Rust texel has are one number.
+        // The bytes the format says and the bytes the Rust texel has are one number (up to the widening of a 16-bit
+        // float format).
         const _: () = assert!(
-            <$Marker as TextureFormat>::BYTES as usize == size_of::<$Texel>()
+            <$Marker as TextureFormat>::BYTES as usize * $widening == size_of::<$Texel>()
         );
     )+};
 }
 
 texture_formats! {
     /// Marker: [`Format::R32Uint`], texel `u32`.
-    R32Uint => u32;
+    R32Uint => u32, 1 {};
     /// Marker: [`Format::R32Sint`], texel `i32`.
-    R32Sint => i32;
+    R32Sint => i32, 1 {};
     /// Marker: [`Format::R32Float`], texel `f32`.
-    R32Float => f32;
+    R32Float => f32, 1 {};
     /// Marker: [`Format::Rg32Uint`], texel [`UVec2`].
-    Rg32Uint => UVec2;
+    Rg32Uint => UVec2, 1 {};
     /// Marker: [`Format::Rg32Sint`], texel [`IVec2`].
-    Rg32Sint => IVec2;
+    Rg32Sint => IVec2, 1 {};
     /// Marker: [`Format::Rg32Float`], texel [`Vec2`].
-    Rg32Float => Vec2;
+    Rg32Float => Vec2, 1 {};
     /// Marker: [`Format::Rgba32Uint`], texel [`UVec4`].
-    Rgba32Uint => UVec4;
+    Rgba32Uint => UVec4, 1 {};
     /// Marker: [`Format::Rgba32Sint`], texel [`IVec4`].
-    Rgba32Sint => IVec4;
+    Rgba32Sint => IVec4, 1 {};
     /// Marker: [`Format::Rgba32Float`], texel [`Vec4`].
-    Rgba32Float => Vec4;
+    Rgba32Float => Vec4, 1 {};
+    /// Marker: [`Format::R16Float`], texel `f32` (the stored texel is its `f16` form).
+    R16Float => f32, 2 {
+        fn quantize(texel: f32) -> f32 {
+            quantize_f16(texel)
+        }
+
+        fn encode(texels: &[f32]) -> Cow<'_, [u8]> {
+            Cow::Owned(encode_f16_lanes(texels.iter().copied()))
+        }
+
+        fn decode(bytes: &[u8]) -> Vec<f32> {
+            decode_f16_lanes(bytes).collect()
+        }
+    };
+    /// Marker: [`Format::Rgba16Float`], texel [`Vec4`] (the stored texel is its `f16` form).
+    Rgba16Float => Vec4, 2 {
+        fn quantize(texel: Vec4) -> Vec4 {
+            Vec4::new(
+                quantize_f16(texel.x),
+                quantize_f16(texel.y),
+                quantize_f16(texel.z),
+                quantize_f16(texel.w),
+            )
+        }
+
+        fn encode(texels: &[Vec4]) -> Cow<'_, [u8]> {
+            Cow::Owned(encode_f16_lanes(
+                texels.iter().flat_map(|t| [t.x, t.y, t.z, t.w]),
+            ))
+        }
+
+        fn decode(bytes: &[u8]) -> Vec<Vec4> {
+            let lanes: Vec<f32> = decode_f16_lanes(bytes).collect();
+            assert!(
+                lanes.len().is_multiple_of(4),
+                "{} bytes are not a whole number of 8-byte texels",
+                bytes.len()
+            );
+            lanes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|lane| Vec4::new(lane[0], lane[1], lane[2], lane[3]))
+                .collect()
+        }
+    };
 }
 
 impl ReadWriteFormat for R32Uint {}
@@ -661,7 +872,7 @@ impl<'a, F: ReadWriteFormat> StorageTexture2D<'a, F> {
 
     /// Replace the texel at `(x, y)`; panics ("index out of bounds") outside the texture.
     pub fn store(&mut self, x: u32, y: u32, value: F::Texel) {
-        self.texels[texel_index(x, y, self.width, self.height)] = value;
+        self.texels[texel_index(x, y, self.width, self.height)] = F::quantize(value);
     }
 }
 
@@ -721,7 +932,7 @@ impl<'a, F: TextureFormat> WriteTexture2D<'a, F> {
 
     /// Replace the texel at `(x, y)`; panics ("index out of bounds") outside the texture.
     pub fn store(&mut self, x: u32, y: u32, value: F::Texel) {
-        self.texels[texel_index(x, y, self.width, self.height)] = value;
+        self.texels[texel_index(x, y, self.width, self.height)] = F::quantize(value);
     }
 }
 
@@ -815,6 +1026,22 @@ mod tests {
                 SampleClass::Float,
                 false,
             ),
+            (
+                Format::R16Float,
+                "r16float",
+                "r16f",
+                1,
+                SampleClass::Float,
+                false,
+            ),
+            (
+                Format::Rgba16Float,
+                "rgba16float",
+                "rgba16f",
+                4,
+                SampleClass::Float,
+                false,
+            ),
         ];
         assert_eq!(table.len(), Format::ALL.len());
         for (index, (format, name, slang, channels, class, read_write)) in
@@ -826,7 +1053,8 @@ mod tests {
             assert_eq!(Format::from_name(name), Some(format));
             assert_eq!(format.slang_name(), slang);
             assert_eq!(format.channels(), channels);
-            assert_eq!(format.texel_bytes(), channels * 4);
+            let lane_bytes = if name.contains("16") { 2 } else { 4 };
+            assert_eq!(format.texel_bytes(), channels * lane_bytes);
             assert_eq!(format.sample_class(), class);
             assert_eq!(format.read_write(), read_write);
         }
@@ -844,13 +1072,19 @@ mod tests {
         assert_eq!(F::SLANG, format.slang_name());
         assert_eq!(F::BYTES, format.texel_bytes());
         assert_eq!(F::READ_WRITE, format.read_write());
-        assert_eq!(size_of::<F::Texel>() as u32, F::BYTES);
+        // The Rust texel has four bytes per channel (the `f32` form for a 16-bit float format, whose stored texel is
+        // `BYTES` long).
+        assert_eq!(size_of::<F::Texel>() as u32, format.channels() * 4);
         // The texel layout is the one of the storage ABI: the same type a buffer of these texels would have.
-        assert_eq!(F::Texel::LAYOUT.size, F::BYTES);
+        assert_eq!(F::Texel::LAYOUT.size, format.channels() * 4);
     }
 
     #[test]
-    fn the_nine_markers_agree_with_the_format_list() {
+    fn the_eleven_markers_agree_with_the_format_list() {
+        assert_eq!(Format::R16Float.texel_bytes(), 2);
+        assert_eq!(Format::Rgba16Float.texel_bytes(), 8);
+        marker::<R16Float>(Format::R16Float);
+        marker::<Rgba16Float>(Format::Rgba16Float);
         marker::<R32Uint>(Format::R32Uint);
         marker::<R32Sint>(Format::R32Sint);
         marker::<R32Float>(Format::R32Float);
@@ -969,6 +1203,220 @@ mod tests {
     fn a_store_outside_the_texture_panics() {
         let mut texels = [0u32; 4];
         StorageTexture2D::<R32Uint>::new(&mut texels, 2, 2).store(2, 1, 7);
+    }
+
+    #[test]
+    fn every_f16_bit_pattern_survives_a_round_trip_through_f32() {
+        for bits in 0..=u16::MAX {
+            let wide = f32_from_f16_bits(bits);
+            let back = f16_bits_from_f32(wide);
+            if wide.is_nan() {
+                assert!(
+                    back & 0x7c00 == 0x7c00 && back & 0x03ff != 0,
+                    "{bits:#06x} is a NaN and must stay one, got {back:#06x}"
+                );
+                assert_eq!(back & 0x8000, bits & 0x8000, "the sign of NaN {bits:#06x}");
+            } else {
+                assert_eq!(back, bits, "{bits:#06x} through {wide}");
+            }
+        }
+    }
+
+    /// The widening against the definition of the format, in `f64`, for all 65536 patterns: `(-1)^s * 2^(e-15) * (1 +
+    /// m/1024)` for a normal, `(-1)^s * m * 2^-24` for a subnormal or a zero, an infinity and a NaN by the exponent 31.
+    #[test]
+    fn f32_from_f16_bits_matches_the_formula_in_f64() {
+        for bits in 0..=u16::MAX {
+            let negative = bits & 0x8000 != 0;
+            let exponent = i32::from((bits >> 10) & 0x1f);
+            let mantissa = f64::from(bits & 0x03ff);
+            let sign = if negative { -1.0 } else { 1.0 };
+            let wide = f32_from_f16_bits(bits);
+            if exponent == 31 {
+                if mantissa == 0.0 {
+                    assert_eq!(wide, sign as f32 * f32::INFINITY, "{bits:#06x}");
+                } else {
+                    assert!(wide.is_nan(), "{bits:#06x} is a NaN");
+                }
+                continue;
+            }
+            let expected = if exponent == 0 {
+                sign * mantissa * 2.0_f64.powi(-24)
+            } else {
+                sign * 2.0_f64.powi(exponent - 15) * (1.0 + mantissa / 1024.0)
+            };
+            assert_eq!(f64::from(wide), expected, "{bits:#06x}");
+            assert_eq!(wide.is_sign_negative(), negative, "the sign of {bits:#06x}");
+        }
+    }
+
+    /// The narrowing against a brute-force search: the non-negative finite `f16` values in order (and 65536, the
+    /// value the next pattern, the infinity, stands in for), the nearest one by distance in `f64`, a tie to the even
+    /// pattern. Every midpoint of two adjacent values and the `f32` neighbours of it, every value itself, past the range
+    /// and both signs.
+    #[test]
+    fn f16_bits_from_f32_matches_a_nearest_even_search() {
+        let values: Vec<f64> = (0..=0x7c00_u16)
+            .map(|bits| {
+                if bits == 0x7c00 {
+                    65536.0
+                } else {
+                    f64::from(f32_from_f16_bits(bits))
+                }
+            })
+            .collect();
+        assert!(values.windows(2).all(|pair| pair[0] < pair[1]));
+        let reference = |x: f32| -> u16 {
+            let wide = f64::from(x);
+            if wide >= 65536.0 {
+                return 0x7c00;
+            }
+            let above = values.partition_point(|&value| value <= wide);
+            let below = above - 1;
+            let (down, up) = (wide - values[below], values[above] - wide);
+            let pick = if down < up {
+                below
+            } else if up < down {
+                above
+            } else if below.is_multiple_of(2) {
+                below
+            } else {
+                above
+            };
+            pick as u16
+        };
+        let mut checked = 0_u32;
+        let mut check = |x: f32| {
+            let expected = reference(x);
+            assert_eq!(f16_bits_from_f32(x), expected, "{x:e}");
+            assert_eq!(f16_bits_from_f32(-x), expected | 0x8000, "-{x:e}");
+            checked += 1;
+        };
+        for pair in values.windows(2) {
+            check(pair[0] as f32);
+            let midpoint = ((pair[0] + pair[1]) / 2.0) as f32;
+            assert_eq!(
+                f64::from(midpoint),
+                (pair[0] + pair[1]) / 2.0,
+                "an exact midpoint"
+            );
+            check(midpoint);
+            check(midpoint.next_up());
+            check(midpoint.next_down());
+        }
+        for x in [65536.0_f32, 65537.0, 1.0e9, f32::MAX] {
+            check(x);
+        }
+        assert_eq!(f16_bits_from_f32(f32::INFINITY), 0x7c00);
+        assert_eq!(f16_bits_from_f32(f32::NEG_INFINITY), 0xfc00);
+        assert!(checked > 4 * 0x7c00);
+    }
+
+    #[test]
+    fn f32_inputs_round_to_f16_to_nearest_even() {
+        let step = |exponent: i32| 2.0_f32.powi(exponent);
+        // (input, expected f16 bits), written by hand from the f16 format.
+        let table: [(f32, u16); 25] = [
+            (0.0, 0x0000),
+            (-0.0, 0x8000),
+            (1.0, 0x3c00),
+            (-2.0, 0xc000),
+            (65504.0, 0x7bff),
+            // Exactly halfway between 1.0 (even, 0x3c00) and 0x3c01: down to even.
+            (1.0 + step(-11), 0x3c00),
+            // Exactly halfway between 0x3c01 and 0x3c02 (even): up to even.
+            (1.0 + 3.0 * step(-11), 0x3c02),
+            // Just above and just below a tie.
+            (1.0 + step(-11) + step(-20), 0x3c01),
+            (1.0 + step(-11) - step(-20), 0x3c00),
+            // Overflow: halfway between 65504 and 65536 ties to even, which is the infinity; a hair under rounds down.
+            (65520.0, 0x7c00),
+            (65519.996, 0x7bff),
+            (1.0e30, 0x7c00),
+            (-1.0e30, 0xfc00),
+            (f32::INFINITY, 0x7c00),
+            (f32::NEG_INFINITY, 0xfc00),
+            // The subnormals of f16: the smallest is 2^-24, the largest 1023 * 2^-24; 2^-14 is the smallest normal.
+            (step(-24), 0x0001),
+            (-step(-24), 0x8001),
+            (1023.0 * step(-24), 0x03ff),
+            (step(-14), 0x0400),
+            // Halfway below the smallest subnormal ties to even (zero); above it rounds up.
+            (step(-25), 0x0000),
+            (1.5 * step(-25), 0x0001),
+            // Halfway between subnormals 1 and 2 ties to even (2); halfway between 2 and 3 ties to even (2).
+            (3.0 * step(-25), 0x0002),
+            (5.0 * step(-25), 0x0002),
+            // The largest subnormal's upper tie carries into the smallest normal.
+            (1023.5 * step(-24), 0x0400),
+            // Below everything, including an f32 subnormal and the smallest f32 normal.
+            (f32::MIN_POSITIVE, 0x0000),
+        ];
+        for (input, expected) in table {
+            assert_eq!(
+                f16_bits_from_f32(input),
+                expected,
+                "{input:e} -> {expected:#06x}"
+            );
+        }
+        assert_eq!(f16_bits_from_f32(f32::from_bits(1)), 0x0000);
+        assert!(f32_from_f16_bits(f16_bits_from_f32(f32::NAN)).is_nan());
+    }
+
+    #[test]
+    fn the_sixteen_bit_markers_quantize_encode_and_decode_the_f16_form() {
+        // A value that is not an f16 rounds on quantize; one that is stays.
+        assert_eq!(R16Float::quantize(0.1), 0.099_975_586);
+        assert_eq!(R16Float::quantize(0.5), 0.5);
+        let wide = Vec4::new(1.0, 0.1, -3.5, 65504.0);
+        let quantized = Rgba16Float::quantize(wide);
+        assert_eq!(
+            (quantized.x, quantized.y, quantized.z, quantized.w),
+            (1.0, 0.099_975_586, -3.5, 65504.0)
+        );
+        let texels = [wide, Vec4::new(0.0, -0.0, 2.0, 0.25)];
+        let bytes = Rgba16Float::encode(&texels);
+        assert_eq!(bytes.len(), 16);
+        let back = Rgba16Float::decode(&bytes);
+        assert_eq!(back.len(), 2);
+        assert_eq!((back[0].y, back[0].z), (0.099_975_586, -3.5));
+        assert_eq!(
+            (back[1].x.to_bits(), back[1].y.to_bits()),
+            (0.0_f32.to_bits(), (-0.0_f32).to_bits())
+        );
+        // A 32-bit format encodes to its own bytes, borrowed, and decodes them back.
+        let words = [1.5_f32, -2.0];
+        let encoded = R32Float::encode(&words);
+        assert!(matches!(encoded, Cow::Borrowed(_)));
+        assert_eq!(R32Float::decode(&encoded), words);
+    }
+
+    #[test]
+    #[should_panic(expected = "whole number")]
+    fn a_trailing_odd_byte_is_refused_by_the_sixteen_bit_decode() {
+        let _ = R16Float::decode(&[0, 60, 0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "whole number")]
+    fn a_partial_texel_is_refused_by_the_four_channel_sixteen_bit_decode() {
+        let _ = Rgba16Float::decode(&[0; 6]);
+    }
+
+    #[test]
+    fn a_twin_view_quantizes_a_store_to_a_sixteen_bit_format() {
+        let mut texels = [Vec4::default(); 2];
+        WriteTexture2D::<Rgba16Float>::new(&mut texels, 2, 1).store(
+            1,
+            0,
+            Vec4::new(0.1, 0.5, 1.0e6, -0.0),
+        );
+        let texel = texels[1];
+        assert_eq!(
+            (texel.x, texel.y, texel.z, texel.w.to_bits()),
+            (0.099_975_586, 0.5, f32::INFINITY, (-0.0_f32).to_bits())
+        );
+        assert_eq!(texels[0].x, 0.0);
     }
 
     #[test]

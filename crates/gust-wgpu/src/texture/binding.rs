@@ -8,7 +8,8 @@ use gust::{
 };
 
 use super::{
-    FLOAT32_FILTERABLE_NAME, GpuSamplerBinding, TextureBinding, class_format, mapped_format,
+    FLOAT32_FILTERABLE_NAME, GpuSamplerBinding, TextureBinding, allowed_uses, class_format,
+    mapped_format,
 };
 use crate::{BufferBinding, Error, HeadlessDevice};
 
@@ -143,16 +144,29 @@ impl HeadlessDevice {
                 view_dimension: wgpu::TextureViewDimension::D2,
                 multisampled: false,
             },
-            (access, Some(format)) => wgpu::BindingType::StorageTexture {
-                // Write-only stays write-only: wgpu refuses `ReadWrite` outside the `r32` formats (D120).
-                access: if access == TextureAccess::ReadWrite {
-                    wgpu::StorageTextureAccess::ReadWrite
-                } else {
-                    wgpu::StorageTextureAccess::WriteOnly
-                },
-                format: mapped_format(parameter.name, format)?,
-                view_dimension: wgpu::TextureViewDimension::D2,
-            },
+            (access, Some(format)) => {
+                let mapped = mapped_format(parameter.name, format)?;
+                // A format the device does not allow as storage (`R16Float`: wgpu guarantees it no storage use, and GUST
+                // reads only the guaranteed table) is refused here, before the kernel is compiled, in the words of
+                // every other format mismatch.
+                if !allowed_uses(mapped, self.device.features()).contains(TextureUse::STORAGE) {
+                    return Err(Error::TextureFormat {
+                        parameter: parameter.name.to_owned(),
+                        expected: "a format this device allows as a storage texture".to_owned(),
+                        actual: format,
+                    });
+                }
+                wgpu::BindingType::StorageTexture {
+                    // Write-only stays write-only: wgpu refuses `ReadWrite` outside the `r32` formats (D120).
+                    access: if access == TextureAccess::ReadWrite {
+                        wgpu::StorageTextureAccess::ReadWrite
+                    } else {
+                        wgpu::StorageTextureAccess::WriteOnly
+                    },
+                    format: mapped,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                }
+            }
             (_, None) => {
                 return Err(Error::InvalidResourceLayout {
                     parameter: parameter.name.to_owned(),

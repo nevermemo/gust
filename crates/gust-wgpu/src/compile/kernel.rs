@@ -95,6 +95,14 @@ impl HeadlessDevice {
             // `Shape` is `#[non_exhaustive]`: a shape this backend does not know has no pipeline either.
             _ => return Err(render::unknown_shape(kernel)),
         };
+        // A texture the device cannot bind as the parameter says (a storage format it does not allow) is refused here,
+        // before the Slang compiler runs; the layout entries below ask the same question and cannot disagree.
+        for parameter in resources
+            .iter()
+            .filter(|parameter| parameter.kind == ParameterKind::Texture)
+        {
+            self.texture_binding_type(parameter)?;
+        }
         let mut from_artifact = false;
         let compiled = match select_shader_source(kernel, cfg!(feature = "slang-runtime"))? {
             // A verification failure is the answer: there is no fallback to the run-time compiler.

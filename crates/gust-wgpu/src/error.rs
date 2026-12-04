@@ -362,7 +362,9 @@ pub enum Error {
         actual: gust::TextureUse,
     },
     /// A texture of the wrong format is bound: a storage parameter needs its exact format, a sampled one a format of
-    /// its sample class. `expected` says which.
+    /// its sample class. `expected` says which. It is also the refusal of a storage parameter whose format the device
+    /// cannot bind as storage (`R16Float` has no storage use in GUST), raised when the kernel is compiled or
+    /// precompiled, before any texture is bound; `actual` is then the parameter's format.
     TextureFormat {
         /// The parameter's name, or the operation that met the format.
         parameter: String,

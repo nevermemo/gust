@@ -395,8 +395,8 @@ of a kernel is built per device in one of two variants from the features the dev
 `float32-filterable` an `f32` sampled texture is filterable and takes a filtering sampler; without it the texture is
 unfilterable, and a linear sampler is `Error::TextureFilter` at submit while a nearest one binds either way.
 `FeaturesPolicy` is the knob (`Adapter` under `DeviceOptions::default()`, `Default` under `HeadlessDevice::new()` and on
-`wasm32`). The binding access comes from the parameter type: a `WriteTexture2D` is bound write-only (any of the nine
-formats) and a `StorageTexture2D` read-write (only the three `r32` formats), because wgpu refuses read-write for a wider
+`wasm32`). The binding access comes from the parameter type: a `WriteTexture2D` is bound write-only (any of the ten
+formats with a storage use) and a `StorageTexture2D` read-write (only the three `r32` formats), because wgpu refuses read-write for a wider
 one (D120). `check_kernel_limits` covers the texture counts and the 2-D size limit of the opened device, and the typed
 call checks use, format and device instance (`TextureUse`, `TextureFormat`), while creation checks size and sampler
 options (`TextureSize`, `SamplerOptions`, from `create_texture_2d`, `write_texture` and `create_sampler`). The staged
@@ -549,7 +549,8 @@ rule; when another stage of the block could not be read, the line says the place
 with neither kind of target has no such line.
 
 Textures (slices mx.t1 to mx.t3, D64, D90, D92). `gust::texture` names no wgpu type (D02). It holds the formats
-(`Format`, nine variants, tied to the Rust type of one texel by the sealed marker types `R32Uint` to `Rgba32Float`),
+(`Format`, eleven variants, tied to the Rust type of one texel by the sealed marker types `R32Uint` to `Rgba32Float`
+and `R16Float`, `Rgba16Float`),
 `TextureUse`, `SamplerOptions` (`Filter`, `Address`) and the kernel-side shadow types `Texture2D<T>`,
 `StorageTexture2D<F>`, `WriteTexture2D<F>` and `Sampler`. `ParameterKind` has two more variants, `Texture` and
 `Sampler`, and both take a binding slot in the order of the parameters, like a buffer. A texture is a `Resource` of

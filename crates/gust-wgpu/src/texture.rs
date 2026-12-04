@@ -26,8 +26,8 @@
 //!
 //! # Storage textures
 //!
-//! A storage texture is bound `WriteOnly` when the kernel only writes it (`WriteTexture2D`, any of the nine formats)
-//! and `ReadWrite` only for a `StorageTexture2D` of an `r32` format. wgpu refuses `ReadWrite` for any wider format
+//! A storage texture is bound `WriteOnly` when the kernel only writes it (`WriteTexture2D`, any format the device
+//! allows as storage) and `ReadWrite` only for a `StorageTexture2D` of an `r32` format. wgpu refuses `ReadWrite` for any wider format
 //! (decision D120), so the layout entry follows the descriptor's [`TextureAccess`](gust::TextureAccess), never the
 //! parameter's `Access` alone (both a write-only and a read-write storage texture are `Access::ReadWrite` there).
 
@@ -64,6 +64,8 @@ pub(crate) fn wgpu_format(format: Format) -> Option<wgpu::TextureFormat> {
         Format::Rgba32Uint => wgpu::TextureFormat::Rgba32Uint,
         Format::Rgba32Sint => wgpu::TextureFormat::Rgba32Sint,
         Format::Rgba32Float => wgpu::TextureFormat::Rgba32Float,
+        Format::R16Float => wgpu::TextureFormat::R16Float,
+        Format::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
         _ => return None,
     })
 }
@@ -77,8 +79,9 @@ pub(crate) fn mapped_format(what: &str, format: Format) -> Result<wgpu::TextureF
     })
 }
 
-/// A format of the class: the one whose wgpu sample type stands for every format of it. The nine formats of the
-/// dialect agree within a class (all float ones are 32-bit).
+/// A format of the class: the one whose wgpu sample type stands for every format of it. The 32-bit formats of the
+/// dialect agree within a class; the 16-bit float ones are filterable on every device, so a texture of one binds to
+/// the same layout entry (a linear sampler stays refused without `float32-filterable`: the layout variant is per device).
 fn class_format(class: SampleClass) -> Option<wgpu::TextureFormat> {
     match class {
         SampleClass::Float => Some(wgpu::TextureFormat::R32Float),
@@ -339,8 +342,8 @@ impl<F: TextureFormat> Resource for GpuTexture2d<F> {
 #[cfg(test)]
 mod tests {
     use gust::texture::{
-        R32Float, R32Sint, R32Uint, Rg32Float, Rg32Sint, Rg32Uint, Rgba32Float, Rgba32Sint,
-        Rgba32Uint,
+        R16Float, R32Float, R32Sint, R32Uint, Rg32Float, Rg32Sint, Rg32Uint, Rgba16Float,
+        Rgba32Float, Rgba32Sint, Rgba32Uint,
     };
 
     use super::*;
@@ -383,6 +386,8 @@ mod tests {
         bytes::<Rgba32Uint>();
         bytes::<Rgba32Sint>();
         bytes::<Rgba32Float>();
+        bytes::<R16Float>();
+        bytes::<Rgba16Float>();
     }
 
     #[test]
@@ -426,12 +431,22 @@ mod tests {
     }
 
     #[test]
-    fn every_format_allows_sampling_and_storage_on_a_device_without_extra_features() {
+    fn every_format_allows_the_uses_wgpu_guarantees_on_a_device_without_extra_features() {
+        let all = TextureUse::SAMPLED | TextureUse::STORAGE | TextureUse::TARGET;
+        let sampled_and_target = TextureUse::SAMPLED | TextureUse::TARGET;
         for &format in Format::ALL {
             let mapped = wgpu_format(format).expect("mapped");
             let allowed = allowed_uses(mapped, wgpu::Features::empty());
-            assert!(
-                allowed.contains(TextureUse::SAMPLED | TextureUse::STORAGE),
+            // Written out per format: every format is sampled, storage and a target (wgpu 30's guaranteed table),
+            // except `R16Float`, which has no storage use.
+            let expected = match format {
+                Format::R16Float => sampled_and_target,
+                _ => all,
+            };
+            assert!(allowed.contains(expected), "{format}: {allowed:?}");
+            assert_eq!(
+                allowed.contains(TextureUse::STORAGE),
+                format != Format::R16Float,
                 "{format}"
             );
         }

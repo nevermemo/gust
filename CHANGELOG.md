@@ -7,6 +7,16 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m14.fmt16; D232, D345): the 16-bit float texture formats. `gust::texture::Format` gains `R16Float` and
+  `Rgba16Float`, with the sealed markers `gust::texture::R16Float` (texel `f32`) and `gust::texture::Rgba16Float` (texel
+  `Vec4`), also in the prelude; the sealed `TextureFormat` gains the provided methods `quantize`, `encode` and `decode`.
+  A kernel and the host see `f32` lanes and the texture stores `f16`; the CPU twin quantizes on every write and store.
+  Both formats are sampled and render targets; `Rgba16Float` is also write-only storage (`WriteTexture2D<Rgba16Float>`),
+  while `R16Float` has no storage use (GUST-E0731 for `WriteTexture2D<R16Float>`, `Error::TextureUse` for a texture
+  created with `STORAGE`). A linear `sample` of a 16-bit texture needs `float32-filterable`, as for any float texture.
+  `TextureFormat::BYTES` now means the size of one stored texel, which is half of `size_of::<Texel>()` for the two new
+  formats. A storage parameter whose format the device cannot bind is refused with `Error::TextureFormat` when the
+  kernel is compiled or precompiled. Nothing existing changes; the items are provisional (D344).
 - Internal tooling (m14.rsuite, m14.rsuite2; D335, D336): `cargo xtask test --suite GpuRoute` runs the
   `gust-compute-wgpu` tests with the `spirv-route` feature and the route required on a real GPU, with its own pin of
   passed, ignored and result-line counts. It runs only when named: not in the Gpu suite, `--suite Full`, `check-full` or

@@ -334,13 +334,26 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   the kernel has a buffer at compile time, and a buffer where it has a texture; a sampler is a `SamplerArg`, not a
   `Resource`, and is rejected the same way both ways (`tests/ui/typed-call-*-for-*`). The backend checks the kind,
   the texel layout, the texture's use against the parameter's access (read-only needs `SAMPLED`, read-write needs
-  `STORAGE`) and the device instance at submit. Formats are the nine of `gust::texture::Format`
-  (`R32/Rg32/Rgba32` x `Uint/Sint/Float`); `StorageTexture2D` (read-write) exists for the three r32 formats only,
-  `WriteTexture2D` (write-only) for all nine.
+  `STORAGE`) and the device instance at submit. Formats are the eleven of `gust::texture::Format`
+  (`R32/Rg32/Rgba32` x `Uint/Sint/Float`, then `R16Float` and `Rgba16Float`); `StorageTexture2D` (read-write) exists
+  for the three r32 formats only, `WriteTexture2D` (write-only) for ten of the eleven: `R16Float` has no storage use
+  in GUST (wgpu guarantees none and GUST reads only the guaranteed table), so the macro refuses `WriteTexture2D<R16Float>`
+  (GUST-E0731) and the twin refuses a `R16Float` texture created with `STORAGE`.
+  *The 16-bit float formats (D232).* A kernel and the host see `f32` lanes (`f32`, `Vec4`); the texture stores `f16`.
+  The twin stores the `f32` form and quantizes it (round to nearest, ties to even) on every write and store, so
+  `read` gives what the GPU texture would hold. Exact on the GPU and the twin: every value representable in `f16`,
+  including both zeros, subnormals and the infinities, through a host write, a kernel store, a kernel `load`, a
+  nearest `sample` and a readback. Measured on the RTX 5090 (Vulkan) only, in `crates/gust-wgpu/tests/textures16.rs`:
+  the edge values (negative zero, 2^-24, 1023 * 2^-24, 2^-14, 65504 and both infinities) came back bit for bit
+  through a kernel store from a buffer and a kernel load, and no subnormal was flushed there; the Radeon 890M and a
+  software adapter are not measured, and a device that flushes subnormals would differ (a documented limitation, D39).
+  Outside the exact contract and documented, not chased (D39): the rounding of a kernel store of a value that is not an
+  `f16` (WGSL leaves the rounding to the device), overflow past 65504, NaN payloads, and the precision of a filtered
+  `sample` of a 16-bit texture.
   *As built on the GPU (slices mx.t2 to mx.t4; measured on the adapter above).* A `#[gust::gpu_module]` kernel takes
   `Texture2D<T>` (sampled), `StorageTexture2D<R32*>`, `WriteTexture2D<F>` and `Sampler` parameters, and the typed
   `dispatch` and `dispatch_extent` take `gust_wgpu::GpuTexture2d<F>` and `GpuSampler` for them. `load` and `store` are
-  exact: on all nine formats the GPU and the twin agree bit for bit and with an independent host expectation, and
+  exact: on all nine 32-bit formats the GPU and the twin agree bit for bit and with an independent host expectation, and
   `read_texture` returns what `write_texture` stored (`crates/gust-wgpu/tests/textures.rs`). `sample` is outside the
   exact contract (D92; section 4 has the formula and the bound): the twin implements the WebGPU formula in `f32`, so a
   `sample` has a twin, and a GPU result is accepted inside the stated bound

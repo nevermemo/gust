@@ -35,6 +35,56 @@ fn a_storage_texture_is_loaded_and_stored_in_place() {
     assert_eq!(image.read(), [0.75, 0.5, 0.0, 1.0, -1.0, 2.0]);
 }
 
+/// A 16-bit float texture keeps what `f16` can hold: a write and a store round to nearest even, a representable value
+/// (here halves, a subnormal and the largest finite `f16`) is exact, and a value past the range is an infinity.
+#[test]
+fn a_sixteen_bit_float_texture_holds_the_f16_form_of_what_it_is_given() {
+    use gust::texture::{R16Float, Rgba16Float};
+
+    let device = CpuDevice::new();
+    let one = device
+        .texture_2d::<R16Float>(2, 2, TextureUse::SAMPLED)
+        .unwrap();
+    one.write(&[0.5, -2.0, 0.1, 65504.0]).unwrap();
+    assert_eq!(one.read(), [0.5, -2.0, 0.099_975_586, 65504.0]);
+    one.store(0, 0, 1.0 + 2.0_f32.powi(-11)).unwrap();
+    one.store(1, 0, 1.0e6).unwrap();
+    assert_eq!(one.load(0, 0).unwrap(), 1.0);
+    assert_eq!(one.load(1, 0).unwrap(), f32::INFINITY);
+
+    let four = device
+        .texture_2d::<Rgba16Float>(1, 1, TextureUse::SAMPLED)
+        .unwrap();
+    four.write(&[gust::math::Vec4::new(0.25, 2.0_f32.powi(-24), 0.1, -0.0)])
+        .unwrap();
+    let texel = four.read()[0];
+    assert_eq!(
+        (texel.x, texel.y, texel.z, texel.w.to_bits()),
+        (0.25, 2.0_f32.powi(-24), 0.099_975_586, (-0.0_f32).to_bits())
+    );
+}
+
+/// `R16Float` has no storage use in GUST, on the twin as on the GPU: `STORAGE` is `Error::TextureUse`, sampled and a
+/// render target are fine, and `Rgba16Float` takes all three.
+#[test]
+fn a_sixteen_bit_texture_has_the_uses_the_gpu_has() {
+    use gust::cpu::Error;
+    use gust::texture::{R16Float, Rgba16Float};
+
+    let device = CpuDevice::new();
+    let refused = device.texture_2d::<R16Float>(1, 1, TextureUse::STORAGE);
+    assert!(matches!(refused, Err(Error::TextureUse { .. })));
+    let refused = device.texture_2d::<R16Float>(1, 1, TextureUse::SAMPLED | TextureUse::STORAGE);
+    assert!(matches!(refused, Err(Error::TextureUse { .. })));
+    assert!(
+        device
+            .texture_2d::<R16Float>(1, 1, TextureUse::SAMPLED | TextureUse::TARGET)
+            .is_ok()
+    );
+    let all = TextureUse::SAMPLED | TextureUse::STORAGE | TextureUse::TARGET;
+    assert!(device.texture_2d::<Rgba16Float>(1, 1, all).is_ok());
+}
+
 /// A write-only texture of each of three formats (`write_uints`), 3 by 2, dispatched over 4 by 4 invocations: the
 /// texel `(x, y)` of `one` is `x`, of `two` is `(x, y)` and of `four` is `(x, y, 3, 4)`, row-major.
 #[test]

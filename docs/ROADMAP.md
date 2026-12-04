@@ -33,15 +33,22 @@ framework, and Hurricane, the game engine (destination in
 
 ## Now and next
 
-Updated 2026-12-04 (D337). This section is the current state; the paragraphs under "Milestone notes" below it are
-history, kept as they were written.
+Updated 2026-12-04 (D337, D338). This section is the current state; the paragraphs under "Milestone notes" below
+it are history, kept as they were written.
 
 **Where GUST is.** M14's API surface, group (2) of D242, has landed: the D237 rename, `gpu_task!` and `gpu_batch!`
 with frames and tickets (D243, D244), device sharing for a renderer (D247) and `encode_batch` (D251), `#[pad]`
 (D239), the runtime fixes of D223, `map` over structs and with multiple outputs (D221), and D240's debugging minimum
-up to `gpu_assert!` (D313; a batch refuses it). Later rulings added generic kernels (D312), column groups (D314),
-deferred writes (D298) and the `fuse` options (D299, D305, D316, D332). Breeze has run on this surface since
-2026-11-23. The surface part of M14 closes after an outside sanity check of it as a whole, which has not run yet.
+up to `gpu_assert!` (D313; an asserting kernel must be the one dispatch of its submission, so neither a batch nor a
+frame of several dispatches in one `encode_batch` can use it). Later rulings, most of them by the owner's proxy from
+D258 on, added more: generic kernels (D312), column groups (D314), deferred writes (D298), the `fuse` options (D299,
+D305, D316, D332) and the unchecked route (D339).
+
+Landed is not stable. Breeze uses part of the surface, on the raw tier: `#[gpu_module]` kernels, `dispatch_batch` and
+`encode_batch`, device adoption, generic kernels and column groups. The batch tier and the additions after group (2)
+have no Breeze call site, and Breeze's spikes pin GUST commits from before them. The outside sanity check of
+2026-12-04 read "proceed with fixes" (D338): the surface part of M14 closes as landed, not stable, once its fixes are
+done.
 
 **Hardware.** The Radeon 890M is away. Merge gates run on the RTX 5090 and lavapipe, the 890M halves are owed (the
 list is in STATUS), and M13's close with `check-full` on both adapters (D249) waits for the 890M or the owner's word.
@@ -53,13 +60,15 @@ the cost of CPU-equivalent float semantics (D326). The default stays unfused; de
 
 **Next, in order.**
 
-1. The outside sanity check of the M14 surface, read from Breeze's call sites.
-2. The prototype test of D230: one frame of the intended kind, written on the public surface only, with budgets and
-   kill rules registered before it runs; what it cannot do sets the next slices. Who builds it, and what "mature"
-   means in numbers, are open questions to the owner (2026-12-04).
-3. Breeze's open gaps (host overhead per batch; `gpu_assert!` inside a batch) and the owner's group (3) items of D242
-   (the sort spike, textures and render interop, the double buffer, D245 and D246), in the order the prototype
-   needs them.
+1. The sanity check's fixes (D338): the owner confirms or reverses each row of a digest of the rulings on public
+   surface since D258; one docs slice gives the batch tier its own place in the guide, the `gpu_batch!` rustdoc and
+   the README.
+2. The prototype test of D230: one frame of the intended kind, written on the public surface only at dev head, with
+   the tier it uses named and budgets and kill rules registered before it runs; what it cannot do sets the next
+   slices. Who builds it, and what "mature" means in numbers, are open questions to the owner (2026-12-04).
+3. Breeze's open gaps (host overhead per batch; `gpu_assert!` in a frame of several dispatches; indirect dispatch
+   into a caller's encoder on the raw tier) and the owner's group (3) items of D242 (the sort spike, textures and
+   render interop, the double buffer, D245 and D246), in the order the prototype needs them.
 
 DX20 ownership splits stopped on 2026-12-04 (D337). Merges that change no behaviour are gated together.
 
@@ -377,7 +386,7 @@ coordinator's plan file, and each landed slice is recorded in STATUS.
 | M10 Publication | Benchmarks against rayon, hand-written WGSL with wgpu, CubeCL and rust-gpu; a "Rust program to GPU" example gallery; docs and a book; the API stability pass toward 1.0; the crates.io releases after MR's first | done: closed 2026-11-17 (D185); plan adopted 2026-11-14 (D177 to D183) |
 | M11 Realignment | The owner's joint review of the whole project (D189, D198): its decisions, misalignments with the owner's vision, and drift between docs and code; the rulings recorded as decision rows and folded into the roadmap; the release hold lifted or kept by the owner. The milestones after M11 follow its rulings | active: from 2026-11-17 (D198); the joint review has not run, and whether to hold or retire it was asked on 2026-12-04 |
 | M13 Tidy | Build and test speed, duplication and file splits, gates for the runtime feature sets and wasm32, documentation consolidation, the Slang pin, closed with `check-full` on both adapters (D221 to D241, D242) | active: from 2026-11-22; the close (`check-full` on both adapters, D249) waits for the Radeon 890M or the owner's word; DX20 splits stopped 2026-12-04 (D337) |
-| M14 API surface | The D237 rename, the stage and batch surface, `#[pad]`, the runtime fixes of D223, `map` with structs and multiple outputs, the debugging minimum of D240; the rest of the maturity list after it (D242, D243); the stage and batch design is D244; device sharing for a renderer (D247); the performance track of D273 | in progress (all lanes since 2026-11-23): the API surface of D242 group (2) has landed (D337); its outside sanity check is next |
+| M14 API surface | The D237 rename, the stage and batch surface, `#[pad]`, the runtime fixes of D223, `map` with structs and multiple outputs, the debugging minimum of D240; the rest of the maturity list after it (D242, D243); the stage and batch design is D244; device sharing for a renderer (D247); the performance track of D273 | in progress (all lanes since 2026-11-23): the API surface of D242 group (2) has landed (D337); its outside sanity check read proceed with fixes (D338): it closes as landed, not stable, after them |
 
 Order after M5 (owner, 2026-11-02, D75): M6, M7, MX (execution shapes and textures), MR (the first public
 crates.io release), then M8, M9 and M10. MX and MR keep letters so that the decisions naming M8 to M10 stay

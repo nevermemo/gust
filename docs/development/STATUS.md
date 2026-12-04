@@ -1892,6 +1892,12 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       runtime fixes as done; M14's surface part closes with an outside sanity check of the whole surface, not
       run yet. DX20 ownership splits stop (m14.dx22d, `batch/mod.rs`, is not started). The roadmap's Now and
       next is one screen again, with the older paragraphs kept below it as milestone notes.
+    - M14 surface sanity check (D338, D339, no code; an independent Fable read of the public surface at dev head):
+      proceed with fixes. D337's sentence that Breeze had run on the surface is corrected: Breeze uses the raw
+      tier (kernels, `dispatch_batch`, `encode_batch`, adoption, generics, column groups), and its spikes pin
+      older GUST commits. `gpu_assert!` also fails in a frame of several dispatches. Fixes: the owner's digest of
+      the rulings on public surface since D258, and one docs slice for the batch tier. `unchecked_kernels` gets
+      its decision row (D339).
     - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
       its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
       fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target

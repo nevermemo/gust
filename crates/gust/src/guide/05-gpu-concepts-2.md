@@ -13,6 +13,8 @@ when the adapter has it; `HeadlessDevice::new()` and a browser device do not, an
 defined order. A complete program with a `par_for!` is in [chapter 4][ch4]; the macro is documented in the README
 section of the same name.
 
+## Tasks and batches
+
 When the loop should produce a value instead of filling a buffer you own, `gust::gpu_task!` is the stage form of the
 same kernel: `gpu_task!(n, [a: &[f32], k: f32], |i| -> f32 { a[i] * k })` is a `gust::task::Task` whose `submit()`
 returns the read-back as a future and whose `dispatch()` waits for it, with a fresh `Vec<f32>` as the result. A
@@ -20,6 +22,8 @@ returns the read-back as a future and whose `dispatch()` waits for it, with a fr
 updates a slice in place. On the GPU device a `submit()` is one queue submission, the dispatch and the read-back copy
 together (counted on the Radeon 890M; the RTX 5090 run is pending). The example `examples/task-basics` runs all
 three, and GUST-E1001, E1002, E1003, E1007 and E1008 are its diagnostics.
+
+### Sealed batches
 
 Several stages that belong together can be one sealed batch. `gust::gpu_batch!("name", on(&device); in_flight(1); |b| {
 .. })` runs its block once: `b.input::<T>(shape)` declares a buffer that frames write, `b.param::<T>(value)` a scalar
@@ -32,6 +36,8 @@ then `ticket.await`. A frame dropped before `submit` makes no submission and giv
 is GUST-E1005. The frames share one set of buffers, so the data persists from frame to frame: an input or parameter that a
 frame does not write or set holds the value of the last frame that reached the queue, whatever n is. `examples/batch-basics` has a three-stage
 batch (1-D, 2-D and in place) with two tickets, and GUST-E1005 and E1006 are the diagnostics of the form.
+
+### Counted stages
 
 A stage can be counted: `gpu_task!(count(n); capacity, |i| -> T { .. })` (or `gpu_task!(count(n); &mut target, |i| { .. })`)
 keeps its ordinary extent as its capacity, and runs over the rows `0 .. min(n, capacity)`, where `n` is a one-element `u32`
@@ -54,6 +60,8 @@ Row { rows[idx[i]] })`. Any index handle does for the gather, one a stage built 
 counting sort). The gather binds the rows, the indices, the count and its result, four storage buffers whatever the number
 of fields; rows from the count on keep what the earlier frame left. `gust::compact(&rows)` is `GUST-E1022`, and its message
 names this form. `examples/batch-basics/tests/struct_compact.rs` has the checks.
+
+### Scatter, atomic and deferred stages
 
 A move of a row to a place the stage computes is a scatter stage: `gpu_task!(count(n); CAP, scatter(&mut out), |i| {
 out[dst[i]] = rows[i]; })`. The targets are handles of the block, named `&mut name` after the extent (one or several);
@@ -119,6 +127,8 @@ bytes the hidden bins take. At timing level `Passes` a frame that reads a carrie
 placed sync: the spare one that a ticket or `dispatch()` asked for.
 `examples/batch-basics/tests/deferred.rs` has the checks, whole buffers against a host loop.
 
+### Storage buffers per stage
+
 A stage binds one storage buffer for each handle it reads or writes, and a device allows a fixed number of them per
 shader stage (8 unless the device was opened with more). A stage over that number is refused when the batch is built, not
 at the first frame: the build returns `Error::StageDevice`, which names the batch and the stage and wraps the device's
@@ -128,6 +138,8 @@ as the rows of one struct (`#[derive(GpuStruct)]`, one buffer), or to open the d
 `DeviceOptions::with_storage_buffers` (a browser page asks the same way and gets the number where its adapter offers
 it: 16 in Chrome 158 on the two adapters measured, other browsers unmeasured; without the option a browser device has
 8). `examples/batch-basics/tests/limits.rs` has the checks.
+
+### Fusion: sibling pairs and chains
 
 Two stages that follow each other directly in the block and read exactly the same inputs, each at its own index, can
 run as one kernel with two results. This is opt-in: a block groups them only when it says `fuse(on);` or `fuse(auto);`
@@ -209,6 +221,8 @@ fused. The cause of the 1024-row loss is not established. On the RTX 5090, a pai
 890M, did not. That cause is not established either.
 The two batches in the repository (`web-batch-frames`, `tests/precompiled/app`) gain nothing at 1000 rows, so they
 stay as written, without `fuse(on);`.
+
+### Frame timing
 
 A batch can report the GPU time of its frames. It is opt-in at the build: `b.frame_timing(FrameTiming::Frame)` (or
 `FrameTiming::Passes`) in the block makes the timestamp objects once, when the batch is sealed, and only on a device

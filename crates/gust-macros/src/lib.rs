@@ -412,7 +412,12 @@ pub fn gpu_task(input: TokenStream) -> TokenStream {
 /// ```
 ///
 /// The first part is the batch's name, then the options, each ending in `;`: `on(<device>);` (required: an
-/// `Arc<Device>` or a reference to one), `in_flight(n);` (1 to 4 frames in flight; 1 when left out) and `crate(<path>);`. The
+/// `Arc<Device>` or a reference to one), `in_flight(n);` (1 to 4 frames in flight; 1 when left out), `fuse(on);`,
+/// `fuse(off);` or `fuse(auto);` (whether two consecutive stages that qualify run as one fused kernel: `on` groups
+/// sibling pairs and chains wherever the device can run the fused kernel; `auto` groups sibling pairs only, and runs
+/// one fused only in a frame whose launch has at least 2^22 rows, never on a browser device; `off`, the default,
+/// never; D299, D306, D316, and chapter 5 of the guide has the rules) and `crate(<path>);` (where the `gust` facade
+/// is when the crate reaches it only through a re-export, as in `crate(::inner::gust);`). The
 /// last part is the build block `|b| { .. }`: `b.input::<T>(shape)` is a buffer the frames write, `b.param::<T>(v)` a
 /// scalar they set, and each `gpu_task!` is a stage that reads the handles and parameters the block declared by name
 /// (no capture list for them; a host scalar is still listed). The block's last expression is returned with the

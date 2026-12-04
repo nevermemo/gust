@@ -207,6 +207,7 @@ pub mod cpu;
 pub mod debug;
 mod descriptor;
 mod dispatch;
+mod double;
 mod enum_word;
 mod gpu_struct;
 #[doc = include_str!("guide/index.md")]
@@ -251,6 +252,7 @@ pub use dispatch::{
     Arg, BindingKind, Call, Extent, Independent, LengthRule, Resource, Run, SampledCall,
     SamplerArg, SamplerDevice, SamplerSet, TypedDevice, kind,
 };
+pub use double::DoubleBuffer;
 #[doc(hidden)]
 pub use enum_word::__GpuElementKind;
 pub use enum_word::{EnumWordError, GpuEnum};

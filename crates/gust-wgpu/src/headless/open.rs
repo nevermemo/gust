@@ -143,6 +143,8 @@ impl HeadlessDevice {
             shader_checks: ShaderChecks::Checked,
             #[cfg(test)]
             last_module_checks: Mutex::new(None),
+            #[cfg(test)]
+            bind_groups_made: AtomicU64::new(0),
             pool: BufferPool::new(),
             submissions: AtomicU64::new(0),
             debug_reports: Mutex::new(Vec::new()),

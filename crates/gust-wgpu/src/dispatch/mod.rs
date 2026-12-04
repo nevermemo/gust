@@ -5,6 +5,7 @@ mod job;
 mod launch;
 mod output;
 mod prepare;
+mod prepared;
 mod submit;
 mod timing;
 
@@ -14,4 +15,5 @@ pub use encoded::*;
 pub use job::*;
 pub use launch::*;
 pub use output::*;
+pub use prepared::*;
 pub use timing::*;

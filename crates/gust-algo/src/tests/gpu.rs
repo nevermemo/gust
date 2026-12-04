@@ -8,6 +8,10 @@
 //! Devices are shared, not opened per test (m7.av2): the default device for the tests that count nothing, and two
 //! process-wide devices behind a lock each ([`Lane`]) for the heavy tests and for the tests that read the counters of
 //! their device. Only the tests that lower a limit (`with_limits`) still open a device of their own.
+//!
+//! The binning tests (slice m14.bin1) are the child module `binning`, so their names start `tests::gpu::binning::gpu_`.
+
+mod binning;
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 

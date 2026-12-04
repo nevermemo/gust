@@ -1284,11 +1284,12 @@ pub(crate) const GPU_SUITE_CALL: [&str; 4] = ["test", "--locked", "-p", "gust-co
 pub(crate) const ALGO_GPU_CALL: [&str; 4] = ["test", "--locked", "-p", "gust-algo"];
 
 /// The adapter tests of `gust-algo`, by name: the `gpu::` tests of `tests::gpu`, the `gpu_` tests of `tests::record`
-/// (the recording form on an adapter) and those of `tests::batch` (the ops of a batch, m14.s2f2a). Each must be
+/// (the recording form on an adapter), those of `tests::batch` (the ops of a batch, m14.s2f2a) and those of its child
+/// module `tests::gpu::binning` (the binning operation, m14.bin1). Each must be
 /// reported `ok`, and no other test of those three modules whose name starts `gpu` may exist
 /// ([`check_algo_gpu_counts`]), so a deleted or an unpinned adapter test fails the gate. The twins would still satisfy
 /// a plain "at least one test ran". Adding or removing such a test changes this list in the same commit.
-pub(crate) const ALGO_GPU_TESTS: [&str; 83] = [
+pub(crate) const ALGO_GPU_TESTS: [&str; 90] = [
     "tests::batch::gpu_an_identity_rule_over_nothing_writes_its_value_through_submit_and_encode",
     "tests::batch::gpu_an_op_reads_the_output_of_another_op_in_the_same_frame",
     "tests::batch::gpu_compact_over_frames_with_a_shrinking_count",
@@ -1299,6 +1300,14 @@ pub(crate) const ALGO_GPU_TESTS: [&str; 83] = [
     "tests::batch::gpu_stages_lists_each_output_of_a_compaction_with_its_view_and_ticket",
     "tests::batch::gpu_the_wrapping_sum_wraps_past_two_to_the_32",
     "tests::batch::gpu_two_frames_in_flight_each_equal_their_own_immediate_results",
+    // The binning tests (m14.bin1) are a child module of `tests::gpu`, so they carry its prefix.
+    "tests::gpu::binning::gpu_a_binning_list_is_one_batch_and_rebuilds_take_no_new_buffers",
+    "tests::gpu::binning::gpu_a_plan_past_the_binding_limit_is_a_device_limit_error_before_any_buffer",
+    "tests::gpu::binning::gpu_a_plan_refuses_an_empty_shape_and_operands_of_the_wrong_length",
+    "tests::gpu::binning::gpu_an_out_of_range_key_is_skipped_and_nothing_is_written_out_of_bounds",
+    "tests::gpu::binning::gpu_binning_equals_the_host_counting_sort_at_every_boundary",
+    "tests::gpu::binning::gpu_binning_past_a_lowered_workgroup_limit_is_split_and_equals_the_host_reference",
+    "tests::gpu::binning::gpu_each_gather_writes_its_payload_in_cell_order_at_every_boundary",
     "tests::gpu::gpu_a_compaction_chain_runs_on_the_device_with_the_device_count",
     "tests::gpu::gpu_a_compaction_past_a_lowered_workgroup_limit_is_split_and_equals_the_host_reference",
     "tests::gpu::gpu_a_compaction_past_the_binding_limit_is_a_device_limit_error_before_any_dispatch",

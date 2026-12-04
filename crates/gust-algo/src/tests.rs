@@ -6,6 +6,7 @@
 //! twin and the GPU are each compared with it, never with each other.
 
 mod batch;
+mod binning;
 mod bound;
 mod common;
 mod golden;

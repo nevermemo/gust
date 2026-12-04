@@ -1,13 +1,13 @@
-//! The reviewed expectations `tests/fixtures/reduce.slang`, `tests/fixtures/scan.slang` and
-//! `tests/fixtures/compact.slang`: the Slang the macro emits for every kernel of `tests/fixtures/reduce.rs`,
-//! `scan.rs` and `compact.rs`, in declaration order, each under a marker line (the layout of `mismatch.slang`). A
-//! translation change needs an explained golden diff and the GPU tests of this crate.
+//! The reviewed expectations `tests/fixtures/reduce.slang`, `tests/fixtures/scan.slang`,
+//! `tests/fixtures/compact.slang` and `tests/fixtures/bin.slang`: the Slang the macro emits for every kernel of
+//! `tests/fixtures/reduce.rs`, `scan.rs`, `compact.rs` and `bin.rs`, in declaration order, each under a marker line
+//! (the layout of `mismatch.slang`). A translation change needs an explained golden diff and the GPU tests of this crate.
 
 use std::{env, fs, path::Path};
 
 use gust::ModuleDescriptor;
 
-use crate::{compact_kernels, kernels, scan_kernels};
+use crate::{bin_kernels, compact_kernels, kernels, scan_kernels};
 
 const BLESS_VARIABLE: &str = "BLESS_GOLDEN";
 
@@ -104,6 +104,11 @@ fn compact_golden() {
 }
 
 #[test]
+fn bin_golden() {
+    check_golden(&bin_kernels::MODULE_DESCRIPTOR, "bin.slang");
+}
+
+#[test]
 fn the_golden_holds_every_kernel_once() {
     // 3 element types x (sum, min, max) x (pass, final), then the wrapping `u32` sum (pass, final), then the v1 block
     // kernels: 3 element types x (sum, min, max) and the wrapping `u32` sum (m7.r4).
@@ -125,6 +130,13 @@ fn the_compact_golden_holds_every_kernel_once() {
     // The mask, the scatter and one gather per element type.
     assert_eq!(compact_kernels::MODULE_DESCRIPTOR.kernels.len(), 5);
     assert_each_kernel_once(&compact_kernels::MODULE_DESCRIPTOR);
+}
+
+#[test]
+fn the_bin_golden_holds_every_kernel_once() {
+    // The clear, the count, the scatter of the plain form and one scatter with a payload per element type.
+    assert_eq!(bin_kernels::MODULE_DESCRIPTOR.kernels.len(), 6);
+    assert_each_kernel_once(&bin_kernels::MODULE_DESCRIPTOR);
 }
 
 /// The Slang cannot tell `wrapping_add` from `+` (SEMANTICS KM-10: it lowers to the plain operator), and a release

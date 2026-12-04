@@ -43,6 +43,13 @@
 //! functions, `timed`, `evidence` and `Recording::dispatch`, is compiled out), but its kernels need artifacts the crate
 //! does not ship, so nothing runs there yet.
 //!
+//! [`bin`] (slice m14.bin1, D235) is a counting sort of element indices by a `u32` key: [`bin::BinPlan`] is an owned plan
+//! (clear, count, the shipped exclusive scan, scatter) that appends its dispatches over borrowed operands to a
+//! [`record::Sink`], with per-cell counts and starts and the element indices in cell order, and, in the
+//! `append_gather_*` forms, one scalar payload array written in cell order beside them. Its kernels are
+//! `tests/fixtures/bin.rs`, included as [`bin_kernels`]. The set of elements of a cell is exact; their order inside a
+//! cell is not promised.
+//!
 //! `batch` (slice m14.s2f2a, hidden macro support, outside the pre-1.0 promise) is the route from a `gust::batch` to
 //! the same plans: op types that a build block records (`b.op(&["total"], Sum::of(&blocks))`), for the GPU device
 //! and, as a host form, for the CPU device. The forms users write arrive with the macro.
@@ -52,6 +59,8 @@
 
 #[doc(hidden)]
 pub mod batch;
+pub mod bin;
+pub mod bin_kernels;
 pub mod bound;
 pub mod compact;
 pub mod compact_kernels;

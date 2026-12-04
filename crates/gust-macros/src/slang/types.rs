@@ -39,7 +39,7 @@ pub enum ParameterFlavor {
     /// `StorageTexture2D<F>` (slice mx.t3): a read-write storage texture of one of the three 32-bit single-channel
     /// formats.
     StorageTexture,
-    /// `WriteTexture2D<F>` (slice mx.t3): a write-only storage texture of any of the nine formats.
+    /// `WriteTexture2D<F>` (slice mx.t3): a write-only storage texture of any of the ten formats with a storage use.
     WriteTexture,
     /// `Sampler` (slice mx.t3): a sampler, passed to `sample`.
     Sampler,

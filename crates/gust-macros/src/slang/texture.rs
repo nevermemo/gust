@@ -1,7 +1,7 @@
 //! Texture and sampler parameters (roadmap MX, slice mx.t3; decisions D62, D64, D91, D120).
 //!
 //! A kernel may take `Texture2D<T>` (sampled), `StorageTexture2D<F>` (read and write, three formats), `WriteTexture2D<F>`
-//! (write only, nine formats) and `Sampler`. This module is the dialect's one table of them: which type arguments are
+//! (write only, ten formats) and `Sampler`. This module is the dialect's one table of them: which type arguments are
 //! accepted, what each parameter declares in Slang, what the methods lower to, and the facts the descriptor, the export
 //! record and the typed call need. The validator, the emitter and the expander all read it, so they cannot disagree.
 //!
@@ -81,7 +81,8 @@ impl Scalar {
     }
 }
 
-/// One texel format of the dialect (the nine 32-bit formats of D62/D64), as `gust::texture::Format` names them.
+/// One texel format of the dialect (the nine 32-bit formats of D62/D64 and the two 16-bit float ones of D232), as
+/// `gust::texture::Format` names them.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct FormatInfo {
     /// The marker type: `R32Float`, `Rgba32Uint`, ...
@@ -96,6 +97,9 @@ pub(crate) struct FormatInfo {
     pub channels: u32,
     /// Whether a `StorageTexture2D` (read and write) may have this format.
     pub read_write: bool,
+    /// Whether a `WriteTexture2D` (write only) may have this format: false for a format with no storage use in GUST
+    /// (`R16Float`, D232).
+    pub storage: bool,
     /// The Rust type of one texel, as a path from the crate root of `gust` (`f32`, `::gust::math::Vec2`, ...).
     texel: &'static str,
 }
@@ -116,12 +120,36 @@ const fn format(
         scalar,
         channels,
         read_write: channels == 1,
+        storage: true,
         texel,
     }
 }
 
-/// The nine formats, in the order of `gust::texture::Format::ALL`.
-pub(crate) const FORMATS: [FormatInfo; 9] = [
+/// A 16-bit float format: `f32` lanes in the shader and in Rust, never read-write (the stored `f16` form is the
+/// host's and the device's business). `storage` is whether a kernel may write it through a `WriteTexture2D`.
+const fn half_float(
+    marker: &'static str,
+    name: &'static str,
+    slang: &'static str,
+    channels: u32,
+    storage: bool,
+    texel: &'static str,
+) -> FormatInfo {
+    FormatInfo {
+        marker,
+        variant: marker,
+        name,
+        slang,
+        scalar: Scalar::F32,
+        channels,
+        read_write: false,
+        storage,
+        texel,
+    }
+}
+
+/// The eleven formats, in the order of `gust::texture::Format::ALL`.
+pub(crate) const FORMATS: [FormatInfo; 11] = [
     format("R32Uint", "r32uint", "r32ui", Scalar::U32, 1, "u32"),
     format("R32Sint", "r32sint", "r32i", Scalar::I32, 1, "i32"),
     format("R32Float", "r32float", "r32f", Scalar::F32, 1, "f32"),
@@ -171,6 +199,15 @@ pub(crate) const FORMATS: [FormatInfo; 9] = [
         "rgba32f",
         Scalar::F32,
         4,
+        "::gust::math::Vec4",
+    ),
+    half_float("R16Float", "r16float", "r16f", 1, false, "f32"),
+    half_float(
+        "Rgba16Float",
+        "rgba16float",
+        "rgba16f",
+        4,
+        true,
         "::gust::math::Vec4",
     ),
 ];
@@ -341,7 +378,7 @@ const SAMPLED_LIST: &str =
     "`f32`, `u32`, `i32`, `Vec2`, `Vec4`, `UVec2`, `UVec4`, `IVec2` or `IVec4`";
 const READ_WRITE_LIST: &str = "`R32Uint`, `R32Sint` or `R32Float`";
 const WRITE_LIST: &str = "`R32Uint`, `R32Sint`, `R32Float`, `Rg32Uint`, `Rg32Sint`, `Rg32Float`, `Rgba32Uint`, \
-                          `Rgba32Sint` or `Rgba32Float`";
+                          `Rgba32Sint`, `Rgba32Float` or `Rgba16Float`";
 
 /// What the type of a `Texture2D`, `StorageTexture2D` or `WriteTexture2D` parameter says, or the reason it is not a
 /// texture type of the dialect (GUST-E0731). `flavor` is what [`super::parameter_flavor_in`] made of the type.
@@ -395,9 +432,25 @@ pub(crate) fn texture_spec(
                 return Err(format!("`{wrapper}<F>` takes a format of {list}"));
             };
             if !write_only && !format.read_write {
+                let spelling = if format.storage {
+                    format!(
+                        "; `WriteTexture2D<{}>` is the write-only spelling",
+                        format.marker
+                    )
+                } else {
+                    String::new()
+                };
                 return Err(format!(
                     "`StorageTexture2D<{}>` is not available: only {READ_WRITE_LIST} can be read and written in a \
-                     kernel; `WriteTexture2D<{}>` is the write-only spelling",
+                     kernel{spelling}",
+                    format.marker
+                ));
+            }
+            if write_only && !format.storage {
+                return Err(format!(
+                    "`WriteTexture2D<{}>` is not available: `{}` has no storage use in GUST (wgpu guarantees none), so \
+                     a kernel cannot write it; it is sampled and a render target only. The write-only formats are \
+                     {WRITE_LIST}",
                     format.marker, format.marker
                 ));
             }

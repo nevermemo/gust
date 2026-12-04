@@ -42,7 +42,7 @@ use core::marker::PhantomData;
 
 use super::{CpuBinding, CpuData, CpuDevice, Error, require_kind};
 use crate::texture::{
-    Address, Filter, Filterable, Sampler, SamplerOptions, TextureFormat, TextureUse,
+    Address, Filter, Filterable, Format, Sampler, SamplerOptions, TextureFormat, TextureUse,
 };
 use crate::{Access, BindingKind, GpuPod, LengthRule, Resource, SamplerArg, SamplerDevice, kind};
 
@@ -249,7 +249,8 @@ impl<F: TextureFormat> CpuTexture2d<F> {
 
     /// Replace the texels, row-major; `texels` must hold exactly `width * height` of them
     /// ([`Error::TextureLength`] otherwise, and the texture is untouched), and [`Error::Borrowed`] (naming `texels`)
-    /// is returned when it is borrowed elsewhere.
+    /// is returned when it is borrowed elsewhere. A 16-bit float format keeps the `f16` rounding of each texel
+    /// (`TextureFormat::quantize`), so what a later `read` gives is what the GPU texture would hold.
     pub fn write(&self, texels: &[F::Texel]) -> Result<(), Error> {
         let mut cells = self
             .cell
@@ -264,7 +265,9 @@ impl<F: TextureFormat> CpuTexture2d<F> {
                 actual: texels.len(),
             });
         }
-        cells.copy_from_slice(texels);
+        for (cell, &texel) in cells.iter_mut().zip(texels) {
+            *cell = F::quantize(texel);
+        }
         Ok(())
     }
 
@@ -287,7 +290,7 @@ impl<F: TextureFormat> CpuTexture2d<F> {
             .map_err(|_| Error::Borrowed {
                 parameter: "texels",
             })?;
-        texels[index] = value;
+        texels[index] = F::quantize(value);
         Ok(())
     }
 
@@ -338,13 +341,22 @@ impl<F: TextureFormat> Resource for CpuTexture2d<F> {
 
 impl CpuDevice {
     /// A texture of this device, `width` by `height` texels of format `F`, every texel `F::Texel::default()` (zero),
-    /// created for `uses`. [`Error::TextureSize`] when a side is zero or the texel count exceeds `u32::MAX`.
+    /// created for `uses`. [`Error::TextureSize`] when a side is zero or the texel count exceeds `u32::MAX`, and
+    /// [`Error::TextureUse`] for `R16Float` with `STORAGE`: that format has no storage use in GUST (wgpu guarantees
+    /// none), and the twin refuses it as the GPU does.
     pub fn texture_2d<F: TextureFormat>(
         &self,
         width: u32,
         height: u32,
         uses: TextureUse,
     ) -> Result<CpuTexture2d<F>, Error> {
+        if F::FORMAT == Format::R16Float && uses.contains(TextureUse::STORAGE) {
+            return Err(Error::TextureUse {
+                parameter: "texture_2d",
+                required: uses,
+                actual: TextureUse::SAMPLED | TextureUse::TARGET,
+            });
+        }
         let count = u64::from(width) * u64::from(height);
         if width == 0 || height == 0 || count > u64::from(u32::MAX) {
             return Err(Error::TextureSize { width, height });

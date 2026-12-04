@@ -778,13 +778,18 @@ A kernel can take 2-D textures (D64, D90) through four parameter types:
 | --- | --- | --- |
 | `Texture2D<T>` | sampled; `T` is `f32`, `u32`, `i32` or a 2- or 4-wide vector of them | `load`, `sample` (float `T` only), `width`, `height` |
 | `StorageTexture2D<F>` | read-write; `F` is `R32Float`, `R32Uint` or `R32Sint` | `load`, `store`, `width`, `height` |
-| `WriteTexture2D<F>` | write-only; `F` is any of the nine formats | `store`, `width`, `height` |
+| `WriteTexture2D<F>` | write-only; `F` is any of the ten formats with a storage use | `store`, `width`, `height` |
 | `Sampler` | none | the first argument of `sample` |
 
-The nine formats are `R32`, `Rg32` and `Rgba32` in `Float`, `Uint` and `Sint` (`gust::texture::Format`). Texel
-addresses are `u32` and `sample` takes normalised `f32` coordinates. Three-wide texels and converting formats (8-bit,
-normalised, sRGB) are not admitted. On the host, `gust_wgpu::GpuTexture2d<F>` comes from `create_texture_2d` with a
-`TextureUse` (`SAMPLED` or `STORAGE`), and `write_texture`, `read_texture` and `read_texture_async` move texels;
+The formats are `R32`, `Rg32` and `Rgba32` in `Float`, `Uint` and `Sint`, and the 16-bit floats `R16Float` and
+`Rgba16Float` (`gust::texture::Format`). A 16-bit float texture is seen as `f32` or `Vec4` by a kernel and the host and
+stored as `f16`: sampled and a render target for both, write-only storage for `Rgba16Float` only (`R16Float` has no
+storage use in GUST, so `WriteTexture2D<R16Float>` is GUST-E0731). The twin quantizes on write; a value representable in
+`f16` is exact, other kernel stores, overflow, NaN payloads and filtered samples may differ on a GPU, a documented
+limitation, and a linear `sample` of a 16-bit texture needs `float32-filterable` in GUST, like any float texture.
+Texel addresses are `u32` and `sample` takes normalised `f32` coordinates. Three-wide texels and the other converting
+formats (8-bit, normalised, sRGB) are not admitted. On the host, `gust_wgpu::GpuTexture2d<F>` comes from
+`create_texture_2d` with a `TextureUse` (`SAMPLED` or `STORAGE`), and `write_texture`, `read_texture` and `read_texture_async` move texels;
 `GpuSampler` comes from `create_sampler(SamplerOptions)` (nearest or linear, clamp or repeat). The twin has
 `CpuTexture2d<F>` and `CpuSampler`. A typed call takes textures and samplers in parameter order, and a buffer where a
 texture belongs, or the reverse, is a compile error; use and format are checked at submit. This is the host side of
@@ -1409,7 +1414,7 @@ The direct syntax translator currently supports:
   "Shapes: `grid` and `pixel`" for what makes a kernel `grid`-only and for the limits of `pixel` (one-dimensional calls,
   `Shared` outputs, at most 2^26 elements, fragment-stage storage writes);
 - 2-D textures and samplers (MX, D64, D90): `Texture2D<T>`, `StorageTexture2D<F>` (the three `r32` formats),
-  `WriteTexture2D<F>` (nine formats) and `Sampler` parameters with `load`, `store`, `sample`, `width` and `height`
+  `WriteTexture2D<F>` (ten formats) and `Sampler` parameters with `load`, `store`, `sample`, `width` and `height`
   (GUST-E0731 to E0736); see "Textures and samplers". Three-wide texels, converting formats, 1-D, 3-D, cube, array and
   multisampled textures, comparison samplers and mip levels other than 0 are not in the dialect;
 - capability variants and subgroup operations (M8, D139, D140): `#[variant(of = .., requires(..))]` bodies, the 21

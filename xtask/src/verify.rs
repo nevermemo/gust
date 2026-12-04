@@ -1681,12 +1681,25 @@ pub(crate) struct GpuSuitePin {
 /// Merge of m14.renderuse onto m14.dbuf (2026-12-04): 766 over 79 became 776 over 80, the sum of both slices (761 plus
 /// five and ten passed, 78 plus one test file each). The merge gate's Gpu suite on the RTX 5090 checks it.
 ///
+/// Slice m14.fmt16 (2026-12-04): 761 over 78 became 768 over 79. The 16-bit float formats add the new test file
+/// `tests/textures16.rs` (seven GPU tests at the first build, one `test result:` line); the one library unit test that
+/// walked every format as a storage texture is replaced by one that states each format's uses, so the library's count
+/// is unchanged. Updated by count, then measured: the whole Gpu suite on the RTX 5090 passed on 768 over 79 (the Radeon
+/// 890M half is owed). The route pin moved with it, 774 over 79 to 781 over 80, and `cargo xtask test --suite GpuRoute`
+/// on the RTX 5090 passed on it. The review round then added two GPU tests to `tests/textures16.rs` (the edge values
+/// through a kernel store, and a nearest sample), so a tree with the round is 770 over 79 and 783 over 80 against this
+/// base; the constants here are the first build's, to be recomputed at the merge.
+///
+/// Merge of m14.fmt16 onto main (2026-12-04): 776 over 80 became 785 over 81, main's measured count plus the slice's
+/// nine `tests/textures16.rs` tests and its one result line. [`GPU_ROUTE_PIN`] moved 789 over 81 to 798 over 82 by
+/// the same nine and one. The merge gate's Gpu suite and a `GpuRoute` run on the RTX 5090 check both.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 776,
-    result_lines: 80,
+    passed: 785,
+    result_lines: 81,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -1740,8 +1753,8 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///   --features spirv-route 2>&1 | grep '^test result:' | awk '{ sum += $4; n++ } END { print sum, n }'
 /// ```
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 789,
-    result_lines: 81,
+    passed: 798,
+    result_lines: 82,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

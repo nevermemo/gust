@@ -74,6 +74,7 @@ changed.
 | `gust_wgpu::DeviceOptions::unchecked_kernels` (`unsafe`), `ShaderChecks`, `DeviceOptions::shader_checks`, `HeadlessDevice::shader_checks` | method, enum, accessors | D339 (D273 item 4) | 2026-12-04 | recorded after the fact; owner asked for the track, no proxy row at build time |
 | `gust_wgpu::PreparedBatch`, `HeadlessDevice::{prepare_batch, encode_prepared, submit_prepared}`, `gust_wgpu::PairedBatch` (`new`, `encode`, `submit`), `gust::DoubleBuffer` | types, methods | D349 | 2026-12-04 | batch prepared once and run every frame; two halves alternated; ping-pong state |
 | `gust_wgpu::RenderUse` (`NONE`, `VERTEX`, `INDEX`, `INDIRECT`, `contains`, `is_empty`, `BitOr`, `BitOrAssign`), `GpuVec::{from_slice_with_use_on, zeroed_with_use_on, render_use}` | type, consts, methods | D350 | 2026-12-04 | vector bound directly as vertex, index or indirect-draw buffer |
+| `gust_wgpu::HeadlessDevice::encode_dispatch_indirect`, `gust_wgpu::Error::IndirectArgsRange` | method, error variant | D344 (queue item; row to be named by the coordinator) | 2026-12-04 | indirect compute dispatch into a caller's encoder, native only; args in a `RenderUse::INDIRECT` `GpuVec<u32>` or a `create_indirect_buffer` buffer, at a byte offset |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

@@ -35,8 +35,10 @@ use std::ops::{BitOr, BitOrAssign};
 ///   of 4 and the 16 (or 20) bytes must lie inside the buffer. That bound is checked against the allocation, not
 ///   `len()`: for an arguments vector over 64 KiB, the power-of-two tail past `len()` is not validated and may hold
 ///   stale data. A vector created with [`RenderUse::INDIRECT`] is **not**
-///   a dispatch-arguments buffer: `StagedGraph::dispatch_indirect` takes only a buffer from
-///   `HeadlessDevice::create_indirect_buffer` and refuses it with `Error::IndirectArgsLayout`.
+///   a buffer for `StagedGraph::dispatch_indirect`, which takes only a buffer from
+///   `HeadlessDevice::create_indirect_buffer` and refuses it with `Error::IndirectArgsLayout`. A `GpuVec<u32>` with this
+///   use does serve as the arguments of a compute dispatch recorded by `HeadlessDevice::encode_dispatch_indirect`
+///   (native only): three words at a 4-byte aligned offset.
 /// * The usage flags and the argument layout are the same in the browser (WebGPU). A non-zero `first_instance` in the
 ///   arguments needs the `indirect-first-instance` feature, in the browser and on native alike, and GUST's own device
 ///   request does not ask for it: keep `first_instance` at 0 unless the device was opened with that feature (for
@@ -54,7 +56,8 @@ impl RenderUse {
     pub const VERTEX: Self = Self(1);
     /// An index buffer (`wgpu::BufferUsages::INDEX`).
     pub const INDEX: Self = Self(2);
-    /// The arguments of an indirect draw (`wgpu::BufferUsages::INDIRECT`). Not accepted by `dispatch_indirect`.
+    /// The arguments of an indirect draw (`wgpu::BufferUsages::INDIRECT`). Not accepted by `dispatch_indirect`; a
+    /// `GpuVec<u32>` with it is accepted by `encode_dispatch_indirect`.
     pub const INDIRECT: Self = Self(4);
 
     /// Whether every flag of `other` is set in `self` (true for [`NONE`](Self::NONE)).

@@ -7,7 +7,8 @@ use gust::Access;
 
 use super::{Node, NodeId, NodeKind, StagedGraph};
 use crate::{
-    BufferBinding, Error, GpuBufferAccess, HeadlessDevice, Raw, error::INDIRECT_ARGUMENTS, render,
+    BufferBinding, BufferDispatch, Error, GpuBufferAccess, HeadlessDevice, Raw,
+    error::INDIRECT_ARGUMENTS, render,
 };
 
 /// A set of node indices below a bound, one bit each.
@@ -87,6 +88,52 @@ impl Touches {
         {
             self.readers_since_writer.push(node);
         }
+    }
+}
+
+impl HeadlessDevice {
+    /// The checks of an indirect dispatch that follow the arguments buffer's own: every binding of `dispatch` is
+    /// independent and non-empty (the host has no element count), none is a read-write binding of `args`, and the
+    /// kernel and binding sizes fit the device. The count itself is never checked (D16). Shared by the staged graph
+    /// and `encode_dispatch_indirect`.
+    pub(crate) fn check_indirect_bindings(
+        &self,
+        dispatch: &BufferDispatch<'_>,
+        args: &BufferBinding<'_>,
+    ) -> Result<(), Error> {
+        let resources = crate::validate_persistent_dispatch(
+            self.id,
+            dispatch.kernel,
+            // Placeholder count: every binding must be independent anyway.
+            1,
+            dispatch.bindings,
+        )?;
+        for (parameter, binding) in resources.iter().zip(dispatch.bindings) {
+            if !binding.independent_length || binding.len == 0 {
+                return Err(Error::IndirectBindingLength {
+                    parameter: parameter.name.to_owned(),
+                });
+            }
+        }
+        // The GPU reads `args` as indirect arguments while the dispatch runs; wgpu rejects a
+        // usage scope that also writes it (an uncaptured-error panic, measured in m2.e).
+        // Read-only storage use of the same buffer is compatible and stays accepted.
+        for (parameter, binding) in resources.iter().zip(dispatch.bindings) {
+            if binding.access == Access::ReadWrite && binding.raw == args.raw {
+                return Err(Error::AliasedBinding {
+                    kernel: dispatch.kernel.qualified_name().to_string(),
+                    first: parameter.name.to_owned(),
+                    second: INDIRECT_ARGUMENTS.to_owned(),
+                });
+            }
+        }
+        // The host never sees the count (D16): only the kernel shape, the binding indices
+        // and the binding sizes are checked, never the workgroup count.
+        self.check_indirect_launch(
+            dispatch.kernel,
+            &resources,
+            dispatch.bindings.iter().map(BufferBinding::limit_bytes),
+        )
     }
 }
 
@@ -220,39 +267,7 @@ impl<'a> StagedGraph<'a> {
                     {
                         return Err(Error::IndirectArgsLayout(args.layout.name));
                     }
-                    let resources = crate::validate_persistent_dispatch(
-                        device_id,
-                        dispatch.kernel,
-                        // Placeholder count: every binding must be independent anyway.
-                        1,
-                        dispatch.bindings,
-                    )?;
-                    for (parameter, binding) in resources.iter().zip(dispatch.bindings) {
-                        if !binding.independent_length || binding.len == 0 {
-                            return Err(Error::IndirectBindingLength {
-                                parameter: parameter.name.to_owned(),
-                            });
-                        }
-                    }
-                    // The GPU reads `args` as indirect arguments while the dispatch runs; wgpu rejects a
-                    // usage scope that also writes it (an uncaptured-error panic, measured in m2.e).
-                    // Read-only storage use of the same buffer is compatible and stays accepted.
-                    for (parameter, binding) in resources.iter().zip(dispatch.bindings) {
-                        if binding.access == Access::ReadWrite && binding.raw == args.raw {
-                            return Err(Error::AliasedBinding {
-                                kernel: dispatch.kernel.qualified_name().to_string(),
-                                first: parameter.name.to_owned(),
-                                second: INDIRECT_ARGUMENTS.to_owned(),
-                            });
-                        }
-                    }
-                    // The host never sees the count (D16): only the kernel shape, the binding indices
-                    // and the binding sizes are checked, never the workgroup count.
-                    device.check_indirect_launch(
-                        dispatch.kernel,
-                        &resources,
-                        dispatch.bindings.iter().map(BufferBinding::limit_bytes),
-                    )?;
+                    device.check_indirect_bindings(dispatch, args)?;
                 }
                 NodeKind::Readback { source, .. } => {
                     if source.device_id != device_id {

@@ -7,6 +7,13 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m14.indenc; D344 queue item): `HeadlessDevice::encode_dispatch_indirect` records one indirect compute dispatch
+  of a kernel into the caller's `wgpu::CommandEncoder` (native only), with the workgroup count read on the GPU from three
+  `u32` words at a byte offset of a buffer another kernel wrote: a `GpuVec<u32>` created with `RenderUse::INDIRECT`, or a
+  buffer from `create_indirect_buffer`. It returns the `EncodedJob` of `encode_batch`. `Error::IndirectArgsRange` is the
+  refusal of a misaligned or out-of-range offset. No existing signature changes and the staged graph still takes only
+  `create_indirect_buffer` buffers, but the text of `Error::IndirectArgsLayout` is extended to name the new form; the
+  items are provisional (D344).
 - Added (m14.dbuf, D349): a batch can be prepared once and then encoded or submitted every frame with
   `HeadlessDevice::prepare_batch`, `encode_prepared` and `submit_prepared` (`gust_wgpu::PreparedBatch`);
   `gust_wgpu::PairedBatch` alternates two prepared halves, and `gust::DoubleBuffer` holds ping-pong state. GUST's

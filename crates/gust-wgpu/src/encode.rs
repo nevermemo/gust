@@ -100,12 +100,14 @@ pub(crate) fn encode_readback_copy(
     })
 }
 
-/// Record one indirect compute pass for `prepared`, its workgroup counts read from `args` on the GPU.
+/// Record one indirect compute pass for `prepared`, its workgroup counts read from `args` on the GPU, from byte
+/// `args_offset` of the buffer.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn encode_indirect_pass(
     encoder: &mut wgpu::CommandEncoder,
     prepared: &PreparedDispatch,
     args: &BufferBinding<'_>,
+    args_offset: u64,
     label: &str,
     timestamps: Option<PassTimestamps<'_>>,
 ) {
@@ -119,5 +121,5 @@ pub(crate) fn encode_indirect_pass(
     });
     pass.set_pipeline(prepared.cached_kernel.pipeline.compute());
     pass.set_bind_group(0, &prepared.bind_group, &[]);
-    pass.dispatch_workgroups_indirect(args.buffer(), 0);
+    pass.dispatch_workgroups_indirect(args.buffer(), args_offset);
 }

@@ -1657,12 +1657,17 @@ pub(crate) struct GpuSuitePin {
 /// renamed `Workgroup<[T; N]>` parameter read past its length gives the clamped value), so the number of `test result:`
 /// lines is unchanged. The 761 is the count the whole Gpu suite printed on the RTX 5090. The Radeon 890M half is owed.
 ///
+/// Slice m14.renderuse (2026-12-04): 761 over 78 became 771 over 79. `RenderUse` adds two unit tests (the library's
+/// line), one doc test (the type's example, the doc-test line) and the new test file `tests/render_use.rs` (seven GPU
+/// tests, one `test result:` line). Updated by count; the full Gpu suite run on the RTX 5090 confirms it (the Radeon
+/// 890M half is owed).
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 761,
-    result_lines: 78,
+    passed: 771,
+    result_lines: 79,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -1705,6 +1710,9 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// (`unchecked_kernels`). Every slice that adds or removes a test or test file of `gust-compute-wgpu` bumps this pin and
 /// [`GPU_SUITE_PIN`] in the same commit, a test behind the feature only this one.
 ///
+/// Slice m14.renderuse: 774 over 79 became 784 over 80 by arithmetic, not measured: the ten tests the Gpu pin gained
+/// (two unit tests, one doc test, seven GPU tests) and the new test file's `test result:` line. The merge measures it.
+///
 /// Recompute it on a hardware adapter at the commit to be merged:
 ///
 /// ```text
@@ -1712,8 +1720,8 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///   --features spirv-route 2>&1 | grep '^test result:' | awk '{ sum += $4; n++ } END { print sum, n }'
 /// ```
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 774,
-    result_lines: 79,
+    passed: 784,
+    result_lines: 80,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

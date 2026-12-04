@@ -62,6 +62,13 @@ written as nodes; a kernel with a texture or sampler parameter cannot be a node.
   the default device and their `_on` forms a device you hold; `to_vec` reads it back; `&gpu_vec` goes where a typed
   call takes a buffer, and its binding shows the logical length, not the pooled size. Resident arguments of two devices
   are `Error::MixedDevices`.
+- `GpuVec::from_slice_with_use_on` and `GpuVec::zeroed_with_use_on` take a `RenderUse` (`VERTEX`, `INDEX`, `INDIRECT`,
+  combined with `|`) so a renderer can bind the vector a kernel wrote as a vertex buffer, an index buffer or the
+  arguments of `draw_indirect` / `draw_indexed_indirect` in a render pass of its own, with no copy. The pool keeps one
+  idle list per usage, so a plain vector never receives such a buffer. A draw-arguments vector is a `GpuVec<u32>` of
+  four words (five for an indexed draw) and is not a `dispatch_indirect` buffer. The same flags apply in the browser;
+  keep `first_instance` in the arguments at 0 unless the device was opened with the `indirect-first-instance`
+  feature, which GUST's own device request does not ask for. The rules and layout are on `RenderUse`.
 - `GpuPool<T>` is a growable resident collection with an explicit capacity, a host-tracked logical length mirrored into
   a one-element count buffer for kernels, and geometric growth that copies the live prefix on the GPU, never through
   the host.

@@ -7,6 +7,8 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Internal tooling (m14.e6time): each `cargo check` of `check-precompiled`'s E6 step prints its wall seconds after
+  the existing line, so a gate log shows which checks carry a rebuild.
 - Added (m14.bin1, D351): `gust_algo::bin::BinPlan` sorts items into cells by a `u32` key on the GPU (clear, count,
   exclusive scan, scatter), with gather forms that carry a `u32`, `i32` or `f32` payload, and the kernels are in
   `gust_algo::bin_kernels`. Keys outside the cell range are skipped; the order inside a cell is unspecified.

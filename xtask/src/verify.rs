@@ -1706,18 +1706,34 @@ pub(crate) struct GpuSuitePin {
 /// slice's three `tests/differentiable.rs` tests and its one result line. [`GPU_ROUTE_PIN`] moved 798 over 82 to
 /// 801 over 83 by the same three and one. The merge gate's Gpu suite and a `GpuRoute` run on the RTX 5090 check both.
 ///
+/// Slice m14.indenc (2026-12-04): 776 over 80 became 790 over 81, the slice's delta over b9f0f3de.
+/// `HeadlessDevice::encode_dispatch_indirect` adds the new test file `tests/indirect_encoder.rs` (thirteen GPU tests,
+/// one `test result:` line) and one doc test (its example, on the doc-test line). The first build of the slice
+/// measured 789 over 81 on the RTX 5090 with twelve GPU tests (the Radeon 890M half is owed); the thirteenth was added
+/// in the fix round and counted, not measured, and the merge re-sums and measures it. [`GPU_ROUTE_PIN`] moved 789 over
+/// 81 to 803 over 82 in the same change.
+///
+/// Merge of m14.indenc onto main (2026-12-04): 788 over 82 became 802 over 83, main's measured count plus the
+/// slice's fourteen (thirteen `tests/indirect_encoder.rs` tests and one doc test) and its one result line.
+/// [`GPU_ROUTE_PIN`] moved 801 over 83 to 815 over 84 by the same fourteen and one. The merge gate's Gpu suite and a
+/// `GpuRoute` run on the RTX 5090 check both.
+///
 /// Slice m14.assertbatch (2026-12-05): 788 over 82 became 789 over 82. The slice adds one test to an existing file,
 /// `tests/encode_batch.rs` (a batch with no `GUST_DEBUG=1` kernel makes one submission and leases no pooled buffer),
 /// and no test file, so no `test result:` line. Its other tests are in `tests/debug_assert.rs`, which is `test = false`
 /// and counts in no plain run (ten tests now, seven before; the debug step names them in `DEBUG_GPU_TESTS`).
 /// Measured: the Gpu suite on the RTX 5090 printed 789 passed. The Radeon 890M half is owed.
 ///
+/// Main merged into m14.assertbatch (2026-12-05): main's 802 over 83 (m14.indenc merged) plus the slice's one
+/// `tests/encode_batch.rs` test is 803 over 83; [`GPU_ROUTE_PIN`] 815 over 84 plus one is 816 over 84. Counted
+/// here; the merge gate's Gpu suite and a `GpuRoute` run on the RTX 5090 measure both.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 789,
-    result_lines: 82,
+    passed: 803,
+    result_lines: 83,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -1764,6 +1780,11 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// 80 was measured on the RTX 5090; the render-use slice adds the ten tests the Gpu pin gained (two unit tests, one doc
 /// test, seven GPU tests) and its test file's `test result:` line. The `GpuRoute` suite run on the merge measures it.
 ///
+/// Slice m14.indenc (2026-12-04): 789 over 81 became 803 over 82, the slice's delta over b9f0f3de: the fourteen tests and
+/// the one test file the Gpu pin gained (thirteen GPU tests and one doc test). The first build of the slice measured 802
+/// over 82 on the RTX 5090 with twelve GPU tests; the thirteenth was added in the fix round and counted, not measured.
+/// The merge re-sums and measures it.
+///
 /// Recompute it on a hardware adapter at the commit to be merged:
 ///
 /// ```text
@@ -1779,8 +1800,8 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// Slice m14.assertbatch (2026-12-05): 801 over 83 became 802 over 83, the one test of `tests/encode_batch.rs` the Gpu
 /// pin gained (no new result line). Measured by the `GpuRoute` suite on the RTX 5090; the Radeon 890M half is owed.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 802,
-    result_lines: 83,
+    passed: 816,
+    result_lines: 84,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

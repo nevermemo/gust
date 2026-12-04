@@ -176,7 +176,11 @@ impl fmt::Display for Error {
             ),
             Self::IndirectArgsLayout(name) => write!(
                 formatter,
-                "indirect dispatch arguments must come from `create_indirect_buffer` with a non-empty struct of exactly three `u32` fields (x, y, z workgroups); got `{name}`",
+                "indirect dispatch arguments must come from `create_indirect_buffer` with a non-empty struct of exactly three `u32` fields (x, y, z workgroups); got `{name}` (`encode_dispatch_indirect`, native only, also takes a `u32` vector created with `RenderUse::INDIRECT`)",
+            ),
+            Self::IndirectArgsRange { offset, available } => write!(
+                formatter,
+                "the three `u32` words of indirect dispatch arguments at byte offset {offset} must start on a multiple of 4 and lie inside the buffer's {available} bytes",
             ),
             Self::IndirectBindingLength { parameter } => write!(
                 formatter,

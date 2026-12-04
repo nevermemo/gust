@@ -227,6 +227,7 @@ impl HeadlessDevice {
                             &mut encoder,
                             &prepared,
                             args,
+                            0,
                             "GUST staged graph indirect compute pass",
                             stamps_of(pass_index),
                         );

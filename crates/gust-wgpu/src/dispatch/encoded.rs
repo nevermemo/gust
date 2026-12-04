@@ -1,14 +1,26 @@
 //! Batches recorded into a caller's command encoder (m14.encb): [`HeadlessDevice::encode_batch`] and the
 //! [`EncodedJob`] it returns. [`HeadlessDevice::submit_batch`] is built from the same two steps.
+//! [`HeadlessDevice::encode_dispatch_indirect`] (m14.indenc, native only) records one indirect dispatch beside
+//! them and returns the same job.
 
 use crate::debug::PendingDebug;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{
+    BindGroupSlot, BufferBinding, GpuBuffer, encode::encode_indirect_pass, is_indirect_args_layout,
+    render,
+};
 use crate::{BufferDispatch, Error, HeadlessDevice, PassTimestamps, PreparedDispatch, WgpuJob};
+#[cfg(not(target_arch = "wasm32"))]
+use gust::{Access, GpuPod, ScalarKind, TypeLayoutKind};
 use std::sync::Mutex;
 #[cfg(target_arch = "wasm32")]
 use std::sync::{Arc, atomic::Ordering};
 
 /// The label of every pass `encode_batch` records.
 const BATCH_PASS_LABEL: &str = "GUST typed batched pass";
+/// The label of the pass `encode_dispatch_indirect` records.
+#[cfg(not(target_arch = "wasm32"))]
+const INDIRECT_PASS_LABEL: &str = "GUST encoded indirect compute pass";
 
 impl HeadlessDevice {
     /// Record a batch into `encoder`, as one compute pass when every dispatch is a `grid` dispatch and one pass per
@@ -120,6 +132,117 @@ impl HeadlessDevice {
         Ok(self.encoded_job(!prepared.is_empty()))
     }
 
+    /// Record one indirect compute dispatch into `encoder` as a compute pass of its own, and never submit it: the
+    /// workgroup counts are read on the GPU from three `u32` words of `args` at byte `args_offset`, which a kernel
+    /// wrote earlier in the same encoder (for example in an [`encode_batch`](Self::encode_batch) before this call) or
+    /// in an earlier submission. The returned [`EncodedJob`] and every rule of
+    /// [`encode_batch`](Self::encode_batch) (ordering, the job after your `queue.submit`, buffers kept alive until
+    /// it, an encoder GUST cannot check, the submission counter, no timed form) apply unchanged: this call submits
+    /// nothing and is not counted by [`gust_submissions`](Self::gust_submissions).
+    ///
+    /// ```no_run
+    /// # use gust_wgpu::{BufferDispatch, GpuVec, HeadlessDevice, RenderUse};
+    /// # fn frame(
+    /// #     device: &HeadlessDevice,
+    /// #     handle: &gust_wgpu::DeviceHandle,
+    /// #     writes_args: &[BufferDispatch<'_>],
+    /// #     consumer: &BufferDispatch<'_>,
+    /// # ) -> Result<(), gust_wgpu::Error> {
+    /// // Three words (x, y, z workgroups) that a kernel of `writes_args` fills with the count of this frame.
+    /// let args = GpuVec::<u32>::zeroed_with_use_on(handle, 3, RenderUse::INDIRECT)?;
+    /// let mut encoder = device
+    ///     .wgpu_device()
+    ///     .create_command_encoder(&gust_wgpu::wgpu::CommandEncoderDescriptor::default());
+    /// let a = device.encode_batch(&mut encoder, writes_args)?;
+    /// let b = device.encode_dispatch_indirect(&mut encoder, consumer, args.as_buffer(), 0)?;
+    /// let index = device.wgpu_queue().submit([encoder.finish()]);
+    /// let (a, b) = (a.submitted(&index), b.submitted(&index));
+    /// a.wait()?;
+    /// b.wait()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # The arguments buffer
+    ///
+    /// `args` is a buffer with the wgpu `INDIRECT` usage, non-empty, of element type `u32` or of exactly three `u32`
+    /// fields: a buffer from [`create_indirect_buffer`](Self::create_indirect_buffer), or a `GpuVec<u32>` created
+    /// with [`RenderUse::INDIRECT`](crate::RenderUse::INDIRECT) (a kernel writes that one as a plain `u32` array,
+    /// which a three-field buffer cannot be bound as). Anything else is [`Error::IndirectArgsLayout`]. `args_offset`
+    /// is in bytes and must be a multiple of 4, and its 12 bytes must lie inside the buffer's logical length (not the
+    /// pooled size class behind a `GpuVec`): otherwise [`Error::IndirectArgsRange`].
+    ///
+    /// # The dispatch
+    ///
+    /// `dispatch.element_count` and the extent are ignored; every binding must be bound with
+    /// [`independent_length`](BufferBinding::independent_length) and be non-empty. A binding without it is
+    /// [`Error::IndirectBindingLength`] when it holds one element and [`Error::BufferLength`] otherwise, because the
+    /// length check runs against a count of one first, as in a staged graph; an empty independent binding is
+    /// [`Error::IndependentLengthEmpty`]. A `pixel` kernel has no indirect form, no binding may be a
+    /// read-write binding of `args` ([`Error::AliasedBinding`]: wgpu refuses a usage scope that writes the buffer
+    /// the GPU reads as arguments; read-only use is fine) and `args` must be this device's
+    /// ([`Error::ForeignPersistentBuffer`]). The kernel and binding limits are checked as for a call, except the
+    /// workgroup count. A kernel built with `GUST_DEBUG=1` is refused ([`Error::DebugPath`]), and a kernel with a
+    /// texture or sampler parameter is not supported, as in a staged graph.
+    ///
+    /// # The count is not checked
+    ///
+    /// The host never sees the count, so GUST cannot bound it. With wgpu's default instance flags
+    /// (`InstanceFlags::VALIDATION_INDIRECT_CALL`) wgpu silently zeroes a dispatch that exceeds the device's
+    /// per-dimension workgroup limit on Vulkan (wgpu-core also needs `INDIRECT_EXECUTION` and `COMPUTE_SHADERS`
+    /// downlevel support); without them the count is unvalidated, so the kernel that writes `args` must clamp. A limit
+    /// lowered with `HeadlessDevice::with_limits` never applies to an indirect count. The kernel guards every access
+    /// to its bindings with their own lengths, because the elements it should run on are not known to the host. An
+    /// adapter without `INDIRECT_EXECUTION` is not checked for either (as in a staged graph); every native adapter
+    /// GUST runs on has it. A count of zero records the pass and runs no workgroup.
+    ///
+    /// # Errors leave the encoder alone
+    ///
+    /// Every check and the preparation (pipeline, bind group) run before the pass is recorded, so an `Err` leaves
+    /// `encoder` exactly as it was. Native only: the browser's indirect path is not measured yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn encode_dispatch_indirect<'device, A: GpuPod>(
+        &'device self,
+        encoder: &mut wgpu::CommandEncoder,
+        dispatch: &BufferDispatch<'_>,
+        args: &GpuBuffer<A>,
+        args_offset: u64,
+    ) -> Result<EncodedJob<'device>, Error> {
+        // A `pixel` kernel has no indirect form: this wins over every binding error below.
+        render::refuse_indirect(dispatch.kernel)?;
+        let args = BufferBinding::new(args, Access::ReadOnly);
+        self.check_indirect_args(&args, args_offset)?;
+        self.check_indirect_bindings(dispatch, &args)?;
+        // The count is irrelevant to the pipeline and the bind group: a nonzero placeholder, as in a staged graph.
+        let placeholder = BufferDispatch::new(dispatch.kernel, 1, dispatch.bindings);
+        let prepared = self.prepare_indirect(&placeholder, &BindGroupSlot::default())?;
+        for one in &prepared {
+            encode_indirect_pass(encoder, one, &args, args_offset, INDIRECT_PASS_LABEL, None);
+        }
+        Ok(self.encoded_job(!prepared.is_empty()))
+    }
+
+    /// The arguments buffer's own checks of `encode_dispatch_indirect`: this device's, the `INDIRECT` usage and a
+    /// `u32` or three-`u32` element, and the 12 bytes at `offset` inside the logical length on a 4-byte boundary.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn check_indirect_args(&self, args: &BufferBinding<'_>, offset: u64) -> Result<(), Error> {
+        if args.device_id != self.id {
+            return Err(Error::ForeignPersistentBuffer);
+        }
+        let words = matches!(args.layout.kind, TypeLayoutKind::Scalar(ScalarKind::U32));
+        let usable = args.buffer().usage().contains(wgpu::BufferUsages::INDIRECT)
+            && (words || is_indirect_args_layout(args.layout));
+        if !usable || args.len == 0 {
+            return Err(Error::IndirectArgsLayout(args.layout.name));
+        }
+        let available = args.byte_len();
+        if !offset.is_multiple_of(4) || !offset.checked_add(12).is_some_and(|end| end <= available)
+        {
+            return Err(Error::IndirectArgsRange { offset, available });
+        }
+        Ok(())
+    }
+
     /// The one place a batch's passes are recorded: `encode_batch`, `submit_batch` and the read-back forms all end
     /// here.
     pub(crate) fn record_prepared(
@@ -166,8 +289,8 @@ impl HeadlessDevice {
     }
 }
 
-/// A batch recorded into a caller's encoder by [`HeadlessDevice::encode_batch`], waiting for the caller's
-/// submission. Call [`submitted`](Self::submitted) with that submission's index to get the job.
+/// A batch recorded into a caller's encoder by [`HeadlessDevice::encode_batch`] (or one indirect dispatch recorded by
+/// `HeadlessDevice::encode_dispatch_indirect`, native only), waiting for the caller's submission. Call [`submitted`](Self::submitted) with that submission's index to get the job.
 ///
 /// Dropping it, or the encoder, without a submission records nothing anywhere else: no job exists and nothing runs.
 #[must_use = "call `submitted` with the index of the submission that carries the encoder"]

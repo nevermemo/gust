@@ -634,3 +634,44 @@ fn a_pending_read_refuses_another_device() {
     let pending = device.submit_batch_read(&[], &[], &source).unwrap();
     assert_eq!(pending.wait(&device).unwrap(), ramp(N));
 }
+
+/// A batch of three dispatches with no `GUST_DEBUG=1` kernel is what it was before debug batches (m14.assertbatch):
+/// one counted submission, no debug buffer leased (the pool makes no allocation of its own), no report, and
+/// `encode_batch` records without submitting.
+#[test]
+fn a_batch_without_a_debug_kernel_makes_one_submission_and_no_report() {
+    let device = device_logged("encode_batch no debug");
+    let input = ramp(N);
+    let (a, b, c) = (
+        buffer(&device, "a", &input),
+        zeros(&device, "b"),
+        zeros(&device, "c"),
+    );
+    let (first, second) = (add_one_bindings(&a, &b), add_one_bindings(&b, &c));
+    let batch = [
+        BufferDispatch::new(&ADD_ONE, N, &first),
+        BufferDispatch::new(&ADD_ONE, N, &second),
+        BufferDispatch::new(&ADD_ONE, N, &first),
+    ];
+    let pool_before = device.buffer_pool_stats();
+    let counted = device.gust_submissions();
+    device.submit_batch(&batch).unwrap().wait().unwrap();
+    assert_eq!(device.gust_submissions(), counted + 1);
+    let mut encoder = new_encoder(&device);
+    let job = device.encode_batch(&mut encoder, &batch).unwrap();
+    assert_eq!(
+        device.gust_submissions(),
+        counted + 1,
+        "encode_batch submits nothing"
+    );
+    let index = device.wgpu_queue().submit([encoder.finish()]);
+    job.submitted(&index).wait().unwrap();
+    assert_eq!(
+        device.buffer_pool_stats(),
+        pool_before,
+        "no pooled buffer was leased"
+    );
+    assert!(device.take_debug_launches().is_empty());
+    assert!(device.take_debug_reports().is_empty());
+    assert_eq!(read(&device, &c), plus(&input, 2));
+}

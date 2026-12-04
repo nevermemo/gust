@@ -147,7 +147,7 @@ impl HeadlessDevice {
             bind_groups_made: AtomicU64::new(0),
             pool: BufferPool::new(),
             submissions: AtomicU64::new(0),
-            debug_reports: Mutex::new(Vec::new()),
+            debug: crate::debug::DebugState::default(),
             #[cfg(all(feature = "spirv-route", not(target_arch = "wasm32")))]
             route_events: Mutex::new(Vec::new()),
         }

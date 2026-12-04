@@ -465,14 +465,15 @@ pub enum Error {
         adapter: String,
     },
     /// A kernel built with `GUST_DEBUG=1` (it has a hidden debug buffer) was launched through a path that does not
-    /// bind that buffer: a debug kernel runs through `submit_batch` and the typed calls built on it, as a single
-    /// blocking dispatch (slice m14.g3a1).
+    /// bind that buffer: a debug kernel runs through `submit_batch` (and `dispatch_batch` and the typed calls built on
+    /// it) and `encode_batch`, in a batch of any length (slices m14.g3a1 and m14.assertbatch). The prepared batches,
+    /// `encode_batch_read` and `submit_batch_read`, the timed batch, staged graphs and frame stages refuse it.
     DebugPath {
         /// The kernel's `module::name`.
         kernel: String,
     },
-    /// A batch of `dispatches` other than one included a kernel built with `GUST_DEBUG=1`: a debug kernel runs as a
-    /// single dispatch in this slice.
+    /// Not returned any more: since slice m14.assertbatch a batch of any number of dispatches may include a kernel
+    /// built with `GUST_DEBUG=1`. The variant stays so that code that matches it still compiles.
     DebugBatch {
         /// The number of dispatches in the batch.
         dispatches: usize,

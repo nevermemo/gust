@@ -1,7 +1,9 @@
 use crate::Error;
 #[cfg(doc)]
 use crate::HeadlessDevice;
+use crate::debug::PendingDebug;
 use gust::JobStatus;
+use std::sync::Mutex;
 #[cfg(target_arch = "wasm32")]
 use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
@@ -62,6 +64,10 @@ pub struct WgpuJob<'device> {
     pub(crate) device: &'device wgpu::Device,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) submission: Option<wgpu::SubmissionIndex>,
+    /// The debug buffers of an `encode_batch` that included `GUST_DEBUG=1` kernels, read by the first `wait` (and
+    /// then `None`). Always `None` for the job of `submit_batch`, which reads its own.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) debug: Mutex<Option<PendingDebug<'device>>>,
     /// Set by the `on_submitted_work_done` callback of this job's submission (`true` from the start for a job that
     /// submitted nothing). An `Arc<AtomicBool>` is `Send + Sync` and the callback must be `Send`; the field exists on
     /// `wasm32` only, so the auto traits of `WgpuJob` on native are what they were.
@@ -113,6 +119,14 @@ impl WgpuJob<'_> {
 
     /// Wait indefinitely for this submission, without waiting for later work.
     ///
+    /// # Debug reports
+    ///
+    /// The job of an [`encode_batch`](HeadlessDevice::encode_batch) that included kernels built with `GUST_DEBUG=1`
+    /// reads and decodes their debug buffers here, once, right after the submission has completed, and keeps the
+    /// reports on the device ([`take_debug_launches`](HeadlessDevice::take_debug_launches)). A job that is dropped
+    /// without `wait`, or only polled with [`status`](WgpuJob::status) or [`wait_timeout`](WgpuJob::wait_timeout),
+    /// loses its reports. The job of `submit_batch` has already read them.
+    ///
     /// # On `wasm32` this returns an error
     ///
     /// The browser cannot block, so on `wasm32` this always returns [`Error::WouldBlock`], never `Ok`, even for a job
@@ -126,7 +140,15 @@ impl WgpuJob<'_> {
             Err(Error::WouldBlock("wait"))
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.poll_with_timeout(None).map(|_| ())
+        {
+            self.poll_with_timeout(None)?;
+            let pending = self
+                .debug
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            pending.map_or(Ok(()), PendingDebug::collect)
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

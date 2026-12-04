@@ -16,10 +16,24 @@ mod common;
 
 use gust::Extent;
 use gust::cpu::CpuDevice;
-use gust_wgpu::{BufferBinding, BufferDispatch, Error, GpuBufferAccess, HeadlessDevice};
+use gust_wgpu::{
+    BufferBinding, BufferDispatch, DebugLaunch, Error, GpuBuffer, GpuBufferAccess, HeadlessDevice,
+    StagedGraph,
+};
 
 #[gust::gpu_module]
 mod assertions {
+    /// Copies `input + 1` to `out`, with no assert (a kernel with no hidden buffer, even with the switch on).
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn add_one(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        out[i] = input[i] + 1u32;
+    }
+
     /// Copies `input + 1` to `out`, asserting each input is below 100.
     #[kernel(workgroup_size(1, 1, 1))]
     pub fn below_hundred(
@@ -293,57 +307,330 @@ fn a_two_dimensional_launch_reports_x_and_y() {
     }));
 }
 
-#[test]
-fn a_debug_kernel_runs_as_a_single_dispatch_only() {
-    let device = common::device();
-    let values = input_values();
-    let input = device.create_typed_buffer("assert input", &values, GpuBufferAccess::ReadOnly);
-    let out = device.create_typed_buffer(
-        "assert out",
-        &vec![0u32; values.len()],
-        GpuBufferAccess::ReadWrite,
+/// An input buffer and `outs` output buffers of the length of `values`, for a batch that writes each output.
+fn buffers(
+    device: &HeadlessDevice,
+    values: &[u32],
+    outs: usize,
+) -> (GpuBuffer<u32>, Vec<GpuBuffer<u32>>) {
+    let input = device.create_typed_buffer("assert input", values, GpuBufferAccess::ReadOnly);
+    let outs = (0..outs)
+        .map(|_| {
+            device.create_typed_buffer(
+                "assert out",
+                &vec![0u32; values.len()],
+                GpuBufferAccess::ReadWrite,
+            )
+        })
+        .collect();
+    (input, outs)
+}
+
+/// The bindings of a dispatch of the kernels above: `input` read, `out` written.
+fn pair<'a>(input: &'a GpuBuffer<u32>, out: &'a GpuBuffer<u32>) -> [BufferBinding<'a>; 2] {
+    [
+        BufferBinding::read_only(input),
+        BufferBinding::read_write(out),
+    ]
+}
+
+/// Checks that `launch` is the report of `kernel` at `dispatch` of `batch`, that it failed at exactly `elements` (in
+/// the report's order), and that every failure names the assert whose text starts at `needle` in this file.
+fn check_launch(
+    launch: &DebugLaunch,
+    (batch, dispatch): (u64, usize),
+    kernel: &str,
+    elements: &[[u32; 3]],
+    needle: &str,
+) {
+    assert_eq!(
+        (launch.batch, launch.dispatch),
+        (batch, dispatch),
+        "{launch}"
     );
-    let bindings = [
-        BufferBinding::read_only(&input),
-        BufferBinding::read_write(&out),
+    assert!(launch.report.kernel.ends_with(kernel), "{launch}");
+    assert_eq!(launch.report.attempts, elements.len() as u32, "{launch}");
+    let found: Vec<[u32; 3]> = launch
+        .report
+        .faults
+        .iter()
+        .map(|fault| fault.element)
+        .collect();
+    assert_eq!(found, elements, "{launch}");
+    let (line, column) = position_of(needle);
+    for fault in &launch.report.faults {
+        assert_eq!((fault.site.line, fault.site.column), (line, column));
+        assert_eq!(fault.site.file, "crates/gust-wgpu/tests/debug_assert.rs");
+        assert!(fault.to_string().contains("GUST-R0003"));
+    }
+}
+
+/// Three dispatches of debug kernels in one `submit_batch`: the middle one fails for some elements, the others pass.
+/// Each has a buffer of its own, so the report of the middle one is its alone, with its dispatch index.
+#[test]
+fn a_batch_of_three_debug_dispatches_reports_the_failing_middle_one() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let values = input_values();
+    let (input, outs) = buffers(&device, &values, 3);
+    let kernels = [
+        &assertions::below_thousand::DESCRIPTOR,
+        &assertions::below_hundred::DESCRIPTOR,
+        &assertions::below_thousand::DESCRIPTOR,
     ];
-    let kernel = &assertions::below_thousand::DESCRIPTOR;
-    let dispatch = BufferDispatch::new(kernel, COUNT, &bindings);
-    let two = device.submit_batch(&[dispatch, dispatch]);
+    let bindings: Vec<_> = outs.iter().map(|out| pair(&input, out)).collect();
+    let batch: Vec<_> = kernels
+        .iter()
+        .zip(&bindings)
+        .map(|(kernel, bindings)| BufferDispatch::new(kernel, COUNT, bindings))
+        .collect();
+    device.submit_batch(&batch).unwrap().wait().unwrap();
+    let expected: Vec<u32> = values.iter().map(|value| value + 1).collect();
+    for out in &outs {
+        assert_eq!(device.read_typed_buffer(out).unwrap(), expected);
+    }
+    let launches = device.take_debug_launches();
     if !debug_build() {
-        // Without the switch the kernel is an ordinary one and a batch of two is not a debug batch (its own rules apply).
-        drop(two);
+        assert!(
+            launches.is_empty(),
+            "no debug build, no report: {launches:?}"
+        );
         return;
     }
+    assert_eq!(launches.len(), 3, "one report per debug dispatch");
+    for launch in &launches {
+        eprintln!("debug_assert batch report: {launch}");
+    }
+    check_launch(
+        &launches[1],
+        (0, 1),
+        "below_hundred",
+        &[[5, 0, 0], [11, 0, 0]],
+        "gpu_assert!(input[i] < 100u32);",
+    );
+    for (launch, dispatch) in [(&launches[0], 0), (&launches[2], 2)] {
+        assert_eq!((launch.batch, launch.dispatch), (0, dispatch));
+        assert!(launch.report.is_clean(), "{launch}");
+        assert!(launch.report.kernel.ends_with("below_thousand"));
+    }
     assert!(
-        matches!(two.err(), Some(Error::DebugBatch { dispatches: 2 })),
-        "two dispatches"
+        device.take_debug_launches().is_empty(),
+        "taking empties the list"
     );
 }
 
+/// Two debug kernels that both fail, with a plain kernel and a pass of the caller's between them, recorded by two
+/// `encode_batch` calls into one encoder and sent in one submission: nothing is submitted or read before the jobs are
+/// waited for, and each job reports its own batch.
 #[test]
-fn the_launch_paths_that_cannot_bind_the_debug_buffer_name_it() {
+fn encode_batch_reports_two_failing_debug_kernels_after_the_jobs_wait() {
     let device = common::device();
-    let values = input_values();
-    let input = device.create_typed_buffer("assert input", &values, GpuBufferAccess::ReadOnly);
-    let out = device.create_typed_buffer(
-        "assert out",
-        &vec![0u32; values.len()],
-        GpuBufferAccess::ReadWrite,
-    );
-    let bindings = [
-        BufferBinding::read_only(&input),
-        BufferBinding::read_write(&out),
-    ];
-    let dispatch = BufferDispatch::new(&assertions::below_thousand::DESCRIPTOR, COUNT, &bindings);
-    let timed = device.dispatch_batch_timed(&[dispatch]);
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let first_values = input_values();
+    let second_values: Vec<u32> = (0..COUNT)
+        .map(|i| if i == 3 || i == 13 { 70 } else { i })
+        .collect();
+    let (first_input, first_outs) = buffers(&device, &first_values, 2);
+    let (second_input, second_outs) = buffers(&device, &second_values, 1);
+    let plain = pair(&first_input, &first_outs[0]);
+    let hundred = pair(&first_input, &first_outs[1]);
+    let fifty = pair(&second_input, &second_outs[0]);
+    let scratch = device.wgpu_device().create_buffer(&wgpu::BufferDescriptor {
+        label: Some("assert scratch"),
+        size: 256,
+        usage: wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     let mut encoder = device
         .wgpu_device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    let encoded = device.encode_batch(&mut encoder, &[dispatch]);
+    let before = device.gust_submissions();
+    let first = device
+        .encode_batch(
+            &mut encoder,
+            &[
+                BufferDispatch::new(&assertions::add_one::DESCRIPTOR, COUNT, &plain),
+                BufferDispatch::new(&assertions::below_hundred::DESCRIPTOR, COUNT, &hundred),
+            ],
+        )
+        .unwrap();
+    encoder.clear_buffer(&scratch, 0, None);
+    let second = device
+        .encode_batch(
+            &mut encoder,
+            &[BufferDispatch::new_extent(
+                &assertions::below_fifty_2d::DESCRIPTOR,
+                Extent::new(4, 4, 1),
+                &fifty,
+            )],
+        )
+        .unwrap();
+    assert_eq!(
+        device.gust_submissions(),
+        before,
+        "encoding submits nothing"
+    );
+    assert!(
+        device.take_debug_launches().is_empty(),
+        "nothing is read before a wait"
+    );
+    let index = device.wgpu_queue().submit([encoder.finish()]);
+    let (first, second) = (first.submitted(&index), second.submitted(&index));
+    // The second job waits first: the reports come in the order of the waits, and carry the batch numbers of the
+    // order of the `encode_batch` calls.
+    second.wait().unwrap();
+    first.wait().unwrap();
+    first.wait().unwrap();
+    let expected: Vec<u32> = first_values.iter().map(|value| value + 1).collect();
+    assert_eq!(device.read_typed_buffer(&first_outs[0]).unwrap(), expected);
+    assert_eq!(device.read_typed_buffer(&first_outs[1]).unwrap(), expected);
+    let launches = device.take_debug_launches();
+    if !debug_build() {
+        assert!(
+            launches.is_empty(),
+            "no debug build, no report: {launches:?}"
+        );
+        return;
+    }
+    assert_eq!(
+        launches.len(),
+        2,
+        "a second wait on a job reads nothing again"
+    );
+    for launch in &launches {
+        eprintln!("debug_assert encode report: {launch}");
+    }
+    check_launch(
+        &launches[0],
+        (1, 0),
+        "below_fifty_2d",
+        &[[1, 3, 0], [3, 0, 0]],
+        "gpu_assert!(input[i] < 50u32);",
+    );
+    check_launch(
+        &launches[1],
+        (0, 1),
+        "below_hundred",
+        &[[5, 0, 0], [11, 0, 0]],
+        "gpu_assert!(input[i] < 100u32);",
+    );
+}
+
+/// A frame loop: every frame encodes a batch with a debug kernel, submits it and waits, and the failures change from
+/// frame to frame (two, none, then two others). Nothing carries over, and the batch numbers count the frames.
+#[test]
+fn a_frame_loop_reports_the_failures_of_each_frame_only() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let frames: [&[(usize, u32)]; 3] = [&[(5, 500), (11, 900)], &[], &[(2, 400), (15, 100)]];
+    let expected_elements: [&[[u32; 3]]; 3] =
+        [&[[5, 0, 0], [11, 0, 0]], &[], &[[2, 0, 0], [15, 0, 0]]];
+    for (frame, (changes, expected)) in frames.iter().zip(expected_elements).enumerate() {
+        let mut values: Vec<u32> = (0..COUNT).collect();
+        for (at, value) in *changes {
+            values[*at] = *value;
+        }
+        let (input, outs) = buffers(&device, &values, 1);
+        let bindings = pair(&input, &outs[0]);
+        let mut encoder = device
+            .wgpu_device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let job = device
+            .encode_batch(
+                &mut encoder,
+                &[BufferDispatch::new(
+                    &assertions::below_hundred::DESCRIPTOR,
+                    COUNT,
+                    &bindings,
+                )],
+            )
+            .unwrap();
+        let index = device.wgpu_queue().submit([encoder.finish()]);
+        job.submitted(&index).wait().unwrap();
+        let launches = device.take_debug_launches();
+        if !debug_build() {
+            assert!(launches.is_empty());
+            continue;
+        }
+        assert_eq!(launches.len(), 1, "frame {frame}");
+        eprintln!("debug_assert frame {frame}: {}", launches[0]);
+        check_launch(
+            &launches[0],
+            (frame as u64, 0),
+            "below_hundred",
+            expected,
+            "gpu_assert!(input[i] < 100u32);",
+        );
+    }
+}
+
+/// `take_debug_reports` of a single dispatch is what it was before batches: one report per dispatch, oldest first, the
+/// list emptied by the call; and the launch of the same kind of run holds an equal report.
+#[test]
+fn take_debug_reports_keeps_its_behaviour_for_a_single_dispatch() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let values = input_values();
+    let (written, reports) = run(&device, &assertions::below_hundred::DESCRIPTOR, &values);
+    let expected: Vec<u32> = values.iter().map(|value| value + 1).collect();
+    assert_eq!(written, expected);
+    if !debug_build() {
+        assert!(reports.is_empty());
+        return;
+    }
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].attempts, FAILING.len() as u32);
+    assert!(
+        device.take_debug_reports().is_empty(),
+        "the call emptied the list"
+    );
+    let (input, outs) = buffers(&device, &values, 1);
+    let bindings = pair(&input, &outs[0]);
+    device
+        .submit_batch(&[BufferDispatch::new(
+            &assertions::below_hundred::DESCRIPTOR,
+            COUNT,
+            &bindings,
+        )])
+        .unwrap()
+        .wait()
+        .unwrap();
+    let launches = device.take_debug_launches();
+    assert_eq!(launches.len(), 1);
+    assert_eq!((launches[0].batch, launches[0].dispatch), (1, 0));
+    assert_eq!(
+        launches[0].report, reports[0],
+        "the same report as take_debug_reports gave"
+    );
+    assert!(launches[0].to_string().starts_with("batch 1, dispatch 0: "));
+    assert!(device.take_debug_reports().is_empty());
+}
+
+/// The launch paths that still cannot bind the debug buffer name it, each with the error it had before batches.
+#[test]
+fn the_launch_paths_that_cannot_bind_the_debug_buffer_still_name_it() {
+    let device = common::device();
+    let values = input_values();
+    let (input, outs) = buffers(&device, &values, 1);
+    let bindings = pair(&input, &outs[0]);
+    let dispatch = BufferDispatch::new(&assertions::below_thousand::DESCRIPTOR, COUNT, &bindings);
+    let timed = device.dispatch_batch_timed(&[dispatch]);
+    let prepared = device.prepare_batch(&[dispatch]);
+    let submitted_read = device.submit_batch_read(&[dispatch], &[], &outs[0]);
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let encoded_read = device.encode_batch_read(&mut encoder, &[dispatch], &[], &outs[0]);
+    let call = assertions::below_thousand::call(COUNT, &input, &outs[0]);
+    let mut graph = StagedGraph::new();
+    graph.run(&call);
+    let staged = device.execute_graph(&graph);
     if !debug_build() {
         assert!(timed.is_ok());
-        assert!(encoded.is_ok());
+        assert!(prepared.is_ok());
+        assert!(submitted_read.is_ok());
+        assert!(encoded_read.is_ok());
+        assert!(staged.is_ok());
         return;
     }
     assert!(
@@ -351,7 +638,19 @@ fn the_launch_paths_that_cannot_bind_the_debug_buffer_name_it() {
         "dispatch_batch_timed"
     );
     assert!(
-        matches!(encoded.err(), Some(Error::DebugPath { .. })),
-        "encode_batch"
+        matches!(prepared.err(), Some(Error::DebugPath { .. })),
+        "prepare_batch"
+    );
+    assert!(
+        matches!(submitted_read.err(), Some(Error::DebugPath { .. })),
+        "submit_batch_read"
+    );
+    assert!(
+        matches!(encoded_read.err(), Some(Error::DebugPath { .. })),
+        "encode_batch_read"
+    );
+    assert!(
+        matches!(staged.err(), Some(Error::DebugPath { .. })),
+        "execute_graph"
     );
 }

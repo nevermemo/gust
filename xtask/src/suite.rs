@@ -645,14 +645,17 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 9] = [
     "--show-output",
 ];
 /// The tests of `tests/debug_assert.rs`, each of which must pass under `GUST_DEBUG=1`.
-pub(crate) const DEBUG_GPU_TESTS: [&str; 7] = [
+pub(crate) const DEBUG_GPU_TESTS: [&str; 10] = [
     "a_failing_assert_reports_its_site_and_element",
     "a_passing_assert_reports_nothing",
     "the_cpu_twin_panics_on_a_failing_element_like_assert",
     "more_failures_than_the_buffer_holds_are_counted_and_the_rest_not_recorded",
     "a_two_dimensional_launch_reports_x_and_y",
-    "a_debug_kernel_runs_as_a_single_dispatch_only",
-    "the_launch_paths_that_cannot_bind_the_debug_buffer_name_it",
+    "a_batch_of_three_debug_dispatches_reports_the_failing_middle_one",
+    "encode_batch_reports_two_failing_debug_kernels_after_the_jobs_wait",
+    "a_frame_loop_reports_the_failures_of_each_frame_only",
+    "take_debug_reports_keeps_its_behaviour_for_a_single_dispatch",
+    "the_launch_paths_that_cannot_bind_the_debug_buffer_still_name_it",
 ];
 /// The beginning of the run-time report line a failing assert prints (GUST-R0003): present only if the switch was on.
 pub(crate) const DEBUG_GPU_REPORT_LINE: &str = "GUST-R0003 assertion failed";

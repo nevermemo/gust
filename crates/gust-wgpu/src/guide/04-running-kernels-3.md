@@ -59,6 +59,23 @@ when you submit: several steps can go into one encoder, and an encoder you drop 
 `pair.set_steps(pair.steps().wrapping_sub(1))`. A step over an empty batch records nothing but still flips the pair. A `PairedBatch` must be used with the pair it was built from; GUST does not check it.
 The same `DoubleBuffer` pairs the CPU twin's buffers, so a twin loop follows the very rule the device follows.
 
+## `gpu_assert!` in a batch or a frame
+
+A kernel built with `GUST_DEBUG=1` that has a `gpu_assert!` can be one of any number of dispatches in `submit_batch`,
+`dispatch_batch` and `encode_batch`. The device gives each such dispatch a pooled debug buffer of its own, binds it as the
+kernel's hidden last parameter, and reads and decodes it after the batch has run. `submit_batch` reads after its own wait.
+`encode_batch` hands the buffers to the `EncodedJob`, and the job that `submitted(&index)` returns reads them in
+`wait()`: **a job dropped without `wait` loses its reports.** Take the reports with `device.take_debug_launches()`, one
+`DebugLaunch` per debug dispatch, each with the `dispatch` index in your slice, the `batch` number (debug batches this
+device has submitted or encoded, from 0, in the order of the calls) and the `DebugReport` with its GUST-R0003 lines;
+`take_debug_reports()` gives the reports alone. Every frame leases fresh buffers, so a frame never sees the failures of
+the one before. With `GUST_DEBUG` unset nothing of this exists: the kernels, the bindings and the submissions are what
+they were.
+
+Not yet (each still returns `Error::DebugPath`): `prepare_batch` and so `encode_prepared`, `submit_prepared` and
+`PairedBatch`; `encode_batch_read` and `submit_batch_read`; `dispatch_batch_timed`; `StagedGraph` nodes; the stages of
+`gpu_task!` and `gpu_batch!` frames. A wasm32 build refuses a debug kernel with `Error::DebugUnsupported`.
+
 ## Staged graphs
 
 `StagedGraph` is a graph of uploads, dispatches and read-backs, for programs that mix them. A node is an

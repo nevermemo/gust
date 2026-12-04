@@ -7,6 +7,13 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m14.assertbatch, provisional D344): `gpu_assert!` kernels built with `GUST_DEBUG=1` can be any number of the
+  dispatches of `HeadlessDevice::submit_batch`, `dispatch_batch` and `encode_batch`, each with a debug buffer of its
+  own. `gust_wgpu::DebugLaunch` (the report of one dispatch with its dispatch index and batch number) and
+  `HeadlessDevice::take_debug_launches` are new; `take_debug_reports` is unchanged. A job from `encode_batch` reads its
+  reports in `WgpuJob::wait`, and a job dropped without it loses them. `Error::DebugBatch` is no longer returned (the
+  variant stays); the prepared batches, the read-back batches, the timed batch and staged graphs still refuse a debug
+  kernel with `Error::DebugPath`. Nothing changes with `GUST_DEBUG` unset.
 - Added (m15.adsupport, D353): `#[differentiable]` on a plain helper of a `#[gpu_module]` writes the helper as
   `[Differentiable]` Slang with `[MaxIters(n)]` on its literal-range loops, so slangc can differentiate it. There
   is no Rust gradient call yet. New diagnostics GUST-E0770 and GUST-E0818. Provisional (D344).

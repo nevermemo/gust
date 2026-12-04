@@ -20,6 +20,9 @@ use crate::{
     workspace::{EXAMPLES, NO_EXPORT_EXAMPLES, changed_paths, workspace_root, workspace_test_args},
 };
 
+mod dual;
+pub(crate) use dual::*;
+
 /// The cargo calls of `check-feature reflection` after the native helper is built (the
 /// Reflect suite). Kept as data so a test can require `--locked` on each.
 pub(crate) const REFLECTION_TESTS: &[&[&str]] = &[
@@ -1127,7 +1130,7 @@ fn select_changed_checks(paths: &[String]) -> Vec<ChangedCheck> {
     }
     if fixture(&["par_for", "grid"])
         || any(&[
-            "crates/gust/src/dispatch.rs",
+            "crates/gust/src/dispatch",
             "crates/gust-macros/src/par_for.rs",
             "crates/gust-macros/src/tests/par_for.rs",
             "crates/gust-macros/src/tests/grid.rs",
@@ -1571,9 +1574,6 @@ pub(crate) fn self_test() -> Result<(), String> {
     println!("PASS: xtask command capture and tool lookup work.");
     Ok(())
 }
-
-mod dual;
-pub(crate) use dual::*;
 
 /// `$CARGO_HOME`, or `~/.cargo`.
 pub(crate) fn cargo_home() -> Option<PathBuf> {

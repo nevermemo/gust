@@ -73,7 +73,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use crate::{process::PROFILE_VARIABLE, validation::sha256_hex, workspace::workspace_root};
@@ -358,6 +358,14 @@ fn timed<T>(step: &str, run: impl FnOnce() -> Result<T, String>) -> Result<T, St
         started.elapsed().as_secs()
     );
     outcome
+}
+
+/// The line an E6 case prints: `text` as it always was, then the wall seconds of the case's `cargo` call.
+fn e6_line(id: &str, text: &str, took: Duration) -> String {
+    format!(
+        "check-precompiled E6 {id}: {text} (took {:.1} s)",
+        took.as_secs_f64()
+    )
 }
 
 /// [`check_precompiled`] returning the pass summary (the E steps and the adapter they ran on) instead of printing

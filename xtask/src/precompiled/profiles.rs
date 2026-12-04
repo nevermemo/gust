@@ -1,8 +1,8 @@
 //! E6k to E6o: the profile grammar `<target>[+<capability>]*` as `app` is built under it.
 
-use std::fs;
+use std::{fs, time::Instant};
 
-use super::{PRECOMPILED_DIR, fixture::Fixture};
+use super::{PRECOMPILED_DIR, e6_line, fixture::Fixture};
 use crate::{
     process::{PROFILE_VARIABLE, run_capture_in},
     ui::{Expectation, judge, parse_expectation},
@@ -156,11 +156,13 @@ pub(super) fn e6_profile_values(
     for case in e6_profile_cases() {
         let args = e6_profile_args(&manifest, target_dir);
         let arguments: Vec<&str> = args.iter().map(String::as_str).collect();
+        let started = Instant::now();
         let output = run_capture_in(
             &mut fixture.cargo_under_profile(&arguments, case.value),
             "check-precompiled E6",
             "cargo",
         )?;
+        let took = started.elapsed();
         let found = e6_profile_problems(
             &case,
             Some(&expectation),
@@ -173,9 +175,8 @@ pub(super) fn e6_profile_values(
             E6ProfileOutcome::Compiles => "compiled",
             E6ProfileOutcome::Refused => "refused",
         };
-        println!(
-            "check-precompiled E6 {}: {} ({PROFILE_VARIABLE}={}): {}",
-            case.id,
+        let text = format!(
+            "{} ({PROFILE_VARIABLE}={}): {}",
             args.join(" ").replace(target_dir, "<scratch-target>"),
             case.value,
             if found.is_empty() {
@@ -184,6 +185,7 @@ pub(super) fn e6_profile_values(
                 "NOT AS EXPECTED"
             }
         );
+        println!("{}", e6_line(case.id, &text, took));
         lines.push(format!("{} {shown}", case.id));
         problems.extend(found);
     }

@@ -10,13 +10,15 @@ use std::fmt;
 use gust::{Access, GpuPod, LengthRule, Resource};
 
 use crate::{
-    BufferBinding, DeviceHandle, Error, GpuBuffer, HeadlessDevice, default_device, pool::Fill,
+    BufferBinding, DeviceHandle, Error, GpuBuffer, HeadlessDevice, RenderUse, default_device,
+    pool::Fill,
 };
 
 /// A vector of `T` resident on one device, taken from that device's buffer pool and returned to it on drop.
 ///
 /// Create it with [`from_slice`](Self::from_slice) or [`zeroed`](Self::zeroed) (the
-/// [default device](crate::default_device)) or their `_on` forms (a device you hold), read it back with
+/// [default device](crate::default_device)) or their `_on` forms (a device you hold; the `_with_use_on` forms add the
+/// vertex, index and indirect-draw uses of a [`RenderUse`](crate::RenderUse)), read it back with
 #[cfg_attr(not(target_arch = "wasm32"), doc = "[`to_vec`](Self::to_vec)")]
 #[cfg_attr(target_arch = "wasm32", doc = "`to_vec`")]
 /// or [`to_vec_async`](Self::to_vec_async), and pass `&gpu_vec` where a typed call takes a
@@ -99,6 +101,45 @@ impl<T: GpuPod> GpuVec<T> {
             buffer,
             device: DeviceHandle::clone(device),
         })
+    }
+
+    /// [`from_slice_on`](Self::from_slice_on) for a vector the render pass binds too: the buffer also has the uses of
+    /// `render` (see [`RenderUse`] for the draw-argument layout, the pass rules and the browser notes). Pooled reuse is
+    /// per usage: the buffer comes from, and returns to, the idle list of exactly these uses. The errors are those of
+    /// `from_slice_on`.
+    pub fn from_slice_with_use_on(
+        device: &DeviceHandle,
+        values: &[T],
+        render: RenderUse,
+    ) -> Result<Self, Error> {
+        check_len(values.len())?;
+        let buffer =
+            device.pooled_buffer_with("GpuVec", values.len(), Fill::Values(values), render)?;
+        Ok(Self {
+            buffer,
+            device: DeviceHandle::clone(device),
+        })
+    }
+
+    /// [`zeroed_on`](Self::zeroed_on) for a vector the render pass binds too, as
+    /// [`from_slice_with_use_on`](Self::from_slice_with_use_on) describes. A recycled allocation is cleared in a
+    /// submission of its own before this returns.
+    pub fn zeroed_with_use_on(
+        device: &DeviceHandle,
+        len: u32,
+        render: RenderUse,
+    ) -> Result<Self, Error> {
+        let buffer = device.pooled_buffer_with("GpuVec", len as usize, Fill::Zeroed, render)?;
+        Ok(Self {
+            buffer,
+            device: DeviceHandle::clone(device),
+        })
+    }
+
+    /// The render-pass uses this vector was created with: [`RenderUse::NONE`] for every vector from `from_slice`,
+    /// `from_slice_on`, `zeroed` and `zeroed_on`.
+    pub fn render_use(&self) -> RenderUse {
+        RenderUse::of_usages(self.buffer.as_wgpu_buffer().usage())
     }
 
     /// The number of elements.

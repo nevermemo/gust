@@ -12,6 +12,11 @@ breaks existing code bumps the minor version, and the promise is described in th
   `gust_wgpu::PairedBatch` alternates two prepared halves, and `gust::DoubleBuffer` holds ping-pong state. GUST's
   checks, pipelines and bind groups are built once; wgpu still records the compute passes each frame. Nothing
   existing changes.
+- Added (m14.renderuse; D229): `RenderUse` (`NONE`, `VERTEX`, `INDEX`, `INDIRECT`, combined with `|`), and
+  `GpuVec::from_slice_with_use_on`, `GpuVec::zeroed_with_use_on` and `GpuVec::render_use`. A vector created with a
+  render use can be bound directly as a vertex buffer, an index buffer or the arguments of an indirect draw in a render
+  pass of the caller, with no copy; the buffer pool keeps one idle list per usage. Nothing existing changes; the items
+  are provisional (D344).
 - Internal tooling (m14.rsuite, m14.rsuite2; D335, D336): `cargo xtask test --suite GpuRoute` runs the
   `gust-compute-wgpu` tests with the `spirv-route` feature and the route required on a real GPU, with its own pin of
   passed, ignored and result-line counts. It runs only when named: not in the Gpu suite, `--suite Full`, `check-full` or

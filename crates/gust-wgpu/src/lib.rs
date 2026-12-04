@@ -116,6 +116,7 @@ pub use passthrough::{Route, RouteEvent};
 pub const SPIRV_ROUTE: bool = cfg!(all(feature = "spirv-route", not(target_arch = "wasm32")));
 pub mod pool;
 mod render;
+mod render_use;
 // `GpuBackend for HeadlessDevice` reads buffers back with `read_typed_buffer`, which does not exist on wasm32, where a
 // call cannot block either, so the routed handle has no GPU backend there (`RoutedDevice<NoGpu>` does).
 mod headless;
@@ -147,6 +148,7 @@ pub use graph::{GraphOutput, GraphReport, NodeId, StagedGraph, TransferDirection
 pub use headless::*;
 pub use pool::{BufferPool, GpuPool, GrowthRecord, PoolStats};
 pub(crate) use readback::*;
+pub use render_use::RenderUse;
 pub use texture::{GpuSampler, GpuSamplerBinding, GpuTexture2d};
 pub(crate) use typed_call::*;
 pub use vec::GpuVec;

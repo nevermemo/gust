@@ -1664,12 +1664,20 @@ pub(crate) struct GpuSuitePin {
 /// in the same change, and the `GpuRoute` suite printed 80 result lines and 779 passed on the RTX 5090 (measured, not
 /// counted).
 ///
+/// Slice m14.renderuse (2026-12-04): 761 over 78 became 771 over 79. `RenderUse` adds two unit tests (the library's
+/// line), one doc test (the type's example, the doc-test line) and the new test file `tests/render_use.rs` (seven GPU
+/// tests, one `test result:` line). Updated by count; the full Gpu suite run on the RTX 5090 confirms it (the Radeon
+/// 890M half is owed).
+///
+/// Merge of m14.renderuse onto m14.dbuf (2026-12-04): 766 over 79 became 776 over 80, the sum of both slices (761 plus
+/// five and ten passed, 78 plus one test file each). The merge gate's Gpu suite on the RTX 5090 checks it.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 766,
-    result_lines: 79,
+    passed: 776,
+    result_lines: 80,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -1712,6 +1720,10 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// (`unchecked_kernels`). Every slice that adds or removes a test or test file of `gust-compute-wgpu` bumps this pin and
 /// [`GPU_SUITE_PIN`] in the same commit, a test behind the feature only this one.
 ///
+/// Slices m14.dbuf and m14.renderuse (2026-12-04): 774 over 79 became 789 over 81. The double-buffer slice's 779 over
+/// 80 was measured on the RTX 5090; the render-use slice adds the ten tests the Gpu pin gained (two unit tests, one doc
+/// test, seven GPU tests) and its test file's `test result:` line. The `GpuRoute` suite run on the merge measures it.
+///
 /// Recompute it on a hardware adapter at the commit to be merged:
 ///
 /// ```text
@@ -1719,8 +1731,8 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///   --features spirv-route 2>&1 | grep '^test result:' | awk '{ sum += $4; n++ } END { print sum, n }'
 /// ```
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 779,
-    result_lines: 80,
+    passed: 789,
+    result_lines: 81,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

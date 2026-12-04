@@ -415,6 +415,19 @@ impl HeadlessDevice {
         len: usize,
         fill: Fill<'_, T>,
     ) -> Result<GpuBuffer<T>, Error> {
+        self.pooled_buffer_with(label, len, fill, crate::RenderUse::NONE)
+    }
+
+    /// [`pooled_buffer`](Self::pooled_buffer) with the render-pass uses `render` added to the usage. The pool keys idle
+    /// buffers by usage, so a take never returns a buffer whose usage differs from `STORAGE | COPY_DST | COPY_SRC` plus
+    /// `render`, and a returned buffer goes back under the same key.
+    pub(crate) fn pooled_buffer_with<T: GpuPod>(
+        &self,
+        label: &str,
+        len: usize,
+        fill: Fill<'_, T>,
+        render: crate::RenderUse,
+    ) -> Result<GpuBuffer<T>, Error> {
         crate::assert_pod_matches_storage_layout::<T>();
         if let Fill::Values(values) = &fill {
             debug_assert_eq!(
@@ -427,7 +440,8 @@ impl HeadlessDevice {
         let class = self.pooled_class(label, bytes)?;
         let usage = wgpu::BufferUsages::STORAGE
             | wgpu::BufferUsages::COPY_DST
-            | wgpu::BufferUsages::COPY_SRC;
+            | wgpu::BufferUsages::COPY_SRC
+            | render.usages();
         let (raw, recycled) = match self.pool.take(usage, class) {
             Some(raw) => (raw, true),
             None => (self.allocate(label, class, usage)?, false),

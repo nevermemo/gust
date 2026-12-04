@@ -1,9 +1,65 @@
 # Current status
 
-## Active: roadmap M14 (its API surface landed, D337; M13's close owed), inside M11 (2026-11-17; M10 closed, D185; M11 is the owner's joint review, D198)
+## Active: roadmap M14 (its API surface landed, D337; group (3) in the owner's order, D345; M13's close owed, on the RTX 5090 plus lavapipe, D341); M11 retired (D347)
 
 Since 2026-11-22 (D226) everything is prerelease and no 0.1 or 0.2 release line is maintained; the dated records below
 that mention those lines are history. The `semver` CI job is retired until the first release (RELEASE.md).
+
+### Owed on the Radeon 890M (standing list, D341)
+
+M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 890M is back (2026-12-04).
+
+- The lock-stage steps of every merge gate that ran with the RTX 5090 as its adapter (the gate output marks them
+  `OWED t<n>_lock890m`), and the gallery's GPU part with its browser page (it needs both adapter locks).
+- The 890M halves of the slices tmaw, gsb1, s2f2d, arrlen, wgcmp, pfcm1b, pfcm2, xorrm, wgname, rsuite and rsuite2.
+- The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
+- `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341).
+- Local spikes of 2026-12-04, each with its registered rule: autodiff, MLP inference (rule (b)), neuroevolution,
+  the sort spike's three rounds (creation order rotated; the three-word pass), render interop (also the browser),
+  and the walker step (two signals at 2^20: median at most 4.0 ms, p95 at most 8.0 ms, creation order rotated).
+- Breeze gap G16 (host overhead per batch): a quiet rerun with at least 15 runs.
+
+### Provisional public API (D344)
+
+Every public item added by a ruling of the owner's proxy, marked provisional until the later review that follows
+Breeze (D344). New items are added here when they land; new things are added rather than existing signatures
+changed.
+
+| Item | Kind | Decision row | Date | Note |
+| --- | --- | --- | --- | --- |
+| `gust_wgpu::HeadlessDevice::encode_batch` | method | D251 | 2026-11-23 | raw tier: encode a batch into a caller's `wgpu::CommandEncoder` |
+| `gust_wgpu::EncodedJob` (`::submitted` -> `WgpuJob`) | type, method | D251 | 2026-11-23 | job that becomes a `WgpuJob` once the caller reports its submission |
+| `gust::batch::FrameRun::encode`, `gust::batch::Encoded` (`::submitted`) | method, type | D251 | 2026-11-23 | sealed frame's caller-encoder form (slice s2a2e) |
+| `gust::batch::Error::NotSubmitted` | error variant | D251 | 2026-11-23 | ticket of a never-submitted frame |
+| `gust_algo::record::Recording` and `record::Operand`; owned plans `ReducePlan`, `ScanPlan`, `CountPlan`, `CompactPlan`, `SumWrappingPlan` | types, trait | D259 | 2026-11-24 | recording form; plans append to any GPU resource; D329 lets runs overlap |
+| `gust::batch::Batch::view`, `gust::batch::View` | method, type | D261 | 2026-11-24 | stable GPU view of a batch input or stage result; read-only by documentation |
+| `gust_algo::batch::{Sum, SumWrapping, Min, Max, Reduce, Count, Scan, Compact}` (via `b.op(..)`) | types | D262 | 2026-11-24 | library ops inside a batch build block (there is no `gust::sum` function) |
+| `gust_algo::batch::Host` and the hidden `gust::batch` op support (`Op`, `OpDraft`, `Outputs`, `Empty`) (hidden) | trait, types | D262 | 2026-11-24 | op trait gust declares and gust-algo implements |
+| `gust_wgpu::HeadlessDevice::prepare_list`, `gust::CpuDevice::prepare_fn` | methods | D262 | 2026-11-24 | public stage constructors that ops use |
+| `#[derive(GpuEnum)]`, `gust::GpuEnum`, `gust::EnumWordError` | derive, trait, type | D270, D275 | 2026-11-25, 2026-11-26 | user enum as batch element; invalid word decodes as last variant |
+| `gust::batch::Error::InvalidEnum` | error variant | D270, D275 | 2026-11-26 | invalid stored word at ticket or `read` |
+| `gust::batch::Error::ShapeMismatch` | error variant | D272 | 2026-11-26 | set a shape parameter before writing buffers it sizes |
+| `gust::batch::FrameTiming { Off, Frame, Passes }`, `Batch::frame_timing(level)` | type, method | D277 | 2026-11-26 | batch is built with a timing level |
+| `gust::batch::FrameRun::time`, `gust::batch::FrameTime` | method, type | D277, D283, D288 | 2026-11-26 | non-blocking frame time ticket; also resolves in the browser (D288) |
+| `count(n);` clause of `gpu_task!` and `gpu_batch!` stages | macro clause | D278, D281, D285, D289 | 2026-11-26 | counted stage with indirect launch; amends the owner's D244 |
+| `#[derive(GpuStruct)]`, `gust::GpuStruct` | derive, trait | D279 | 2026-11-26 | user struct as batch element |
+| `gust_wgpu::DeviceOptions::with_storage_buffers` | method | D280, D284 | 2026-11-26, 2026-11-27 | more than 8 storage buffers; amends D84, same rule on wasm |
+| `gust_wgpu::Error::DeviceLimit` (open-time refusal added by D280) | error variant | D280, D284 | 2026-11-26 | adapter offers fewer than the requested n |
+| `scatter(&mut ..)` stage clause; `gust::ScatterMut` | macro clause, type | D290 | 2026-11-27 | scatter at a computed place; `ScatterMut` is exported and in the prelude but a user may not write it as a kernel target (E1024) |
+| `gust_wgpu::HeadlessDevice::precompile`, `gust_wgpu::Precompiled` | method, type | D293 | 2026-11-27 | create kernels ahead of use; content-keyed pipeline cache |
+| `gust_wgpu::GpuBuffer::view_as`, `GpuVec::view_as`, `gust_wgpu::GpuBufferView`, `gust_wgpu::Error::BufferViewSize` | methods, type, error variant | D294 | 2026-11-27 | one buffer viewed as two element types |
+| `atomic(&mut ..)` stage clause | macro clause | D296 | 2026-11-27 | atomic add/min/max at a computed place |
+| `gust::Batch::deferred`, `gust::Batch::flush`, `gust::LastWriter`, `deferred(&mut t)` stage clause, `gust::batch::Error::Pending` | methods, type, macro clause, error variant | D298, D303 | 2026-11-29 | deferred writes; owner ruled the go-ahead (D297), proxy ruled the form |
+| `fuse(on);` option of `gpu_batch!` | macro option | D299, D300 | 2026-11-29 | sibling fusion, opt-in |
+| `cargo gust fusion` | cargo subcommand | D299, D303 | 2026-11-29 | fusion report; gained `scatter` and `deferred` lines in D303 |
+| `atomic_exchange` returning the old value in `#[gpu_module]` kernels | semantics of existing fn | D302 | 2026-11-29 | `gust::atomic_exchange` is old; observing its result is the added form |
+| `fuse(auto);` option of `gpu_batch!`; `gust::CpuDevice::fusing` | macro option, method | D306 (D305, D307, D310) | 2026-11-30 | per-frame choice at 2^22 rows; `fusing()` runs fused always on the twin |
+| `#[kernel(.., instances(name(T = Type), ..))]`; GUST-E0128 | attribute option, diagnostic | D312, D315 | 2026-12-01 | generic kernels by declared instances |
+| `gust::Columns` (kernel parameter `Columns<K>`); GUST-E0129 | type, diagnostic | D314, D317 | 2026-12-01 | column groups, one storage buffer per field; generic form in D317 |
+| Chains under `fuse(on);` (kept store; first store dropped when unnamed afterwards) | macro behaviour | D316, D320, D332 | 2026-12-01 to 2026-12-02 | no new name; changes what `fuse(on);` does (sanity check S3, S4) |
+| `#[gpu_fn]` returning a flat tuple of 2 to 8; tuple results of `map`, `map_on`, `map_async`, `map_on_async`, `map_gpu`, `map_gpu_on` | language form, fns | D319, D324 | 2026-12-02 | multiple-output map; owner asked for the item in D221, proxy ruled the form |
+| `gust_wgpu::GpuBuffer::as_binding` (and `GpuVec::as_buffer().as_binding()`) | method | D261, D330 | 2026-12-02 | live-length `BufferBinding`; D330 makes generated host text use it |
+| `gust_wgpu::DeviceOptions::unchecked_kernels` (`unsafe`), `ShaderChecks`, `DeviceOptions::shader_checks`, `HeadlessDevice::shader_checks` | method, enum, accessors | D339 (D273 item 4) | 2026-12-04 | recorded after the fact; owner asked for the track, no proxy row at build time |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

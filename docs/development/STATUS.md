@@ -22,7 +22,7 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
 - The lock-stage steps of every merge gate that ran with the RTX 5090 as its adapter (the gate output marks them
   `OWED t<n>_lock890m`), and the gallery's GPU part with its browser page (it needs both adapter locks).
 - The 890M halves of the slices tmaw, gsb1, s2f2d, arrlen, wgcmp, pfcm1b, pfcm2, xorrm, wgname, rsuite, rsuite2
-  and dbuf, the 890M and browser halves of renderuse, bin1 and fmt16.
+  and dbuf, the 890M and browser halves of renderuse, bin1, fmt16 and adsupport.
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
   `check-web` on the RTX 5090 (the M13 close ran `check-full --skip-web`, D249).

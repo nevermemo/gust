@@ -7,6 +7,9 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.adsupport, D353): `#[differentiable]` on a plain helper of a `#[gpu_module]` writes the helper as
+  `[Differentiable]` Slang with `[MaxIters(n)]` on its literal-range loops, so slangc can differentiate it. There
+  is no Rust gradient call yet. New diagnostics GUST-E0770 and GUST-E0818. Provisional (D344).
 - Internal tooling (m14.e6time): each `cargo check` of `check-precompiled`'s E6 step prints its wall seconds after
   the existing line, so a gate log shows which checks carry a rebuild.
 - Added (m14.bin1, D351): `gust_algo::bin::BinPlan` sorts items into cells by a `u32` key on the GPU (clear, count,

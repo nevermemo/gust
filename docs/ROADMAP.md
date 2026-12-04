@@ -72,10 +72,11 @@ the cost of CPU-equivalent float semantics (D326). The default stays unfused; de
 1. The sanity check's fixes (D338): the owner confirms or reverses each row of a digest of the rulings on public
    surface since D258; one docs slice gives the batch tier its own place in the guide, the `gpu_batch!` rustdoc and
    the README.
-2. The owner's group (3), in this order (D345): the winning binning operation of the sort spike in `gust-algo`
-   (D235); the option that lets GUST buffers serve directly as vertex, index and indirect-draw buffers (D229); a pair
-   of buffers that swap each frame (D232); 16-bit texture formats such as R16Float and Rgba16Float (D232, Breeze gap
-   G4); the compiler support autodiff needs, the loop limit and division marks (D245, D246).
+2. Done 2026-12-04: the owner's group (3), in this order (D345): the winning binning operation of the sort spike in
+   `gust-algo` (D235, landed as D351); the option that lets GUST buffers serve directly as vertex, index and
+   indirect-draw buffers (D229, D350); a pair of buffers that swap each frame (D232, D349); 16-bit texture formats
+   R16Float and Rgba16Float (D232, Breeze gap G4, D352); the compiler support autodiff needs, the loop limit and
+   division marks (D245, D246, D353). Each owes its 890M half (D341).
 3. Breeze's open gaps unblocked by D344: indirect dispatch into a caller's encoder on the raw tier, and `gpu_assert!`
    in a frame of several dispatches; host overhead per batch stays open.
 4. Done 2026-12-04: M13's close (D249), `check-full` on the RTX 5090 plus lavapipe (D341).

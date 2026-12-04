@@ -1657,12 +1657,19 @@ pub(crate) struct GpuSuitePin {
 /// renamed `Workgroup<[T; N]>` parameter read past its length gives the clamped value), so the number of `test result:`
 /// lines is unchanged. The 761 is the count the whole Gpu suite printed on the RTX 5090. The Radeon 890M half is owed.
 ///
+/// Slice m14.dbuf: 761 over 78 became 766 over 79. The double-buffer slice adds the new test file
+/// `tests/paired_batch.rs` (four GPU tests, one `test result:` line) and one unit test to the library's
+/// `dispatch::prepared` module (the bind-group counter), on the existing library line. The 766 over 79 is what the whole
+/// Gpu suite printed on the RTX 5090 (the Radeon 890M half is owed). [`GPU_ROUTE_PIN`] moved 774 over 79 to 779 over 80
+/// in the same change, and the `GpuRoute` suite printed 80 result lines and 779 passed on the RTX 5090 (measured, not
+/// counted).
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 761,
-    result_lines: 78,
+    passed: 766,
+    result_lines: 79,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -1681,7 +1688,7 @@ pub(crate) const GPU_ROUTE_CALL: [&str; 7] = [
 /// The target selectors of the `GpuRoute` suite's `--no-run` listing (m14.rsuite2): the library and the test targets, so
 /// that the two example executables (whose file names carry no hash on windows-msvc, so that the feature-on and
 /// feature-off builds overwrite each other) are never rebuilt by the route's feature. The test executables the call runs
-/// are the same 77 with or without them; the doc-test call stays [`GPU_ROUTE_CALL`] plus `--doc`, because cargo refuses
+/// are the same 78 with or without them; the doc-test call stays [`GPU_ROUTE_CALL`] plus `--doc`, because cargo refuses
 /// `--doc` mixed with target selectors. A gate's prebuild is `cargo` + [`GPU_ROUTE_CALL`] + these + `--no-run`
 /// ([`crate::gpu_jobs::listing_call`] without `--message-format=json`).
 pub(crate) const GPU_ROUTE_LISTING_TARGETS: [&str; 2] = ["--lib", "--tests"];
@@ -1712,8 +1719,8 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///   --features spirv-route 2>&1 | grep '^test result:' | awk '{ sum += $4; n++ } END { print sum, n }'
 /// ```
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 774,
-    result_lines: 79,
+    passed: 779,
+    result_lines: 80,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

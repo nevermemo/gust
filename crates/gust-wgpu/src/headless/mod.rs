@@ -82,6 +82,11 @@ pub struct HeadlessDevice {
     /// the module call reads.
     #[cfg(test)]
     pub(crate) last_module_checks: Mutex<Option<wgpu::ShaderRuntimeChecks>>,
+    /// How many whole-launch batch bind groups `prepare_dispatches` has made on this device (test builds only; the
+    /// groups of a split launch's pieces, made by `prepare_split`, are not counted): what the unit test of a prepared
+    /// batch reads to show that recording it again makes none.
+    #[cfg(test)]
+    pub(crate) bind_groups_made: AtomicU64,
     /// Recycles the allocations of [`GpuVec`] and other pooled buffers.
     pub(crate) pool: BufferPool,
     /// How many queue submissions GUST itself has made on this device (`HeadlessDevice::gust_submissions`). Only

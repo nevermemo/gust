@@ -211,11 +211,16 @@ impl HeadlessDevice {
                 {
                     group.clone()
                 }
-                _ => self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some(&format!("{label} batched bind group")),
-                    layout: &cached_kernel.bind_group_layout,
-                    entries: &bind_group_entries,
-                }),
+                _ => {
+                    #[cfg(test)]
+                    self.bind_groups_made
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some(&format!("{label} batched bind group")),
+                        layout: &cached_kernel.bind_group_layout,
+                        entries: &bind_group_entries,
+                    })
+                }
             };
             if let Some(slot) = slot {
                 slot.keep(&cached_kernel, &bind_group);

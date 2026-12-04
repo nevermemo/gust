@@ -42,6 +42,23 @@ The rules are those of one wgpu queue, which GUST does not change:
 - An error from `encode_batch` leaves your encoder as it was, except for the attachment of a `pixel` call (out of
   memory), after which you discard the encoder.
 
+## Prepared batches and a pair of buffers that swap
+
+`submit_batch` and `encode_batch` validate their dispatches and build their bind groups on every call. A loop that runs the
+same batch every frame can do that once: `device.prepare_batch(&dispatches)` returns a `PreparedBatch`, and
+`device.submit_prepared(&batch)` or `device.encode_prepared(&mut encoder, &batch)` only record passes, as often as you
+like. The bind groups inside keep the buffers they bind alive (a pooled lease you drop can still be recycled by its
+pool). A kernel built with `GUST_DEBUG=1` is refused (`Error::DebugPath`).
+
+A frame that reads what the last frame wrote needs two buffers that exchange roles. `gust::DoubleBuffer` holds the two
+buffers and one step counter (`read()` is the buffer at `steps % 2`, `write()` the other, `flip()` adds one), and
+`PairedBatch::new(&device, &pair, |read, write| ...)` prepares the batch twice, once per direction, so that
+`paired.submit(&device, &mut pair)` and `paired.encode(&device, &mut encoder, &mut pair)` record the right one and flip
+the pair with no bind group built after the setup. The pair flips when a step is recorded (`encode` returned `Ok`), not
+when you submit: several steps can go into one encoder, and an encoder you drop after `encode` is taken back with
+`pair.set_steps(pair.steps().wrapping_sub(1))`. A step over an empty batch records nothing but still flips the pair. A `PairedBatch` must be used with the pair it was built from; GUST does not check it.
+The same `DoubleBuffer` pairs the CPU twin's buffers, so a twin loop follows the very rule the device follows.
+
 ## Staged graphs
 
 `StagedGraph` is a graph of uploads, dispatches and read-backs, for programs that mix them. A node is an

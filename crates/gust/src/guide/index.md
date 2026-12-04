@@ -18,8 +18,9 @@ is split over two crates because the running chapters need the backend, and `gus
    diagnostic codes.
 4. Running kernels: typed calls, buffers, batches, staged graphs and resident data. Written; it lives in
    `gust_wgpu::guide` (linked at the end of this page).
-5. [GPU concepts in Rust][`crate::guide::gpu_concepts`]: shapes, textures, `par_for!`, workgroup memory, barriers and
-   subgroup variants. Its running halves are in `gust_wgpu::guide`.
+5. [GPU concepts in Rust][`crate::guide::gpu_concepts`]: shapes, textures, `par_for!`, tasks and batches (`gpu_task!`
+   and `gpu_batch!`), workgroup memory, barriers and subgroup variants. Its running halves are in
+   `gust_wgpu::guide`.
 6. Build profiles, artifacts and routing. Written; it lives in `gust_wgpu::guide`.
 7. [Semantics and the twin][`crate::guide::semantics_and_the_twin`]: the contract, the defined domain, the known
    limitations and the SPIR-V route.

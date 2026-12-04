@@ -712,6 +712,10 @@ without one. A production build contains no twin. CPU comparisons in the benchma
 examples are ordinary, independent Rust implementations outside the `#[gpu_module]` module, and
 they stay the expected values in tests.
 
+A generic kernel lists the types it is built for with `instances(..)` on its `#[kernel]` attribute, and a parameter
+`keys: Columns<K>` reads a group of columns as rows of a struct `K`; both contracts are in
+[SEMANTICS](docs/SEMANTICS.md), sections 19 and 21.
+
 ### Shapes: `grid` and `pixel`
 
 A kernel has a shape, which says how its elements map onto the hardware (D61, D63; `gust::Shape`). `grid`, the
@@ -1068,6 +1072,9 @@ break-even rows), one call per cell was compared with the plain Rust function on
 tolerance of 1e-4 that is not derived), not every timed result. The resident-versus-host-slices row compared the two GPU
 chains with each other only, and the per-call floor row checked nothing.
 
+A function may also return a flat tuple of 2 to 8 elements, and the map then returns one vector per element; the
+contract is in [SEMANTICS](docs/SEMANTICS.md), section 1.
+
 ## `par_for!`
 
 `gust::par_for!` runs a dialect body once for every index of a one-, two- or three-dimensional range that starts at 0
@@ -1097,6 +1104,15 @@ defaults (256x1x1, 16x16x1, 8x8x4). The call is blocking and returns `Result<(),
   `gust-wgpu/tests/par_for.rs` and `tests/fixtures/par_for.rs` hold them.
 - Not yet: `cargo gust doctor` and `check` list only the first call site of a body, the naga layout gate skips
   `par_for!` kernels, and the over-cap error is `map::Error::Device` rather than a variant of its own.
+
+## Tasks and batches
+
+`gust::gpu_task!` is the stage form of a kernel: it hands its result back as a value (a fresh `Vec`) instead of
+filling a buffer you own, or updates one slice in place. `gust::gpu_batch!` seals several stages into one batch: its
+build block runs once and declares the buffers, the parameters and the stages, and the batch then runs as frames,
+each frame one queue submission on the GPU device whose tickets read the results back. Its options are `on(..);`,
+`in_flight(n);`, `fuse(on|off|auto);` and `crate(..);`. A stage can also be counted, a scatter, an atomic
+accumulation or a deferred last-writer store; the guide has each. Chapter 5 of the guide (`gust::guide`) teaches both.
 
 ## Workgroup memory and barriers
 

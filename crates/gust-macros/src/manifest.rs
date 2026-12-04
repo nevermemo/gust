@@ -1,7 +1,7 @@
 //! The crate's declarations in its manifest: `[package.metadata.gust]` (M8, D138, plan section 2.1).
 //!
-//! `#[gpu]` (a module or a map function) and `par_for!` read `CARGO_MANIFEST_DIR/Cargo.toml` once per expansion.
-//! Three keys are declared:
+//! `#[gpu_module]` (a module) or `#[gpu_fn]` (a map function) and `par_for!` read `CARGO_MANIFEST_DIR/Cargo.toml` once
+//! per expansion. Three keys are declared:
 //!
 //! ```toml
 //! [package.metadata.gust]
@@ -22,9 +22,9 @@
 //!
 //! What an E0753 can point at: the error is raised at the module's name, at the function's name or at the call (a proc
 //! macro has no span in `Cargo.toml`), so rustc shows that identifier, and the file, line and column of the offending
-//! key or value are in the message. Every `#[gpu]` module, every `#[gpu] fn` (an element-wise map) and every `par_for!`
-//! call of the crate reports it once, because each goes through `expand_validated`. The path in the message is always
-//! the bare file name. A crate with none of the three never has its manifest read.
+//! key or value are in the message. Every `#[gpu_module]` module, every `#[gpu_fn] fn` (an element-wise map) and every
+//! `par_for!` call of the crate reports it once, because each goes through `expand_validated`. The path in the message
+//! is always the bare file name. A crate with none of the three never has its manifest read.
 //!
 //! An absent key and a present one differ: [`Declarations::profiles`] is `None` when the crate wrote no list (the
 //! default list, `["native", "web", "cpu"]`, is applied by the checks that need it), and an explicit list, even one
@@ -165,6 +165,43 @@ pub(crate) fn read(text: &str) -> Result<Declarations, ManifestError> {
         }
     }
     Ok(declarations)
+}
+
+/// Whether the crate at `manifest_dir` lists `dependency` among its dependencies (batch ops need `gust-algo`, slice
+/// m14.s2f2c): `[dependencies]`, `[dev-dependencies]` and the same two tables under `[target.*]`, by the key `gust-algo`
+/// or `gust_algo` (the name the emitted path uses). `None` when the answer is unknown (no directory, no manifest, a
+/// file that cannot be read or is not TOML): rustc speaks then.
+pub(crate) fn depends_on(manifest_dir: Option<&Path>, dependency: &str) -> Option<bool> {
+    let text = fs::read_to_string(manifest_dir?.join(FILE)).ok()?;
+    dependency_in(&text, dependency)
+}
+
+/// [`depends_on`] over the text of a manifest.
+pub(crate) fn dependency_in(text: &str, dependency: &str) -> Option<bool> {
+    let document = DeTable::parse(text).ok()?;
+    let root = document.get_ref();
+    let underscored = dependency.replace('-', "_");
+    let in_tables = |table: &DeTable<'_>| {
+        ["dependencies", "dev-dependencies"].iter().any(|section| {
+            find(table, section)
+                .and_then(|(_, value)| value.get_ref().as_table())
+                .is_some_and(|section| {
+                    section
+                        .iter()
+                        .any(|(key, _)| name_of(key) == dependency || name_of(key) == underscored)
+                })
+        })
+    };
+    Some(
+        in_tables(root)
+            || find(root, "target")
+                .and_then(|(_, value)| value.get_ref().as_table())
+                .is_some_and(|targets| {
+                    targets
+                        .iter()
+                        .any(|(_, value)| value.get_ref().as_table().is_some_and(in_tables))
+                }),
+    )
 }
 
 /// The tokens that make cargo track the manifest: any edit of `Cargo.toml` re-expands the module (the declarations

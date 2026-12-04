@@ -8,6 +8,10 @@
 
 include!("../../../tests/fixtures/grid.rs");
 
+mod common;
+
+use common::{device, is_cpu_adapter};
+
 use gust::{
     Extent, Independent,
     cpu::{self, CpuDevice},
@@ -16,10 +20,6 @@ use gust_wgpu::{Error, GpuBufferAccess, HeadlessDevice};
 
 /// The workgroup of `cells` and `corner`, per axis.
 const TILE: u32 = 16;
-
-fn device() -> HeadlessDevice {
-    HeadlessDevice::new().expect("Vulkan adapter required; this test must not silently skip")
-}
 
 /// A value no kernel writes, to show a cell the dispatch never reached.
 const UNWRITTEN: u32 = u32::MAX;
@@ -297,14 +297,10 @@ fn rounded_invocations(width: u32, height: u32) -> u64 {
 /// 2^32, the most invocations one launch may run.
 const CAP: u64 = 1 << 32;
 
-/// Whether the adapter is a software rasteriser (lavapipe, which the public CI runs the suite on): a launch of 2^32
-/// invocations is minutes of CPU time there, so the tests below do not dispatch one on it (they say so and still
-/// assert the accept decision, and still dispatch every rejected launch, which fails before any GPU work).
-fn is_cpu_adapter(device: &HeadlessDevice) -> bool {
-    device.adapter_info().device_type == wgpu::DeviceType::Cpu
-}
-
-/// The line printed in place of a dispatch of 2^32 invocations that a CPU adapter does not run.
+/// The line printed in place of a dispatch of 2^32 invocations that a CPU adapter does not run. A software rasteriser
+/// (lavapipe, which the public CI runs the suite on) takes minutes of CPU time for such a launch, so the tests below do
+/// not dispatch one on it (`common::is_cpu_adapter`): they say so, still assert the accept decision, and still dispatch
+/// every rejected launch, which fails before any GPU work.
 fn not_run_on_a_cpu_adapter(device: &HeadlessDevice, what: &str) {
     eprintln!(
         "grid: the adapter {:?} is a CPU adapter; the dispatch of 2^32 invocations for {what} was not run \
@@ -503,16 +499,21 @@ fn the_invocation_cap_counts_all_three_axes() {
 }
 
 #[test]
-fn the_per_dimension_workgroup_limit_is_the_gpus_alone_and_the_cap_is_both() {
+fn the_per_dimension_workgroup_limit_is_no_longer_the_gpus_alone_and_the_cap_is_both() {
     let device = device();
     // 2^28 x 1 is exactly 2^32 invocations once the second axis is rounded up to 16, so the twin accepts it. The GPU
-    // would need 2^24 workgroups along x, and a device allows 65535 along an axis.
+    // needs 2^24 workgroups along x and a device allows 65535 along an axis: since slice m11.g4b the host splits the
+    // launch (257 pieces) and the GPU accepts it too, reaching the last cell of the extent.
     let extent = Extent::new(1 << 28, 1, 1);
     assert_eq!(twin_decision(extent), Ok(()));
-    let maximum = u64::from(device.limits().max_compute_workgroups_per_dimension);
+    if is_cpu_adapter(&device) {
+        not_run_on_a_cpu_adapter(&device, "2^28 x 1");
+        return;
+    }
     assert_eq!(
         gpu_decision(&device, 1 << 28, 1),
-        Err(("max_compute_workgroups_per_dimension", 1 << 24, maximum))
+        Ok([(1 << 28) - 1, 0]),
+        "the split launch reaches the last cell"
     );
 }
 

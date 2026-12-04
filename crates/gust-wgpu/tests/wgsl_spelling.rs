@@ -12,10 +12,12 @@
 // The kernels state their operands on purpose and keep the plain `return` form the subset accepts.
 #![allow(clippy::needless_return, clippy::unnecessary_cast)]
 
-use gust::cpu::CpuDevice;
-use gust_wgpu::{BufferBinding, GpuBufferAccess, HeadlessDevice};
+mod common;
 
-#[gust::gpu]
+use gust::cpu::CpuDevice;
+use gust_wgpu::{BufferBinding, GpuBufferAccess};
+
+#[gust::gpu_module]
 mod wgsl_tmpl {
     fn both(x: bool, y: bool) -> bool {
         if x {
@@ -63,7 +65,8 @@ mod wgsl_tmpl {
             out[1] = flag(both(u < 7u32, s > -1));
             out[2] = flag(both(u < 8u32, s >= 1));
             out[3] = flag(both(u < 9u32, s >= 2));
-            // `^` on two comparisons goes through `__gust_xor(a, b)`, a call as well.
+            // `^` on two comparisons is the plain `(a) ^ (b)` (Slang writes `!=` in WGSL): no list, so no template
+            // list to misread, which the values below check.
             out[4] = flag((u < 3u32) ^ (s > -2));
             out[5] = flag((u < 10u32) ^ (s > -3));
             out[6] = flag((u < 11u32) ^ (s >= 3));
@@ -80,7 +83,7 @@ mod wgsl_tmpl {
     }
 }
 
-#[gust::gpu]
+#[gust::gpu_module]
 mod wgsl_lit {
     fn flag(value: bool) -> uint {
         if value {
@@ -130,8 +133,7 @@ fn input(values: &[u32]) -> Vec<u32> {
 #[test]
 fn comparison_arguments_do_not_form_wgsl_template_lists() {
     let input_data = input(&[4, 0, -3i32 as u32]);
-    let device =
-        HeadlessDevice::new().expect("Vulkan adapter required; this test must not silently skip");
+    let device = common::device();
     let a = device.create_typed_buffer("tmpl input", &input_data, GpuBufferAccess::ReadOnly);
     let out =
         device.create_typed_buffer("tmpl out", &vec![0u32; COUNT], GpuBufferAccess::ReadWrite);
@@ -163,8 +165,7 @@ fn comparison_arguments_do_not_form_wgsl_template_lists() {
 #[test]
 fn large_unsuffixed_literals_are_u32_on_gpu() {
     let input_data = input(&[1_000_000_000, u32::MAX, 5, 5]);
-    let device =
-        HeadlessDevice::new().expect("Vulkan adapter required; this test must not silently skip");
+    let device = common::device();
     let a = device.create_typed_buffer("lit input", &input_data, GpuBufferAccess::ReadOnly);
     let out = device.create_typed_buffer("lit out", &vec![0u32; COUNT], GpuBufferAccess::ReadWrite);
     device

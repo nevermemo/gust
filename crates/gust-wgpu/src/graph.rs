@@ -12,19 +12,17 @@
 //! submission. A uniform is updated the same way ([`StagedGraph::write_uniform`]): the copy node is a write of the
 //! uniform, so a dispatch that reads it, and a later update of it, are ordered around it.
 
-use std::{
-    sync::mpsc,
-    time::{Duration, Instant},
-};
+use std::time::Duration;
 
 use gust::{Access, Call, GpuPod, TypeLayout, pod_slice_as_bytes, target::GpuKernel};
-use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 use crate::{
-    BufferBinding, BufferDispatch, Error, GpuBuffer, GpuBufferAccess, GpuUniform, HeadlessDevice,
-    PassTimestamps, Raw, TIMESTAMP_RESULT_BYTES, completion::blocking::recv_mapping,
-    error::INDIRECT_ARGUMENTS, pod_vec_from_bytes, render,
+    BindGroupSlot, BufferBinding, BufferDispatch, Error, GpuBuffer, GpuUniform, HeadlessDevice,
+    Raw, pod_vec_from_bytes,
 };
+
+mod execute;
+mod hazards;
 
 /// Handle to one node of a [`StagedGraph`], in insertion order.
 ///
@@ -185,6 +183,8 @@ struct Node<'a> {
     dependencies: Vec<NodeId>,
     /// The graph computed `dependencies` from the buffers the node touches.
     derived: bool,
+    /// The bind group of a dispatch node, kept from one execution to the next (unused by a transfer node).
+    bind_group: BindGroupSlot,
 }
 
 fn upload_kind<'a, T: GpuPod>(buffer: &'a GpuBuffer<T>, values: &'a [T]) -> NodeKind<'a> {
@@ -228,10 +228,10 @@ fn readback_kind<'a, T: GpuPod>(buffer: &'a GpuBuffer<T>) -> NodeKind<'a> {
 /// and moves only the input and the result across the host boundary:
 ///
 /// ```
-/// use gust::gpu;
+/// use gust::gpu_module;
 /// use gust_wgpu::{GpuBufferAccess, HeadlessDevice, StagedGraph};
 ///
-/// #[gpu]
+/// #[gpu_module]
 /// mod ops {
 ///     #[kernel(workgroup_size(64, 1, 1))]
 ///     pub fn square(id: SV_DispatchThreadID, mut data: RWStructuredBuffer<float>) {
@@ -419,6 +419,7 @@ impl<'a> StagedGraph<'a> {
             kind,
             dependencies: dependencies.to_vec(),
             derived: false,
+            bind_group: BindGroupSlot::default(),
         });
         NodeId(self.nodes.len() - 1)
     }
@@ -429,201 +430,9 @@ impl<'a> StagedGraph<'a> {
             kind,
             dependencies,
             derived: true,
+            bind_group: BindGroupSlot::default(),
         });
         NodeId(self.nodes.len() - 1)
-    }
-
-    /// The conservative edge set of a node about to be appended (not a transitive reduction): for
-    /// every buffer it touches, the latest earlier writer; and, for a buffer it writes, every earlier
-    /// node that touched the buffer since that writer (the readers). Sorted and deduplicated.
-    ///
-    /// Every earlier conflicting access is then a direct or transitive dependency, because the latest
-    /// writer already depends on everything before it that touches the buffer. `validate` still runs
-    /// on the whole graph, so an explicit node with a missing edge is reported, never repaired.
-    fn derive_dependencies(&self, kind: &NodeKind<'a>) -> Vec<NodeId> {
-        let mut dependencies = Vec::new();
-        for (buffer, access) in Self::kind_accesses(kind) {
-            let latest_writer = self.nodes.iter().rposition(|node| {
-                Self::accesses(node)
-                    .into_iter()
-                    .any(|(other, other_access)| {
-                        other == buffer && other_access == Access::ReadWrite
-                    })
-            });
-            if let Some(writer) = latest_writer {
-                dependencies.push(NodeId(writer));
-            }
-            if access == Access::ReadWrite {
-                let first_reader = latest_writer.map_or(0, |writer| writer + 1);
-                for (index, node) in self.nodes.iter().enumerate().skip(first_reader) {
-                    if Self::accesses(node)
-                        .into_iter()
-                        .any(|(other, _)| other == buffer)
-                    {
-                        dependencies.push(NodeId(index));
-                    }
-                }
-            }
-        }
-        dependencies.sort_by_key(|dependency| dependency.0);
-        dependencies.dedup();
-        dependencies
-    }
-
-    /// Resources a node touches, with the access the hazard check must assume.
-    fn accesses(node: &Node<'a>) -> Vec<(Raw<'a>, Access)> {
-        Self::kind_accesses(&node.kind)
-    }
-
-    fn kind_accesses(kind: &NodeKind<'a>) -> Vec<(Raw<'a>, Access)> {
-        match kind {
-            NodeKind::Upload { target, .. } => vec![(target.raw, Access::ReadWrite)],
-            NodeKind::Dispatch(dispatch) => dispatch
-                .bindings
-                .iter()
-                .map(|binding| (binding.raw, binding.access))
-                .collect(),
-            NodeKind::DispatchIndirect { dispatch, args } => dispatch
-                .bindings
-                .iter()
-                .map(|binding| (binding.raw, binding.access))
-                .chain([(args.raw, Access::ReadOnly)])
-                .collect(),
-            NodeKind::Readback { source, .. } => vec![(source.raw, Access::ReadOnly)],
-        }
-    }
-
-    /// Check every node and every edge before any GPU object is created: bindings, launch limits and
-    /// aliasing of each node, then the hazards between nodes. Nothing is compiled or cached when this
-    /// fails, however late in the graph the offending node is.
-    fn validate(&self, device: &HeadlessDevice) -> Result<(), Error> {
-        let device_id = device.id;
-        let mut ancestors: Vec<Vec<bool>> = Vec::with_capacity(self.nodes.len());
-        for (index, node) in self.nodes.iter().enumerate() {
-            let mut reachable = vec![false; index];
-            for dependency in &node.dependencies {
-                if dependency.0 >= index {
-                    return Err(Error::GraphDependencyOrder {
-                        node: index,
-                        dependency: dependency.0,
-                    });
-                }
-                reachable[dependency.0] = true;
-                for (earlier, &covered) in ancestors[dependency.0].iter().enumerate() {
-                    reachable[earlier] |= covered;
-                }
-            }
-
-            match &node.kind {
-                NodeKind::Upload {
-                    target,
-                    element_count,
-                    ..
-                } => {
-                    if target.device_id != device_id {
-                        return Err(Error::ForeignPersistentBuffer);
-                    }
-                    if target.len != *element_count {
-                        return Err(Error::PersistentBufferLength {
-                            expected: target.len,
-                            actual: *element_count,
-                        });
-                    }
-                }
-                NodeKind::Dispatch(dispatch) => {
-                    // A `pixel` node over an extent is the shape's own refusal, before any binding is looked at.
-                    render::check_pixel_extent(dispatch.kernel, dispatch.extent())?;
-                    let resources = crate::validate_persistent_dispatch(
-                        device_id,
-                        dispatch.kernel,
-                        dispatch.element_count,
-                        dispatch.bindings,
-                    )?;
-                    device.check_launch(
-                        dispatch.kernel,
-                        dispatch.element_count,
-                        &resources,
-                        dispatch.bindings.iter().map(BufferBinding::limit_bytes),
-                    )?;
-                }
-                NodeKind::DispatchIndirect { dispatch, args } => {
-                    // A `pixel` kernel has no indirect form: this wins over every binding error below.
-                    render::refuse_indirect(dispatch.kernel)?;
-                    if args.device_id != device_id {
-                        return Err(Error::ForeignPersistentBuffer);
-                    }
-                    if !args.indirect
-                        || !crate::is_indirect_args_layout(args.layout)
-                        || args.len == 0
-                    {
-                        return Err(Error::IndirectArgsLayout(args.layout.name));
-                    }
-                    let resources = crate::validate_persistent_dispatch(
-                        device_id,
-                        dispatch.kernel,
-                        // Placeholder count: every binding must be independent anyway.
-                        1,
-                        dispatch.bindings,
-                    )?;
-                    for (parameter, binding) in resources.iter().zip(dispatch.bindings) {
-                        if !binding.independent_length || binding.len == 0 {
-                            return Err(Error::IndirectBindingLength {
-                                parameter: parameter.name.to_owned(),
-                            });
-                        }
-                    }
-                    // The GPU reads `args` as indirect arguments while the dispatch runs; wgpu rejects a
-                    // usage scope that also writes it (an uncaptured-error panic, measured in m2.e).
-                    // Read-only storage use of the same buffer is compatible and stays accepted.
-                    for (parameter, binding) in resources.iter().zip(dispatch.bindings) {
-                        if binding.access == Access::ReadWrite && binding.raw == args.raw {
-                            return Err(Error::AliasedBinding {
-                                kernel: dispatch.kernel.qualified_name().to_string(),
-                                first: parameter.name.to_owned(),
-                                second: INDIRECT_ARGUMENTS.to_owned(),
-                            });
-                        }
-                    }
-                    // The host never sees the count (D16): only the kernel shape, the binding indices
-                    // and the binding sizes are checked, never the workgroup count.
-                    device.check_indirect_launch(
-                        dispatch.kernel,
-                        &resources,
-                        dispatch.bindings.iter().map(BufferBinding::limit_bytes),
-                    )?;
-                }
-                NodeKind::Readback { source, .. } => {
-                    if source.device_id != device_id {
-                        return Err(Error::ForeignPersistentBuffer);
-                    }
-                    if source.buffer_access != GpuBufferAccess::ReadWrite {
-                        return Err(Error::PersistentBufferNotReadable);
-                    }
-                }
-            }
-
-            // Every earlier conflicting access to the same buffer must be an ancestor.
-            for (buffer, access) in Self::accesses(node) {
-                for (earlier, previous) in self.nodes[..index].iter().enumerate() {
-                    let conflict =
-                        Self::accesses(previous)
-                            .into_iter()
-                            .any(|(other, other_access)| {
-                                other == buffer
-                                    && (access == Access::ReadWrite
-                                        || other_access == Access::ReadWrite)
-                            });
-                    if conflict && !reachable[earlier] {
-                        return Err(Error::GraphMissingDependency {
-                            node: index,
-                            producer: earlier,
-                        });
-                    }
-                }
-            }
-            ancestors.push(reachable);
-        }
-        Ok(())
     }
 
     /// Dependency edges recorded on derived (`true`) or explicit (`false`) nodes.
@@ -672,12 +481,6 @@ impl<'a> StagedGraph<'a> {
     }
 }
 
-struct PendingReadback {
-    node: NodeId,
-    layout: TypeLayout,
-    staging: Option<wgpu::Buffer>,
-}
-
 /// Readbacks and the transfer report of one executed graph.
 ///
 /// [`HeadlessDevice::execute_graph`] returns one. Decode a readback by the node that made it, with the element type
@@ -723,348 +526,95 @@ impl GraphOutput {
     }
 }
 
-/// The query slots pass number `pass` of `total` dispatch passes writes: slot 0 at the beginning of the first pass,
-/// slot 1 at the end of the last, so a lone pass writes both and a middle pass none.
-fn stamp_slots(pass: usize, total: usize) -> (Option<u32>, Option<u32>) {
-    ((pass == 0).then_some(0), (pass + 1 == total).then_some(1))
-}
-
-impl HeadlessDevice {
-    /// Validate, encode, and run a graph, waiting for its readbacks.
-    ///
-    /// Nodes execute in insertion order inside one command buffer, so a node's
-    /// dependencies, declared or derived, are a contract that is checked, not a
-    /// scheduling hint. Intermediate buffers that no node uploads or reads back never leave
-    /// the GPU; the report counts their bytes as resident. Encoding a `pixel` node creates its attachment, so the
-    /// graph can fail with [`Error::OutOfMemory`] named `GUST pixel attachment`; nothing is submitted then.
-    pub fn execute_graph(&self, graph: &StagedGraph<'_>) -> Result<GraphOutput, Error> {
-        self.execute_graph_inner(graph, false)
-    }
-
-    /// [`execute_graph`](Self::execute_graph) that also measures the GPU time of the graph's dispatches.
-    ///
-    /// Everything `execute_graph` does, with the same outputs and report, plus [`GraphReport::gpu_elapsed`]: the GPU
-    /// time from the beginning of the first dispatch pass to the end of the last, in node order, indirect and `pixel`
-    /// passes included. Upload and read-back copies that sit before the first or after the last dispatch are outside
-    /// the span; copies between two dispatches are inside it (a timestamp exists only at a pass boundary). Per-node
-    /// times are not reported.
-    ///
-    /// `gpu_elapsed` is `None` when the adapter lacks timestamp queries ([`HeadlessDevice::supports_gpu_timestamps`])
-    /// and when the graph ran no dispatch pass (only transfers, or only zero-element direct dispatches; an indirect
-    /// dispatch always runs a pass, even with zero arguments, so it gives `Some`).
-    ///
-    /// The device has one timestamp profiler. A timed graph holds it from encoding until the timestamps are read, so
-    /// a concurrent `execute_graph_timed` or [`HeadlessDevice::dispatch_batch_timed`] on the same device waits for it;
-    /// `execute_graph` never takes it, so a program that does not call this pays nothing. The wait is part of
-    /// [`GraphReport::host_elapsed`].
-    ///
-    /// A timed run prepares every dispatch node before it encodes any, so when a graph has two faults, a preparation
-    /// error of a later node can be returned instead of an earlier `pixel` node's attachment error
-    /// ([`Error::OutOfMemory`]), which `execute_graph` would have returned.
-    ///
-    /// Known limitation, shared with [`HeadlessDevice::dispatch_batch_timed`]: if reading the timestamps fails (a
-    /// mapping error or timeout), the profiler's read-back buffer may stay mapped and a later timed call on the device
-    /// can then fail.
-    ///
-    /// ```
-    /// use gust::gpu;
-    /// use gust_wgpu::{GpuBufferAccess, HeadlessDevice, StagedGraph};
-    ///
-    /// #[gpu]
-    /// mod ops {
-    ///     #[kernel(workgroup_size(64, 1, 1))]
-    ///     pub fn square(id: SV_DispatchThreadID, mut data: RWStructuredBuffer<float>) {
-    ///         let i = id.x;
-    ///         if i < data.len() {
-    ///             data[i] = data[i] * data[i];
-    ///         }
-    ///     }
-    /// }
-    ///
-    /// fn main() -> Result<(), gust_wgpu::Error> {
-    ///     let device = HeadlessDevice::new()?;
-    ///     let data = device.create_typed_buffer("data", &[0.0f32; 4], GpuBufferAccess::ReadWrite);
-    ///     let input = [1.0f32, 2.0, 3.0, 4.0];
-    ///     let call = ops::square::call(4, &data);
-    ///
-    ///     let mut graph = StagedGraph::new();
-    ///     graph.write(&data, &input);
-    ///     graph.run(&call);
-    ///     let read = graph.read(&data);
-    ///
-    ///     let output = device.execute_graph_timed(&graph)?;
-    ///     assert_eq!(output.readback::<f32>(read)?, [1.0, 4.0, 9.0, 16.0]);
-    ///     // `Some` where the adapter has timestamp queries, `None` otherwise.
-    ///     assert_eq!(
-    ///         output.report.gpu_elapsed.is_some(),
-    ///         device.supports_gpu_timestamps()
-    ///     );
-    ///     // `execute_graph` takes no timestamps.
-    ///     assert_eq!(device.execute_graph(&graph)?.report.gpu_elapsed, None);
-    ///     Ok(())
-    /// }
-    /// ```
-    pub fn execute_graph_timed(&self, graph: &StagedGraph<'_>) -> Result<GraphOutput, Error> {
-        self.execute_graph_inner(graph, true)
-    }
-
-    fn execute_graph_inner(
-        &self,
-        graph: &StagedGraph<'_>,
-        timed: bool,
-    ) -> Result<GraphOutput, Error> {
-        let started = Instant::now();
-        graph.validate(self)?;
-
-        // A timed run on an adapter with timestamp queries stamps the first and last pass. They are not known while
-        // encoding (a zero-element dispatch has no pass), so every dispatch node is prepared first, and only then is
-        // the device's profiler locked (as `dispatch_batch_timed` does), so a run-time compile on a cache miss never
-        // holds it. An untimed run takes no lock and prepares inline.
-        let stamp = timed && self.timestamp_profiler.is_some();
-        let mut pre_prepared = None;
-        let mut total_passes = 0_usize;
-        if stamp {
-            let mut all = Vec::with_capacity(graph.nodes.len());
-            for node in &graph.nodes {
-                let list = match &node.kind {
-                    NodeKind::Dispatch(dispatch) => {
-                        self.prepare_batch(std::slice::from_ref(dispatch))?
-                    }
-                    NodeKind::DispatchIndirect { dispatch, .. } => {
-                        let placeholder =
-                            BufferDispatch::new(dispatch.kernel, 1, dispatch.bindings);
-                        self.prepare_indirect(&placeholder)?
-                    }
-                    _ => Vec::new(),
-                };
-                total_passes += list.len();
-                all.push(list);
-            }
-            pre_prepared = Some(all);
-        }
-        let profiler = if stamp {
-            self.timestamp_profiler.as_ref().map(|profiler| {
-                profiler
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            })
-        } else {
-            None
-        };
-        let stamps_of = |pass: usize| {
-            profiler.as_ref().and_then(|profiler| {
-                let (begin, end) = stamp_slots(pass, total_passes);
-                (begin.is_some() || end.is_some()).then_some(PassTimestamps {
-                    query_set: &profiler.query_set,
-                    begin,
-                    end,
-                })
-            })
-        };
-        let mut pass_index = 0_usize;
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("GUST staged graph encoder"),
-            });
-        let mut staging_uploads = Vec::new();
-        let mut pending = Vec::new();
-        let mut transfers = Vec::new();
-        let mut dispatches = 0;
-        let mut indirect_dispatches = 0;
-        let mut workgroups = 0_u64;
-
-        for (index, node) in graph.nodes.iter().enumerate() {
-            match &node.kind {
-                NodeKind::Upload { target, bytes, .. } => {
-                    if !bytes.is_empty() {
-                        let staging = self.device.create_buffer_init(&BufferInitDescriptor {
-                            label: Some("GUST staged graph upload"),
-                            contents: bytes,
-                            usage: wgpu::BufferUsages::COPY_SRC,
-                        });
-                        encoder.copy_buffer_to_buffer(
-                            &staging,
-                            0,
-                            target.buffer(),
-                            0,
-                            bytes.len() as u64,
-                        );
-                        staging_uploads.push(staging);
-                    }
-                    transfers.push(TransferRecord {
-                        node: NodeId(index),
-                        direction: TransferDirection::Upload,
-                        bytes: bytes.len() as u64,
-                    });
-                }
-                NodeKind::Dispatch(dispatch) => {
-                    let list = match pre_prepared.as_mut() {
-                        Some(all) => std::mem::take(&mut all[index]),
-                        None => self.prepare_batch(std::slice::from_ref(dispatch))?,
-                    };
-                    for prepared in list {
-                        prepared.encode(
-                            &self.device,
-                            &mut encoder,
-                            "GUST staged graph pass",
-                            stamps_of(pass_index),
-                        )?;
-                        pass_index += 1;
-                        dispatches += 1;
-                        workgroups += u64::from(prepared.workgroup_count());
-                    }
-                }
-                NodeKind::DispatchIndirect { dispatch, args } => {
-                    // Validation already fixed every binding length; the count is
-                    // irrelevant to pipeline and bind-group preparation, and the workgroup count limit
-                    // does not apply to it.
-                    let placeholder = BufferDispatch::new(dispatch.kernel, 1, dispatch.bindings);
-                    let list = match pre_prepared.as_mut() {
-                        Some(all) => std::mem::take(&mut all[index]),
-                        None => self.prepare_indirect(&placeholder)?,
-                    };
-                    for prepared in list {
-                        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                            label: Some("GUST staged graph indirect compute pass"),
-                            timestamp_writes: stamps_of(pass_index).map(|stamps| {
-                                wgpu::ComputePassTimestampWrites {
-                                    query_set: stamps.query_set,
-                                    beginning_of_pass_write_index: stamps.begin,
-                                    end_of_pass_write_index: stamps.end,
-                                }
-                            }),
-                        });
-                        pass_index += 1;
-                        pass.set_pipeline(prepared.cached_kernel.pipeline.compute());
-                        pass.set_bind_group(0, &prepared.bind_group, &[]);
-                        pass.dispatch_workgroups_indirect(args.buffer(), 0);
-                        dispatches += 1;
-                        indirect_dispatches += 1;
-                    }
-                }
-                NodeKind::Readback { source, layout } => {
-                    let byte_size = source.byte_len();
-                    let staging = (byte_size > 0).then(|| {
-                        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-                            label: Some("GUST staged graph readback"),
-                            size: byte_size,
-                            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                            mapped_at_creation: false,
-                        });
-                        encoder.copy_buffer_to_buffer(source.buffer(), 0, &staging, 0, byte_size);
-                        staging
-                    });
-                    pending.push(PendingReadback {
-                        node: NodeId(index),
-                        layout: *layout,
-                        staging,
-                    });
-                    transfers.push(TransferRecord {
-                        node: NodeId(index),
-                        direction: TransferDirection::Readback,
-                        bytes: byte_size,
-                    });
-                }
-            }
-        }
-
-        if let (Some(profiler), 1..) = (&profiler, total_passes) {
-            encoder.resolve_query_set(&profiler.query_set, 0..2, &profiler.resolve_buffer, 0);
-            encoder.copy_buffer_to_buffer(
-                &profiler.resolve_buffer,
-                0,
-                &profiler.readback_buffer,
-                0,
-                TIMESTAMP_RESULT_BYTES,
-            );
-        }
-        let submission = self.queue.submit([encoder.finish()]);
-        let receivers: Vec<_> = pending
-            .iter()
-            .map(|readback| {
-                readback.staging.as_ref().map(|staging| {
-                    let (sender, receiver) = mpsc::channel();
-                    staging.map_async(wgpu::MapMode::Read, .., move |result| {
-                        let _ = sender.send(result.map_err(|error| error.to_string()));
-                    });
-                    receiver
-                })
-            })
-            .collect();
-        self.wait_for_submission(submission.clone())?;
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|error| Error::Poll(error.to_string()))?;
-        let gpu_elapsed = match (&profiler, total_passes) {
-            (Some(profiler), 1..) => Some(self.read_timestamp_duration(profiler, submission)?),
-            _ => None,
-        };
-        drop(profiler);
-        drop(staging_uploads);
-
-        let mut readbacks = Vec::with_capacity(pending.len());
-        for (readback, receiver) in pending.into_iter().zip(receivers) {
-            let bytes = match (readback.staging, receiver) {
-                (Some(staging), Some(receiver)) => {
-                    recv_mapping(&receiver)?;
-                    let view = staging
-                        .get_mapped_range(..)
-                        .map_err(|error| Error::Map(error.to_string()))?;
-                    let bytes = view.to_vec();
-                    drop(view);
-                    staging.unmap();
-                    bytes
-                }
-                _ => Vec::new(),
-            };
-            readbacks.push((readback.node, readback.layout, bytes));
-        }
-
-        let upload_bytes = transfers
-            .iter()
-            .filter(|transfer| transfer.direction == TransferDirection::Upload)
-            .map(|transfer| transfer.bytes)
-            .sum();
-        let readback_bytes = transfers
-            .iter()
-            .filter(|transfer| transfer.direction == TransferDirection::Readback)
-            .map(|transfer| transfer.bytes)
-            .sum();
-        Ok(GraphOutput {
-            report: GraphReport {
-                transfers,
-                upload_bytes,
-                readback_bytes,
-                dispatches,
-                indirect_dispatches,
-                workgroups,
-                derived_edges: graph.edge_count(true),
-                declared_edges: graph.edge_count(false),
-                resident_bytes: graph.resident_bytes(),
-                host_elapsed: started.elapsed(),
-                gpu_elapsed,
-            },
-            readbacks,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::stamp_slots;
+    use super::StagedGraph;
+    use crate::{GpuBufferAccess, HeadlessDevice};
+
+    #[gust::gpu_module]
+    mod ops {
+        #[kernel(workgroup_size(64, 1, 1))]
+        pub fn add_one(
+            id: SV_DispatchThreadID,
+            src: StructuredBuffer<uint>,
+            mut dst: RWStructuredBuffer<uint>,
+        ) {
+            let i = id.x;
+            if i < dst.len() && i < src.len() {
+                dst[i] = src[i] + 1u32;
+            }
+        }
+    }
 
     #[test]
-    fn the_first_pass_stamps_the_beginning_and_the_last_the_end() {
-        // One pass carries both slots.
-        assert_eq!(stamp_slots(0, 1), (Some(0), Some(1)));
-        // Two passes: the first begins, the last ends.
-        assert_eq!(stamp_slots(0, 2), (Some(0), None));
-        assert_eq!(stamp_slots(1, 2), (None, Some(1)));
-        // Three passes: the middle one carries nothing.
-        assert_eq!(stamp_slots(0, 3), (Some(0), None));
-        assert_eq!(stamp_slots(1, 3), (None, None));
-        assert_eq!(stamp_slots(2, 3), (None, Some(1)));
+    fn an_unchanged_node_keeps_its_bind_group_until_its_pipeline_is_replaced() {
+        let device = HeadlessDevice::new().expect("Vulkan adapter required");
+        let src = device.create_typed_buffer("src", &[1u32, 2, 3], GpuBufferAccess::ReadWrite);
+        let dst = device.create_typed_buffer("dst", &[0u32; 3], GpuBufferAccess::ReadWrite);
+        let call = ops::add_one::call(3, &src, &dst);
+        let nothing = device.create_typed_buffer("nothing", &[0u32; 0], GpuBufferAccess::ReadWrite);
+        let nowhere = device.create_typed_buffer("nowhere", &[0u32; 0], GpuBufferAccess::ReadWrite);
+        let skipped = ops::add_one::call(0, &nothing, &nowhere);
+        let mut graph = StagedGraph::new();
+        graph.run(&call);
+        graph.run(&skipped);
+        assert!(graph.nodes[0].bind_group.kept_group().is_none());
+
+        device.execute_graph(&graph).unwrap();
+        let first = graph.nodes[0].bind_group.kept_group().expect("kept");
+        assert_eq!(device.read_typed_buffer(&dst).unwrap(), [2, 3, 4]);
+        // A node that launches nothing builds nothing to keep.
+        assert!(graph.nodes[1].bind_group.kept_group().is_none());
+
+        // The kept group still binds the live buffers: new contents give new results. A timed execution takes the same
+        // group as an untimed one.
+        device.write_typed_buffer(&src, &[10u32, 20, 30]).unwrap();
+        device.execute_graph(&graph).unwrap();
+        assert_eq!(
+            graph.nodes[0].bind_group.kept_group().as_ref(),
+            Some(&first)
+        );
+        assert_eq!(device.read_typed_buffer(&dst).unwrap(), [11, 21, 31]);
+        device
+            .write_typed_buffer(&src, &[100u32, 200, 300])
+            .unwrap();
+        device.execute_graph_timed(&graph).unwrap();
+        assert_eq!(
+            graph.nodes[0].bind_group.kept_group().as_ref(),
+            Some(&first)
+        );
+        assert_eq!(device.read_typed_buffer(&dst).unwrap(), [101, 201, 301]);
+
+        // A pipeline compiled again is another cache entry: the group is built for it and replaces the kept one.
+        device.clear_pipeline_cache();
+        device.write_typed_buffer(&src, &[4u32, 5, 6]).unwrap();
+        device.execute_graph(&graph).unwrap();
+        let rebuilt = graph.nodes[0].bind_group.kept_group().expect("kept");
+        assert_ne!(rebuilt, first);
+        assert_eq!(device.read_typed_buffer(&dst).unwrap(), [5, 6, 7]);
+    }
+
+    #[test]
+    fn two_nodes_of_one_kernel_keep_a_bind_group_each() {
+        // Guards a slot keyed by kernel instead of by node (node 2 would get node 1's group); it is not a reuse test.
+        let device = HeadlessDevice::new().expect("Vulkan adapter required");
+        let a = device.create_typed_buffer("a", &[1u32, 2], GpuBufferAccess::ReadWrite);
+        let b = device.create_typed_buffer("b", &[0u32; 2], GpuBufferAccess::ReadWrite);
+        let c = device.create_typed_buffer("c", &[0u32; 2], GpuBufferAccess::ReadWrite);
+        let first = ops::add_one::call(2, &a, &b);
+        let second = ops::add_one::call(2, &b, &c);
+        let mut graph = StagedGraph::new();
+        graph.run(&first);
+        graph.run(&second);
+        for _ in 0..2 {
+            device.execute_graph(&graph).unwrap();
+            assert_eq!(device.read_typed_buffer(&c).unwrap(), [3, 4]);
+        }
+        let groups: Vec<_> = graph
+            .nodes
+            .iter()
+            .map(|node| node.bind_group.kept_group().expect("kept"))
+            .collect();
+        assert_ne!(groups[0], groups[1]);
     }
 }

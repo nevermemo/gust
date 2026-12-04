@@ -1,24 +1,71 @@
 use super::{
-    DIFFTEST_UNIT_STEPS, NamedTests, Step, Suite, TestRequest, parse_test_args, plan_suite,
-    test_command,
+    BENCH_ADAPTER_TESTS, BENCH_UNIT_STEPS, BenchSelect, DIFFTEST_FMT, DIFFTEST_UNIT_STEPS,
+    NamedTests, Step, Suite, TestRequest, parse_test_args, plan_suite, run_label, run_step_with,
+    step_time_line, test_command, timing_summary,
 };
+use crate::gpu_jobs::{GPU_PARALLEL, ROUTE_PARALLEL, listing_call};
 use crate::{
-    checks::{CPU_TESTS, GPU_SEMANTICS_TESTS, REFLECTION_TESTS},
+    checks::{CPU_TESTS, GPU_SEMANTICS_TESTS, REFLECTION_TESTS, cpu_prebuild_args},
     cpu_target::{Dirs, all_calls},
     difftest::{DifftestStep, Mode, Options, batch_args, short_circuit_args, steps},
     process::{TestTotals, sum_test_results},
     validation::AdapterRecord,
     verify::{
-        ALGO_GPU_CALL, ALGO_GPU_TESTS, GPU_SUITE_CALL, GPU_SUITE_PIN, GPU_TARGET_PINS,
-        RELEASE_SLANG_TESTS, VerifyMode, adapter_line, algo_profile_call,
-        cargo_calls as mode_cargo_calls, check_gpu_suite_counts, example_run_args, judges_algo_gpu,
+        ALGO_GPU_CALL, ALGO_GPU_TESTS, DEBUG_ASSERT_CLIPPY, GPU_ROUTE_ENV, GPU_ROUTE_IGNORED,
+        GPU_ROUTE_PIN, GPU_SUITE_CALL, GPU_SUITE_PIN, GPU_TARGET_PINS, RELEASE_SLANG_TESTS,
+        VerifyMode, adapter_line, algo_profile_call, cargo_calls as mode_cargo_calls,
+        check_gpu_route_counts, check_gpu_suite_counts, example_run_args, judges_algo_gpu,
         run_gpu_profile_suite, run_gpu_target,
     },
     workspace::EXAMPLES,
 };
 use std::{cell::RefCell, path::Path};
 
-const UNIT: [Step; 26] = [
+const TOOL_FREE_CORE_DOC: Step = Step::ToolFreeCargo {
+    args: &[
+        "test",
+        "--locked",
+        "-p",
+        "gust-compute",
+        "--features",
+        "slang-runtime",
+        "--doc",
+        "--",
+        "--skip",
+        "slang::compile",
+        "--skip",
+        "reflect::compile::compile_reflected",
+        "--skip",
+        "reflect::model::CompiledReflection",
+        "--skip",
+        "reflect::compile::CleanCompilation",
+        "--skip",
+        "reflect::compile::reflect",
+        "--skip",
+        "artifact::Verified",
+    ],
+    hide_vulkan: false,
+};
+const TOOL_FREE_WGPU_DOC: Step = Step::ToolFreeCargo {
+    args: &[
+        "test",
+        "--locked",
+        "-p",
+        "gust-compute-wgpu",
+        "--features",
+        "slang-runtime",
+        "--doc",
+        "--",
+        "guide",
+        "device::AdapterChoice",
+        "GpuBuffer<T>",
+        "GpuUniform<T>",
+        "HeadlessDevice::read_typed_buffer_async",
+    ],
+    hide_vulkan: true,
+};
+
+const UNIT: [Step; 33] = [
     Step::Cargo(&["test", "--locked", "-p", "gust-compute-macros"]),
     Step::Cargo(&["test", "--locked", "-p", "xtask"]),
     Step::Lint,
@@ -41,6 +88,14 @@ const UNIT: [Step; 26] = [
         "gust-compute",
         "--lib",
         "artifact::tests::",
+    ]),
+    Step::CountedCargo(&[
+        "test",
+        "--locked",
+        "-p",
+        "gust-compute",
+        "--lib",
+        "debug::tests::",
     ]),
     Step::Cargo(&[
         "test",
@@ -106,43 +161,8 @@ const UNIT: [Step; 26] = [
         "--test",
         "toolchain",
     ]),
-    Step::CountedCargo(&[
-        "test",
-        "--locked",
-        "-p",
-        "gust-compute",
-        "--features",
-        "slang-runtime",
-        "--doc",
-        "--",
-        "--skip",
-        "slang::compile",
-        "--skip",
-        "reflect::compile_reflected",
-        "--skip",
-        "reflect::CompiledReflection",
-        "--skip",
-        "reflect::CleanCompilation",
-        "--skip",
-        "reflect::reflect",
-        "--skip",
-        "artifact::Verified",
-    ]),
-    Step::CountedCargo(&[
-        "test",
-        "--locked",
-        "-p",
-        "gust-compute-wgpu",
-        "--features",
-        "slang-runtime",
-        "--doc",
-        "--",
-        "guide",
-        "device::AdapterChoice",
-        "GpuBuffer<T>",
-        "GpuUniform<T>",
-        "HeadlessDevice::read_typed_buffer_async",
-    ]),
+    TOOL_FREE_CORE_DOC,
+    TOOL_FREE_WGPU_DOC,
     Step::CountedCargo(&[
         "test",
         "--locked",
@@ -177,6 +197,99 @@ const UNIT: [Step; 26] = [
         "gust-compute-wgpu",
         "--no-default-features",
         "--lib",
+    ]),
+    // CI's `precompiled` job, word for word (ci.yml).
+    Step::Cargo(&[
+        "fmt",
+        "--manifest-path",
+        "tests/precompiled/Cargo.toml",
+        "--all",
+        "--",
+        "--check",
+    ]),
+    Step::Cargo(&[
+        "clippy",
+        "--locked",
+        "--manifest-path",
+        "tests/precompiled/Cargo.toml",
+        "--workspace",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]),
+    // The bench workspace (m14.benchfmt).
+    Step::Cargo(&[
+        "fmt",
+        "--manifest-path",
+        "bench/Cargo.toml",
+        "--all",
+        "--",
+        "--check",
+    ]),
+    Step::Cargo(&[
+        "clippy",
+        "--locked",
+        "--manifest-path",
+        "bench/Cargo.toml",
+        "--workspace",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]),
+    Step::ToolFreeCargo {
+        args: &[
+            "test",
+            "--locked",
+            "--manifest-path",
+            "bench/Cargo.toml",
+            "-p",
+            "gust-bench",
+            "--",
+            "--exact",
+            "--skip",
+            "gust_gpu::tests::a_cold_start_records_the_route_that_ran",
+            "--skip",
+            "gust_gpu::tests::a_w6_graph_reports_a_gpu_time_for_one_run_and_for_a_repeated_batch",
+            "--skip",
+            "gust_gpu::tests::a_w7_sum_is_one_batch_and_its_gpu_time_follows_the_adapter",
+            "--skip",
+            "gust_gpu::tests::every_gust_stage_is_inside_its_own_bound_in_both_forms",
+            "--skip",
+            "gust_gpu::tests::every_workload_passes_its_bound_on_gust_and_an_undispatched_output_fails",
+            "--skip",
+            "gust_gpu::tests::pfonepass_rows_pass_the_w6_bound_and_record_the_passes_they_name",
+            "--skip",
+            "gust_gpu::tests::the_bound_falls_back_to_the_looser_of_v0_and_v1_where_v1_is_not_admitted",
+            "--skip",
+            "wgsl_wgpu::tests::a_w7_batch_reads_one_timestamp_pair_per_repeat",
+            "--skip",
+            "wgsl_wgpu::tests::ablation_backends_flip_one_switch_and_have_their_own_ids",
+            "--skip",
+            "wgsl_wgpu::tests::all_on_has_every_switch_on_and_a_fresh_vec_like_percall",
+            "--skip",
+            "wgsl_wgpu::tests::each_switch_changes_exactly_what_it_claims",
+            "--skip",
+            "wgsl_wgpu::tests::every_hand_stage_is_inside_its_own_bound_on_the_gpu",
+            "--skip",
+            "wgsl_wgpu::tests::every_workload_passes_its_bound_on_hand_wgsl_in_both_modes",
+            "--skip",
+            "wgsl_wgpu::tests::the_unchecked_rows_have_their_own_ids_and_the_host_shape_of_their_twin",
+        ],
+        hide_vulkan: true,
+    },
+    Step::Cargo(&[
+        "run",
+        "--locked",
+        "--quiet",
+        "-p",
+        "cargo-gust",
+        "--",
+        "check",
+        "--manifest-path",
+        "bench/gust-bench-pre/Cargo.toml",
+        "--allow-slang-mismatch",
     ]),
     Step::Cargo(&[
         "fmt",
@@ -214,6 +327,7 @@ fn names_parse_case_insensitively_and_unknown_names_list_the_choices() {
         ("Reflect", Suite::Reflect),
         ("gpu", Suite::Gpu),
         ("Full", Suite::Full),
+        ("gpuroute", Suite::GpuRoute),
     ] {
         assert_eq!(Suite::parse(text), Ok(suite), "{text}");
         assert!(Suite::names().contains(&suite.name()));
@@ -239,46 +353,13 @@ fn unit_runs_tests_lint_docs_and_architecture_without_external_tools() {
 #[test]
 fn doc_tests_run_where_their_resources_exist() {
     let is_doc = |step: &Step| match step {
-        Step::Cargo(args) | Step::CountedCargo(args) => args.contains(&"--doc"),
+        Step::Cargo(args) | Step::CountedCargo(args) | Step::ToolFreeCargo { args, .. } => {
+            args.contains(&"--doc")
+        }
         _ => false,
     };
-    let tool_free = Step::CountedCargo(&[
-        "test",
-        "--locked",
-        "-p",
-        "gust-compute",
-        "--features",
-        "slang-runtime",
-        "--doc",
-        "--",
-        "--skip",
-        "slang::compile",
-        "--skip",
-        "reflect::compile_reflected",
-        "--skip",
-        "reflect::CompiledReflection",
-        "--skip",
-        "reflect::CleanCompilation",
-        "--skip",
-        "reflect::reflect",
-        "--skip",
-        "artifact::Verified",
-    ]);
-    let guide = Step::CountedCargo(&[
-        "test",
-        "--locked",
-        "-p",
-        "gust-compute-wgpu",
-        "--features",
-        "slang-runtime",
-        "--doc",
-        "--",
-        "guide",
-        "device::AdapterChoice",
-        "GpuBuffer<T>",
-        "GpuUniform<T>",
-        "HeadlessDevice::read_typed_buffer_async",
-    ]);
+    let tool_free = TOOL_FREE_CORE_DOC;
+    let guide = TOOL_FREE_WGPU_DOC;
     let unfiltered = Step::CountedCargo(&[
         "test",
         "--locked",
@@ -391,40 +472,182 @@ fn slangc_is_unit_plus_the_core_library_tests_and_requires_slangc() {
 
 #[test]
 fn skip_difftest_leaves_out_exactly_the_harness_steps_and_says_which() {
-    let (run, skipped) = plan_suite(Suite::Unit, true).unwrap();
+    let (run, skipped) = plan_suite(Suite::Unit, true, BenchSelect::All).unwrap();
     assert_eq!(skipped, DIFFTEST_UNIT_STEPS.to_vec());
     assert_eq!(run.len() + skipped.len(), Suite::Unit.steps().len());
     assert!(run.iter().all(|step| !DIFFTEST_UNIT_STEPS.contains(step)));
-    // The four steps are the last four of the Unit suite, the format check first and the batch last.
+    // The three steps are the last three of the Unit suite, the batch last; the format check just before them is not
+    // skipped (it is cheap, and CI's `unit` and `slang` jobs would otherwise not run it at all).
     let unit = Suite::Unit.steps();
-    assert_eq!(unit[unit.len() - 4..], DIFFTEST_UNIT_STEPS);
+    assert_eq!(unit[unit.len() - 3..], DIFFTEST_UNIT_STEPS);
     assert_eq!(
         DIFFTEST_UNIT_STEPS.map(|step| step.label()),
         [
-            "cargo fmt --manifest-path tests/difftest/Cargo.toml -- --check",
             "cargo clippy --locked --manifest-path tests/difftest/Cargo.toml --all-targets -- -D warnings",
             "cargo test --locked --manifest-path tests/difftest/Cargo.toml",
             "cargo xtask check-difftest --cpu-only --seeds 1-4",
         ]
     );
-    // Without the flag nothing is left out; the Slangc suite carries the same four steps.
-    let (all, none) = plan_suite(Suite::Unit, false).unwrap();
+    let fmt = "cargo fmt --manifest-path tests/difftest/Cargo.toml -- --check";
+    assert_eq!(unit[unit.len() - 4].label(), fmt);
+    assert!(run.iter().any(|step| step.label() == fmt));
+    // Without the flag nothing is left out; the Slangc suite carries the same steps.
+    let (all, none) = plan_suite(Suite::Unit, false, BenchSelect::All).unwrap();
     assert_eq!((all, none.len()), (Suite::Unit.steps(), 0));
-    let (slangc, skipped) = plan_suite(Suite::Slangc, true).unwrap();
+    let (slangc, skipped) = plan_suite(Suite::Slangc, true, BenchSelect::All).unwrap();
     assert_eq!(skipped, DIFFTEST_UNIT_STEPS.to_vec());
     assert!(slangc.contains(&Step::RequireTool("slangc")));
+    assert!(slangc.iter().any(|step| step.label() == fmt));
+}
+
+/// The fixture workspace `tests/precompiled` is checked by the CI job `precompiled` with two commands; the Unit suite
+/// runs the same two, and `--skip-difftest` (which is about the harness crate) and `--skip-bench` (the group of
+/// `bench/`) keep them. The commands are read from
+/// the workflow, so the two cannot drift apart.
+#[test]
+fn the_precompiled_fixture_fmt_and_clippy_are_unit_steps_with_the_commands_of_ci() {
+    let ci = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/ci.yml"),
+    )
+    .unwrap()
+    .replace("\r\n", "\n");
+    let commands = [
+        "cargo fmt --manifest-path tests/precompiled/Cargo.toml --all -- --check",
+        "cargo clippy --locked --manifest-path tests/precompiled/Cargo.toml --workspace --all-targets -- -D warnings",
+    ];
+    let job = job_text(&ci, "precompiled");
+    let (run, skipped) = plan_suite(Suite::Unit, true, BenchSelect::Skip).unwrap();
+    let labels: Vec<String> = run.iter().map(|step| step.label()).collect();
+    for command in commands {
+        assert!(job.contains(&format!("          {command}\n")), "{command}");
+        assert!(labels.iter().any(|label| label == command), "{command}");
+        assert!(skipped.iter().all(|step| step.label() != command));
+    }
+    let slangc = Suite::Slangc.steps();
+    for command in commands {
+        assert!(
+            slangc.iter().any(|step| step.label() == command),
+            "{command}"
+        );
+    }
+}
+
+/// The bench workspace `bench/` (a workspace of its own) is formatted, linted (all members, all targets, warnings
+/// denied) and tested by the Unit suite, and so by the `unit` CI job, which runs that suite: the command lines are
+/// these, `--skip-difftest` keeps them, and Slangc has them too (m14.benchfmt).
+#[test]
+fn the_bench_workspace_fmt_clippy_tests_and_pre_check_are_unit_steps() {
+    let commands = [
+        "cargo fmt --manifest-path bench/Cargo.toml --all -- --check",
+        "cargo clippy --locked --manifest-path bench/Cargo.toml --workspace --all-targets -- -D warnings",
+        "cargo run --locked --quiet -p cargo-gust -- check --manifest-path bench/gust-bench-pre/Cargo.toml --allow-slang-mismatch",
+    ];
+    let (run, skipped) = plan_suite(Suite::Unit, true, BenchSelect::All).unwrap();
+    let labels: Vec<String> = run.iter().map(|step| step.label()).collect();
+    let slangc = Suite::Slangc.steps();
+    for command in commands {
+        assert!(labels.iter().any(|label| label == command), "{command}");
+        assert!(skipped.iter().all(|step| step.label() != command));
+        assert!(
+            slangc.iter().any(|step| step.label() == command),
+            "{command}"
+        );
+    }
+    // The CPU test step skips the tests that open an adapter, by exact name, runs with no Vulkan driver and in the
+    // environment of the `unit` job (so a stale list fails in the gate as in CI), and counts.
+    let tests = Suite::Unit
+        .steps()
+        .into_iter()
+        .find(|step| {
+            matches!(step, Step::ToolFreeCargo { args, hide_vulkan: true } if args.contains(&"bench/Cargo.toml"))
+        })
+        .expect("a tool-free bench test step");
+    let label = tests.label();
+    assert!(
+        label.starts_with("cargo test --locked --manifest-path bench/Cargo.toml -p gust-bench -- --exact --skip gust_gpu::tests::"),
+        "{label}"
+    );
+    assert!(
+        label.ends_with("[tool-free environment: no Slang, no helper, no Vulkan driver]"),
+        "{label}"
+    );
+    assert_eq!(label.matches(" --skip ").count(), 14, "{label}");
+}
+
+/// The two doc-test steps and the bench CPU test step of the Unit suite run in the environment of the `unit` job (no
+/// Slang, no helper), the adapter-free doc step and the bench step also with no Vulkan driver, and say so in their
+/// label; the unfiltered doc step of the Slangc tier (which needs the tools) and every other step do not.
+#[test]
+fn only_the_two_doc_steps_and_the_bench_tests_run_in_the_tool_free_environment() {
+    let tool_free: Vec<Step> = Suite::Slangc
+        .steps()
+        .into_iter()
+        .filter(|step| matches!(step, Step::ToolFreeCargo { .. }))
+        .collect();
+    assert_eq!(tool_free.len(), 3);
+    assert_eq!(tool_free[..2], [TOOL_FREE_CORE_DOC, TOOL_FREE_WGPU_DOC]);
+    assert!(matches!(
+        tool_free[2],
+        Step::ToolFreeCargo { args, hide_vulkan: true } if args.contains(&"bench/Cargo.toml")
+    ));
+    assert!(
+        TOOL_FREE_CORE_DOC
+            .label()
+            .ends_with("[tool-free environment: no Slang, no helper]")
+    );
+    assert!(
+        TOOL_FREE_WGPU_DOC
+            .label()
+            .ends_with("[tool-free environment: no Slang, no helper, no Vulkan driver]")
+    );
+    assert_eq!(
+        Suite::Unit
+            .steps()
+            .iter()
+            .filter(|step| matches!(step, Step::ToolFreeCargo { .. }))
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn skip_difftest_leaves_out_the_batch_of_the_gpu_suite_and_nothing_else() {
+    let gpu = Suite::Gpu.steps();
+    let batch = Step::CheckDifftest(&[]);
+    assert_eq!(
+        gpu.last(),
+        Some(&batch),
+        "the default Gpu suite ends with the batch"
+    );
+    let (run, skipped) = plan_suite(Suite::Gpu, true, BenchSelect::All).unwrap();
+    assert_eq!(skipped, vec![batch]);
+    assert_eq!(run, gpu[..gpu.len() - 1].to_vec());
+    assert_eq!(batch.label(), "cargo xtask check-difftest");
+    // Without the flag nothing is left out, and the flag after the suite name parses for Gpu as it does for Unit.
+    assert_eq!(
+        plan_suite(Suite::Gpu, false, BenchSelect::All).unwrap(),
+        (gpu, Vec::new())
+    );
+    assert_eq!(
+        parse_test_args(&[
+            "--suite".to_owned(),
+            "Gpu".to_owned(),
+            "--skip-difftest".to_owned()
+        ])
+        .unwrap(),
+        TestRequest::Suite {
+            suite: Suite::Gpu,
+            skip_difftest: true,
+            bench: BenchSelect::All,
+            gpu_jobs: None
+        }
+    );
 }
 
 #[test]
 fn skip_difftest_is_an_error_where_there_is_nothing_to_skip_and_a_flag_after_the_suite() {
-    for suite in [
-        Suite::Cpu,
-        Suite::Spirv,
-        Suite::Reflect,
-        Suite::Gpu,
-        Suite::Full,
-    ] {
-        let error = plan_suite(suite, true).unwrap_err();
+    for suite in [Suite::Cpu, Suite::Spirv, Suite::Reflect, Suite::Full] {
+        let error = plan_suite(suite, true, BenchSelect::All).unwrap_err();
         assert!(error.contains("--skip-difftest"), "{error}");
     }
     let owned = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
@@ -437,6 +660,196 @@ fn skip_difftest_is_an_error_where_there_is_nothing_to_skip_and_a_flag_after_the
         let error = test_command(&args).unwrap_err();
         assert!(error.contains("[--skip-difftest]"), "{error}");
     }
+}
+
+/// `--skip-bench` and `--only-bench` split the Unit and Slangc suites into two parts: the four steps of the benchmark
+/// workspace, and the rest. Together they are the whole suite, each step once and in the suite's order, and the group is
+/// contiguous, so a gate that runs the two parts in two chains runs exactly what one run of the suite does (m14.gsb1).
+#[test]
+fn the_bench_flags_split_the_suite_into_the_bench_steps_and_the_rest_with_nothing_lost() {
+    for suite in [Suite::Unit, Suite::Slangc] {
+        let all = suite.steps();
+        let (run, skipped) = plan_suite(suite, false, BenchSelect::Skip).unwrap();
+        let (only, rest) = plan_suite(suite, false, BenchSelect::Only).unwrap();
+        assert_eq!(skipped, BENCH_UNIT_STEPS.to_vec(), "{}", suite.name());
+        assert_eq!(only, BENCH_UNIT_STEPS.to_vec(), "{}", suite.name());
+        assert_eq!(run, rest, "{}", suite.name());
+        assert_eq!(run.len() + only.len(), all.len(), "{}", suite.name());
+        // The group sits in one piece in the suite; the two parts put back together are the suite.
+        let at = all
+            .iter()
+            .position(|step| *step == BENCH_UNIT_STEPS[0])
+            .unwrap();
+        assert_eq!(all[at..at + only.len()], only[..], "{}", suite.name());
+        let mut joined = run[..at].to_vec();
+        joined.extend(only.iter().copied());
+        joined.extend(run[at..].iter().copied());
+        assert_eq!(joined, all, "{}", suite.name());
+        // Nothing of the group is left in the other part, and the group is not repeated in the suite.
+        // A step of the benchmark workspace that is not in the group would stay in the `--skip-bench` part and be run
+        // by no `--only-bench`: no step left in that part names `bench/` in its label (its manifest path).
+        for step in &run {
+            assert!(
+                !step.label().contains("bench/"),
+                "{}: a bench/ step is missing from BENCH_UNIT_STEPS: {}",
+                suite.name(),
+                step.label()
+            );
+        }
+        for step in BENCH_UNIT_STEPS {
+            assert!(!run.contains(&step), "{}: {}", suite.name(), step.label());
+            assert_eq!(all.iter().filter(|each| **each == step).count(), 1);
+        }
+        // With the other flag too: the harness steps leave as well, the rest keeps its order.
+        let (both, left_out) = plan_suite(suite, true, BenchSelect::Skip).unwrap();
+        let expected: Vec<Step> = all
+            .iter()
+            .copied()
+            .filter(|step| !BENCH_UNIT_STEPS.contains(step) && !DIFFTEST_UNIT_STEPS.contains(step))
+            .collect();
+        assert_eq!(both, expected, "{}", suite.name());
+        assert_eq!(
+            left_out.len(),
+            BENCH_UNIT_STEPS.len() + DIFFTEST_UNIT_STEPS.len()
+        );
+        // The `--skip-difftest` split of the same suite is untouched by the bench flags.
+        assert_eq!(
+            plan_suite(suite, true, BenchSelect::All).unwrap().1,
+            DIFFTEST_UNIT_STEPS.to_vec()
+        );
+    }
+    // Exactly the four commands of `bench/`, in order, with the tests in the tool-free environment of the Unit step; the
+    // fixture workspace `tests/precompiled` and the Gpu suite's adapter tests are not in the group.
+    let labels = BENCH_UNIT_STEPS.map(|step| step.label());
+    assert!(
+        labels[0].starts_with("cargo fmt --manifest-path bench/Cargo.toml"),
+        "{labels:?}"
+    );
+    assert!(
+        labels[1].starts_with("cargo clippy --locked --manifest-path bench/Cargo.toml"),
+        "{labels:?}"
+    );
+    assert!(
+        labels[2].starts_with(
+            "cargo test --locked --manifest-path bench/Cargo.toml -p gust-bench -- --exact --skip "
+        ) && labels[2].ends_with("[tool-free environment: no Slang, no helper, no Vulkan driver]"),
+        "{labels:?}"
+    );
+    assert!(
+        labels[3].contains("check --manifest-path bench/gust-bench-pre/Cargo.toml"),
+        "{labels:?}"
+    );
+    assert!(
+        BENCH_UNIT_STEPS
+            .iter()
+            .all(|step| !step.label().contains("tests/precompiled"))
+    );
+    let (run, _) = plan_suite(Suite::Unit, false, BenchSelect::Skip).unwrap();
+    assert!(
+        run.iter()
+            .any(|step| step.label().contains("tests/precompiled"))
+    );
+    assert!(
+        !Suite::Gpu
+            .steps()
+            .iter()
+            .any(|step| BENCH_UNIT_STEPS.contains(step))
+    );
+}
+
+/// The bench flags are errors where the suite has no such steps (never a silent no-op), and `--only-bench` refuses
+/// `--skip-difftest`; the parser reads them in any order, refuses the pair and a repeat, and the usage and the suite
+/// description name them.
+#[test]
+fn the_bench_flags_parse_refuse_bad_combinations_and_are_in_the_help_text() {
+    for suite in [
+        Suite::Cpu,
+        Suite::Spirv,
+        Suite::Reflect,
+        Suite::Gpu,
+        Suite::Full,
+    ] {
+        for (bench, flag) in [
+            (BenchSelect::Skip, "--skip-bench"),
+            (BenchSelect::Only, "--only-bench"),
+        ] {
+            let error = plan_suite(suite, false, bench).unwrap_err();
+            assert!(error.contains(flag), "{error}");
+        }
+    }
+    let error = plan_suite(Suite::Unit, true, BenchSelect::Only).unwrap_err();
+    assert!(
+        error.contains("--only-bench") && error.contains("--skip-difftest"),
+        "{error}"
+    );
+    let request = |args: &[&str]| parse_test_args(&strings(args));
+    let unit = |skip_difftest, bench| {
+        Ok(TestRequest::Suite {
+            suite: Suite::Unit,
+            skip_difftest,
+            bench,
+            gpu_jobs: None,
+        })
+    };
+    assert_eq!(
+        request(&["--suite", "Unit", "--skip-bench"]),
+        unit(false, BenchSelect::Skip)
+    );
+    assert_eq!(
+        request(&["--suite", "Unit", "--only-bench"]),
+        unit(false, BenchSelect::Only)
+    );
+    assert_eq!(
+        request(&["--suite", "Unit", "--skip-difftest", "--skip-bench"]),
+        unit(true, BenchSelect::Skip)
+    );
+    assert_eq!(
+        request(&["--suite", "Unit", "--skip-bench", "--skip-difftest"]),
+        unit(true, BenchSelect::Skip)
+    );
+    // The bad combination is refused by name, in either order, before anything is built.
+    for args in [
+        &["--suite", "Unit", "--skip-bench", "--only-bench"][..],
+        &["--suite", "Unit", "--only-bench", "--skip-bench"][..],
+        &[
+            "--suite",
+            "Unit",
+            "--skip-difftest",
+            "--only-bench",
+            "--skip-bench",
+        ][..],
+    ] {
+        let error = request(args).unwrap_err();
+        assert!(
+            error.contains("--skip-bench and --only-bench cannot be combined"),
+            "{args:?}: {error}"
+        );
+        assert!(test_command(&strings(args)).is_err());
+    }
+    for args in [
+        &["--suite", "Unit", "--only-bench", "--skip-difftest"][..],
+        &["--suite", "Unit", "--skip-difftest", "--only-bench"][..],
+    ] {
+        let error = request(args).unwrap_err();
+        assert!(
+            error.contains("--only-bench and --skip-difftest cannot be combined"),
+            "{args:?}: {error}"
+        );
+    }
+    // A repeated flag is the usage error, which names both flags.
+    for args in [
+        &["--suite", "Unit", "--skip-bench", "--skip-bench"][..],
+        &["--suite", "Unit", "--only-bench", "--only-bench"][..],
+    ] {
+        let error = request(args).unwrap_err();
+        assert!(
+            error.contains("usage:") && error.contains("[--skip-bench | --only-bench]"),
+            "{args:?}: {error}"
+        );
+    }
+    // The suite description names both flags, beside the step group they act on.
+    let covers = Suite::Unit.covers();
+    assert!(covers.contains("`--skip-bench`") && covers.contains("`--only-bench`"));
 }
 
 fn job_text(ci: &str, job: &str) -> String {
@@ -495,7 +908,7 @@ fn ci_runs_the_harness_steps_in_a_job_of_their_own_and_the_unit_jobs_skip_them()
         difftest.contains("hashFiles('Cargo.lock', 'tests/difftest/**/Cargo.lock')"),
         "{difftest}"
     );
-    for step in DIFFTEST_UNIT_STEPS {
+    for step in [DIFFTEST_FMT].into_iter().chain(DIFFTEST_UNIT_STEPS) {
         let label = step.label();
         // `cargo xtask check-difftest ...` is written in the workflow as `cargo --locked xtask check-difftest ...`.
         let line = match step {
@@ -509,22 +922,31 @@ fn ci_runs_the_harness_steps_in_a_job_of_their_own_and_the_unit_jobs_skip_them()
     }
 }
 
-/// The `semver` job compares a branch with the line it was cut from, so it runs on a pull request into `main` and on a
-/// push to `main`, and on nothing else (m8.x1: a pull request into `release/0.1` was compared with its own line).
+/// The `semver` job is retired until the first release (D226): it had no baseline once `release/0.1` was abandoned.
+/// ci.yml has no such job and keeps a comment that cites D226 and RELEASE.md. Restoring the job is a deliberate edit of
+/// this test, as the first-release checklist of RELEASE.md says.
 #[test]
-fn the_semver_job_runs_on_pull_requests_into_main_and_pushes_to_main_only() {
+fn the_semver_job_is_retired_and_its_place_cites_d226() {
     let ci = workflow_text("ci.yml");
-    let job = job_text(&ci, "semver");
-    let conditions: Vec<&str> = job
-        .lines()
-        .filter(|line| line.starts_with("    if:"))
-        .collect();
-    assert_eq!(
-        conditions,
-        [
-            "    if: (github.event_name == 'pull_request' && github.base_ref == 'main') || github.ref == 'refs/heads/main'"
-        ],
-        "{job}"
+    assert!(
+        !ci.lines().any(|line| line.trim_end() == "  semver:"),
+        "ci.yml has a semver job again (see RELEASE.md, \"The semver baseline\")"
+    );
+    assert!(
+        ci.contains("The `semver` job") && ci.contains("(D226, 2026-11-22)"),
+        "the comment that marks the retired job is missing"
+    );
+    assert!(
+        ci.contains("The semver baseline"),
+        "the comment does not name the RELEASE.md section"
+    );
+    assert!(
+        ci.contains("RELEASE.md"),
+        "the comment does not point at RELEASE.md"
+    );
+    assert!(
+        !ci.contains("cargo semver-checks"),
+        "ci.yml runs cargo semver-checks again"
     );
 }
 
@@ -686,6 +1108,8 @@ fn the_other_tiers_alias_existing_commands() {
             Step::NameAdapter,
             Step::GpuSuite,
             Step::AlgoGpuSuite,
+            Step::Named(&super::BENCH_GPU_TESTS),
+            Step::DebugGpu,
             Step::CheckDifftest(&[])
         ]
     );
@@ -798,13 +1222,19 @@ fn the_gpu_suite_step_runs_the_captured_runner_and_fails_on_a_drifted_count() {
 fn cargo_calls(step: Step) -> Vec<Vec<String>> {
     let owned = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
     match step {
-        Step::Cargo(args) | Step::CountedCargo(args) => vec![owned(args)],
+        Step::Cargo(args) | Step::CountedCargo(args) | Step::ToolFreeCargo { args, .. } => {
+            vec![owned(args)]
+        }
         Step::GpuSuite => vec![owned(&GPU_SUITE_CALL)],
+        Step::GpuRoute => vec![owned(&super::GPU_ROUTE_CALL)],
         Step::AlgoGpuSuite => vec![owned(&ALGO_GPU_CALL)],
         Step::Named(tests) => vec![owned(tests.args)],
         // `adapter_info` is a `cargo run` of an example; its call is `ADAPTER_INFO_ARGS`, pinned in verify.
+        Step::DebugGpu => vec![owned(&super::DEBUG_GPU_ARGS)],
         Step::NameAdapter => Vec::new(),
-        Step::CheckCpu => CPU_TESTS.iter().map(|args| owned(args)).collect(),
+        Step::CheckCpu => std::iter::once(owned(&cpu_prebuild_args().unwrap()))
+            .chain(CPU_TESTS.iter().map(|args| owned(args)))
+            .collect(),
         // The calls of `check-cpu-target` are listed by its own data (and pinned by its own tests).
         Step::CheckCpuTarget => all_calls(&Dirs::under("TARGET"))
             .into_iter()
@@ -935,7 +1365,19 @@ fn check_cpu_is_a_unit_step_of_locked_example_test_runs() {
             ["test", "--locked", "-p", "component-pool"],
             ["test", "--locked", "-p", "map-chain"],
             ["test", "--locked", "-p", "texture-threshold"],
-            ["test", "--locked", "-p", "shape-bench"]
+            ["test", "--locked", "-p", "shape-bench"],
+            ["test", "--locked", "-p", "hash-rng"],
+            ["test", "--locked", "-p", "polar-transform"],
+            ["test", "--locked", "-p", "buffer-handoff"],
+            ["test", "--locked", "-p", "mc-histogram"],
+            ["test", "--locked", "-p", "field-relax"],
+            ["test", "--locked", "-p", "cell-bins"],
+            ["test", "--locked", "-p", "walker-steer"],
+            ["test", "--locked", "-p", "walker-transport"],
+            ["test", "--locked", "-p", "walker-life"],
+            ["test", "--locked", "-p", "event-drain"],
+            ["test", "--locked", "-p", "task-basics"],
+            ["test", "--locked", "-p", "batch-basics"]
         ]
     );
     // The step is in Unit (after check-ui) and so in Slangc, which contains Unit; CI runs Unit.
@@ -1153,7 +1595,7 @@ fn the_tiers_wire_the_difftest_batch_in() {
     let options = Options::parse_with(&owned(args), 1).unwrap();
     assert_eq!(
         (options.mode, options.expected_programs()),
-        (Mode::CpuOnly, 64)
+        (Mode::CpuOnly, 68)
     );
     assert!(!steps(options.mode).contains(&DifftestStep::ShortCircuitGpu));
 
@@ -1182,7 +1624,7 @@ fn the_tiers_wire_the_difftest_batch_in() {
     let options = Options::parse_with(&[], 1).unwrap();
     assert_eq!(
         (options.mode, options.expected_programs()),
-        (Mode::Gpu, 128)
+        (Mode::Gpu, 136)
     );
     assert!(steps(options.mode).contains(&DifftestStep::ShortCircuitGpu));
 
@@ -1256,10 +1698,49 @@ fn the_algo_gpu_step_requires_every_adapter_test_by_name_and_no_other() {
     // One more than pinned: the list must change in the same commit.
     let mut more = ALGO_GPU_TESTS.to_vec();
     more.push("tests::gpu::gpu_a_new_test");
+    let mut more_in_record = ALGO_GPU_TESTS.to_vec();
+    more_in_record.push("tests::record::gpu_a_new_test");
     let error = Step::AlgoGpuSuite
         .run_in(root, &recording_runner(&calls, algo_output(&more)))
         .unwrap_err();
     assert!(error.contains("the pinned number"), "{error}");
+    // The recording form's adapter tests are counted too (an unpinned `tests::record::gpu_` test fails the same way).
+    let error = Step::AlgoGpuSuite
+        .run_in(
+            root,
+            &recording_runner(&calls, algo_output(&more_in_record)),
+        )
+        .unwrap_err();
+    assert!(error.contains("the pinned number"), "{error}");
+    // So are the adapter tests of the ops of a batch (an unpinned `tests::batch::gpu_` test fails the same way).
+    let mut more_in_batch = ALGO_GPU_TESTS.to_vec();
+    more_in_batch.push("tests::batch::gpu_a_new_test");
+    let error = Step::AlgoGpuSuite
+        .run_in(root, &recording_runner(&calls, algo_output(&more_in_batch)))
+        .unwrap_err();
+    assert!(error.contains("the pinned number"), "{error}");
+    // So are the integration tests of gust-algo (an unpinned `gpu_` test of a `tests/` file fails the same way), and
+    // a pinned one that did not run is named.
+    let mut more_integration = ALGO_GPU_TESTS.to_vec();
+    more_integration.push("gpu_a_new_integration_test");
+    let error = Step::AlgoGpuSuite
+        .run_in(
+            root,
+            &recording_runner(&calls, algo_output(&more_integration)),
+        )
+        .unwrap_err();
+    assert!(error.contains("the pinned number"), "{error}");
+    let last = ALGO_GPU_TESTS[ALGO_GPU_TESTS.len() - 1];
+    let error = Step::AlgoGpuSuite
+        .run_in(
+            root,
+            &recording_runner(
+                &calls,
+                algo_output(&ALGO_GPU_TESTS[..ALGO_GPU_TESTS.len() - 1]),
+            ),
+        )
+        .unwrap_err();
+    assert!(error.contains(last), "{error}");
     // Nothing ran at all.
     assert!(
         Step::AlgoGpuSuite
@@ -1294,14 +1775,18 @@ fn the_profile_argument_is_parsed_checked_and_only_for_the_gpu_suite() {
         parse_test_args(&strings(&["--suite", "Unit", "--skip-difftest"])),
         Ok(TestRequest::Suite {
             suite: Suite::Unit,
-            skip_difftest: true
+            skip_difftest: true,
+            bench: BenchSelect::All,
+            gpu_jobs: None
         })
     );
     assert_eq!(
         parse_test_args(&strings(&["--suite", "Gpu"])),
         Ok(TestRequest::Suite {
             suite: Suite::Gpu,
-            skip_difftest: false
+            skip_difftest: false,
+            bench: BenchSelect::All,
+            gpu_jobs: None
         })
     );
     // Another suite: refused, naming the suite.
@@ -2022,5 +2507,566 @@ fn gpu_software_runs_the_subgroup_targets_under_the_profile() {
     assert!(
         step_text(&job, "Collect the evidence").contains("gpu-subgroups.log"),
         "the log is kept"
+    );
+}
+
+/// Whether `path` (`module::item`) names an item that the file of its module (`<module>.rs` or `<module>/mod.rs` under
+/// `crates/gust/src`) declares as a fn, struct, enum, trait or type with exactly that name.
+fn skip_path_names_an_item(path: &str) -> bool {
+    let (module, item) = path.rsplit_once("::").expect("a path-shaped skip entry");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../crates/gust/src")
+        .join(module.replace("::", "/"));
+    [base.with_extension("rs"), base.join("mod.rs")]
+        .iter()
+        .filter_map(|file| std::fs::read_to_string(file).ok())
+        .any(|text| {
+            ["fn ", "struct ", "enum ", "trait ", "type "]
+                .iter()
+                .any(|kind| {
+                    text.match_indices(&format!("{kind}{item}"))
+                        .any(|(at, found)| {
+                            !text[at + found.len()..]
+                                .starts_with(|next: char| next.is_alphanumeric() || next == '_')
+                        })
+                })
+        })
+}
+
+/// Every `--skip` path of the tool-free doc-test step names an item of `crates/gust` (a stale one skips nothing and
+/// lets a helper-launching doc test run on the `unit` runner, as the m13.splitr module move did). The check is exact
+/// on the item name, and it fails on a step with no `--` or with a different number of entries than `--skip` flags.
+#[test]
+fn doc_test_skip_paths_name_items_of_the_crate() {
+    let Step::ToolFreeCargo { args, .. } = super::CORE_DOC_TESTS_TOOL_FREE else {
+        panic!("CORE_DOC_TESTS_TOOL_FREE is a counted cargo step in the tool-free environment");
+    };
+    assert!(args.contains(&"--"), "the step passes filters after `--`");
+    let paths: Vec<&str> = args
+        .windows(2)
+        .filter(|pair| pair[0] == "--skip")
+        .map(|pair| pair[1])
+        .collect();
+    assert_eq!(
+        paths.len(),
+        args.iter().filter(|arg| **arg == "--skip").count()
+    );
+    assert_eq!(paths.len(), 6, "the six skip entries of the tool-free step");
+    for path in paths {
+        assert!(
+            skip_path_names_an_item(path),
+            "skip entry `{path}` names no item in crates/gust/src"
+        );
+    }
+    // The pre-split paths, and a prefix of a real name, must be refused by the same check.
+    for stale in [
+        "reflect::compile_reflected",
+        "reflect::CompiledReflection",
+        "reflect::CleanCompilation",
+        "reflect::reflect",
+        "slang::compil",
+    ] {
+        assert!(
+            !skip_path_names_an_item(stale),
+            "`{stale}` must not name an item"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The parallel run of the Gpu suite's gust-compute-wgpu call (m14.s8g): the pure parts. No adapter is opened.
+
+/// The `--gpu-jobs` flag: any order with `--skip-difftest`, a count of at least 1, refused for a suite other than Gpu
+/// and without a second value, and refused by name when the value is not a count.
+#[test]
+fn the_gpu_jobs_flag_is_parsed_and_only_for_the_gpu_suite() {
+    let request = |args: &[&str]| parse_test_args(&strings(args));
+    let gpu = |skip_difftest, gpu_jobs| {
+        Ok(TestRequest::Suite {
+            suite: Suite::Gpu,
+            skip_difftest,
+            bench: BenchSelect::All,
+            gpu_jobs,
+        })
+    };
+    assert_eq!(
+        request(&["--suite", "Gpu", "--gpu-jobs", "3"]),
+        gpu(false, Some(3))
+    );
+    assert_eq!(
+        request(&["--suite", "Gpu", "--gpu-jobs", "1"]),
+        gpu(false, Some(1))
+    );
+    assert_eq!(
+        request(&["--suite", "Gpu", "--skip-difftest", "--gpu-jobs", "2"]),
+        gpu(true, Some(2))
+    );
+    assert_eq!(
+        request(&["--suite", "Gpu", "--gpu-jobs", "2", "--skip-difftest"]),
+        gpu(true, Some(2))
+    );
+    assert_eq!(
+        request(&["--suite", "gpu", "--skip-difftest"]),
+        gpu(true, None)
+    );
+    // Another suite: refused, naming the suite, with or without the other flag.
+    for args in [
+        &["--suite", "Unit", "--gpu-jobs", "2"][..],
+        &["--suite", "Slangc", "--skip-difftest", "--gpu-jobs", "2"][..],
+    ] {
+        let error = request(args).unwrap_err();
+        assert!(
+            error.contains("--suite Gpu and GpuRoute only, not"),
+            "{args:?}: {error}"
+        );
+    }
+    // A value that is not a count of at least 1 is named.
+    for value in ["0", "-1", "two", "", "1.5"] {
+        let error = request(&["--suite", "Gpu", "--gpu-jobs", value]).unwrap_err();
+        assert!(
+            error.contains("--gpu-jobs") && error.contains("at least 1"),
+            "{value}: {error}"
+        );
+    }
+    // A missing value, a repeated flag and an unknown flag are the usage error, which names the flag.
+    for args in [
+        &["--suite", "Gpu", "--gpu-jobs"][..],
+        &["--suite", "Gpu", "--gpu-jobs", "2", "--gpu-jobs", "3"][..],
+        &["--suite", "Gpu", "--skip-difftest", "--skip-difftest"][..],
+        &["--suite", "Gpu", "--jobs", "2"][..],
+        &["--suite", "Gpu", "--profile", "dev", "--gpu-jobs", "2"][..],
+    ] {
+        let error = request(args).unwrap_err();
+        assert!(
+            error.contains("usage:") && error.contains("--gpu-jobs"),
+            "{args:?}: {error}"
+        );
+    }
+}
+
+/// A step and its header: the parallel form names its width, the single call keeps its own text, and the routing sends
+/// `--gpu-jobs 1` (and every other step) to the whole-call runner, never the parallel one.
+#[test]
+fn the_gpu_suite_step_is_labelled_and_routed_by_its_jobs() {
+    assert_eq!(run_label(Step::GpuSuite, 1), Step::GpuSuite.label());
+    let parallel = run_label(Step::GpuSuite, 3);
+    assert!(
+        parallel.contains("-p gust-compute-wgpu")
+            && parallel.contains("3 at a time")
+            && parallel != Step::GpuSuite.label(),
+        "{parallel}"
+    );
+    assert_eq!(run_label(Step::AlgoGpuSuite, 3), Step::AlgoGpuSuite.label());
+    let calls = RefCell::new(Vec::new());
+    let in_parts = |width: usize| {
+        calls.borrow_mut().push(format!("parts {width}"));
+        Ok(())
+    };
+    let whole = |step: Step| {
+        calls.borrow_mut().push(format!("whole {}", step.label()));
+        Ok(())
+    };
+    run_step_with(Step::GpuSuite, 1, &in_parts, &whole).unwrap();
+    run_step_with(Step::GpuSuite, 3, &in_parts, &whole).unwrap();
+    run_step_with(Step::AlgoGpuSuite, 3, &in_parts, &whole).unwrap();
+    assert_eq!(
+        *calls.borrow(),
+        [
+            format!("whole {}", Step::GpuSuite.label()),
+            "parts 3".to_owned(),
+            format!("whole {}", Step::AlgoGpuSuite.label())
+        ]
+    );
+    let failing = |_: usize| Err("boom".to_owned());
+    assert_eq!(
+        run_step_with(Step::GpuSuite, 2, &failing, &whole),
+        Err("boom".to_owned())
+    );
+}
+
+#[test]
+fn step_time_line_shows_one_decimal_and_the_label() {
+    assert_eq!(
+        step_time_line("cargo fmt", std::time::Duration::from_millis(12_349)),
+        "   step 12.3 s: cargo fmt"
+    );
+}
+
+#[test]
+fn timing_summary_lists_five_slowest_first_with_ties_in_step_order_then_the_sum() {
+    use std::time::Duration;
+    let secs = |label: &str, s: u64| (label.to_string(), Duration::from_secs(s));
+    let timings = [
+        secs("a", 2),
+        secs("b", 9),
+        secs("c", 2),
+        secs("d", 5),
+        secs("e", 2),
+        secs("f", 7),
+        secs("g", 1),
+    ];
+    let lines = timing_summary(&timings, Duration::from_secs(30));
+    assert_eq!(
+        lines,
+        [
+            "   slowest: 9.0 s b",
+            "   slowest: 7.0 s f",
+            "   slowest: 5.0 s d",
+            "   slowest: 2.0 s a",
+            "   slowest: 2.0 s c",
+            "   steps 28.0 s of 30.0 s",
+        ]
+    );
+}
+
+#[test]
+fn timing_summary_of_few_steps_lists_all_of_them() {
+    use std::time::Duration;
+    let timings = [("only".to_string(), Duration::from_millis(1500))];
+    assert_eq!(
+        timing_summary(&timings, Duration::from_secs(2)),
+        ["   slowest: 1.5 s only", "   steps 1.5 s of 2.0 s"]
+    );
+}
+
+/// The adapter tests of `gust-bench` named once (m14.benchgpu): the Unit step skips exactly the names of
+/// `BENCH_ADAPTER_TESTS` and the Gpu suite runs exactly them. The test checks the tests of `gust_gpu.rs` and
+/// `wgsl_wgpu.rs` that call one of the four openers directly (the `gpu()` / `gpu_context()` helpers, or a device opened by
+/// the test itself): a new such test that is not listed, or a listed name that no longer exists, fails here, before a gate
+/// runs. A test that opens the adapter some other way is caught by the tool-free Unit step instead.
+#[test]
+fn the_bench_adapter_tests_are_one_list_that_the_unit_step_skips_and_the_gpu_suite_runs() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bench/gust-bench/src");
+    let mut found: Vec<String> = Vec::new();
+    for module in ["gust_gpu", "wgsl_wgpu"] {
+        let text = std::fs::read_to_string(src.join(format!("{module}.rs")))
+            .unwrap()
+            .replace("\r\n", "\n");
+        let tests = &text[text.find("\nmod tests {").expect("a tests module")..];
+        // The helpers that open the adapter (each holds the text "an adapter is needed").
+        assert_eq!(tests.matches("an adapter is needed").count(), 1, "{module}");
+        for chunk in tests.split("#[test]").skip(1) {
+            let name = chunk
+                .split("fn ")
+                .nth(1)
+                .and_then(|rest| rest.split('(').next())
+                .expect("a test function")
+                .trim();
+            // The test's own function: up to the first closing brace at the indent of a test.
+            let body = chunk.split("\n    }\n").next().unwrap_or(chunk);
+            let opens = [
+                "= gpu();",
+                "= gpu_context();",
+                "HeadlessDevice::new",
+                "WgpuContext::new",
+            ]
+            .iter()
+            .any(|call| body.contains(call));
+            if opens {
+                found.push(format!("{module}::tests::{name}"));
+            }
+        }
+    }
+    found.sort();
+    let mut listed: Vec<String> = BENCH_ADAPTER_TESTS
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    listed.sort();
+    assert_eq!(found, listed, "BENCH_ADAPTER_TESTS in xtask/src/suite.rs");
+    // No other file of the bench opens an adapter in a test the list does not know.
+    for entry in std::fs::read_dir(&src).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "rs") {
+            let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+            if stem != "gust_gpu" && stem != "wgsl_wgpu" {
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(!text.contains("an adapter is needed"), "{stem}.rs");
+            }
+        }
+    }
+    // The Unit step skips each name once, `--exact`; the Gpu suite step runs each by name and requires it `ok`.
+    let skip = Suite::Unit
+        .steps()
+        .into_iter()
+        .find_map(|step| match step {
+            Step::ToolFreeCargo { args, .. } if args.contains(&"bench/Cargo.toml") => Some(args),
+            _ => None,
+        })
+        .expect("the bench CPU step");
+    assert_eq!(
+        skip.iter().filter(|arg| **arg == "--skip").count(),
+        BENCH_ADAPTER_TESTS.len()
+    );
+    for name in BENCH_ADAPTER_TESTS {
+        let at = skip.iter().position(|arg| *arg == name).expect(name);
+        assert_eq!(skip[at - 1], "--skip", "{name}");
+    }
+    let run = Suite::Gpu
+        .steps()
+        .into_iter()
+        .find_map(|step| match step {
+            Step::Named(tests) if tests.args.contains(&"bench/Cargo.toml") => Some(tests),
+            _ => None,
+        })
+        .expect("the bench step of the Gpu suite");
+    assert_eq!(run.names, BENCH_ADAPTER_TESTS.as_slice());
+    assert_eq!(run.profile, None);
+    assert_eq!(run.args[..8], skip[..8]);
+    assert_eq!(run.args[8..], BENCH_ADAPTER_TESTS);
+    assert!(!run.args.contains(&"--skip"));
+    // It is a Gpu-suite step only: Unit and Slangc stay free of an adapter.
+    for suite in [Suite::Unit, Suite::Slangc] {
+        assert!(
+            !suite
+                .steps()
+                .iter()
+                .any(|step| matches!(step, Step::Named(tests) if tests.args == run.args))
+        );
+    }
+    assert!(Suite::Gpu.covers().contains("14 tests of gust-bench"));
+    assert!(
+        Suite::Full
+            .covers()
+            .contains("14 adapter tests of gust-bench")
+    );
+}
+
+#[test]
+fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
+    // This step is the only builder of the `debug_assert` unit, always with the switch on (m14.g3a1). The file is
+    // `test = false` in the manifest, so the plain steps (`cargo test -p gust-compute-wgpu`, also Fast mode) never
+    // build it with the variable unset, and the shared target never flips the unit between the two states.
+    let manifest = include_str!("../../../crates/gust-wgpu/Cargo.toml").replace("\r\n", "\n");
+    assert!(
+        manifest.contains(
+            "[[test]]\nname = \"debug_assert\"\npath = \"tests/debug_assert.rs\"\ntest = false\n"
+        ),
+        "crates/gust-wgpu/Cargo.toml must declare debug_assert with test = false"
+    );
+    assert!(!GPU_SUITE_CALL.contains(&"debug_assert"));
+    assert!(!GPU_SUITE_CALL.contains(&"--all-targets"));
+    assert!(!ALGO_GPU_CALL.contains(&"debug_assert"));
+    // `--all-targets` skips a `test = false` target, so one clippy call names it: Smoke and Full modes (and, by the same
+    // constant, `check-lints`).
+    let named = DEBUG_ASSERT_CLIPPY.map(str::to_owned).to_vec();
+    for mode in [VerifyMode::Smoke, VerifyMode::Full] {
+        assert!(mode_cargo_calls(mode).contains(&named), "{mode:?}");
+    }
+    assert_eq!(
+        named.join(" "),
+        "clippy --locked -p gust-compute-wgpu --test debug_assert -- -D warnings"
+    );
+    assert_eq!(
+        Step::DebugGpu.label(),
+        "GUST_DEBUG=1 cargo test --locked -p gust-compute-wgpu --test debug_assert -- --test-threads=1 --show-output"
+    );
+    assert!(Suite::Gpu.steps().contains(&Step::DebugGpu));
+    assert!(!Suite::Unit.steps().contains(&Step::DebugGpu));
+    // The names are the test file's, every test of it.
+    let source = include_str!("../../../crates/gust-wgpu/tests/debug_assert.rs");
+    for name in super::DEBUG_GPU_TESTS {
+        assert!(source.contains(&format!("fn {name}(")), "{name}");
+    }
+    assert_eq!(
+        source.matches("#[test]").count(),
+        super::DEBUG_GPU_TESTS.len()
+    );
+}
+
+/// Output of the `GpuRoute` call: `passed` tests over `lines` result lines, `ignored` of them reported on the first
+/// line (a stand-in for the line of the `spirv_route` target), as libtest prints it.
+fn gpu_route_output(passed: u64, lines: u64, ignored: u64) -> String {
+    let mut text = String::new();
+    for index in 0..lines {
+        let (count, skipped) = if index == 0 {
+            (passed, ignored)
+        } else {
+            (0, 0)
+        };
+        text.push_str(&format!(
+            "test result: ok. {count} passed; 0 failed; {skipped} ignored; 0 measured; 0 filtered out; finished in 1.0s\n"
+        ));
+    }
+    text
+}
+
+/// The `GpuRoute` suite is the Gpu suite's call with the feature on, opt-in by name: no other suite has its step, the
+/// Gpu call and its pin stay feature-off, and it is routed and labelled as parts like the Gpu step (m14.rsuite).
+#[test]
+fn the_gpu_route_suite_is_the_feature_on_call_and_opt_in_by_name() {
+    let route = owned_call(&super::GPU_ROUTE_CALL);
+    assert_eq!(
+        route,
+        strings(&[
+            "test",
+            "--locked",
+            "--no-fail-fast",
+            "-p",
+            "gust-compute-wgpu",
+            "--features",
+            "spirv-route"
+        ])
+    );
+    assert_eq!(GPU_ROUTE_ENV, [("GUST_REQUIRE_SPIRV_ROUTE", "1")]);
+    // The default call stays feature-off: the `gpu-software` job's evidence.
+    assert!(!GPU_SUITE_CALL.contains(&"--features"));
+    assert_eq!(
+        Suite::GpuRoute.steps(),
+        vec![
+            Step::RequireTool("slangc"),
+            Step::NameAdapter,
+            Step::GpuRoute
+        ]
+    );
+    // The adapter is named feature-off, as in the Gpu suite: the route listing builds `--lib --tests` only, so the example
+    // executables stay in the one (feature-off) state and nothing rebuilds them under the lock.
+    assert!(!Step::NameAdapter.label().contains("spirv-route"));
+    assert_eq!(Suite::parse("GpuRoute"), Ok(Suite::GpuRoute));
+    for suite in Suite::names().into_iter().map(|n| Suite::parse(n).unwrap()) {
+        assert_eq!(
+            suite.steps().contains(&Step::GpuRoute),
+            suite == Suite::GpuRoute,
+            "{suite:?}"
+        );
+    }
+    assert!(Suite::GpuRoute.not_covered().contains("opt-in by name"));
+    assert_eq!(
+        Step::GpuRoute.label(),
+        "GUST_REQUIRE_SPIRV_ROUTE=1 cargo test --locked --no-fail-fast -p gust-compute-wgpu --features spirv-route"
+    );
+    // The parallel form is the default one and `--gpu-jobs` is accepted; the profile form stays for the Gpu suite.
+    assert_eq!(
+        parse_test_args(&strings(&["--suite", "GpuRoute", "--gpu-jobs", "2"])),
+        Ok(TestRequest::Suite {
+            suite: Suite::GpuRoute,
+            skip_difftest: false,
+            bench: BenchSelect::All,
+            gpu_jobs: Some(2),
+        })
+    );
+    assert!(parse_test_args(&strings(&["--suite", "GpuRoute", "--profile", "dev"])).is_err());
+    assert!(parse_test_args(&strings(&["--suite", "Unit", "--gpu-jobs", "2"])).is_err());
+    assert!(plan_suite(Suite::GpuRoute, true, BenchSelect::All).is_err());
+    assert_eq!(run_label(Step::GpuRoute, 1), Step::GpuRoute.label());
+    let parallel = run_label(Step::GpuRoute, 3);
+    assert!(
+        parallel.contains("GUST_REQUIRE_SPIRV_ROUTE=1")
+            && parallel.contains("--features spirv-route")
+            && parallel.contains("3 at a time"),
+        "{parallel}"
+    );
+    let calls = RefCell::new(Vec::new());
+    let in_parts = |width: usize| {
+        calls.borrow_mut().push(format!("parts {width}"));
+        Ok(())
+    };
+    let whole = |step: Step| {
+        calls.borrow_mut().push(format!("whole {}", step.label()));
+        Ok(())
+    };
+    run_step_with(Step::GpuRoute, 1, &in_parts, &whole).unwrap();
+    run_step_with(Step::GpuRoute, 3, &in_parts, &whole).unwrap();
+    assert_eq!(
+        *calls.borrow(),
+        [
+            format!("whole {}", Step::GpuRoute.label()),
+            "parts 3".to_owned()
+        ]
+    );
+}
+
+/// The pin of the `GpuRoute` suite: its count and number of lines, and exactly the one ignored test. A dropped test file
+/// (fewer lines), a dropped or added test and a second or a missing `#[ignore]` each fail it, and a failed test does too.
+#[test]
+fn the_gpu_route_pin_holds_the_counts_and_exactly_one_ignored_test() {
+    assert_eq!(GPU_ROUTE_IGNORED, 1);
+    let call = owned_call(&super::GPU_ROUTE_CALL);
+    let (passed, lines) = (GPU_ROUTE_PIN.passed, GPU_ROUTE_PIN.result_lines);
+    assert_eq!(
+        check_gpu_route_counts(&call, &gpu_route_output(passed, lines, 1)),
+        Ok(())
+    );
+    for (output, name) in [
+        (
+            gpu_route_output(passed + 1, lines, 1),
+            "GPU_ROUTE_PIN.passed",
+        ),
+        (
+            gpu_route_output(passed - 1, lines, 1),
+            "GPU_ROUTE_PIN.passed",
+        ),
+        (
+            gpu_route_output(passed, lines - 1, 1),
+            "GPU_ROUTE_PIN.result_lines",
+        ),
+        (
+            gpu_route_output(passed, lines + 1, 1),
+            "GPU_ROUTE_PIN.result_lines",
+        ),
+        (gpu_route_output(passed, lines, 0), "0 failed; 1 ignored"),
+        (gpu_route_output(passed, lines, 2), "0 failed; 1 ignored"),
+    ] {
+        let error = check_gpu_route_counts(&call, &output).unwrap_err();
+        assert!(error.contains(name), "{name}: {error}");
+        assert!(
+            error.contains("change GPU_ROUTE_PIN in xtask/src/verify.rs"),
+            "{error}"
+        );
+    }
+    let failed = gpu_route_output(passed, lines, 1).replacen(
+        "ok. 0 passed; 0 failed",
+        "FAILED. 0 passed; 1 failed",
+        1,
+    );
+    assert!(check_gpu_route_counts(&call, &failed).is_err());
+    // The Gpu suite's check still wants no ignored test: the allowance is the route's own.
+    assert!(
+        check_gpu_suite_counts(
+            &owned_call(&GPU_SUITE_CALL),
+            &gpu_route_output(GPU_SUITE_PIN.passed, GPU_SUITE_PIN.result_lines, 1),
+            GPU_SUITE_PIN
+        )
+        .is_err()
+    );
+}
+
+/// The `GpuRoute` listing call (and so a gate's prebuild) is the route call plus `--lib --tests --no-run`, so that no
+/// example is built; the Gpu suite's listing stays byte for byte the plain call plus `--no-run` (m14.rsuite2).
+#[test]
+fn the_gpu_route_listing_names_the_library_and_tests_only() {
+    assert_eq!(
+        listing_call(&ROUTE_PARALLEL),
+        strings(&[
+            "test",
+            "--locked",
+            "--no-fail-fast",
+            "-p",
+            "gust-compute-wgpu",
+            "--features",
+            "spirv-route",
+            "--lib",
+            "--tests",
+            "--no-run",
+            "--message-format=json",
+        ])
+    );
+    assert_eq!(
+        listing_call(&GPU_PARALLEL),
+        strings(&[
+            "test",
+            "--locked",
+            "-p",
+            "gust-compute-wgpu",
+            "--no-run",
+            "--message-format=json",
+        ])
+    );
+    // The call itself (the base of the doc-test call) carries no target selector: cargo refuses `--doc` with them.
+    assert!(
+        !ROUTE_PARALLEL
+            .call
+            .iter()
+            .any(|argument| matches!(*argument, "--lib" | "--tests" | "--doc"))
     );
 }

@@ -9,9 +9,9 @@
 //! });
 //! ```
 //!
-//! The macro builds a kernel in the dialect around the body, hands it to the expansion every `#[gpu]` module goes
-//! through (so the Slang, the descriptor, the typed calls, the CPU `Run` impl and the artifact handling are those of
-//! any kernel), and adds the host function that launches it:
+//! The macro builds a kernel in the dialect around the body, hands it to the expansion every `#[gpu_module]` module
+//! goes through (so the Slang, the descriptor, the typed calls, the CPU `Run` impl and the artifact handling are those
+//! of any kernel), and adds the host function that launches it:
 //!
 //! ```text
 //! { mod __gust_pf_<hash16> { struct __GustExtent {..}  #[kernel(..)] fn run(..) {..}  fn launch(..) {..} .. }
@@ -19,7 +19,8 @@
 //! ```
 //!
 //! The kernel is `run(gid, extent: Uniform<__GustExtent>, buffers..)`. The extent record holds the three extents, the
-//! scalar bindings (a `bool` as a `u32` word) and explicit padding up to 16 bytes (GUST never inserts padding). The
+//! scalar bindings (a `bool` as a `u32` word) and padding fields up to 16 bytes that the record itself declares
+//! (`#[pad]` is for a struct you write). The
 //! body runs inside the guard `if x < extent.x && y < extent.y && z < extent.z` over all three axes, whatever the arity
 //! of the loop (an unused axis has extent 1, so a taller workgroup runs nothing on it).
 //!
@@ -64,6 +65,12 @@ struct Names {
     axes: [&'static str; 3],
     /// The prefix of the padding fields.
     pad: &'static str,
+    /// The result buffer of a `gpu_task!` stage with a result type.
+    out: &'static str,
+    /// The second result buffer of a fused stage.
+    out2: &'static str,
+    /// The three-word grid buffer the args kernel of a counted stage writes (D278).
+    args: &'static str,
 }
 
 const FINAL: Names = Names {
@@ -72,6 +79,9 @@ const FINAL: Names = Names {
     record: "__GustExtent",
     axes: ["__gust_ex", "__gust_ey", "__gust_ez"],
     pad: "__gust_pad",
+    out: crate::task::OUT,
+    out2: crate::task::OUT2,
+    args: "__gust_args",
 };
 
 const VIEW: Names = Names {
@@ -80,6 +90,9 @@ const VIEW: Names = Names {
     record: "ParForExtent",
     axes: ["par_for_ex", "par_for_ey", "par_for_ez"],
     pad: "par_for_pad",
+    out: "par_for_task_out",
+    out2: "par_for_task_out2",
+    args: "par_for_args",
 };
 
 /// The field names of a dispatch id.
@@ -89,17 +102,19 @@ const FIELDS: [&str; 3] = ["x", "y", "z"];
 const PLACEHOLDER: &str = "__gust_pf";
 
 /// What the keyword options in front of the loop say.
-#[derive(Default)]
-struct Options {
-    workgroup: Option<[u32; 3]>,
-    on: Option<syn::Expr>,
+#[derive(Clone, Default)]
+pub(crate) struct Options {
+    pub(crate) workgroup: Option<[u32; 3]>,
+    pub(crate) on: Option<syn::Expr>,
     /// The hidden `descriptor;` form, which expands to the kernel's descriptor and launches nothing. It is for the
     /// follow-up that runs the naga gate over `par_for!` kernels (the fixtures are skipped there until then); it is
     /// not public API and has no entry in the documentation of the macro.
-    descriptor: bool,
+    pub(crate) descriptor: bool,
     /// `crate(<path>);`: where `gust` is for a crate that reaches it through another (audit S6). It is applied by
     /// [`par_for_in`] to the whole output, the error value included.
-    krate: Option<syn::Path>,
+    pub(crate) krate: Option<syn::Path>,
+    /// `count(<name>);`: the stage of a `gpu_batch!` is counted by the buffer `name` (D278). Read by [`crate::task`].
+    pub(crate) count: Option<syn::Ident>,
 }
 
 /// What [`expand_input`] learned about the call besides its expansion, for the value that follows an error.
@@ -111,18 +126,30 @@ pub(crate) struct Form {
     pub(crate) krate: Option<syn::Path>,
 }
 
-struct RawBinding {
-    name: syn::Ident,
-    ty: syn::Type,
+#[derive(Clone)]
+pub(crate) struct RawBinding {
+    pub(crate) name: syn::Ident,
+    pub(crate) ty: syn::Type,
 }
 
 /// The macro input as written: shape only, no meaning.
-struct Raw {
-    options: Options,
-    pattern: syn::Pat,
-    ranges: syn::Expr,
-    bindings: Vec<RawBinding>,
-    body: syn::Block,
+pub(crate) struct Raw {
+    pub(crate) options: Options,
+    pub(crate) pattern: syn::Pat,
+    pub(crate) ranges: syn::Expr,
+    pub(crate) bindings: Vec<RawBinding>,
+    pub(crate) body: syn::Block,
+    /// The structs of the user's that a stage of a batch holds as elements (D279): empty for a `par_for!`.
+    pub(crate) structs: Vec<StructElement>,
+}
+
+/// A struct of the user's as the element of a buffer binding of a batch stage: the name the stage's module declares it
+/// under (the kernel's spelling) and the path from the module to the user's own type (the host's spelling, so that the
+/// handles the user holds and the kernel's `Resource::Element` are one type).
+#[derive(Clone)]
+pub(crate) struct StructElement {
+    pub(crate) name: syn::Ident,
+    pub(crate) host: TokenStream,
 }
 
 impl Parse for RawBinding {
@@ -162,6 +189,9 @@ impl Parse for Raw {
             .into_iter()
             .collect();
         let body: syn::Block = input.parse()?;
+        if let Some(assertion) = first_gpu_assert(&body) {
+            return Err(gpu_assert_refused(assertion));
+        }
         if !input.is_empty() {
             return Err(diagnostics::error(
                 Code::ParForForm,
@@ -175,12 +205,49 @@ impl Parse for Raw {
             ranges,
             bindings,
             body,
+            structs: Vec::new(),
         })
     }
 }
 
+/// The first `gpu_assert!` anywhere in a syntax tree, if there is one (m14.g3b: a debug assertion is a kernel's, and the
+/// kernel of a `par_for!` or a `gpu_task!` is generated; the first stage refuses it).
+struct SeekAssert(Option<syn::Macro>);
+
+impl<'ast> syn::visit::Visit<'ast> for SeekAssert {
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if self.0.is_none() && crate::slang::debug::is_assert(mac) {
+            self.0 = Some(mac.clone());
+        }
+    }
+}
+
+/// The first `gpu_assert!` anywhere in the body of a `par_for!`.
+fn first_gpu_assert(body: &syn::Block) -> Option<syn::Macro> {
+    let mut seek = SeekAssert(None);
+    syn::visit::Visit::visit_block(&mut seek, body);
+    seek.0
+}
+
+/// The first `gpu_assert!` anywhere in the closure body of a `gpu_task!` stage (and so of a `gpu_batch!` stage).
+pub(crate) fn first_gpu_assert_in_closure(body: &syn::Expr) -> Option<syn::Macro> {
+    let mut seek = SeekAssert(None);
+    syn::visit::Visit::visit_expr(&mut seek, body);
+    seek.0
+}
+
+/// GUST-E0761 for a `gpu_assert!` found in a generated kernel's body: the same error with the switch on or off.
+pub(crate) fn gpu_assert_refused(assertion: syn::Macro) -> syn::Error {
+    diagnostics::error(
+        Code::GpuAssertPlace,
+        assertion,
+        "`gpu_assert!` stands in the body of a `#[kernel]` function, not in the body of a `par_for!`, a `gpu_task!` \
+         or a stage of a `gpu_batch!`: write the kernel as a `#[gpu_module]` function to assert in it",
+    )
+}
+
 /// The keyword clauses in front of the loop.
-fn parse_options(input: ParseStream) -> syn::Result<Options> {
+pub(crate) fn parse_options(input: ParseStream) -> syn::Result<Options> {
     {
         let mut options = Options::default();
         // The keyword options come first, each ended by `;`. A loop pattern is never an identifier followed by `(`
@@ -257,6 +324,30 @@ fn parse_options(input: ParseStream) -> syn::Result<Options> {
                     ));
                 }
                 options.krate = Some(facade);
+            } else if text == "count" && input.peek2(syn::token::Paren) {
+                input.parse::<syn::Ident>()?;
+                let content;
+                syn::parenthesized!(content in input);
+                let name = content
+                    .parse::<syn::Ident>()
+                    .ok()
+                    .filter(|_| content.is_empty());
+                let Some(name) = name else {
+                    return Err(diagnostics::error(
+                        Code::BatchCount,
+                        &keyword,
+                        "`count(..)` takes the name of one handle of the block: `count(n);`",
+                    ));
+                };
+                input.parse::<Token![;]>()?;
+                if options.count.is_some() {
+                    return Err(diagnostics::error(
+                        Code::BatchCount,
+                        &keyword,
+                        "`count(..)` given twice",
+                    ));
+                }
+                options.count = Some(name);
             } else if text == "descriptor" && input.peek2(Token![;]) {
                 input.parse::<syn::Ident>()?;
                 input.parse::<Token![;]>()?;
@@ -271,21 +362,21 @@ fn parse_options(input: ParseStream) -> syn::Result<Options> {
 
 /// The element of a buffer binding: its type as the kernel spells it and as host code spells it.
 #[derive(Clone)]
-struct Element {
+pub(crate) struct Element {
     kernel: TokenStream,
-    host: TokenStream,
+    pub(crate) host: TokenStream,
 }
 
 /// A scalar binding: a field of the extent record.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Scalar {
+pub(crate) enum Scalar {
     U32,
     I32,
     F32,
     Bool,
 }
 
-enum Kind {
+pub(crate) enum Kind {
     /// `&[T]` or `&mut [T]`: uploaded for the launch, read back afterwards when mutable.
     Slice {
         mutable: bool,
@@ -299,21 +390,24 @@ enum Kind {
     Scalar(Scalar),
 }
 
-struct Binding {
-    name: syn::Ident,
-    kind: Kind,
+pub(crate) struct Binding {
+    pub(crate) name: syn::Ident,
+    pub(crate) kind: Kind,
 }
 
 /// A `par_for!` call understood.
-struct Plan {
-    options: Options,
+pub(crate) struct Plan {
+    pub(crate) options: Options,
     /// The loop variable of each axis (`None` for `_`); the length is the number of dimensions.
     axes: Vec<Option<syn::Ident>>,
     extents: Vec<syn::Expr>,
-    workgroup: [u32; 3],
-    bindings: Vec<Binding>,
+    pub(crate) workgroup: [u32; 3],
+    pub(crate) bindings: Vec<Binding>,
     body: syn::Block,
     profile: Profile,
+    /// What a `gpu_task!` adds to the plan: its body is the task's statements and result, and the host side is the
+    /// task's (`crate::task`). `None` for a `par_for!`.
+    pub(crate) task: Option<crate::task::TaskPlan>,
 }
 
 fn form(tokens: impl quote::ToTokens, message: impl std::fmt::Display) -> syn::Error {
@@ -413,7 +507,22 @@ fn range_ends(ranges: &syn::Expr, dimensions: usize) -> syn::Result<Vec<syn::Exp
 
 /// The element of a buffer binding: `f32`, `i32`, `u32` (or `float`, `int`, `uint`) and the vector and matrix types
 /// that can be buffer elements. `bool` is not one (a buffer holds `u32` words).
-fn element(ty: &syn::Type, what: &str) -> syn::Result<Element> {
+pub(crate) fn element(
+    ty: &syn::Type,
+    what: &str,
+    structs: &[StructElement],
+) -> syn::Result<Element> {
+    // A struct of the user's, handed over by its derive: written by its bare name, as the stage's module declares it.
+    if let syn::Type::Path(path) = ty
+        && path.qself.is_none()
+        && let Some(ident) = path.path.get_ident()
+        && let Some(found) = structs.iter().find(|found| found.name == *ident)
+    {
+        return Ok(Element {
+            kernel: quote!(#ident),
+            host: found.host.clone(),
+        });
+    }
     let reject = || {
         binding_error(
             ty,
@@ -460,7 +569,12 @@ fn gpu_vec_element(path: &syn::TypePath) -> Option<&syn::Type> {
     }
 }
 
-fn classify(name: &syn::Ident, ty: &syn::Type, profile: Profile) -> syn::Result<Kind> {
+fn classify(
+    name: &syn::Ident,
+    ty: &syn::Type,
+    profile: Profile,
+    structs: &[StructElement],
+) -> syn::Result<Kind> {
     let what = format!("the binding `{}`", name.unraw());
     let unsupported = || {
         binding_error(
@@ -477,7 +591,7 @@ fn classify(name: &syn::Ident, ty: &syn::Type, profile: Profile) -> syn::Result<
             match reference.elem.as_ref() {
                 syn::Type::Slice(slice) => Ok(Kind::Slice {
                     mutable,
-                    element: element(&slice.elem, &what)?,
+                    element: element(&slice.elem, &what, structs)?,
                 }),
                 syn::Type::Path(path) => {
                     let Some(inner) = gpu_vec_element(path) else {
@@ -494,7 +608,7 @@ fn classify(name: &syn::Ident, ty: &syn::Type, profile: Profile) -> syn::Result<
                     }
                     Ok(Kind::Resident {
                         mutable,
-                        element: element(inner, &what)?,
+                        element: element(inner, &what, structs)?,
                     })
                 }
                 _ => Err(unsupported()),
@@ -523,7 +637,7 @@ fn classify(name: &syn::Ident, ty: &syn::Type, profile: Profile) -> syn::Result<
 const BLOCK_NAMES: [&str; 4] = ["run", "launch", "launch_default", "DESCRIPTOR"];
 
 impl Plan {
-    fn new(raw: Raw, profile: Profile) -> syn::Result<Self> {
+    pub(crate) fn new(raw: Raw, profile: Profile) -> syn::Result<Self> {
         let axes = pattern_axes(&raw.pattern)?;
         let extents = range_ends(&raw.ranges, axes.len())?;
         let mut bindings: Vec<Binding> = Vec::new();
@@ -554,7 +668,7 @@ impl Plan {
                     ),
                 ));
             }
-            let kind = classify(&binding.name, &binding.ty, profile)?;
+            let kind = classify(&binding.name, &binding.ty, profile, &raw.structs)?;
             bindings.push(Binding {
                 name: binding.name,
                 kind,
@@ -573,10 +687,16 @@ impl Plan {
             bindings,
             body: raw.body,
             profile,
+            task: None,
         })
     }
 
-    fn scalars(&self) -> impl Iterator<Item = (&syn::Ident, Scalar)> {
+    /// Whether the build is the `cpu` profile.
+    pub(crate) fn is_cpu(&self) -> bool {
+        self.profile == Profile::Cpu
+    }
+
+    pub(crate) fn scalars(&self) -> impl Iterator<Item = (&syn::Ident, Scalar)> {
         self.bindings
             .iter()
             .filter_map(|binding| match binding.kind {
@@ -585,7 +705,7 @@ impl Plan {
             })
     }
 
-    fn buffers(&self) -> impl Iterator<Item = (&syn::Ident, bool, &Element, bool)> {
+    pub(crate) fn buffers(&self) -> impl Iterator<Item = (&syn::Ident, bool, &Element, bool)> {
         self.bindings
             .iter()
             .filter_map(|binding| match &binding.kind {
@@ -595,6 +715,18 @@ impl Plan {
                 }
                 Kind::Scalar(_) => None,
             })
+    }
+
+    /// The name the kernel gives the binding `name` in the module built with `names`: a stage's result buffer is
+    /// named by `names` (the view has a name the validator accepts, the expanded module a reserved one).
+    fn kernel_name(&self, name: &syn::Ident, names: &Names) -> syn::Ident {
+        if self.task.is_some() && name == crate::task::OUT {
+            format_ident!("{}", names.out)
+        } else if self.task.is_some() && name == crate::task::OUT2 {
+            format_ident!("{}", names.out2)
+        } else {
+            name.clone()
+        }
     }
 
     /// The kernel module named `ident`, with the names of `names`.
@@ -620,7 +752,22 @@ impl Plan {
         let pads = (0..(4 - words % 4) % 4).map(|index| format_ident!("{}{}", names.pad, index));
         let parameters = self.buffers().map(|(name, mutable, element, _)| {
             let element = &element.kernel;
-            if mutable {
+            // An elided chain (m14.pfcm2): the first result is bound and never touched by the body.
+            let unstored = *name == crate::task::OUT
+                && self.task.as_ref().is_some_and(|task| task.unstored_output());
+            let name = self.kernel_name(name, names);
+            if unstored {
+                quote!(#[allow(unused_variables, unused_mut)] mut #name: RWStructuredBuffer<#element>)
+            } else if mutable
+                && self
+                    .task
+                    .as_ref()
+                    .is_some_and(|task| task.is_scatter(&name))
+            {
+                // A scatter target (slice s2sc): the same buffer to the Slang and the descriptor, a type of its own
+                // to the CPU twin, which checks its stores.
+                quote!(mut #name: ScatterMut<#element>)
+            } else if mutable {
                 quote!(mut #name: RWStructuredBuffer<#element>)
             } else {
                 quote!(#name: StructuredBuffer<#element>)
@@ -636,24 +783,116 @@ impl Plan {
             }
             guard.extend(quote!(#gid.#field < #ext.#extent));
         }
+        // A counted stage (D278): the grid is two-dimensional, the row is the linear index over it, and the rows are
+        // those below the clamped count.
+        let linear: Option<TokenStream> = self.options.count.as_ref().map(|_| {
+            let group = Literal::u32_suffixed(self.workgroup[0]);
+            // `gid.y * 65535 * wg` wraps only for a capacity within 65535 * wg of 2^32 rows, which no binding size allows.
+            quote!((#gid.y * (65535u32 * #group) + #gid.x))
+        });
+        if let (Some(count), Some(linear)) = (&self.options.count, &linear) {
+            let ex0 = &axis_fields[0];
+            guard = quote!(#linear < #count[0u32].min(#ext.#ex0));
+        }
         let axis_lets = self.axes.iter().enumerate().filter_map(|(axis, name)| {
             let (name, field) = (name.as_ref()?, format_ident!("{}", FIELDS[axis]));
-            Some(quote!(let #name = #gid.#field;))
+            match (&linear, axis) {
+                (Some(linear), 0) => Some(quote!(let #name = #linear;)),
+                _ => Some(quote!(let #name = #gid.#field;)),
+            }
         });
         let scalar_lets = self.scalars().map(|(name, scalar)| {
-            if scalar == Scalar::Bool {
+            if let Some(decoder) = self
+                .task
+                .as_ref()
+                .and_then(|task| task.enum_decoder_of(name))
+            {
+                // A parameter that is an enum: the record holds its word (D270).
+                quote!(let #name = #decoder(#ext.#name);)
+            } else if scalar == Scalar::Bool {
                 quote!(let #name = #ext.#name != 0u32;)
             } else {
                 quote!(let #name = #ext.#name;)
             }
         });
         let [x, y, z] = self.workgroup.map(Literal::u32_unsuffixed);
-        let statements = &self.body.stmts;
+        let statements: Vec<syn::Stmt> = match &self.task {
+            Some(task) => task.statements(
+                &gid,
+                &ext,
+                &axis_fields[0],
+                &format_ident!("{}", names.out),
+                &format_ident!("{}", names.out2),
+                linear.as_ref(),
+            ),
+            None => self.body.stmts.clone(),
+        };
         let [ex, ey, ez] = &axis_fields[..] else {
             unreachable!("three axes")
         };
+        // The enums of a batch stage's parameters (a private copy of each, and the function that decodes its word) and
+        // the structs of its elements.
+        let enum_items = self
+            .task
+            .as_ref()
+            .map_or_else(Vec::new, crate::task::TaskPlan::type_items);
+        // The args kernel of a counted stage: one invocation turns `min(n, capacity)` rows into the grid of groups,
+        // `x = min(g, 65535)` and `y = ceil(g / 65535)` (neither sum can overflow a `u32`).
+        let args_kernel: Vec<syn::Item> = match &self.options.count {
+            Some(count) => {
+                let args = format_ident!("{}", names.args);
+                let group = Literal::u32_suffixed(self.workgroup[0]);
+                let step = Literal::u32_suffixed(self.workgroup[0].saturating_sub(1));
+                vec![syn::parse_quote! {
+                    #[allow(clippy::manual_div_ceil)]
+                    #[kernel(workgroup_size(1, 1, 1))]
+                    pub fn run_args(
+                        #gid: SV_DispatchThreadID,
+                        #ext: Uniform<#record>,
+                        #count: StructuredBuffer<u32>,
+                        mut #args: RWStructuredBuffer<u32>,
+                    ) {
+                        if #gid.x == 0u32 {
+                            let rows = #count[0u32].min(#ext.#ex);
+                            let groups = rows / #group + (rows % #group + #step) / #group;
+                            #args[0u32] = groups.min(65535u32);
+                            #args[1u32] = groups / 65535u32 + (groups % 65535u32 + 65534u32) / 65535u32;
+                            #args[2u32] = 1u32;
+                        }
+                    }
+                }]
+            }
+            None => Vec::new(),
+        };
+        // A stage with scatter targets tells its CPU twin the stage's name (a doc attribute, which no pass reads and
+        // which is no part of the Slang, so no part of the kernel's name).
+        let scatter_marker: Vec<syn::Attribute> = self
+            .task
+            .as_ref()
+            .and_then(crate::task::TaskPlan::scatter_marker)
+            .map(|marker| syn::parse_quote!(#[doc = #marker]))
+            .into_iter()
+            .collect();
+        // A stage of a batch also tells the record what it does to each buffer (the same kind of attribute: nothing
+        // reads it but the module expansion, which removes it from the kernel it keeps, so it is in no Slang, key or
+        // rustdoc).
+        let reach_marker: Vec<syn::Attribute> = self
+            .task
+            .as_ref()
+            .and_then(|task| {
+                let buffers: Vec<(syn::Ident, syn::Ident)> = self
+                    .buffers()
+                    .map(|(name, ..)| (name.clone(), self.kernel_name(name, names)))
+                    .collect();
+                task.reach_marker(&buffers)
+            })
+            .map(|marker| syn::parse_quote!(#[doc = #marker]))
+            .into_iter()
+            .collect();
         syn::parse_quote! {
             mod #ident {
+                #(#enum_items)*
+
                 pub struct #record {
                     pub #ex: u32,
                     pub #ey: u32,
@@ -662,6 +901,8 @@ impl Plan {
                     #(pub #pads: u32,)*
                 }
 
+                #(#scatter_marker)*
+                #(#reach_marker)*
                 #[kernel(workgroup_size(#x, #y, #z))]
                 pub fn run(#gid: SV_DispatchThreadID, #ext: Uniform<#record>, #(#parameters,)*) {
                     if #guard {
@@ -670,6 +911,8 @@ impl Plan {
                         #(#statements)*
                     }
                 }
+
+                #(#args_kernel)*
             }
         }
     }
@@ -936,6 +1179,12 @@ impl Plan {
                 }
             });
         }
+        // A `gpu_task!` has its own host function (it submits and reads back, and runs on every target) in place of
+        // `launch` and `launch_default`; the device side above is the same.
+        if let Some(task) = &self.task {
+            items.extend(task.host_items(self));
+            return items;
+        }
         items.extend(quote! {
             #[doc = #doc_launch]
             #[cfg(not(target_arch = "wasm32"))]
@@ -1006,16 +1255,152 @@ impl Plan {
 
     /// The expansion: the kernel module and either the launch call or, for the hidden `descriptor;` form, the
     /// kernel's descriptor.
-    fn expand(&self, environment: &Environment, call_line: u32) -> syn::Result<TokenStream> {
-        // The body as a kernel of a module with names the validator accepts: a dialect error is reported at the
-        // body's own tokens with its code.
-        crate::validate::validate_module_in(
-            &GRID,
-            &self.module(&format_ident!("par_for_view"), &VIEW),
-        )?;
+    pub(crate) fn expand(
+        &self,
+        environment: &Environment,
+        call_line: u32,
+    ) -> syn::Result<TokenStream> {
+        let (expanded, value, _) = self.expand_parts(environment, call_line)?;
+        Ok(quote! {
+            {
+                #expanded
+                #value
+            }
+        })
+    }
+
+    /// The fused kernel of two stages of a batch (the hidden `fused(..)` clause of `gpu_task!`): one kernel with the
+    /// bindings of both united by name and two result buffers. Each member keeps its own body, in a block of its own.
+    /// Both must be free 1-D stages of the same builder with the same shape and workgroup size, and each name must
+    /// mean one thing in both: the checks are the refusals, by name.
+    pub(crate) fn fused(mut first: Self, mut second: Self) -> syn::Result<Self> {
+        let (Some(task_a), Some(task_b)) = (first.task.take(), second.task.take()) else {
+            unreachable!("a fused member is a `gpu_task!`")
+        };
+        let refuse = |message: String| {
+            Err(crate::task::batch_form(
+                first.axes.first().cloned().flatten(),
+                message,
+            ))
+        };
+        if first.workgroup != second.workgroup {
+            return refuse("the two stages of a fused kernel have one workgroup size".to_owned());
+        }
+        if first.options.count.is_some() || second.options.count.is_some() {
+            return refuse("a counted stage is not fused".to_owned());
+        }
+        let task =
+            crate::task::TaskPlan::fused(task_a, task_b, second.axes.first().cloned().flatten())?;
+        // A loop variable of one member may not be a binding of the other: its block would shadow the buffer.
+        let axis_names = |plan: &Self| -> Vec<String> {
+            plan.axes
+                .iter()
+                .flatten()
+                .map(|axis| axis.unraw().to_string())
+                .collect()
+        };
+        for (axes, other) in [(axis_names(&first), &second), (axis_names(&second), &first)] {
+            if let Some(clash) = other
+                .bindings
+                .iter()
+                .find(|binding| axes.contains(&binding.name.unraw().to_string()))
+            {
+                return refuse(format!(
+                    "`{}` is a loop variable of one stage of a fused kernel and a binding of the other",
+                    clash.name.unraw()
+                ));
+            }
+        }
+        let mut bindings = first.bindings;
+        let own = bindings.len();
+        for binding in second.bindings {
+            let name = if binding.name == crate::task::OUT {
+                format_ident!("{}", crate::task::OUT2)
+            } else {
+                binding.name.clone()
+            };
+            match bindings[..own].iter().find(|other| other.name == name) {
+                Some(other) => {
+                    if !same_kind(&other.kind, &binding.kind) {
+                        return Err(crate::task::batch_form(
+                            &name,
+                            format!(
+                                "`{}` is bound with two different types in the two stages of a fused kernel",
+                                name.unraw()
+                            ),
+                        ));
+                    }
+                }
+                None => bindings.push(Binding {
+                    name,
+                    kind: binding.kind,
+                }),
+            }
+        }
+        Ok(Self {
+            options: first.options,
+            axes: first.axes,
+            extents: first.extents,
+            workgroup: first.workgroup,
+            bindings,
+            body: first.body,
+            profile: first.profile,
+            task: Some(task),
+        })
+    }
+
+    /// The kernel's module as it is expanded and the name it has, after every check an expansion makes of it: the
+    /// body is a kernel the validator accepts (a dialect error is reported at the body's own tokens with its code), and
+    /// the module meets the portable floor (m11.floor), whose buffers and extent record are counted from the generated
+    /// module because the kernel's parameters are the classified bindings.
+    fn checked(&self, environment: &Environment) -> syn::Result<(syn::ItemMod, syn::Ident)> {
+        let view = self.module(&format_ident!("par_for_view"), &VIEW);
+        // This front end never passes through `columns::lower`: refuse a `Columns<..>` here (E0129).
+        crate::expand::columns::refuse_angle(&view)?;
+        crate::validate::validate_module_in(&GRID, &view)?;
         let hash = self.lowered_hash()?;
         let name = format_ident!("{}_{}", PLACEHOLDER, hash);
         let module = self.module(&name, &FINAL);
+        crate::validate::limits::check_generated(
+            &module,
+            environment.manifest_dir.as_deref(),
+            &proc_macro2::Ident::new("par_for", Span::call_site()),
+            if self.task.is_some() {
+                "gpu_task!"
+            } else {
+                "par_for!"
+            },
+        )?;
+        Ok((module, name))
+    }
+
+    /// What [`expand_parts`](Self::expand_parts) checks, without expanding: the number of storage buffers the kernel
+    /// binds (outputs included), or the first error. The grouping of `gpu_batch!` asks it of a fused kernel before it
+    /// offers one, so that a pair the expansion would refuse stays two stages.
+    pub(crate) fn check_storage(&self, environment: &Environment) -> syn::Result<usize> {
+        self.checked(environment)?;
+        Ok(self
+            .bindings
+            .iter()
+            .filter(|binding| !matches!(binding.kind, Kind::Scalar(_)))
+            .count())
+    }
+
+    /// [`expand`](Self::expand) in two parts: the items of the expansion (the kernel module and its host side), the
+    /// value that records or runs the stage, and the name of the module.
+    pub(crate) fn expand_parts(
+        &self,
+        environment: &Environment,
+        call_line: u32,
+    ) -> syn::Result<(TokenStream, TokenStream, syn::Ident)> {
+        if let (Some(count), None) = (&self.options.count, &self.task) {
+            return Err(diagnostics::error(
+                Code::BatchCount,
+                count,
+                "`count(..)` is a clause of a stage of a `gpu_batch!`, not of `par_for!`: the loop's extent is its own",
+            ));
+        }
+        let (module, name) = self.checked(environment)?;
         let host = self.host_items();
         let expanded = expand_validated(
             module,
@@ -1025,7 +1410,9 @@ impl Plan {
             &host,
             Identity::Site { call_line },
         )?;
-        let value = if self.options.descriptor {
+        let value = if let Some(task) = &self.task {
+            task.value(self, &name)
+        } else if self.options.descriptor {
             quote!(<#name::run as ::gust::Kernel>::DESCRIPTOR)
         } else {
             let extents = &self.extents;
@@ -1044,12 +1431,39 @@ impl Plan {
                 None => quote!(#name::launch_default(#(#extents,)* #(#arguments),*)),
             }
         };
-        Ok(quote! {
-            {
-                #expanded
-                #value
-            }
-        })
+        Ok((expanded, value, name))
+    }
+}
+
+/// Whether two bindings of one name are the same: the same kind, mutability and element (as the kernel and the host
+/// spell it).
+fn same_kind(first: &Kind, second: &Kind) -> bool {
+    let same_element = |a: &Element, b: &Element| {
+        a.kernel.to_string() == b.kernel.to_string() && a.host.to_string() == b.host.to_string()
+    };
+    match (first, second) {
+        (
+            Kind::Slice {
+                mutable: ma,
+                element: ea,
+            },
+            Kind::Slice {
+                mutable: mb,
+                element: eb,
+            },
+        )
+        | (
+            Kind::Resident {
+                mutable: ma,
+                element: ea,
+            },
+            Kind::Resident {
+                mutable: mb,
+                element: eb,
+            },
+        ) => ma == mb && same_element(ea, eb),
+        (Kind::Scalar(a), Kind::Scalar(b)) => a == b,
+        _ => false,
     }
 }
 
@@ -1067,7 +1481,7 @@ pub(crate) fn par_for(input: TokenStream, profile: Profile) -> TokenStream {
     par_for_in(input, &Environment::from_process(), profile, call_line)
 }
 
-fn line_of(span: Span) -> Option<u32> {
+pub(crate) fn line_of(span: Span) -> Option<u32> {
     u32::try_from(span.start().line)
         .ok()
         .filter(|&line| line > 0)

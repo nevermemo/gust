@@ -1,6 +1,7 @@
-// A generic kernel (m9.g2, GUST-E0114): kernels are concrete, generics are helpers and inherent methods.
+// A generic kernel with no instance list (m14.g1, GUST-E0128): a generic kernel names its instances, one ordinary kernel each;
+// generics are otherwise helpers and inherent methods. (Before m14.g1 this was GUST-E0114.)
 
-#[gust::gpu]
+#[gust::gpu_module]
 mod block {
     pub trait Tag {
         fn tag(&self) -> u32;

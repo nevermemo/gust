@@ -1,4 +1,4 @@
-#[gust::gpu]
+#[gust::gpu_module]
 mod mismatch {
     // Known-mismatch ledger kernels (roadmap M3, m3.a1, docs/SEMANTICS.md). Every kernel
     // reads its operands from buffers, so the validator cannot reject them and the
@@ -294,5 +294,12 @@ mod mismatch {
         mut cell: RWStructuredBuffer<uint>,
     ) {
         atomic_compare_exchange(&mut cell[0], 999u32, id.x + 1u32);
+    }
+
+    // KM-15: every invocation stores its own id into the one shared cell with a plain store (a race, as a scatter
+    // stage whose places repeat).
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn contend_store(id: SV_DispatchThreadID, mut cell: RWStructuredBuffer<uint>) {
+        cell[0] = id.x;
     }
 }

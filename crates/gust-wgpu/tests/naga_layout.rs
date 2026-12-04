@@ -9,21 +9,21 @@
 //!
 //! The WGSL set (the test names its size and fails on drift):
 //!
-//! - 23 of the 24 Slang goldens of `tests/fixtures/*.slang`; `par_for.slang` (slice m7.p) is filtered out, because the
-//!   module of a `par_for!` kernel stands inside the block of its call, so no descriptor can be named from here (its
-//!   ten kernels run in `tests/par_for.rs`). The test
+//! - 33 of the 38 Slang goldens of `tests/fixtures/*.slang`; `variant.slang` and `subgroup.slang` are macro-only, and
+//!   `par_for.slang` (slice m7.p) is filtered out, because the module of a `par_for!` kernel stands inside the block of
+//!   its call, so no descriptor can be named from here (its ten kernels run in `tests/par_for.rs`). The test
 //!   `the_goldens_are_the_fixtures_directory` pins the file list against the directory, and the fixture `.rs` list
 //!   with it. Each golden is split at its `// ==== kernel <name> ====` markers where it has them, and each
 //!   `[shader("compute")]` or `[shader("fragment")]` entry of each section is compiled to WGSL with the `slangc` command
 //!   line (the stage of its shape) through
-//!   `gust::slang::compile_source_as`: 99 entries. The descriptor of an entry comes from the fixture's Rust source,
+//!   `gust::slang::compile_source_as`: 138 entries. The descriptor of an entry comes from the fixture's Rust source,
 //!   included below the way the other test files include it;
-//! - every fixture kernel, 109 in all (the 99 above and the 10 that no golden holds: `atomics.slang` keeps only the
+//! - every fixture kernel, 148 in all (the 138 above and the 10 that no golden holds: `atomics.slang` keeps only the
 //!   first of the ten kernels of `atomics.rs`, and `numeric.slang` only the first of the two of `numeric.rs`),
 //!   compiled from its descriptor's own Slang through the native reflection helper, `gust::reflect::compile_reflected`.
 //!   That is the route `HeadlessDevice` takes at run time, so these are the bytes a device is handed when it compiles
 //!   at run time. `export` takes `compile_reflected_clean` (the same helper on input without `#line` directives), so
-//!   exported WGSL is gated only through the committed precompiled file below. The helper needs no adapter. 202 WGSL
+//!   exported WGSL is gated only through the committed precompiled file below. The helper needs no adapter. 250 WGSL
 //!   modules in all;
 //! - the committed precompiled WGSL (`tests/fixtures/precompiled/52e85c5f03f72272.wgsl`), which is the only WGSL file
 //!   the repository commits; its five other copies are required to be byte-identical to it.
@@ -31,8 +31,8 @@
 //! Validation matches `wgpu_core::Device::create_shader_module`: the WGSL front end is given the capability set, then
 //! the validator runs with `ValidationFlags::all()` and the same capability set. The set here is
 //! `Capabilities::empty()`, which is what wgpu derives from a device that requests no shader features. The devices of
-//! `HeadlessDevice` request `TIMESTAMP_QUERY` and `MEMORY_DECORATION_COHERENT` when the adapter has them, and neither
-//! maps to a naga capability the goldens use; wgpu also adds the capabilities of three downlevel flags (f16 in f32,
+//! `HeadlessDevice` request `TIMESTAMP_QUERY`, `TIMESTAMP_QUERY_INSIDE_PASSES` and `MEMORY_DECORATION_COHERENT` when
+//! the adapter has them, and none maps to a naga capability the goldens use; wgpu also adds the capabilities of three downlevel flags (f16 in f32,
 //! multisampled shading, cube array textures), which no compute golden touches. So the gate is at least as strict as
 //! any device of the crate. It must never be `Capabilities::all()`, the default of `naga::front::wgsl::Options`: that
 //! passed WGSL that wgpu refuses (docs/development/VALIDATION.md); `default_capabilities_refuse_what_all_accept`
@@ -59,9 +59,10 @@ use wgpu::naga::{
 };
 
 // The Rust sources of the goldens. Each is included into a module of its own (the test files that run them define one
-// module per file); `KERNELS` is the descriptor list of the fixture's `#[gpu]` module. The two lints are the ones the
-// fixtures trip on as Rust: `coretests.rs` compares against the type's minimum on purpose (its test file allows the
-// same lint), and `vectors.rs` writes `w = w * s` on purpose (its golden pins that spelling beside `w *= v`).
+// module per file); `KERNELS` is the descriptor list of the fixture's `#[gpu_module]` module. The two lints are the
+// ones the fixtures trip on as Rust: `coretests.rs` compares against the type's minimum on purpose (its test file
+// allows the same lint), and `vectors.rs` writes `w = w * s` on purpose (its golden pins that spelling beside `w *=
+// v`).
 macro_rules! fixture {
     ($name:ident, $module:ident, $path:literal) => {
         #[allow(clippy::absurd_extreme_comparisons, clippy::assign_op_pattern)]
@@ -72,17 +73,17 @@ macro_rules! fixture {
     };
 }
 
-// `map.rs` holds five `#[gpu]` functions (m7.a1), so it is five modules of one kernel each and no single
+// `map.rs` holds five `#[gpu_fn]` functions (m7.a1), so it is five modules of one kernel each and no single
 // `MODULE_DESCRIPTOR`: this second form names the functions and joins their descriptors in file order, which is the
 // order of the sections of `map.slang`. `Vec2` is the one name the functions use from the prelude of the file.
 macro_rules! fixture_functions {
-    ($name:ident, $path:literal, [$($function:ident),+]) => {
+    ($name:ident, $path:literal, [$($function:ident),+], [$($extra:expr),*]) => {
         #[allow(dead_code)]
         mod $name {
             use gust::math::Vec2;
             include!($path);
             $(const _: () = assert!($function::MODULE_DESCRIPTOR.kernels.len() == 1);)+
-            pub const KERNELS: &[gust::KernelDescriptor] = &[$($function::MODULE_DESCRIPTOR.kernels[0]),+];
+            pub const KERNELS: &[gust::KernelDescriptor] = &[$($function::MODULE_DESCRIPTOR.kernels[0],)+ $($extra),*];
         }
     };
 }
@@ -95,6 +96,11 @@ fixture!(
 );
 fixture!(f_atomics, atomics, "../../../tests/fixtures/atomics.rs");
 fixture!(f_closures, closures, "../../../tests/fixtures/closures.rs");
+fixture!(
+    f_column_group,
+    column_group,
+    "../../../tests/fixtures/column_group.rs"
+);
 fixture!(f_compact, compact, "../../../tests/fixtures/compact.rs");
 fixture!(
     f_coretests,
@@ -102,6 +108,12 @@ fixture!(
     "../../../tests/fixtures/coretests.rs"
 );
 fixture!(f_enums, enums, "../../../tests/fixtures/enums.rs");
+fixture!(f_fetch, fetch, "../../../tests/fixtures/fetch.rs");
+fixture!(
+    f_float_math,
+    float_math,
+    "../../../tests/fixtures/float_math.rs"
+);
 fixture!(f_grid, grid, "../../../tests/fixtures/grid.rs");
 fixture!(f_loops, loops, "../../../tests/fixtures/loops.rs");
 fixture!(
@@ -112,7 +124,13 @@ fixture!(
 fixture_functions!(
     f_map,
     "../../../tests/fixtures/map.rs",
-    [saxpy, clamp_signed, even_and, mirror, add_one]
+    [saxpy, clamp_signed, even_and, mirror, add_one],
+    [
+        records::scale_item::DESCRIPTOR,
+        records::item_total::DESCRIPTOR,
+        wide::frame_mix::DESCRIPTOR,
+        wide::slot_step::DESCRIPTOR
+    ]
 );
 fixture!(f_methods, methods, "../../../tests/fixtures/methods.rs");
 fixture!(
@@ -135,6 +153,11 @@ fixture!(
 );
 fixture!(f_textures, textures, "../../../tests/fixtures/textures.rs");
 fixture!(f_generics, generics, "../../../tests/fixtures/generics.rs");
+fixture!(
+    f_generic_kernel,
+    generic_kernel,
+    "../../../tests/fixtures/generic_kernel.rs"
+);
 fixture!(f_traits, traits, "../../../tests/fixtures/traits.rs");
 fixture!(f_tuples, tuples, "../../../tests/fixtures/tuples.rs");
 fixture!(f_uniforms, uniforms, "../../../tests/fixtures/uniforms.rs");
@@ -154,7 +177,7 @@ struct Golden {
     kernels: &'static [KernelDescriptor],
 }
 
-fn goldens() -> [Golden; 29] {
+fn goldens() -> [Golden; 33] {
     [
         Golden {
             file: "arrays.slang",
@@ -181,6 +204,12 @@ fn goldens() -> [Golden; 29] {
             kernels: f_closures::KERNELS,
         },
         Golden {
+            file: "column_group.slang",
+            text: include_str!("../../../tests/fixtures/column_group.slang"),
+            entries: 8,
+            kernels: f_column_group::KERNELS,
+        },
+        Golden {
             file: "compact.slang",
             text: include_str!("../../../tests/fixtures/compact.slang"),
             entries: 5,
@@ -205,6 +234,24 @@ fn goldens() -> [Golden; 29] {
             kernels: f_generics::KERNELS,
         },
         Golden {
+            file: "generic_kernel.slang",
+            text: include_str!("../../../tests/fixtures/generic_kernel.slang"),
+            entries: 2,
+            kernels: f_generic_kernel::KERNELS,
+        },
+        Golden {
+            file: "fetch.slang",
+            text: include_str!("../../../tests/fixtures/fetch.slang"),
+            entries: 7,
+            kernels: f_fetch::KERNELS,
+        },
+        Golden {
+            file: "float_math.slang",
+            text: include_str!("../../../tests/fixtures/float_math.slang"),
+            entries: 7,
+            kernels: f_float_math::KERNELS,
+        },
+        Golden {
             file: "grid.slang",
             text: include_str!("../../../tests/fixtures/grid.slang"),
             entries: 3,
@@ -219,7 +266,7 @@ fn goldens() -> [Golden; 29] {
         Golden {
             file: "map.slang",
             text: include_str!("../../../tests/fixtures/map.slang"),
-            entries: 5,
+            entries: 9,
             kernels: f_map::KERNELS,
         },
         Golden {
@@ -243,7 +290,7 @@ fn goldens() -> [Golden; 29] {
         Golden {
             file: "mismatch.slang",
             text: include_str!("../../../tests/fixtures/mismatch.slang"),
-            entries: 15,
+            entries: 16,
             kernels: f_mismatch::KERNELS,
         },
         Golden {
@@ -510,7 +557,8 @@ impl Comparison<'_> {
                     self.problem(path, "column stride", *column_stride, wgsl_stride);
                 }
             }
-            // In the uniform address space, and as the element of a stored array, slangc spells a matrix as a struct of one array of column vectors
+            // In the uniform address space, as the element of a stored array and as a field of a stored struct element
+            // (`frame[].basis`, m14.mapw2), slangc spells a matrix as a struct of one array of column vectors
             // (`struct Matrix_0 { data_0 : array<vec4<f32>, 4> }`), the layout WGSL's own matrix type has there.
             (
                 TypeLayoutKind::Matrix {
@@ -520,7 +568,7 @@ impl Comparison<'_> {
                     column_stride,
                 },
                 TypeInner::Struct { members, .. },
-            ) if self.uniform || path.ends_with("[]") => {
+            ) if self.uniform || path.ends_with("[]") || path.contains("[].") => {
                 // A `let` chain in an `if`, not an `if let` match guard: the guard form needs a newer Rust than the
                 // workspace's `rust-version`.
                 let columns = match members.as_slice() {
@@ -877,8 +925,8 @@ fn compare_kernel(kernel: &KernelDescriptor, module: &Module) -> Vec<String> {
     problems
 }
 
-/// The compute and fragment entries the twenty-eight goldens hold in all (pinned per golden in [`goldens`]).
-const GOLDEN_ENTRIES: usize = 109;
+/// The compute and fragment entries the thirty-three goldens hold in all (pinned per golden in [`goldens`]).
+const GOLDEN_ENTRIES: usize = 138;
 
 /// The fixture kernels that no golden holds: the macro's golden test keeps only the first kernel of `atomics.rs`
 /// (`atomics.slang` has one entry for the ten kernels of the module) and of `numeric.rs` (one of two).
@@ -989,12 +1037,14 @@ impl Job {
     }
 }
 
-/// Runs every job on up to four threads (each compile is a process of its own in a directory of its own, and the
-/// other test files already compile in parallel), in the order of `jobs`; every failure is reported, not the first.
+/// Runs every job on half the hardware threads, at least four and at most eight (each compile is a process of its own
+/// in a directory of its own; cargo runs the test binaries one after another, and the machine is shared), in the
+/// order of `jobs`; every failure is reported, not the first.
 fn compile_all(jobs: Vec<Job>) -> Vec<Case> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let done = std::sync::Mutex::new(Vec::new());
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let threads =
+        std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(4, 8).min(n.get()));
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
@@ -1219,7 +1269,7 @@ fn allow_listed_entries_still_fail() {
 
 /// The kernel the committed precompiled WGSL belongs to: a copy of `vector_add::add` of `tests/precompiled.rs`, whose
 /// `fixture_is_current` test ties the committed file to that kernel's source (a drift shows here as a finding too).
-#[gust::gpu]
+#[gust::gpu_module]
 mod vector_add {
     #[kernel(workgroup_size(64, 1, 1))]
     pub fn add(
@@ -1284,7 +1334,7 @@ fn the_committed_precompiled_wgsl_validates_and_has_the_descriptor_layouts() {
 
 // ---- Controls: the gate fails on the defects it exists for. None of these needs slangc. ----
 
-#[gust::gpu]
+#[gust::gpu_module]
 mod control {
     pub struct Body {
         pub position: Vec2,

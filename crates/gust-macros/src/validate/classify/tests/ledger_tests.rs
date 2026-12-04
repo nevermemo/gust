@@ -482,8 +482,8 @@ fn the_ledger_lists_exactly_the_pattern_kinds_the_validator_and_the_emitter_acce
 }
 
 /// The value form of `match` (m9.e2) adds no `syn` kind: it is the `Match` expression the ledger lists, as the
-/// initializer of a typed `Local`. The validator takes it there and nowhere else, and the classifier's definite-write
-/// walk reads its arms like the statement form's.
+/// initializer of a `Local` (typed, or untyped when its arms show the type, slice m13.matchu). The validator takes it
+/// there and nowhere else, and the classifier's definite-write walk reads its arms like the statement form's.
 #[test]
 fn a_value_match_is_a_let_initializer_the_ledger_lists() {
     assert!(kinds::lookup(Class::Expression, "Match").is_some());
@@ -493,15 +493,13 @@ fn a_value_match_is_a_let_initializer_the_ledger_lists() {
         "let t: f32 = match Mode::A { Mode::A => 1.0f32, _ => { let u = 2.0f32; match id.x { 0 => u, _ => 4.0f32 } } }; out[id.x] = t;",
         // Writes in the arms are definite when every arm writes, as for a statement `match`.
         "let _t: u32 = match id.x { 0u32 => { out[id.x] = 1.0f32; 1u32 } _ => { out[id.x] = 2.0f32; 2u32 } };",
+        // An untyped `let` takes its type from the arms.
+        "let t = match id.x { 0u32 => 1.0f32, _ => 2.0f32 }; out[id.x] = t;",
     ] {
         let source = probe_module(PARAMETERS, body);
         assert_eq!(verdict(&source), Accepted, "{source}");
     }
     for (body, code) in [
-        (
-            "let t = match id.x { 0u32 => 1.0f32, _ => 2.0f32 }; out[id.x] = t;",
-            Code::ValueMatchForm,
-        ),
         (
             "out[id.x] = match id.x { 0u32 => 1.0f32, _ => 2.0f32 };",
             Code::ValueMatchForm,
@@ -537,17 +535,18 @@ fn names_between(source: &str, anchor: &str, end: &str) -> Vec<String> {
 
 #[test]
 fn the_ledger_lists_exactly_the_built_in_methods_of_the_dialect() {
-    let validate = include_str!("../../mod.rs");
+    let visitor = include_str!("../../calls.rs");
+    let tables = include_str!("../../tables.rs");
     let math = include_str!("../../../math_types.rs");
     let texture = include_str!("../../../slang/texture.rs");
     let mut dialect: Vec<String> = Vec::new();
     dialect.extend(names_between(
-        validate,
+        visitor,
         "let in_dialect = matches!(",
         ") || wrapping_arity",
     ));
     dialect.extend(names_between(
-        validate,
+        tables,
         "pub(crate) fn wrapping_arity",
         "_ =>",
     ));
@@ -811,9 +810,9 @@ fn neutral_callee_forms_keep_pixel_and_the_inspected_ones_are_excluded_by_their_
 
 #[test]
 fn the_callee_entries_name_the_atomics_and_the_math_constructors_the_validator_has() {
-    let validate = include_str!("../../mod.rs");
+    let rules = include_str!("../../expr_rules.rs");
     let math = include_str!("../../../math_types.rs");
-    let mut atomics = names_between(validate, "fn atomic_operation_name", "_ =>");
+    let mut atomics = names_between(rules, "fn atomic_operation_name", "_ =>");
     atomics.sort_unstable();
     atomics.dedup();
     let mut members = names_between(math, "let members:", ".iter()");

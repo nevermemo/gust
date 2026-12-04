@@ -38,6 +38,10 @@
 //! - **R8**: `cargo publish --dry-run --locked` in the one-call form that mr.m0 P2 found to work, into the same
 //!   target directory as R1 (the work directory's; same packaged source, so the reuse is sound).
 //!
+//! `--docs-only` runs R5's stable rustdoc pass alone, with R5's own judge: no packaging, no registry, no work
+//! directory, no nightly (the local form of what CI's `release` job checks about rustdoc on stable). It combines
+//! with no other flag.
+//!
 //! `--check-only` skips what needs Slang or an adapter: the runs of the dev build and the release build, and `cargo
 //! gust build` (the release build needs its artifacts). Everything else runs, and needs the crates.io registry. The
 //! work directory defaults to a new directory under the cargo target directory (under the temporary directory when
@@ -60,7 +64,7 @@ use crate::{
     checks::cargo_home,
     json::{self, Json},
     precompiled::{is_inside, lock_packages, snapshot, unused_patch_lines},
-    process::{PROFILE_VARIABLE, exit_code},
+    process::{PROFILE_VARIABLE, cargo_program, exit_code},
     workspace::workspace_root,
 };
 
@@ -231,6 +235,8 @@ pub(crate) struct Options {
     pub(crate) check_only: bool,
     /// `--work-dir DIR`: where R1 to R8 unpack and build; a directory that does not exist yet or is empty.
     pub(crate) work_dir: Option<PathBuf>,
+    /// `--docs-only`: only R5's stable rustdoc pass with R5's own judge. No packaging, no registry, no work directory.
+    pub(crate) docs_only: bool,
 }
 
 /// The options of `check-release`.
@@ -249,6 +255,12 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Options, String> {
                 }
                 options.check_only = true;
             }
+            "--docs-only" => {
+                if inline.is_some() {
+                    return Err("`--docs-only` takes no value".into());
+                }
+                options.docs_only = true;
+            }
             "--work-dir" => {
                 let value = match inline {
                     Some(value) => value,
@@ -266,10 +278,16 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Options, String> {
             }
             _ => {
                 return Err(format!(
-                    "check-release takes only `--check-only` and `--work-dir DIR`, not `{argument}`"
+                    "check-release takes only `--check-only`, `--work-dir DIR` and `--docs-only`, not `{argument}`"
                 ));
             }
         }
+    }
+    if options.docs_only && (options.check_only || options.work_dir.is_some()) {
+        return Err(
+            "`--docs-only` runs R5's stable rustdoc pass alone (no packaging, no work directory) and cannot be combined with `--check-only` or `--work-dir`"
+                .into(),
+        );
     }
     Ok(options)
 }
@@ -1197,11 +1215,6 @@ pub(crate) fn docsrs_runs<'a>(libraries: &[&'a Member]) -> Vec<(Option<String>, 
 // ---------------------------------------------------------------------------------------------------------------
 // The run
 
-/// `$CARGO` when set (it is under `cargo xtask`), else `cargo`.
-fn cargo_program() -> OsString {
-    env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"))
-}
-
 /// The directory that holds a run's files. It is deleted by [`WorkDir::finish`], whose failure is reported; the drop
 /// is only the fallback for a run that panics. Shared by `check-release` and E8 of `check-precompiled`.
 pub(crate) struct WorkDir {
@@ -1659,7 +1672,7 @@ fn problems_to_error(step: &str, problems: &[String]) -> Result<(), String> {
     ))
 }
 
-/// `cargo xtask check-release [--check-only] [--work-dir DIR]`.
+/// `cargo xtask check-release [--check-only] [--work-dir DIR]`, or `cargo xtask check-release --docs-only`.
 pub(crate) fn check_release(args: &[String]) -> Result<(), String> {
     println!("{}", check_release_report(args)?);
     Ok(())
@@ -1699,6 +1712,18 @@ pub(crate) fn check_release_report(args: &[String]) -> Result<String, String> {
         .iter()
         .filter(|member| member.publishable)
         .collect();
+
+    if options.docs_only {
+        // R5's stable pass only: the work directory and the helper stay unused.
+        let run = Run {
+            root: &root,
+            cargo,
+            work: &root,
+            check_only: true,
+            helper: None,
+        };
+        return r5_docs_only(&run, &publishable);
+    }
 
     // R3 and R4 read the metadata only.
     problems_to_error("R3/R4 (metadata)", &metadata_problems(&metadata.members))?;
@@ -1886,6 +1911,17 @@ fn r1_package(run: &Run, publishable: &[&Member]) -> Result<PathBuf, String> {
     Ok(crates)
 }
 
+/// `tar -xzf ../crates/{file}` run in `directory`: unpacks a packaged `.crate` that sits in the sibling `crates`
+/// folder. `tar` runs in the unpacked directory and reads the archive by a relative path: a drive letter in an
+/// argument would be read as a host name by some tars.
+pub(crate) fn untar_crate_command(directory: &Path, file: &str) -> Command {
+    let mut tar = Command::new("tar");
+    tar.current_dir(directory)
+        .args(["-xzf", &format!("../crates/{file}")])
+        .stdin(Stdio::null());
+    tar
+}
+
 /// R2, second half: unpack each `.crate` and judge its tree again. Returns the directory with the trees.
 fn r2_unpacked(run: &Run, publishable: &[&Member]) -> Result<PathBuf, String> {
     let unpacked = run.work.join("unpacked");
@@ -1893,13 +1929,7 @@ fn r2_unpacked(run: &Run, publishable: &[&Member]) -> Result<PathBuf, String> {
     let mut problems = Vec::new();
     for member in publishable {
         let file = format!("{}-{}.crate", member.name, member.version);
-        // `tar` runs in the unpacked directory and reads the archive by a relative path: a drive letter in an
-        // argument would be read as a host name by some tars.
-        let mut tar = Command::new("tar");
-        tar.current_dir(&unpacked)
-            .args(["-xzf", &format!("../crates/{file}")])
-            .stdin(Stdio::null());
-        let output = tar
+        let output = untar_crate_command(&unpacked, &file)
             .output()
             .map_err(|error| format!("check-release R2: could not run tar: {error}"))?;
         if !output.status.success() {
@@ -1986,13 +2016,36 @@ fn doc_run(
     } else {
         run.cargo.clone()
     };
-    let mut command = run.command(&program, run.root);
-    command
-        .args(&args)
-        .env("RUSTDOCFLAGS", flags)
-        .env_remove("CARGO_ENCODED_RUSTDOCFLAGS");
+    let command = doc_command(run, &program, &args, flags);
     let output = run.step("R5", &format!("{label}: cargo {}", args.join(" ")), command)?;
     Ok(doc_messages(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The command of one `cargo doc` run of R5: no `GUST_PROFILE` (see [`Run::command`]), `flags` as the only rustdoc
+/// flags, and the target directory of [`doc_target_dir`].
+fn doc_command(run: &Run, program: &OsString, args: &[String], flags: &str) -> Command {
+    let mut command = run.command(program, run.root);
+    command
+        .args(args)
+        .env("RUSTDOCFLAGS", flags)
+        .env_remove("CARGO_ENCODED_RUSTDOCFLAGS")
+        .env(
+            "CARGO_TARGET_DIR",
+            doc_target_dir(run.root, env::var_os("CARGO_TARGET_DIR").as_deref()),
+        );
+    command
+}
+
+/// The one target directory of every `cargo doc` of R5: `doc` inside the target directory cargo would use otherwise
+/// (`CARGO_TARGET_DIR` when set and not empty, else `<root>/target`), the same rule as `ui_target_dir`. The doc runs
+/// remove `GUST_PROFILE`, and `crates/gust/build.rs` reruns when that variable changes; in the shared target the next
+/// dev build reran the build script and rebuilt `gust-compute` and what depends on it.
+pub(crate) fn doc_target_dir(root: &Path, variable: Option<&std::ffi::OsStr>) -> PathBuf {
+    match variable {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
+        _ => root.join("target"),
+    }
+    .join("doc")
 }
 
 /// Reads the rustup listings and decides the nightly part of R5 ([`r5_nightly_plan`]). The full run calls it before R1
@@ -2026,8 +2079,22 @@ fn r5_plan(run: &Run, publishable: &[&Member]) -> NightlyPlan {
     r5_nightly_plan(run.check_only, &listing, &installed, &wanted)
 }
 
-/// R5: rustdoc.
-fn r5_docs(run: &Run, publishable: &[&Member], plan: &NightlyPlan) -> Result<String, String> {
+/// R5's stable pass: `cargo doc --no-deps` of every library, judged by [`doc_problems`] against [`KNOWN_DOC_DEBT`].
+/// Returns the problems and the number of warnings (all admitted when there are no problems).
+fn r5_stable(run: &Run, libraries: &[&Member]) -> Result<(Vec<String>, usize), String> {
+    let stable = doc_run(run, "stable", false, None, "", libraries, &[])?;
+    let known = stable
+        .iter()
+        .filter(|message| message.level == "warning")
+        .count();
+    Ok((
+        doc_problems("stable", &stable, false, &KNOWN_DOC_DEBT),
+        known,
+    ))
+}
+
+/// The publishable members that have a library, which R5 documents; an error when there is none.
+fn r5_libraries<'a>(publishable: &[&'a Member]) -> Result<Vec<&'a Member>, String> {
     let libraries: Vec<&Member> = publishable
         .iter()
         .copied()
@@ -2038,13 +2105,26 @@ fn r5_docs(run: &Run, publishable: &[&Member], plan: &NightlyPlan) -> Result<Str
             "check-release R5: no publishable package has a library to document".to_owned(),
         );
     }
-    let mut problems = Vec::new();
-    let stable = doc_run(run, "stable", false, None, "", &libraries, &[])?;
-    problems.extend(doc_problems("stable", &stable, false, &KNOWN_DOC_DEBT));
-    let known = stable
-        .iter()
-        .filter(|message| message.level == "warning")
-        .count();
+    Ok(libraries)
+}
+
+/// `check-release --docs-only`: R5's stable pass and its judge, nothing else (what the CI job `release` runs for
+/// rustdoc, without packaging and without the registry). The nightly docs.rs pass is not run.
+fn r5_docs_only(run: &Run, publishable: &[&Member]) -> Result<String, String> {
+    let libraries = r5_libraries(publishable)?;
+    let (problems, known) = r5_stable(run, &libraries)?;
+    problems_to_error("R5", &problems)?;
+    Ok(format!(
+        "check-release --docs-only passed: R5 stable only, cargo doc --no-deps of {} librar{} ({known} warning(s), all admitted as known debt); the nightly docs.rs run, packaging and the registry were not used",
+        libraries.len(),
+        if libraries.len() == 1 { "y" } else { "ies" },
+    ))
+}
+
+/// R5: rustdoc.
+fn r5_docs(run: &Run, publishable: &[&Member], plan: &NightlyPlan) -> Result<String, String> {
+    let libraries = r5_libraries(publishable)?;
+    let (mut problems, known) = r5_stable(run, &libraries)?;
 
     let runs = docsrs_runs(&libraries);
     let nightly = match plan {

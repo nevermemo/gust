@@ -1,4 +1,5 @@
-//! Device options, the default device, and the fallible buffer allocations (m7.a0, `docs` plan section 2.2).
+//! Device options (in `device/options.rs`), the default device (in `device/default.rs`), and the fallible buffer
+//! allocations (m7.a0, `docs` plan section 2.2).
 //!
 //! [`DeviceOptions`] choose how a [`HeadlessDevice`] is opened: the backends, which adapter, and whether the adapter's
 //! own buffer limits are requested. [`default_device`] opens one device per process from the options set by
@@ -10,10 +11,13 @@ use std::future::Future;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
-use gust::{GpuPod, capability::Capability, pod_slice_as_bytes};
+use gust::{GpuPod, pod_slice_as_bytes};
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
-use crate::{Error, GpuBuffer, GpuBufferAccess, HeadlessDevice, assert_pod_matches_storage_layout};
+use crate::{
+    ADAPTER_ATTEMPTS, ADAPTER_BACKOFF, Error, GpuBuffer, GpuBufferAccess, HeadlessDevice,
+    assert_pod_matches_storage_layout, pause_between_attempts, retry_empty_list,
+};
 
 /// The handle a resident buffer holds to its device: `Arc<HeadlessDevice>` on native, where the device is `Send` and
 /// `Sync`, and `Rc<HeadlessDevice>` on `wasm32`, where wgpu's WebGPU device is neither (checked under `check-web`,
@@ -49,315 +53,15 @@ pub type DeviceHandle = Arc<HeadlessDevice>;
 #[cfg(target_arch = "wasm32")]
 pub type DeviceHandle = std::rc::Rc<HeadlessDevice>;
 
-/// Which adapter [`HeadlessDevice::new_async_with`] opens.
-///
-/// The default is the high-performance adapter; `NameContains` picks by name, ignoring letter case:
-///
-/// ```
-/// use gust_wgpu::{AdapterChoice, DeviceOptions};
-///
-/// assert_eq!(AdapterChoice::default(), AdapterChoice::HighPerformance);
-/// let options =
-///     DeviceOptions::default().with_adapter(AdapterChoice::NameContains("nvidia".to_owned()));
-/// assert_eq!(options.adapter, AdapterChoice::NameContains("nvidia".to_owned()));
-/// ```
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub enum AdapterChoice {
-    /// wgpu's high-performance preference (a discrete GPU when there is one). The default.
-    #[default]
-    HighPerformance,
-    /// wgpu's low-power preference (an integrated GPU when there is one).
-    LowPower,
-    /// The `n`th adapter of [`HeadlessDevice::enumerate_async`] for the same backends.
-    Index(usize),
-    /// The first adapter whose name contains this text, ignoring letter case.
-    NameContains(String),
-}
+mod default;
+mod options;
 
-/// Which limits [`HeadlessDevice::new_async_with`] asks the adapter for.
-///
-/// `LimitsPolicy::default()` is [`Default`](Self::Default), wgpu's portable limits. It is not what
-/// `DeviceOptions::default().limits` holds: on native that is [`Adapter`](Self::Adapter), so the process's
-/// [`default_device`] allows storage bindings up to the adapter's size (2 GiB on the adapters measured in S7.6),
-/// where the browser allows 128 MiB. A program that must behave the same on both sets
-/// [`Default`](Self::Default) through [`set_default_options`].
-///
-/// ```
-/// use gust_wgpu::{DeviceOptions, HeadlessDevice, LimitsPolicy};
-///
-/// assert_eq!(LimitsPolicy::default(), LimitsPolicy::Default);
-/// let options = DeviceOptions::default().with_limits(LimitsPolicy::Default);
-/// assert_eq!(options.limits, LimitsPolicy::Default);
-/// let device = HeadlessDevice::with_options(options)?;
-/// // `Default` asks for wgpu's default storage binding size, 128 MiB.
-/// assert_eq!(device.limits().max_storage_buffer_binding_size, 128 << 20);
-/// # Ok::<(), gust_wgpu::Error>(())
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub enum LimitsPolicy {
-    /// wgpu's default limits (what
-    #[cfg_attr(not(target_arch = "wasm32"), doc = "[`HeadlessDevice::new`]")]
-    #[cfg_attr(target_arch = "wasm32", doc = "`HeadlessDevice::new`")]
-    /// requests): 256 MiB buffers, 128 MiB storage bindings,
-    /// 65 535 workgroups per dimension. Portable; the browser always uses it.
-    #[default]
-    Default,
-    /// The adapter's own `max_buffer_size`, `max_storage_buffer_binding_size` and
-    /// `max_compute_workgroups_per_dimension`, every other limit at wgpu's default. [`HeadlessDevice::limits`]
-    /// reports what was granted, and `with_limits` can still lower them.
-    Adapter,
-}
-
-impl LimitsPolicy {
-    /// The limits to put in the device descriptor for `adapter`.
-    pub(crate) fn required_limits(self, adapter: &wgpu::Adapter) -> wgpu::Limits {
-        let mut limits = wgpu::Limits::default();
-        if self == Self::Adapter {
-            let available = adapter.limits();
-            limits.max_buffer_size = available.max_buffer_size;
-            limits.max_storage_buffer_binding_size = available.max_storage_buffer_binding_size;
-            limits.max_compute_workgroups_per_dimension =
-                available.max_compute_workgroups_per_dimension;
-        }
-        limits
-    }
-}
-
-/// Which optional device features [`HeadlessDevice::new_async_with`] asks the adapter for (slice mx.t2).
-///
-/// The only feature GUST asks for is `float32-filterable`, which a linear filter of a 32-bit float texture needs
-/// (decision D64). A device that did not enable it still runs every texture kernel, with `Nearest` samplers and
-/// `load`; binding a `Linear` sampler there is `Error::TextureFilter`. [`HeadlessDevice::float32_filterable`] reports
-/// what the opened device actually has.
-///
-/// Like [`LimitsPolicy`] (decision D90), the policy is a field of [`DeviceOptions`]:
-/// `DeviceOptions::default().features`
-/// is [`Adapter`](Self::Adapter) on native and [`Default`](Self::Default) in the browser, so [`default_device`] and
-/// `with_options(DeviceOptions::default())` open the same device, and [`set_default_options`] governs the feature
-/// of [`default_device`].
-#[cfg_attr(not(target_arch = "wasm32"), doc = "[`HeadlessDevice::new`]")]
-#[cfg_attr(target_arch = "wasm32", doc = "`HeadlessDevice::new`")]
-/// and [`new_async`](HeadlessDevice::new_async) use
-/// [`Default`](Self::Default), as they use wgpu's default limits.
-///
-/// The enum is `#[non_exhaustive]`: a later release may add a policy, so a `match` outside this crate needs a wildcard
-/// arm.
-///
-/// With [`Default`](Self::Default) the device enables no optional feature, so `float32-filterable` is off:
-///
-/// ```
-/// use gust_wgpu::{DeviceOptions, FeaturesPolicy, HeadlessDevice};
-///
-/// assert_eq!(FeaturesPolicy::default(), FeaturesPolicy::Default);
-/// let options = DeviceOptions::default().with_features(FeaturesPolicy::Default);
-/// let device = HeadlessDevice::with_options(options)?;
-/// assert!(!device.float32_filterable());
-/// # Ok::<(), gust_wgpu::Error>(())
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub enum FeaturesPolicy {
-    /// No optional feature: wgpu's default features, what the browser always has.
-    #[default]
-    Default,
-    /// `float32-filterable` when the adapter offers it (measured on both adapters of this project, X-S1), nothing
-    /// else. An adapter without it opens as under [`Default`](Self::Default); the device never fails to open for
-    /// want of it.
-    Adapter,
-}
-
-impl FeaturesPolicy {
-    /// The features to put in the device descriptor for `adapter`.
-    pub(crate) fn required_features(self, adapter: &wgpu::Adapter) -> wgpu::Features {
-        match self {
-            Self::Default => wgpu::Features::empty(),
-            Self::Adapter => adapter.features() & wgpu::Features::FLOAT32_FILTERABLE,
-        }
-    }
-}
-
-/// How to open a device: the backends, the adapter, the limits and the optional features. Explicit and overridable;
-/// there is no workload policy in it.
-///
-/// `DeviceOptions::default()` is what [`default_device`] opens: Vulkan (the browser's WebGPU on `wasm32`), the
-/// high-performance adapter, and on native the adapter's own limits ([`LimitsPolicy::Adapter`], S7.6 outcome A) and
-/// optional features ([`FeaturesPolicy::Adapter`], slice mx.t2). It
-/// differs from
-#[cfg_attr(not(target_arch = "wasm32"), doc = "[`HeadlessDevice::new`],")]
-#[cfg_attr(target_arch = "wasm32", doc = "`HeadlessDevice::new`,")]
-/// which keeps requesting wgpu's default limits, and from
-/// `LimitsPolicy::default()`, which is [`LimitsPolicy::Default`]: native `default_device()` allows storage bindings
-/// of the adapter's size (2 GiB measured), the browser's only 128 MiB.
-///
-/// The struct is `#[non_exhaustive]`, so a later release can add an option without breaking a caller: build one from
-/// [`DeviceOptions::default()`](Default::default) and the `with_*` methods, which set one field each
-/// (`DeviceOptions::default().with_adapter(AdapterChoice::LowPower)`). The fields stay public to read and to assign
-/// on a value you already hold.
-///
-/// ```
-/// use gust_wgpu::{AdapterChoice, DeviceOptions, FeaturesPolicy, HeadlessDevice, LimitsPolicy};
-///
-/// let options = DeviceOptions::default()
-///     .with_adapter(AdapterChoice::HighPerformance)
-///     .with_limits(LimitsPolicy::Default)
-///     .with_features(FeaturesPolicy::Default);
-/// assert_eq!(options.adapter, AdapterChoice::HighPerformance);
-///
-/// // A field of a value you hold can be assigned too.
-/// let mut again = options.clone();
-/// again.adapter = AdapterChoice::Index(0);
-/// assert_ne!(again, options);
-///
-/// let device = HeadlessDevice::with_options(options)?;
-/// assert!(!device.adapter_info().name.is_empty());
-/// # Ok::<(), gust_wgpu::Error>(())
-/// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct DeviceOptions {
-    /// The wgpu backends to search for an adapter.
-    pub backends: wgpu::Backends,
-    /// Which adapter to open among those the backends offer.
-    pub adapter: AdapterChoice,
-    /// Which limits to request from the adapter.
-    pub limits: LimitsPolicy,
-    /// Which optional features to request from the adapter.
-    pub features: FeaturesPolicy,
-    /// The capabilities (M8, D23) the device is opened with; a kernel's `requires` must be a subset. By default the set
-    /// this build was compiled for, [`gust::capability::enabled`] (what `GUST_PROFILE=dev+subgroups` named): empty
-    /// unless the profile named a capability, so a `+subgroups` binary, which holds no portable body, can run its
-    /// kernels on a device it opens by default. `with_capabilities(&[])` opens a device without.
-    /// A capability the adapter does not offer is [`Error::MissingCapability`] at open, and no device exists: it is
-    /// never dropped silently (D142), and in a browser (`wasm32`) any non-empty set is refused the same way. The set is
-    /// separate from [`features`](Self::features), which holds the optional features GUST asks for on its own.
-    pub capabilities: &'static [Capability],
-}
-
-impl Default for DeviceOptions {
-    /// Vulkan (WebGPU on `wasm32`), the high-performance adapter and, on native, the adapter's own `max_buffer_size`,
-    /// storage binding size and workgroups per dimension ([`LimitsPolicy::Adapter`]) and `float32-filterable` when
-    /// offered ([`FeaturesPolicy::Adapter`]); this is what [`default_device`] opens. The capabilities are the build's
-    /// own ([`gust::capability::enabled`]): none unless `GUST_PROFILE` named one.
-    #[cfg_attr(not(target_arch = "wasm32"), doc = "[`HeadlessDevice::new`]")]
-    #[cfg_attr(target_arch = "wasm32", doc = "`HeadlessDevice::new`")]
-    /// differs in the limits and features only: it requests wgpu's default limits and no optional features, so its
-    /// buffer sizes and workgroup counts are the portable ones, and the same capabilities. `HeadlessDevice::new` does
-    /// not exist on `wasm32`; there these options ask for the default limits and no optional features.
-    fn default() -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        let (backends, limits, features) = (
-            wgpu::Backends::VULKAN,
-            LimitsPolicy::Adapter,
-            FeaturesPolicy::Adapter,
-        );
-        #[cfg(target_arch = "wasm32")]
-        let (backends, limits, features) = (
-            wgpu::Backends::BROWSER_WEBGPU,
-            LimitsPolicy::Default,
-            FeaturesPolicy::Default,
-        );
-        Self {
-            backends,
-            adapter: AdapterChoice::HighPerformance,
-            limits,
-            features,
-            capabilities: gust::capability::enabled(),
-        }
-    }
-}
-
-impl DeviceOptions {
-    /// These options with the wgpu backends to search for an adapter replaced by `backends`.
-    #[must_use]
-    pub fn with_backends(mut self, backends: wgpu::Backends) -> Self {
-        self.backends = backends;
-        self
-    }
-
-    /// These options with the adapter choice replaced by `adapter`.
-    #[must_use]
-    pub fn with_adapter(mut self, adapter: AdapterChoice) -> Self {
-        self.adapter = adapter;
-        self
-    }
-
-    /// These options with the limits policy replaced by `limits`. Not [`HeadlessDevice::with_limits`], which lowers
-    /// the limits of a device that is already open.
-    #[must_use]
-    pub fn with_limits(mut self, limits: LimitsPolicy) -> Self {
-        self.limits = limits;
-        self
-    }
-
-    /// These options with the optional-features policy replaced by `features`.
-    #[must_use]
-    pub fn with_features(mut self, features: FeaturesPolicy) -> Self {
-        self.features = features;
-        self
-    }
-
-    /// These options with the capability set replaced by `capabilities`: the device is opened with exactly these, and
-    /// opening it fails with [`Error::MissingCapability`] when the adapter lacks one. A kernel whose `requires` names a
-    /// capability runs only on a device opened with it.
-    #[must_use]
-    pub fn with_capabilities(mut self, capabilities: &'static [Capability]) -> Self {
-        self.capabilities = capabilities;
-        self
-    }
-}
-
-/// The wgpu features a capability needs.
-fn capability_features(capability: Capability) -> wgpu::Features {
-    match capability {
-        Capability::Subgroups => wgpu::Features::SUBGROUP,
-        // `Capability` is `#[non_exhaustive]`: a capability this backend does not know has no feature to ask for, and
-        // the empty set is "not offered" (see `required_capability_features`).
-        _ => wgpu::Features::empty(),
-    }
-}
-
-/// The features to add to the device descriptor for the requested `capabilities`, or the first capability that the
-/// adapter (offering `available`) does not provide, as [`Error::MissingCapability`] naming `adapter`. A capability this
-/// backend has no feature for is refused too: a request is never dropped silently.
-///
-/// `web` is true on `wasm32`: wgpu 30.0.1's WebGPU backend maps no subgroup feature (spike m8.u0), so no capability can
-/// be requested in a browser and every non-empty set is refused, whatever `available` says, with the same typed error
-/// and no warning (ruling 5, D142). An empty set opens there as everywhere.
-pub(crate) fn required_capability_features(
-    capabilities: &[Capability],
-    available: wgpu::Features,
-    adapter: &str,
-    web: bool,
-) -> Result<wgpu::Features, Error> {
-    let mut required = wgpu::Features::empty();
-    for &capability in capabilities {
-        let feature = capability_features(capability);
-        if web || feature.is_empty() || !available.contains(feature) {
-            return Err(Error::MissingCapability {
-                capability,
-                adapter: adapter.to_owned(),
-                kernel: None,
-            });
-        }
-        required |= feature;
-    }
-    Ok(required)
-}
-
-/// The subgroup size range as wgpu reports it for the adapter (a fixed 4..64 on Metal), or `None` when the adapter does
-/// not offer subgroup operations. The range is what the adapter can use, not what one dispatch gets: the lane count a
-/// shader sees can differ between dispatches of one device (spike S3: an AMD 890M on DX12 reported 32 in one kernel and
-/// 64 in the others).
-pub(crate) fn adapter_subgroup_sizes(
-    features: wgpu::Features,
-    info: &wgpu::AdapterInfo,
-) -> Option<(u32, u32)> {
-    features
-        .contains(wgpu::Features::SUBGROUP)
-        .then_some((info.subgroup_min_size, info.subgroup_max_size))
-}
+pub use default::{default_device, default_device_async, set_default_device, set_default_options};
+pub use options::{AdapterChoice, DeviceOptions, FeaturesPolicy, LimitsPolicy, ShaderChecks};
+pub(crate) use options::{
+    adapter_subgroup_sizes, capability_features, required_capability_features,
+    required_storage_buffers,
+};
 
 impl HeadlessDevice {
     /// Open the device `options` describe. Blocks the calling thread (`pollster::block_on` over
@@ -376,15 +80,31 @@ impl HeadlessDevice {
 
     #[cfg_attr(not(target_arch = "wasm32"), doc = "[`enumerate`](Self::enumerate)")]
     #[cfg_attr(target_arch = "wasm32", doc = "`enumerate`")]
-    /// without blocking. A browser lists at most the adapter it hands out.
+    /// without `pollster`. A browser lists at most the adapter it hands out.
+    ///
+    /// An empty list is asked for again, as device creation does for a transient `NoAdapter` (three attempts; 100 ms
+    /// and 400 ms between them on native, none in a browser), because wgpu's Vulkan enumeration has returned an empty
+    /// list a few times in test runs while other threads opened devices. A retry that finds adapters logs one line to
+    /// stderr; a machine or backend with no adapter still gets the empty list, after the last attempt.
+    ///
+    /// On native the pauses sleep the calling thread, as in [`new_async`](Self::new_async), so an empty answer
+    /// comes back about half a second later and blocks an executor thread that awaits this.
     pub async fn enumerate_async(backends: wgpu::Backends) -> Vec<wgpu::AdapterInfo> {
-        let instance = new_instance(backends);
-        instance
-            .enumerate_adapters(backends)
-            .await
-            .iter()
-            .map(wgpu::Adapter::get_info)
-            .collect()
+        retry_empty_list(
+            ADAPTER_ATTEMPTS,
+            &ADAPTER_BACKOFF,
+            pause_between_attempts,
+            |line| eprintln!("{line}"),
+            || async {
+                new_instance(backends)
+                    .enumerate_adapters(backends)
+                    .await
+                    .iter()
+                    .map(wgpu::Adapter::get_info)
+                    .collect()
+            },
+        )
+        .await
     }
 
     /// One adapter request. Used by the retry in `new_async_with`; only `Error::NoAdapter` is retried.
@@ -545,7 +265,7 @@ impl HeadlessDevice {
         access: GpuBufferAccess,
     ) -> Result<GpuBuffer<T>, Error> {
         assert_pod_matches_storage_layout::<T>();
-        let usage = storage_usage(access);
+        let usage = self.storage_usage(access);
         let size = u64::from(T::LAYOUT.stride).saturating_mul(values.len().max(1) as u64);
         self.check_buffer_size(label, size)?;
         #[cfg(not(target_arch = "wasm32"))]
@@ -580,7 +300,7 @@ impl HeadlessDevice {
     ) -> Result<GpuBuffer<T>, Error> {
         assert_pod_matches_storage_layout::<T>();
         let size = zeroed_size(T::LAYOUT.stride, len);
-        let raw = self.allocate(label, size, storage_usage(access))?;
+        let raw = self.allocate(label, size, self.storage_usage(access))?;
         Ok(self.unpooled(raw, len, access, T::LAYOUT))
     }
 
@@ -600,12 +320,22 @@ impl HeadlessDevice {
             &wgpu::BufferDescriptor {
                 label: Some(label),
                 size,
-                usage: storage_usage(access),
+                usage: self.storage_usage(access),
                 mapped_at_creation: false,
             },
         )?;
         scope_result(label, size, caught.await)?;
         Ok(self.unpooled(raw, len, access, T::LAYOUT))
+    }
+
+    /// `STORAGE | COPY_DST` (and `COPY_SRC` for a read-write buffer, or for any buffer when the device was opened with
+    /// [`DeviceOptions::capture`]): what every persistent typed buffer is created with.
+    pub(crate) fn storage_usage(&self, access: GpuBufferAccess) -> wgpu::BufferUsages {
+        let mut usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        if access == GpuBufferAccess::ReadWrite || self.capture {
+            usage |= wgpu::BufferUsages::COPY_SRC;
+        }
+        usage
     }
 
     fn unpooled<T>(
@@ -668,15 +398,6 @@ pub(crate) fn scope_result(
     }
 }
 
-/// `STORAGE | COPY_DST` (and `COPY_SRC` for a read-write buffer), as `create_typed_buffer` allocates.
-pub(crate) fn storage_usage(access: GpuBufferAccess) -> wgpu::BufferUsages {
-    let mut usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
-    if access == GpuBufferAccess::ReadWrite {
-        usage |= wgpu::BufferUsages::COPY_SRC;
-    }
-    usage
-}
-
 /// The bytes of a buffer of `len` elements of `stride` bytes: one element for an empty buffer (wgpu has no
 /// zero-sized binding), saturating so that an absurd length is refused by the `max_buffer_size` pre-check instead of
 /// overflowing.
@@ -691,171 +412,10 @@ fn new_instance(backends: wgpu::Backends) -> wgpu::Instance {
     wgpu::Instance::new(descriptor)
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// The default device.
-// ---------------------------------------------------------------------------------------------------------------
-
-#[cfg(not(target_arch = "wasm32"))]
-mod native_default {
-    use std::sync::{Mutex, MutexGuard, PoisonError};
-
-    use super::{Arc, DeviceHandle, DeviceOptions, Error, HeadlessDevice};
-
-    /// Options for the first `default_device()`; `None` means `DeviceOptions::default()`.
-    static OPTIONS: Mutex<Option<DeviceOptions>> = Mutex::new(None);
-    /// The one device, once opened. The lock is held while it opens, so concurrent first calls open one device.
-    static DEVICE: Mutex<Option<DeviceHandle>> = Mutex::new(None);
-
-    fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-        mutex.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(super) fn set_options(options: DeviceOptions) -> Result<(), Error> {
-        let device = lock(&DEVICE);
-        if device.is_some() {
-            return Err(Error::DefaultDeviceOpened);
-        }
-        *lock(&OPTIONS) = Some(options);
-        Ok(())
-    }
-
-    pub(super) fn get() -> Result<DeviceHandle, Error> {
-        let mut device = lock(&DEVICE);
-        if let Some(device) = &*device {
-            return Ok(Arc::clone(device));
-        }
-        let options = lock(&OPTIONS).clone().unwrap_or_default();
-        let opened = Arc::new(HeadlessDevice::with_options(options)?);
-        *device = Some(Arc::clone(&opened));
-        Ok(opened)
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-mod web_default {
-    use std::{cell::RefCell, rc::Rc};
-
-    use super::{DeviceHandle, DeviceOptions, Error, HeadlessDevice};
-
-    thread_local! {
-        static OPTIONS: RefCell<Option<DeviceOptions>> = const { RefCell::new(None) };
-        static DEVICE: RefCell<Option<DeviceHandle>> = const { RefCell::new(None) };
-    }
-
-    pub(super) fn set_options(options: DeviceOptions) -> Result<(), Error> {
-        if DEVICE.with(|device| device.borrow().is_some()) {
-            return Err(Error::DefaultDeviceOpened);
-        }
-        OPTIONS.with(|slot| *slot.borrow_mut() = Some(options));
-        Ok(())
-    }
-
-    pub(super) fn get() -> Result<DeviceHandle, Error> {
-        DEVICE
-            .with(|device| device.borrow().clone())
-            .ok_or_else(|| {
-                Error::NoAdapter(
-                    "the default device is not open; await `default_device_async()` once first"
-                        .to_owned(),
-                )
-            })
-    }
-
-    pub(super) async fn get_async() -> Result<DeviceHandle, Error> {
-        if let Ok(device) = get() {
-            return Ok(device);
-        }
-        let options = OPTIONS
-            .with(|slot| slot.borrow().clone())
-            .unwrap_or_default();
-        let opened = Rc::new(HeadlessDevice::new_async_with(options).await?);
-        // A second caller may have opened one while this awaited; keep the first.
-        Ok(DEVICE.with(|device| {
-            Rc::clone(
-                device
-                    .borrow_mut()
-                    .get_or_insert_with(|| Rc::clone(&opened)),
-            )
-        }))
-    }
-}
-
-/// Set the options of the default device. They apply to the first [`default_device`] (or
-/// [`default_device_async`]) of the process; after the device is open this is `Error::DefaultDeviceOpened`.
-///
-/// ```
-/// use gust_wgpu::{DeviceOptions, Error, LimitsPolicy, default_device, set_default_options};
-///
-/// set_default_options(DeviceOptions::default().with_limits(LimitsPolicy::Default))?;
-/// let device = default_device()?;
-/// assert!(!device.adapter_info().name.is_empty());
-/// // Once the device is open the options are fixed.
-/// assert!(matches!(
-///     set_default_options(DeviceOptions::default()),
-///     Err(Error::DefaultDeviceOpened)
-/// ));
-/// # Ok::<(), Error>(())
-/// ```
-pub fn set_default_options(options: DeviceOptions) -> Result<(), Error> {
-    #[cfg(not(target_arch = "wasm32"))]
-    return native_default::set_options(options);
-    #[cfg(target_arch = "wasm32")]
-    return web_default::set_options(options);
-}
-
-/// The process's default device, opened on the first call from the options of [`set_default_options`] (or
-/// `DeviceOptions::default()`), and the same device after that. Native only opens it here, blocking the calling
-/// thread; a failure to open (no adapter) is returned and not remembered, so a later call tries again.
-///
-/// Its limits are those of `DeviceOptions::default()`, which on native are the adapter's own, not the portable ones of
-#[cfg_attr(not(target_arch = "wasm32"), doc = "[`HeadlessDevice::new`];")]
-#[cfg_attr(target_arch = "wasm32", doc = "`HeadlessDevice::new`;")]
-/// [`set_default_options`] changes them before the first call.
-///
-/// On `wasm32` nothing may block: this returns the device [`default_device_async`] already opened, or
-/// `Error::NoAdapter` before that.
-///
-/// ```
-/// use gust_wgpu::default_device;
-///
-/// let first = default_device()?;
-/// let second = default_device()?;
-/// assert_eq!(first.id(), second.id());
-/// # Ok::<(), gust_wgpu::Error>(())
-/// ```
-pub fn default_device() -> Result<DeviceHandle, Error> {
-    #[cfg(not(target_arch = "wasm32"))]
-    return native_default::get();
-    #[cfg(target_arch = "wasm32")]
-    return web_default::get();
-}
-
-/// [`default_device`] for the browser, where opening the device is asynchronous. On native it opens the device on
-/// the calling thread and returns at once (the adapter retry may sleep it, as `HeadlessDevice::new_async` does).
-///
-/// ```
-/// use std::{future::Future, pin::pin, task::{Context, Poll, Waker}};
-/// use gust_wgpu::{default_device, default_device_async};
-///
-/// // A minimal executor: on native this future is ready on its first poll.
-/// let mut context = Context::from_waker(Waker::noop());
-/// let mut future = pin!(default_device_async());
-/// let Poll::Ready(opened) = future.as_mut().poll(&mut context) else {
-///     panic!("the default device opens without waiting on native");
-/// };
-/// let opened = opened?;
-/// assert_eq!(opened.id(), default_device()?.id());
-/// # Ok::<(), gust_wgpu::Error>(())
-/// ```
-pub async fn default_device_async() -> Result<DeviceHandle, Error> {
-    #[cfg(not(target_arch = "wasm32"))]
-    return native_default::get();
-    #[cfg(target_arch = "wasm32")]
-    return web_default::get_async().await;
-}
-
 #[cfg(test)]
 mod tests {
+    use gust::capability::Capability;
+
     use super::*;
 
     /// The mapping the out-of-memory scope relies on. A real out-of-memory needs an exhausted adapter, which the
@@ -884,6 +444,65 @@ mod tests {
                 );
             }
             other => panic!("expected Poll for a non-memory error, got {other:?}"),
+        }
+    }
+
+    /// The storage buffer option against faked adapter limits: no adapter is needed.
+    #[test]
+    fn a_stated_storage_buffer_count_is_requested_or_refused_by_name() {
+        let ask =
+            |requested, available| required_storage_buffers(requested, available, "Fake Adapter");
+        // Off: nothing is requested, whatever the adapter offers.
+        assert_eq!(ask(None, 4).unwrap(), None);
+        // Accepted at the adapter's value and below it, from 8 up (a browser adapter is asked the same way).
+        assert_eq!(ask(Some(10), 16).unwrap(), Some(10));
+        assert_eq!(ask(Some(16), 16).unwrap(), Some(16));
+        assert_eq!(ask(Some(8), 8).unwrap(), Some(8));
+        // One over the adapter's value is a DeviceLimit naming the limit, n and the adapter's value; a browser
+        // adapter that offers 8 refuses 16 the same way.
+        match ask(Some(16), 8) {
+            Err(Error::DeviceLimit {
+                limit,
+                requested,
+                maximum,
+                ..
+            }) => {
+                assert_eq!(limit, "max_storage_buffers_per_shader_stage");
+                assert_eq!((requested, maximum), (16, 8));
+            }
+            other => panic!("expected DeviceLimit, got {other:?}"),
+        }
+        match ask(Some(17), 16) {
+            Err(Error::DeviceLimit {
+                kernel,
+                limit,
+                requested,
+                maximum,
+            }) => {
+                assert_eq!(limit, "max_storage_buffers_per_shader_stage");
+                assert_eq!((requested, maximum), (17, 16));
+                assert!(kernel.contains("Fake Adapter"), "{kernel}");
+            }
+            other => panic!("expected DeviceLimit, got {other:?}"),
+        }
+        // A browser reports no adapter name: the text says "browser adapter", not an empty string.
+        match required_storage_buffers(Some(16), 8, "") {
+            Err(Error::DeviceLimit { kernel, .. }) => assert_eq!(
+                kernel, "device open (browser adapter, with_storage_buffers(16))",
+                "{kernel}"
+            ),
+            other => panic!("expected DeviceLimit, got {other:?}"),
+        }
+        // Below 8: refused by name, as RequestDevice.
+        for requested in [7, 0] {
+            match ask(Some(requested), 16) {
+                Err(Error::RequestDevice(message)) => assert!(
+                    message.contains(&format!("with_storage_buffers({requested})"))
+                        && message.contains("at least 8"),
+                    "{message}"
+                ),
+                other => panic!("expected RequestDevice, got {other:?}"),
+            }
         }
     }
 

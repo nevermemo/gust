@@ -1,0 +1,25 @@
+{
+  "batch": "deferred",
+  "counts": {
+    "blocked": 2,
+    "chain_free": 0,
+    "chain_in_place": 0,
+    "reorder_all": 0,
+    "reorder_blocked": 0,
+    "reorder_some": 0,
+    "siblings_all": 0,
+    "siblings_no_input": 0,
+    "siblings_some": 0,
+    "unknown_extent": 0,
+    "unread": 0
+  },
+  "schema": 1,
+  "stages": 3,
+  "text": [
+    "batch \"deferred\" (3 stages)",
+    "  blocked   r + w                        `w` is a deferred writer",
+    "  blocked   w + s                        `w` is a deferred writer",
+    "  scatter   sc                           distinct by declaration; checked on the twin only",
+    "  deferred  t                            rule LastWriter; carried; syncs: before r (next frame); all separate (the fold is held, D298); adds 1 dispatch per frame, plus 1 in a frame that asks for the merged target"
+  ]
+}

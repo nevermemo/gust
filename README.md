@@ -5,10 +5,11 @@ a GPU-centric ECS game engine. **Today it is a working experimental Rust → Sla
 compute subsystem**. There is no ECS,
 renderer, rustc semantic integration, or execution-graph compiler yet.
 
-> **Version.** This tree is 0.2.0, the planned first public release (D177). **No usable version is published yet:**
-> the four package names on crates.io hold only empty 0.0.0 placeholders (D48), and the release waits for the
-> owner's review of the whole project (milestone M11, D189, D198). A 0.1.0 was prepared on the branch
-> `release/0.1`; it was not published and will not be, and that branch has no tag.
+> **Version.** GUST is prerelease and no release line is maintained: the 0.1 and 0.2 plans are abandoned and a first
+> release waits for maturity (D226). The manifests say 0.2.0 as a version number only. **No usable version is
+> published:** the four package names on crates.io hold only empty 0.0.0 placeholders (D48), and the release hold
+> stays (D189, D199). A 0.1.0 was prepared on the branch `release/0.1`; it was not published and has no tag, and the
+> owner decides whether the branch is removed.
 
 Rust supplies the higher-level language and checking environment; Slang owns GPU
 code generation; GUST will connect intentional CPU and GPU execution. We preserve
@@ -27,7 +28,7 @@ Development conventions live in [repository structure](docs/development/REPO_STR
 The current executable path is:
 
 ```text
-#[gpu] Rust module
+#[gpu_module] Rust module
         │
         ├─ rustc checks the shadow Rust types and kernel body
         │
@@ -54,10 +55,10 @@ a strict profile needs neither Slang nor the helper, D45):
 
 - The stable Rust toolchain: 1.90 or newer (the `msrv` CI job type-checks the workspace on 1.90.0);
   this checkout's checks ran on stable 1.98.0 (see "Minimum Rust")
-- Outside this checkout, once 0.2.0 is on crates.io (it is not yet), `cargo install cargo-gust --locked --version
+- Outside this checkout, once a release is on crates.io (none is, D226), `cargo install cargo-gust --locked --version
   "~0.2"` installs the `cargo gust` tool; it works without `GUST_PROFILE` ("Install from crates.io" has the whole
   setup for a crate of your own)
-- `slangc` on `PATH`: the Slang release that `cargo gust` pins, 2026.22 (`cargo gust slang install` installs it, and
+- `slangc` on `PATH`: the Slang release that `cargo gust` pins, 2026.22.1 (`cargo gust slang install` installs it, and
   `cargo gust doctor` names a `slangc` of another version). `cargo gust` finds its managed install itself (in
   `GUST_SLANG_HOME` when set), and so does the run-time bridge, but `cargo xtask` launches plain `slangc`, so put the
   install's `bin` directory first on `PATH`
@@ -116,10 +117,10 @@ program with the same features.
 
 Build profiles (D44, D51): the environment variable `GUST_PROFILE` is `dev`, `native`, `web` or `cpu`, and `gust`'s
 build script reads it (any other value, including an empty one, fails the build). `native` and `web` are strict: every
-`#[gpu]` kernel must have a precompiled artifact, or the build fails with a compile error at the kernel, and the
+GUST kernel must have a precompiled artifact, or the build fails with a compile error at the kernel, and the
 `slang-runtime` feature is refused, so the build holds no run-time Slang bridge (wgpu and the driver still compile the
 shipped WGSL or SPIR-V when the pipeline is created). `dev` has neither rule. A release build is strict even without the
-variable: with `GUST_PROFILE` unset, `cargo build --release` of a crate with `#[gpu]` kernels is treated as `web` for
+variable: with `GUST_PROFILE` unset, `cargo build --release` of a crate with GUST kernels is treated as `web` for
 `wasm32` and `native` for every other target, and prints
 `warning: gust-compute@<version>: gust: release build without GUST_PROFILE treated as native` (or `web`; cargo shows a
 build script's warning only for path and workspace packages, or with `-vv`). The one exception is the internal
@@ -134,14 +135,21 @@ sets `GUST_PROFILE=dev` explicitly (`GUST_PROFILE=dev cargo run --release -p pol
 by `cargo gust build` and re-checked by `cargo gust check`, D45); without them the build fails at the kernel by design.
 
 The `cpu` profile (D21, D51) is the production CPU target. It is never inferred: a release build without the variable
-stays `native`, so choosing the CPU is always explicit (`GUST_PROFILE=cpu cargo build --release`). The `#[gpu]` macro
+stays `native`, so choosing the CPU is always explicit (`GUST_PROFILE=cpu cargo build --release`). The `#[gpu_module]` macro
 then emits each kernel's `Run` impl for `gust::cpu::CpuDevice` in every build and uses no artifact, so a program can
 call `dispatch` on the CPU and run the kernel as plain Rust. A build holds one target: `gust-wgpu` fails to compile
 under `cpu` (a compile error that names the profile), and the `slang-runtime` feature is refused, so the binary
 contains no Slang bridge, helper or GPU runtime. A kernel marked `#[kernel(cpu = "unsupported")]` has no CPU form, and a
 `dispatch` on it does not compile. Kernels run on one thread, in ascending `global_id.x`, with one exception: the calls
-of an element-wise map (`#[gpu]` on a function) run in parallel chunks of the output (see "Current subset").
+of an element-wise map (`#[gpu_fn]` on a function) run in parallel chunks of the output (see "Current subset").
 `cargo xtask check-cpu-target` is the evidence (the `Cpu` tier).
+
+The debug build (D240, `docs/SEMANTICS.md` section 20). `GUST_DEBUG=1` in the environment of the build turns the
+`gpu_assert!(condition);` statements of a kernel body on: the kernel gets one hidden storage buffer, a failed assert
+records its site and the failing element in it and the invocation carries on, and `HeadlessDevice::take_debug_reports`
+returns what a dispatch recorded (the text starts with `GUST-R0003`). It needs debug assertions (a crate without them
+fails to compile when it has an assert), runs a kernel as one blocking dispatch on a native device, and is refused with
+`GUST_EXPORT_DIR` (GUST-E0763). Unset, `gpu_assert!` emits nothing to the shader and is `assert!` on the CPU twin.
 
 Capabilities (D138). `GUST_PROFILE` may name capabilities after its target, `<target>(+<capability>)*`, for example
 `native+subgroups`. The one capability of this release is `subgroups`. `f16` and `atomics64` are reserved names that
@@ -168,7 +176,7 @@ its own), the whole Gpu suite again under `GUST_PROFILE=dev+subgroups` (the pinn
 `gust-algo`, so the subgroup bodies run; it needs an adapter with subgroup operations), the whole `check-precompiled` (the fixture `tests/precompiled`, with a GPU, Slang and the crates.io
 registry), the whole `check-release` (packaging, docs and the crates.io recipe run on the GPU, with the registry), the
 whole `check-web` (the browser WebGPU run: wasm32 target, `wasm-bindgen-cli`, Chrome with a WebGPU adapter) and, last,
-`check-difftest` (generated kernels on an interpreter, the CPU twin and the GPU: all 8 seeds, 128 programs, and the
+`check-difftest` (generated kernels on an interpreter, the CPU twin and the GPU: all 8 seeds, 136 programs, and the
 `short_circuit` GPU test). Nothing is skipped silently: a missing tool or adapter fails the run and names the cause,
 and the tools of `check-web` are looked up first, so a missing one fails in seconds. On a machine without a browser,
 `cargo xtask check-full --skip-web` leaves out `check-web` only, says so, and records `skipped_checks` in the file
@@ -202,16 +210,17 @@ Purpose-built check commands keep the inner loop honest:
 | `cargo xtask check-release [--check-only] [--work-dir DIR]` | Release gate (D113); `--check-only` needs no Slang and no adapter | packages every publishable crate in one `cargo package --locked` call with verification, judges the file lists, metadata, equal versions, exact internal pins and `publish` flags, builds the rustdoc of the library crates with warnings denied, checks each `.crate` size, builds the "Install from crates.io" recipe word for word from the unpacked `.crate` files (installing `cargo-gust` from its unpacked package too) and ends with `cargo publish --dry-run --locked`. The full mode also runs the recipe on a GPU and builds its release form; needs the crates.io registry. CI runs the `--check-only` form as the job `release`; `check-full` runs the full one. Steps for an actual release: [RELEASE](docs/development/RELEASE.md) |
 | `cargo xtask docs-check` | Docs consistency | relative Markdown links in project `.md` files resolve to project files (anchors and external links are not checked), no merge-conflict markers, `docs/DECISIONS.md` ids unique and increasing with the right "Next id"; also sees untracked files that are not ignored |
 | `cargo xtask check-arch` | Architecture guardrails (D02) | per-crate dependency allow-list read from `cargo metadata`, allow-listed external packages must resolve from crates.io in `Cargo.lock` (catches `[patch]`/`[replace]` redirects), no `ir` / `*_ir` module or file under `crates/` outside a `future/` path, no SPIR-V library in the compiler crates; also sees untracked files that are not ignored |
-| `cargo xtask check-ui` | Diagnostic text for misuse (D27) | compiles each crate of the separate `tests/ui` workspace; a crate with `expected.txt` must fail with exactly one error (read from cargo's JSON) that satisfies every listed key (`code`, `file`, `line`, `message`, `label`; `code: none` matches a macro error without a rustc code and needs a `message:`), one without it must compile |
-| `cargo xtask check-cpu` | CPU-twin evidence (no slangc, no GPU) | `--locked` tests of the examples with CPU twins (`vector-add`, `polynomial`, `signal-pipeline`, `particle-step`, `typed-pipeline`, `atomic-counter`, `staged-graph`, `component-pool`, `map-chain`, `texture-threshold`), whose non-ignored tests run each macro-emitted CPU twin against its host reference; part of the Unit suite. Each call fails when it reports no passed test (the test-count guard), and when a twin test or derivation-domain guard of the example is not reported `ok` by name |
-| `cargo xtask check-difftest [--seeds <list\|range\|random:N>] [--cpu-only] [--report PATH]` | Differential test of generated scalar kernels (`tests/difftest`, `docs/development/DIFFTEST.md`); `--cpu-only` needs no slangc and no GPU | runs `difftest-run` and fails unless its report has the requested seeds and mode, `programs_executed` equal to 16 times the seeds, no mismatch (named by seed) and, without `--cpu-only`, an adapter; without `--cpu-only` it also runs the `short_circuit` GPU test. `--cpu-only --seeds 1-4` is the last step of the Unit suite; the Gpu suite and `check-full` run all 8 seeds |
+| `cargo xtask check-ui` | Diagnostic text for misuse (D27) | compiles each crate of the separate `tests/ui` workspace (the crates without `env.txt`, `build-error:` or `features` in one shared `cargo check --keep-going`, whose JSON is split per package; the crates with an `env.txt` in one such call per set of variables (a set of one crate runs alone, without `--keep-going`), and those with `features` or a `build-error:` expectation each in a call of its own); a crate with `expected.txt` must fail with exactly one error (read from cargo's JSON) that satisfies every listed key (`code`, `file`, `line`, `message`, `label`; `code: none` matches a macro error without a rustc code and needs a `message:`), one without it must compile |
+| `cargo xtask check-cpu` | CPU-twin evidence (no slangc, no GPU) | `--locked` tests of the examples with CPU twins (`vector-add`, `polynomial`, `signal-pipeline`, `particle-step`, `typed-pipeline`, `atomic-counter`, `staged-graph`, `component-pool`, `map-chain`, `texture-threshold`, `shape-bench`, `hash-rng`, `polar-transform`, `buffer-handoff`, `mc-histogram`, `field-relax`, `cell-bins`, `walker-steer`, `walker-transport`, `walker-life`, `event-drain`), whose non-ignored tests run each macro-emitted CPU twin against its host reference; part of the Unit suite. Each call fails when it reports no passed test (the test-count guard), and when a twin test or derivation-domain guard of the example is not reported `ok` by name |
+| `cargo xtask check-difftest [--seeds <list\|range\|random:N>] [--cpu-only] [--report PATH]` | Differential test of generated scalar kernels (`tests/difftest`, `docs/development/DIFFTEST.md`); `--cpu-only` needs no slangc and no GPU | runs `difftest-run` and fails unless its report has the requested seeds and mode, `programs_executed` equal to 17 times the seeds, no mismatch (named by seed) and, without `--cpu-only`, an adapter; without `--cpu-only` it also runs the `short_circuit` GPU test. `--cpu-only --seeds 1-4` is the last step of the Unit suite; the Gpu suite and `check-full` run all 8 seeds |
 | `cargo xtask check-dual [--check-only]` | Cross-crate dual-build evidence; `--check-only` needs no slangc and no GPU | refuses a preset `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` or `CARGO_BUILD_RUSTFLAGS`; checks `tests/dual` with fmt and clippy, builds the workspace with `--cfg gust_dual` (through `CARGO_ENCODED_RUSTFLAGS`) in `<target>/dual`, runs clippy `-D warnings` on vector-add and polynomial with the cfg, then checks the `tests/dual` fixture: without the cfg a dependent's own `cfg(test)` (E1) and a production binary (E3) get no CPU twin of a library kernel (one E0277 each); with it the twin test runs and passes (E2). The full mode (GPU) also runs vector-add and polynomial with the cfg, which must print `CPU twin: matches (N elements, max ULP k)`, and vector-add without it, which must not. CI's `unit` job runs `--check-only`; `check-full` runs the full mode |
+| `cargo xtask check-window-example` | `examples/window-share` (m14.devshare.1) builds; compile-only, runs nothing | `cargo fmt --check`, `cargo build --locked` and `cargo clippy -D warnings` of the separate `examples/window-share` workspace (winit; not in the root workspace), into `<target>/window-share`; the window run is manual, with `GUST_WINDOW_ADAPTER=<name>` and a display, and prints `GUST_OK frames=60 adapter=<name>` |
 | `cargo xtask check-cpu-target` | Production CPU target evidence (`Cpu` tier; no slangc, no GPU) | builds the fixture `tests/cpu-target` in release under `GUST_PROFILE=cpu` and runs it against host references (E-a); scans the binary for `slangc`, `gust-slang-reflect`, `wgpu` and `vulkan` and reads `cargo tree -e features` (E-b); builds with `--cfg gust_dual` (E-c); checks four refusals (E-d to E-g: the missing twin without the profile, `gust-wgpu` under `cpu`, the bridge feature under `cpu`, an opted-out kernel); flips the profile six times in one target directory (E-h); runs `cargo test -p kernels` under `cpu` (E-i). Stops at the first failing step and names it. CI runs it as the job `cpu-target`, beside `unit` |
 | `cargo xtask check-routing [--check-only] [--case NAME]` | Routing driver evidence (cargo only with `--check-only`; CI job `routing`) | copies the fixture `tests/routing` to a scratch directory and checks plain cargo, seven `gust.toml` and profile states (the probe's targets, `routes.json` and a golden table agree), nine refused files (file, line and tag), `cargo gust test` and `run` (the plain-cargo control must fail with the E0277 "cannot run the kernel"), the flip of the route variable in both directions in one target directory, and rustfmt and clippy on the fixture, each package under its own route; without `--check-only` the GPU-routed kernel also runs on the adapter the machine has (named in the output) |
-| `cargo xtask check-gallery [--slang] [--no-slang] [--gpu]` | Example gallery `gallery/` (M10; D181) | three parts, no flag runs all: the Slang part (`cargo gust build` into a scratch copy, byte-equal to the committed artifacts), the no-Slang part (release build and tests with Slang proved absent, anchors and guide listings in sync) and the GPU part (each program on the adapter, `web-hello` in Chrome); `check-full` runs the GPU part |
-| `cargo xtask check-bench --functional \| --render` | Benchmark harness `bench/` (M10; D179) | `--functional` runs a quick check of every backend against the CPU reference and times nothing for publication; `--render` renders `docs/BENCHMARKS.md` from filed publishable results (none are filed); not part of `check-full` |
+| `cargo xtask check-gallery [--slang] [--no-slang] [--gpu] [--skip-web]` | Example gallery `gallery/` (M10; D181) | three parts, no flag runs all: the Slang part (`cargo gust build` into a scratch copy, byte-equal to the committed artifacts), the no-Slang part (release build and tests with Slang proved absent, anchors and guide listings in sync) and the GPU part (each program on the adapter, `web-hello` in Chrome); `--skip-web` (refused unless the GPU part is selected; no part flag selects it) leaves out the browser page, which then has no browser evidence; `check-full` runs the GPU part |
+| `cargo xtask check-bench --functional \| --budget-kit \| --render` | Benchmark harness `bench/` (M10; D179) | `--functional` runs a quick check of every backend against the CPU reference and times nothing for publication; `--budget-kit` runs `bench/budget-kit --small` (every workload at its smallest size, each row checked against the host; needs a Vulkan GPU) and fails on a non-zero exit, a missing row or probe line, a failed check or a missing `0 row(s) FAILED` summary; `--render` renders `docs/BENCHMARKS.md` from filed publishable results (none are filed); not part of `check-full` |
 | `cargo xtask bless` | Update reviewed Slang goldens | reruns the golden tests with `BLESS_GOLDEN=1`, which rewrites changed `tests/fixtures/*.slang`, prints a line diff and fails the test; lists changed fixtures with `git diff --stat`. Exits non-zero whenever a fixture changed: review the diff, then run `cargo xtask check-feature macro` |
-| `cargo xtask test --suite Unit\|Cpu\|Slangc\|Spirv\|Reflect\|Gpu\|Full [--skip-difftest]` | One evidence tier as one command; `--skip-difftest` (CI) leaves out the differential harness steps, which have their own job | Unit: macro and xtask tests, lint, docs-check, check-arch, check-ui, check-cpu, the `gust::cpu` unit tests, the format check, clippy and tests of `tests/difftest`, the CPU-only differential batch. Cpu: `check-cpu-target`. Slangc: Unit plus `gust` library tests. Spirv: `check-artifacts`. Reflect: `check-feature reflection`. Gpu: all `gust-wgpu` tests, all `gust-algo` tests (its `gpu::` tests required by name), then the differential batch of 8 seeds. Full: `check-full`. Each suite prints what it does not cover; a missing tool or adapter fails it |
+| `cargo xtask test --suite Unit\|Cpu\|Slangc\|Spirv\|Reflect\|Gpu\|Full [--skip-difftest] [--skip-bench \| --only-bench]` | One evidence tier as one command; `--skip-difftest` (CI) leaves out the differential harness steps, which have their own job; `--skip-bench` leaves out the four steps of the benchmark workspace `bench/` (Unit and Slangc) and `--only-bench` runs only them | Unit: macro and xtask tests, lint, docs-check, check-arch, check-ui, check-cpu, the `gust::cpu` unit tests, the fmt, clippy, tool-free tests and pre check of `bench/`, the format check, clippy and tests of `tests/difftest`, the CPU-only differential batch. Cpu: `check-cpu-target`. Slangc: Unit plus `gust` library tests. Spirv: `check-artifacts`. Reflect: `check-feature reflection`. Gpu: all `gust-wgpu` tests, all `gust-algo` tests (its `gpu::` tests required by name), then the differential batch of 8 seeds. Full: `check-full`. Each suite prints what it does not cover; a missing tool or adapter fails it |
 | `cargo xtask check-fast` | Fast routine confidence | policy lint, docs-check, check-arch, check-ui, helper version check, fmt check, macro tests, core lib tests, wgpu tests (all `--locked`) |
 | `cargo xtask check-workspace` | Default workspace confidence | `--locked` workspace tests with example packages excluded entirely |
 | `cargo xtask check-examples` | Major example behavior confidence | every example test (`-- --include-ignored`, counted: no passed test or an ignored one fails it) plus example binaries |
@@ -246,27 +255,27 @@ devices.
 ## Install from crates.io
 
 > **No usable version yet.** No version of the four packages below is usable: the names on crates.io hold only empty
-> 0.0.0 placeholders (D48), which a bare `cargo add` would fetch. The 0.2.0 release candidate is built and gated,
-> and the release waits for the owner's review of the whole project (milestone M11, D189, D198), so the `0.2`
-> requirements and `cargo install` commands in this section resolve nothing until then. This section is the recipe
-> for the day 0.2.0 is published; to try GUST before that, build from this repository (the programs in `gallery/`
+> 0.0.0 placeholders (D48), which a bare `cargo add` would fetch. GUST is prerelease and releases wait for maturity
+> (D226; the hold of D189 and D199 stays), so the `0.2` requirements and `cargo install` commands in this section
+> resolve nothing until a first release. This section is the recipe for the day a first release is published; to try
+> GUST before that, build from this repository (the programs in `gallery/`
 > use path dependencies on it).
 
 The two code blocks below are the recipe that `cargo xtask check-release` builds word for word from the packaged
 crates.
 
-GUST will be released as four packages that always share one version (0.2.0 will be the first release; a 0.1.0 was
-never published, D177):
+GUST will be released as four packages that always share one version (the first release waits for maturity, D226; a
+0.1.0 was never published):
 
 | Package | Library name | What it is |
 | --- | --- | --- |
-| `gust-compute` | `gust` | The `#[gpu]` attribute, `par_for!`, typed buffers and calls, the CPU runtime |
+| `gust-compute` | `gust` | The `#[gpu_module]` attribute, `par_for!`, typed buffers and calls, the CPU runtime |
 | `gust-compute-wgpu` | `gust_wgpu` | The headless wgpu backend that runs the kernels |
 | `gust-compute-macros` | `gust_macros` | The proc macros; `gust-compute` uses them and you never depend on them |
 | `cargo-gust` | none (a binary) | The `cargo gust` tool: precompiled artifacts and the pinned Slang |
 
 The package name and the library name differ, so you add one and write the other: `cargo add gust-compute
-gust-compute-wgpu`, then `use gust::gpu;` and `use gust_wgpu::...` in the code. Every `use gust::` snippet in this
+gust-compute-wgpu`, then `use gust::gpu_module;` and `use gust_wgpu::...` in the code. Every `use gust::` snippet in this
 README assumes that `cargo add` line. Do not run `cargo add gust`: that name belongs to an unrelated crate.
 
 A kernel runs in one of two ways (D44, D45). During development it is compiled at run time through Slang, which needs
@@ -278,7 +287,7 @@ Slang, nor the helper, nor `cargo-gust`.
 
 ```sh
 cargo install cargo-gust --locked --version "~0.2"
-cargo gust slang install        # downloads Slang 2026.22, checks its SHA-256, unpacks it into the cargo home
+cargo gust slang install        # downloads Slang 2026.22.1, checks its SHA-256, unpacks it into the cargo home
 cargo gust slang build-helper   # compiles the native reflection helper against that Slang and prints its path
 cargo gust doctor               # names whatever is still missing
 ```
@@ -331,10 +340,10 @@ version, so a range cannot mix two releases.
 And this `src/main.rs`:
 
 ```rust
-use gust::gpu;
+use gust::gpu_module;
 use gust_wgpu::{GpuBufferAccess, HeadlessDevice};
 
-#[gpu]
+#[gpu_module]
 mod vector_add {
     #[kernel(workgroup_size(64, 1, 1))]
     pub fn add(
@@ -380,7 +389,7 @@ cargo build --release
 ./target/release/hello-gust       # target\release\hello-gust.exe on Windows
 ```
 
-A release build with `GUST_PROFILE` unset is the strict `native` profile (`web` on wasm32): every `#[gpu]` kernel needs
+A release build with `GUST_PROFILE` unset is the strict `native` profile (`web` on wasm32): every GUST kernel needs
 its artifact, and the binary holds no Slang bridge (the build profiles are described under "Try it"; unless
 `cargo-gust` is listed as a dependency, which cargo flags as invalid: that build is `dev`, D117). Commit
 `gust-artifacts/`; `cargo gust check` fails when it no longer matches the sources. The first `cargo gust build` of a
@@ -393,7 +402,7 @@ called `gust` and `gust_wgpu`. Two things follow.
 
 - If you rename a dependency in your manifest, for example `g = { package = "gust-compute", version = "0.2" }`, add
   `extern crate g as gust;` at the root of your crate. If `gust-compute-wgpu` is renamed too (say to `gw`), also add
-  `extern crate gw as gust_wgpu;`. A doctest that uses `#[gpu]` needs the same lines inside it. The crate-path spike
+  `extern crate gw as gust_wgpu;`. A doctest that uses `#[gpu_module]` needs the same lines inside it. The crate-path spike
   (D106) built and ran a consumer with one and with both dependencies renamed this way, on the GPU, and passed such a
   doctest.
 - Two direct dependencies whose library is called `gust` cannot be used together: `gust-compute` and the unrelated
@@ -403,7 +412,7 @@ called `gust` and `gust_wgpu`. Two things follow.
   build on current stable for an unrelated reason), a transitive dependency on it built, and `cargo doc` of both only
   warned about an output filename collision.
 - A crate that reaches `gust` only through another crate (the other one says `pub use gust;`) has no `::gust` of its
-  own: name the path with `#[inner::gust::gpu(crate = ::inner::gust)]`, in either order with `route = ".."`, or with
+  own: name the path with `#[inner::gust::gpu_module(crate = ::inner::gust)]` (or `gpu_fn`), in either order with `route = ".."`, or with
   `crate(::inner::gust);` as one of the clauses before the loop of `par_for!` (any order, each at most once). The
   macro then rewrites each `::gust::` of its output that begins a path to that path: one after a path segment (as in
   `::inner::gust::`) or in a qualified path (`<T as X>::gust::`) is left alone; one after a keyword, `->`, a lifetime or
@@ -412,12 +421,12 @@ called `gust` and `gust_wgpu`. Two things follow.
   which includes a comparison when an earlier `<` (an operator too, in this or an earlier statement of the block) is
   still unmatched, as in `a < b && d > ::gust::K`: rustc then reports E0433 for it, and `d > (::gust::K)` avoids that.
   Spacing is ignored (`S<T> ::gust::x` and `S<T>::gust::x` are alike). The `::gust_wgpu::` paths
-  stay literal, so the function form of `#[gpu]` and `par_for!` still need a direct dependency on `gust-compute-wgpu`;
+  stay literal, so the function form, `#[gpu_fn]`, and `par_for!` still need a direct dependency on `gust-compute-wgpu`;
   the module form does not. `tests/reexport` compiles all four forms this way.
 
 ## Routing kernels to the CPU or the GPU at build time
 
-A kernel crate declares route tags in its `Cargo.toml`, and a module opts in with `#[gust::gpu(route = "physics")]`:
+A kernel crate declares route tags in its `Cargo.toml`, and a module opts in with `#[gust::gpu_module(route = "physics")]`:
 
 ```toml
 [package.metadata.gust.routes]
@@ -454,7 +463,7 @@ The resolved table, with the level that decided each tag (`profile`, `entry`, `d
 `gust-artifacts/routes.json` by `build`, `run` and `test`. It is a build output that changes with the profile, so ignore
 it in git; without a `gust.toml` the driver removes an old one. A summary of one line per tag goes to standard error, with
 a note when a `GUST_ROUTE__*` variable you set differs from the driver's value or matches no declared tag (the driver's
-value wins). The order is the one the `#[gpu]` macro uses: under `GUST_PROFILE=cpu` every tag goes to the CPU; otherwise
+value wins). The order is the one the `#[gpu_module]` macro uses: under `GUST_PROFILE=cpu` every tag goes to the CPU; otherwise
 the nearest `gust.toml` entry, then the nearest `default` in the declarations, then the GPU.
 
 A mistake (an unknown tag, a target outside the tag's `targets`, two packages whose names give one variable) is an
@@ -483,7 +492,7 @@ case is `Cpu` evidence.
 
 - **Supported:** Vulkan on Windows and Linux. The native backend asks wgpu for Vulkan only, so
   `HeadlessDevice::new()` needs a Vulkan compute adapter. In the browser the backend uses WebGPU through
-  `wasm32-unknown-unknown` (`examples/web-vector-add`, which is the default page of `cargo xtask check-web`, and
+  `wasm32-unknown-unknown` (`examples/web-vector-add` and `examples/web-batch-frames`, the two pages of `cargo xtask check-web`, and
   `gallery/web-hello`, a second page that `cargo xtask check-gallery` runs through the same runner; both use the strict
   `web` profile). A browser cannot block: the generated `map` and `map_on` are not emitted on `wasm32` (use
   `map_async`; `map_gpu` and `map_gpu_on` exist there and return once the work is submitted), and the generated
@@ -525,10 +534,11 @@ case is `Cpu` evidence.
 
 ## Stability
 
-GUST is an experimental compiler, and 0.2.0 will be its first public release (D177; it is not published yet, and a
-0.1.0 was prepared and never published). This is the promise it will carry. It follows SemVer for 0.x (D111): a change
+GUST is an experimental compiler and prerelease: no release line is maintained, and a first public release waits for
+maturity (D226; nothing is published, and a 0.1.0 was prepared and never published). This is the promise it will
+carry. It follows SemVer for 0.x (D111): a change
 that breaks existing code bumps the minor version (0.2 to 0.3), and a patch release only adds or fixes: a construct may
-be added to the `#[gpu]` language in a patch and is refused only in a minor. The four packages are released together at
+be added to the `#[gpu_module]` language in a patch and is refused only in a minor. The four packages are released together at
 one version and depend on each other with exact versions, so upgrade them together. Each release is described in
 [CHANGELOG](CHANGELOG.md). GUST is pre-1.0: nothing here promises that the API stops changing between minors, only how a
 change is made and announced.
@@ -536,14 +546,16 @@ change is made and announced.
 The promise covers:
 
 - the public API of `gust-compute` and `gust-compute-wgpu`: every item that is not `#[doc(hidden)]`, including
-  `#[gpu]` and `par_for!`, the typed call surface, the buffer, device and map types, the CPU runtime and the artifact types. Every public enum is `#[non_exhaustive]`
+  `#[gpu_module]` and `par_for!`, the typed call surface, the buffer, device and map types, the CPU runtime and the artifact types. Every public enum is `#[non_exhaustive]`
   except `MatrixLayout` and `Access` (`gust-compute`) and `TransferDirection`, `GpuBufferAccess` and the binding enums
   (`gust-compute-wgpu`), which are closed sets, and the uninhabited marker types, which have no variants: a
   `#[non_exhaustive]` enum may gain variants, so match it with a wildcard arm. A minor bump may grow `Access` (a
   write-only access, say);
-- the `#[gpu]` language: the set of accepted constructs with their lowering contract ([SEMANTICS](docs/SEMANTICS.md));
-- the commands of `cargo-gust` and the lines they print, which scripts and CI read;
-- the file formats: `gust-artifacts/manifest.json` (schema 3), the record files (schema 4) and the reflection records
+- the `#[gpu_module]` language: the set of accepted constructs with their lowering contract ([SEMANTICS](docs/SEMANTICS.md));
+- the commands of `cargo-gust` and the lines they print, which scripts and CI read (the output of `cargo gust fusion` is
+  excluded: it is a report for people, and its wording, layout and files may change);
+- the file formats: `gust-artifacts/manifest.json` (schema 4, with `split_of` linking a grid kernel's split artifact
+  to its body), the record files (schemas 5 and 6) and the reflection records
   (schemas 1 to 4); a newer release reads every older schema (D82, D89, D91, D139);
 - `gust.toml`, the `[package.metadata.gust]` table and `GUST_PROFILE`'s grammar including the `+capability` suffix;
 - the modules `gust::capability`, `gust::limits`, `gust::target`, `gust::routes` and `gust::routed` (`RoutedDevice`
@@ -591,24 +603,24 @@ phone, may show a difference the tests have not seen ([Shapes](#shapes-grid-and-
 ### Code built against `release/0.1`
 
 This section is for code built against the branch `release/0.1` or this repository's earlier history. It is not an
-upgrade guide for registry users: 0.1.0 was never published (D177), so 0.2.0 will be the first version on crates.io
-and there is nothing to upgrade from there. Against `release/0.1`, 0.2.0 has seven listed breaks, B1 to B7. B1 to B4
+upgrade guide for registry users: 0.1.0 was never published, and no release line is maintained (D226), so there is
+nothing to upgrade from on crates.io. Against `release/0.1`, 0.2.0 has seven listed breaks, B1 to B7. B1 to B4
 came with M8 and M9: B1, in two parts (the descriptor constructor and setters, and the `GpuKernel` bound), which is the
 last one of its kind; B2, reserved subgroup function names; B3, recursion refused; and B4, more renamed names. The API
 audit of m10.api1 added B5 to B7 (record structs and `Route` marked `#[non_exhaustive]`, three more structs likewise,
 and two items hidden from the docs). The [CHANGELOG](CHANGELOG.md) lists all seven with their
 migrations. The rest of M8 and M9 only adds (the CHANGELOG has the full
-list; the `semver` CI job covers the public API against that branch).
+list; the `semver` CI job that covered the public API against that branch is retired, D226).
 
 - **B1, part 1: `KernelDescriptor` is `#[non_exhaustive]`.** A struct literal, or a struct update from a base value, no
   longer compiles outside `gust-compute`, because the descriptor gained `variant`, `requires` and `target`. Build one
   with `KernelDescriptor::new(module, name, entry_point, workgroup_size, parameters, slang_source)`, which sets the grid
   shape, no capability and the GPU target, and change a field with its `with_*` setter (`with_shape`, `with_source`,
-  `with_artifacts` and the others). A later field is not a break again. Kernels written with `#[gpu]` need no change.
+  `with_artifacts` and the others). A later field is not a break again. Kernels written with `#[gpu_module]` need no change.
 - **B1, part 2: the `GpuKernel` bound.** A hand-written `Kernel` implementation that runs on `HeadlessDevice` also adds
   one line, `impl gust::target::GpuKernel for MyKernel {}`; without it the call is an E0277 that says the device
   cannot run the kernel. The semver tool does not list that line, because the marker is `#[doc(hidden)]`.
-- **B2: subgroup names are reserved (GUST-E0745).** A function of a `#[gpu]` module can no longer be named like one of
+- **B2: subgroup names are reserved (GUST-E0745).** A function of a `#[gpu_module]` module can no longer be named like one of
   the 21 subgroup operations (`subgroup_add`, `subgroup_size` and the rest); the call of such a name is that operation.
   Rename the function. The macro makes this check, so the semver tool cannot list it.
 - **B3: recursion is refused (GUST-E0120).** A cycle in the module's call graph, built from names (`f(..)`, `x.m(..)` to
@@ -636,8 +648,8 @@ list; the `semver` CI job covers the public API against that branch).
   carries.
 - **Changed behaviour.** `DeviceOptions::default()` and `HeadlessDevice::new()` now request
   `gust::capability::enabled()`. In a build without a capability that is the empty set, as before; in a `+subgroups`
-  build they open a device with the feature, or fail with `Error::MissingCapability`. The pinned Slang is 2026.22
-  (D150); `cargo gust check` refuses artifacts built with 2026.20 until `cargo gust build` is run again.
+  build they open a device with the feature, or fail with `Error::MissingCapability`. The pinned Slang is 2026.22.1
+  (D150); `cargo gust check` refuses artifacts built with an earlier pin (2026.20, for the 0.1 line) until `cargo gust build` is run again.
 
 ## Minimum Rust
 
@@ -650,13 +662,13 @@ says so.
 
 ## Authoring model
 
-The preferred source vocabulary deliberately resembles Slang (the snippet needs `cargo add gust-compute`, once 0.2.0 is
-published; the library is named `gust`):
+The preferred source vocabulary deliberately resembles Slang (the snippet needs `cargo add gust-compute`, once a release
+is published; the library is named `gust`):
 
 ```rust
-use gust::gpu;
+use gust::gpu_module;
 
-#[gpu]
+#[gpu_module]
 mod vector_add {
     #[kernel(workgroup_size(64, 1, 1))]
     pub fn add(
@@ -673,7 +685,7 @@ mod vector_add {
 }
 ```
 
-`#[gpu]` automatically imports the shader prelude. The names `float`, `int`,
+`#[gpu_module]` automatically imports the shader prelude. The names `float`, `int`,
 `uint`, `SV_DispatchThreadID`, `StructuredBuffer<T>`, and
 `RWStructuredBuffer<T>` are lightweight Rust shadow types: they let rustc parse,
 resolve, and type-check the source while the macro translates the original syntax
@@ -697,8 +709,12 @@ is not a public CPU execution API (there is no `.cpu(...)` wrapper). In a test b
 see "Development and next milestones") the macro also emits a CPU twin that runs this
 shadow body on `gust::cpu::CpuDevice`; `#[kernel(cpu = "unsupported")]` leaves a kernel
 without one. A production build contains no twin. CPU comparisons in the benchmark
-examples are ordinary, independent Rust implementations outside the `#[gpu]` module, and
+examples are ordinary, independent Rust implementations outside the `#[gpu_module]` module, and
 they stay the expected values in tests.
+
+A generic kernel lists the types it is built for with `instances(..)` on its `#[kernel]` attribute, and a parameter
+`keys: Columns<K>` reads a group of columns as rows of a struct `K`; both contracts are in
+[SEMANTICS](docs/SEMANTICS.md), sections 19 and 21.
 
 ### Shapes: `grid` and `pixel`
 
@@ -857,9 +873,12 @@ binding size exceeds them is `Error::DeviceLimit`.
 Dispatch can be one-, two- or three-dimensional (exists, m7.d, D102): the typed
 `call_extent`, `submit_extent` and `dispatch_extent` take an `Extent { x, y, z }`,
 and the one-dimensional forms mean `Extent { x: n, y: 1, z: 1 }`. A one-dimensional
-launch covers at most `workgroup_size[0]` times
-`gust_wgpu::DEFAULT_MAX_COMPUTE_WORKGROUPS_PER_DIMENSION` (65 535) elements on
-default limits. On both backends the invocation total, with each axis rounded up to
+launch of a `grid` kernel is not capped by the device's workgroups per dimension
+(`gust_wgpu::DEFAULT_MAX_COMPUTE_WORKGROUPS_PER_DIMENSION`, 65 535 on default limits): since m11.g4b the host
+cuts a launch that needs more into pieces, each invocation still running once with the ids of an unsplit
+launch (up to `gust_wgpu::MAX_SPLIT_DISPATCHES` pieces; a staged graph node keeps the `DeviceLimit`, and so does a
+kernel whose split has neither a precompiled artifact (D209) nor a run-time compiler to build it; the host never
+checks an indirect dispatch's count). On both backends the invocation total, with each axis rounded up to
 whole workgroups, is at most 2^32 (past it is `DeviceLimit` for
 `global_invocation_id`); a zero axis dispatches nothing and returns `Ok(())`.
 Staged graphs stay one-dimensional. Evidence (exists, m7.d): on the RTX 5090 a
@@ -1008,14 +1027,14 @@ not apply to it, and the kernel that writes the arguments must clamp. See the co
 
 ## Element-wise maps
 
-`#[gpu]` on a free function of scalars (or vectors) generates the kernel, the buffers, the bounds handling and the
+`#[gpu_fn]` on a free function of scalars (or vectors) generates the kernel, the buffers, the bounds handling and the
 dispatch of an element-wise call (D60). The function stays an ordinary Rust function; its module of the same name
-holds the calls (this snippet needs `cargo add gust-compute` too, once 0.2.0 is published):
+holds the calls (this snippet needs `cargo add gust-compute` too, once a release is published):
 
 ```rust
-use gust::{gpu, map::Broadcast};
+use gust::{gpu_fn, map::Broadcast};
 
-#[gpu]
+#[gpu_fn]
 pub fn saxpy(a: f32, x: f32, y: f32) -> f32 { a * x + y }
 
 let out: Vec<f32> = saxpy::map(Broadcast(2.0), &xs, &ys)?;          // host slices in, a Vec out
@@ -1053,6 +1072,9 @@ break-even rows), one call per cell was compared with the plain Rust function on
 tolerance of 1e-4 that is not derived), not every timed result. The resident-versus-host-slices row compared the two GPU
 chains with each other only, and the per-call floor row checked nothing.
 
+A function may also return a flat tuple of 2 to 8 elements, and the map then returns one vector per element; the
+contract is in [SEMANTICS](docs/SEMANTICS.md), section 1.
+
 ## `par_for!`
 
 `gust::par_for!` runs a dialect body once for every index of a one-, two- or three-dimensional range that starts at 0
@@ -1069,7 +1091,7 @@ gust::par_for!(on(device); (x, y) in (0..w, 0..h), [img: &[f32], out: &mut [f32]
 device (without it the call opens the process's default device) and `workgroup_size(x, y, z);` overrides the
 defaults (256x1x1, 16x16x1, 8x8x4). The call is blocking and returns `Result<(), gust::map::Error>`.
 
-- The body is validated as a `#[gpu]` kernel (the same dialect and codes), and the macro adds a bounds guard on all
+- The body is validated as a `#[gpu_module]` kernel (the same dialect and codes), and the macro adds a bounds guard on all
   three axes, so a workgroup larger than the loop runs nothing outside it. A zero extent returns `Ok(())` without a
   launch; an extent past `u32` or past the 2^32 invocation cap (D102) is an `Err` before any device work.
 - Every buffer is an independent binding, and the iterations run in no defined order. A body whose iteration reads what
@@ -1082,6 +1104,15 @@ defaults (256x1x1, 16x16x1, 8x8x4). The call is blocking and returns `Result<(),
   `gust-wgpu/tests/par_for.rs` and `tests/fixtures/par_for.rs` hold them.
 - Not yet: `cargo gust doctor` and `check` list only the first call site of a body, the naga layout gate skips
   `par_for!` kernels, and the over-cap error is `map::Error::Device` rather than a variant of its own.
+
+## Tasks and batches
+
+`gust::gpu_task!` is the stage form of a kernel: it hands its result back as a value (a fresh `Vec`) instead of
+filling a buffer you own, or updates one slice in place. `gust::gpu_batch!` seals several stages into one batch: its
+build block runs once and declares the buffers, the parameters and the stages, and the batch then runs as frames,
+each frame one queue submission on the GPU device whose tickets read the results back. Its options are `on(..);`,
+`in_flight(n);`, `fuse(on|off|auto);` and `crate(..);`. A stage can also be counted, a scatter, an atomic
+accumulation or a deferred last-writer store; the guide has each. Chapter 5 of the guide (`gust::guide`) teaches both.
 
 ## Workgroup memory and barriers
 
@@ -1137,8 +1168,9 @@ pub fn double_subgroups(id: SV_DispatchThreadID, data: StructuredBuffer<u32>, mu
 - A build uses one body: the one with the largest `requires` set that the capabilities of `GUST_PROFILE` contain, else
   the portable body. The names `vulkan` (the set `subgroups`) and `webgpu` (the empty set) are aliases. Every body is
   validated and lowered in every build, and `cargo gust build` exports the artifact of every body (record schema 4 and
-  manifest schema 3, written only for a kernel with a variant or a required capability, so other crates keep their
-  bytes). The CPU twin and the `cpu` target always use the portable body. The codes are GUST-E0740 to E0744 and E0750
+  manifest schema 3, written only for a kernel with a variant or a required capability; a grid kernel's split artifact
+  is record schema 5 and manifest schema 4, with `split_of`; a crate with neither keeps its bytes). The CPU twin and
+  the `cpu` target always use the portable body. The codes are GUST-E0740 to E0744 and E0750
   ([DIAGNOSTICS](docs/DIAGNOSTICS.md)).
 - A crate's `profiles` list is checked for exhaustiveness: every declared GPU profile needs a body for every kernel
   (GUST-E0744). A kernel that says `cpu = "unsupported"` meets the `cpu` entry of the default list, so a 0.1.0 crate
@@ -1164,14 +1196,14 @@ pub fn double_subgroups(id: SV_DispatchThreadID, data: StructuredBuffer<u32>, mu
   The subgroup form of the `gust-algo` reduction was not faster than the shipped one, so `gust_algo::evidence` keeps it
   outside the variant set (D146).
 - The portable floor is opt-in. A crate that sets `limits = "portable"` under `[package.metadata.gust]` has every
-  `#[kernel]` of its `#[gpu]` modules checked against `gust::limits::PORTABLE`, WebGPU's default limits (256 invocations
+  `#[kernel]` of its `#[gpu_module]` modules checked against `gust::limits::PORTABLE`, WebGPU's default limits (256 invocations
   per workgroup, 8 storage buffers, 16 KiB of workgroup memory and the rest of the table), and an overshoot is
   GUST-E0746. Element-wise maps and `par_for!` are not checked, and a crate without the setting is not checked at all.
 
 ## Examples
 
-The workspace contains twelve runnable programs (every directory of `examples/` but `web-vector-add`, which is a
-browser module run by `cargo xtask check-web`, and which also runs a `pixel` form of its kernel).
+The workspace contains twelve runnable programs (every directory of `examples/` but `web-vector-add` and `web-batch-frames`, which are
+browser modules run by `cargo xtask check-web`; the first also runs a `pixel` form of its kernel).
 Beside them, `gallery/` holds ten complete programs shaped like a user's crate, in a workspace of its own (`hello-gust`
 to `web-hello`, the browser page; each has a README, and `cargo xtask check-gallery` checks them), and the rustdoc guide
 (`gust::guide` and `gust_wgpu::guide`, documentation only) walks the same ground in chapters. The twelve programs:
@@ -1203,7 +1235,7 @@ to `web-hello`, the browser page; each has a README, and `cargo xtask check-gall
   printed and asserted by the tests.
 - `atomic-counter` has 257 invocations increment one shared counter with
   `atomic_add` and checks the total against the host count.
-- `map-chain` chains three `#[gpu] fn` maps two ways, as a GPU-resident chain
+- `map-chain` chains three `#[gpu_fn] fn` maps two ways, as a GPU-resident chain
   (`GpuVec` in, `map_gpu_on` three times, one read-back) and as host-slice calls
   (`map_on` three times), checks both against an independent `f64` reference within a
   float bound derived in the example, asserts that the resident chain takes the device pool's hand-outs of
@@ -1271,7 +1303,7 @@ the harness's functional check and renders that page.
 
 The direct syntax translator currently supports:
 
-- inline `#[gpu]` modules containing named-field structs and functions;
+- inline `#[gpu_module]` modules containing named-field structs and functions;
 - compute kernels with one dispatch-thread parameter and structured-buffer
   resources;
 - `float`/`f32`, `int`/`i32`, `uint`/`u32`, booleans, and nested POD structs;
@@ -1290,10 +1322,10 @@ The direct syntax translator currently supports:
   evaluation on the GPU would differ from Rust's (GUST-E0421); see [SEMANTICS](docs/SEMANTICS.md) sections 14 and 16;
 - field-less enums and `match` (M9, m9.e1 and m9.e2, D157): `enum E { A, B = 3 }` (a `u32` or `#[repr(i32)]` repr, the
   user derives `PartialEq`), compared with `==` and `!=`, cast with `as` to the repr type, and matched as a Slang
-  `switch`: a statement `match` on an enum or an integer, and a value `match` as the initializer of a typed `let`. No
+  `switch`: a statement `match` on an enum or an integer, and a value `match` as the initializer of a `let` (typed, or untyped when an arm shows the type). No
   enum with data or a discriminant that is not a literal (GUST-E0122), no enum in a struct field, buffer, uniform or
   `Option` (GUST-E0211), no guard (GUST-E0418), no `break` or `continue` in an arm (GUST-E0417), and no value `match`
-  outside a typed `let` (GUST-E0419); see [SEMANTICS](docs/SEMANTICS.md) section 9;
+  outside a `let` initializer, or in an untyped `let` whose arms show no type (GUST-E0419); see [SEMANTICS](docs/SEMANTICS.md) section 9;
 - tuples (M9, m9.t, D158): `(a, b)` of two to eight elements (scalars, vectors, matrices, structs, enums, tuples) as a
   local, a parameter or a result of a helper or method, with `t.0` and destructuring `let (a, b) = ..;`. Not stored in a
   struct field, buffer, uniform or workgroup memory (GUST-E0212), no tuple comparison (GUST-E0213); see
@@ -1330,7 +1362,7 @@ The direct syntax translator currently supports:
 - `Option<T>` and `Result<T, T>` as local and helper values, including `if let` and
   a statement-only `match` with `Ok(x)`/`Err(e)` block arms (D14);
 - the vector and matrix types of `gust::math` (`Vec2` to `Vec4`, `IVec2` to `IVec4`, `UVec2` to `UVec4`, `Mat2` to
-  `Mat4`) in `#[gpu]` code, with swizzles, `dot`, `from_cols`, `from_rows`, `mul_vecN`, `mul_matN` and `transpose`,
+  `Mat4`) in `#[gpu_module]` code, with swizzles, `dot`, `from_cols`, `from_rows`, `mul_vecN`, `mul_matN` and `transpose`,
   lowered to Slang vector and matrix operations, column-major (M6 m6.m1). In a module that names a matrix type, `*`
   and `*=` between matrices, vectors and scalars lower to one overloaded Slang helper, so `m * v` is the matrix times
   the vector as on the CPU side, and unary `-` works on matrices (m6.m2, m6.n; E0323 and E0324 in
@@ -1341,22 +1373,31 @@ The direct syntax translator currently supports:
   the faulting layer is not isolated; the executed WGSL route is fine, and no M6 GPU case executes SPIR-V); see
   [SEMANTICS](docs/SEMANTICS.md) section 4;
 - uniform parameters, `Uniform<T>` or its alias `ConstantBuffer<T>`, whose `T` is a struct of the module: read one
-  field at a time and laid out `Std140V1` with explicit padding (M6 m6.u2; E0205 to E0209 and E0321 in
+  field at a time and laid out `Std140V1` with explicit padding, or with the padding GUST inserts into a struct marked
+  `#[pad]` (M6 m6.u2, m14.pad; E0205 to E0209, E0219 and E0321 in
   [DIAGNOSTICS](docs/DIAGNOSTICS.md)). The host creates them with `create_uniform`, updates them with
   `write_uniform` (also as a `StagedGraph` node) and binds them in parameter order (m6.u1, m6.g2);
 - a user name that collides with a Slang or WGSL keyword, a prelude name or a spelling GUST emits is renamed to
   `__gust_r_<name>` in the Slang text and in the descriptors (`ParameterDescriptor.name`, `StructFieldLayout.name`),
   which carry the emitted names; `rust_type` and your Rust source keep the spelling you wrote (m6.k, D17);
-- statement-only atomics on `RWStructuredBuffer<u32/i32>` elements: `atomic_add`,
+- atomics on `RWStructuredBuffer<u32/i32>` elements: `atomic_add`,
   `atomic_exchange`, and `atomic_compare_exchange`, plus unsigned-only
-  `atomic_min`/`atomic_max` (T10);
+  `atomic_min`/`atomic_max` (T10); statements, except that the old value of `atomic_add` or `atomic_exchange` may be the
+  initializer of a `let` (m11.fetch, m14.xchg);
 - bounded `for i in start..end` loops whose bounds type-check as 32-bit integers,
   with `break`/`continue` (the end bound is evaluated once; see D18);
 - `wrapping_add`, `wrapping_sub`, `wrapping_mul` and `wrapping_neg` on `u32` and `i32` (m7.w, D87): the plain Slang
   operator on the GPU and Rust's own `wrapping_*` on the CPU twin, so both wrap the same way for every input, and they
   are how a kernel asks for wrapping (a plain `+` that overflows is outside the defined domain). A method call with
   arguments that the dialect does not accept is E0325, whose message lists the accepted ones: `x.wrapping_div(y)`,
-  `x.pow(2)`, `x.min(y)`, `x.checked_add(y)` and `x.saturating_sub(y)` are rejected. Related: an unannotated `let`
+  `x.wrapping_pow(2)`, `x.checked_add(y)` and `x.saturating_sub(y)` are rejected. From m11.math3 `mul_add`, `hypot` and the integer `pow` are accepted (`powi`, `wrapping_pow` and `checked_pow` stay refused). Float math for compute kernels
+  (m11.math): `abs`, `min`, `max`, `clamp`, `floor`, `ceil`, `trunc`, `fract`, `sqrt`, `sin`, `cos`, `tan`, `atan`,
+  `atan2`, `exp`, `exp2`, `ln`, `log2` and `powf` on `f32` (the integer `min`, `max`, `clamp` and `abs` too), and, from
+  m11.math2, `round`, `signum`, `to_radians`, `to_degrees`, `asin`, `acos` and `rem_euclid` (`signum` and `rem_euclid`
+  on `i32` too, `rem_euclid` on `u32`), and
+  `std::f32::consts::PI`, `TAU` and `E`; an unsuffixed integer literal operand of `min`, `max` or `clamp` is E0326.
+  The transcendentals are within the WGSL accuracy table, not bit-equal to the CPU twin (SEMANTICS section 4).
+  Related: an unannotated `let`
   whose initializer is only unsuffixed integer literals is E0326, which asks for a suffix or a type annotation (D96;
   both in [DIAGNOSTICS](docs/DIAGNOSTICS.md));
 - one-, two- and three-dimensional runtime dispatch (`Extent`, m7.d, D102; see "Running a kernel") with explicit
@@ -1374,7 +1415,7 @@ The direct syntax translator currently supports:
 - capability variants and subgroup operations (M8, D139, D140): `#[variant(of = .., requires(..))]` bodies, the 21
   `subgroup_*` functions in a body that requires `subgroups`, and the opt-in portable floor (`limits = "portable"`);
   GUST-E0740 to E0747, E0750, E0751 and E0753; see "Capability variants and subgroup operations";
-- build-time routing (M8, D65 to D67, D137): `#[gpu(route = "<tag>")]` on a module or a `#[gpu] fn` sends it to the CPU
+- build-time routing (M8, D65 to D67, D137): `#[gpu_module(route = "<tag>")]` on a module or a `#[gpu_fn] fn` sends it to the CPU
   or the GPU for a whole build, chosen by `GUST_ROUTE__*` variables that `cargo gust` sets from a `gust.toml`;
   GUST-E0748 and E0749; see "Routing kernels to the CPU or the GPU at build time".
 
@@ -1390,7 +1431,8 @@ whole-struct buffer copies and field updates work. Option and Result values cann
 Booleans are expression values, not host-shareable `GpuPod` fields. A buffer element is a 32-bit scalar, a 2- or 4-wide
 vector, a 2x2 or 4x4 matrix or a struct of these. `StorageV2` describes the padding that natural alignment implies, but
 a `GpuPod` type is the padding-free subset, so a struct with implicit padding is E0208 and no uninitialised byte is
-uploaded. A uniform is a `Std140V1` struct whose padding is written as fields (E0209) and holds no `Mat2` (E0205).
+uploaded. A uniform is a `Std140V1` struct whose padding is written as fields, or inserted by GUST into a struct marked
+`#[pad]` (anywhere else a gap or tail is E0209), and holds no `Mat2` (E0205).
 3-wide vectors and `Mat3` are not buffer elements (E0204). An array `[T; N]` is a buffer element or a struct field
 (storage only; see E0214, E0215 and E0216 in docs/DIAGNOSTICS.md); `GpuPod` is implemented for `[T; N]` with the lengths
 of that set. Since m7.lv (D116) the macro also writes these layouts into the export record, `storage_v2` for an element
@@ -1408,7 +1450,7 @@ Around the translator, the host side currently provides:
   headless wgpu device only; compile-time checks of element type, device type and
   resource count, and run-time checks of access, layout, device instance,
   length and aliasing (see "Running a kernel");
-- compile-time assertions emitted with `#[gpu]` that every buffer element type and
+- compile-time assertions emitted with `#[gpu_module]` that every buffer element type and
   struct field is a padding-free layout (StorageV1, or StorageV2 where a vector or matrix is involved) matching Rust's
   size and alignment (a failing one is rustc error E0080 that names the field or the
   parameter), and a run-time StorageV1 assertion when a typed buffer,
@@ -1430,7 +1472,9 @@ Around the translator, the host side currently provides:
   (`LimitsPolicy::Default`, wgpu's portable ones, or `Adapter`, the adapter's own buffer size, storage binding size
   and workgroups per dimension). `default_device()` opens `DeviceOptions::default()` once per process (native:
   Vulkan, high-performance, adapter limits), and `set_default_options` changes that before the first use (after it,
-  `Error::DefaultDeviceOpened`). Since M8 (D142) the options also carry the capabilities the device is opened with
+  `Error::DefaultDeviceOpened`); a renderer that owns the device hands it over with `HeadlessDevice::adopt` (features
+  and limits from `DeviceOptions::device_request`) and `set_default_device`, and `examples/window-share` shows it with
+  a window (`cargo xtask check-window-example` builds it; the 60-frame run is manual). Since M8 (D142) the options also carry the capabilities the device is opened with
   (`with_capabilities`; `default()` and `HeadlessDevice::new()` take `gust::capability::enabled()`), and a capability
   the adapter lacks is `Error::MissingCapability` at open. Tests: `gust-wgpu/tests/device_options.rs` and
   `capabilities.rs`;
@@ -1508,10 +1552,22 @@ examples/
   map-chain/
   texture-threshold/
   web-vector-add/
+  web-batch-frames/     a gpu_batch! with two frames in flight in a browser (cargo xtask check-web)
   shape-bench/          the same kernels as grid and pixel kernels: bit identity and timing (cargo run -p shape-bench)
   subgroup-reduce/      a subgroup kernel under the strict native+subgroups profile (D138)
+  hash-rng/             a stateless hash random number generator, the same numbers on the CPU twin and the GPU
+  polar-transform/      float math in a kernel: polar coordinates and rotation
+  buffer-handoff/       a GUST output buffer consumed by another wgpu compute pass on the same device, no CPU round trip
+  mc-histogram/         a sampled histogram (integer atomics) smoothed by diffusion, checked against host references
+  field-relax/          three scalar fields and an exact u32 channel relaxing on one wrapping grid, parameters in one uniform
+  cell-bins/            elements binned by grid cell (count, scan, scatter), rebuilt each step into the same buffers
+  walker-steer/         walkers that sense a field ahead, turn, move and deposit; exact on host, twin and GPU
+  walker-transport/     bins, walkers with a crowding rule and an exact field spread in one step; exact on host, twin and GPU
+  walker-life/          walkers that retire and spawn, kept dense by a scan; exact on host, twin and GPU
+  event-drain/          a bounded GPU-to-host event queue (atomic head, overflow count), drained late without blocking
 gallery/                workspace of its own: ten complete programs shaped like a user's crate (cargo xtask check-gallery)
 bench/                  workspace of its own: the benchmark harness (unpublished)
+  budget-kit/           how much compute work of a few common shapes fits in one frame (GUST_PROFILE=dev cargo run --release --manifest-path bench/Cargo.toml -p budget-kit -- --out FILE; cargo xtask check-bench --budget-kit)
 tests/fixtures/         reviewed golden Slang and GPU semantics fixtures
 tests/reexport/         workspace of its own: the facade-path check (a crate that re-exports `gust-compute`; cargo xtask check-ui)
 tests/routing/          workspace of its own: the routing driver check (cargo xtask check-routing)

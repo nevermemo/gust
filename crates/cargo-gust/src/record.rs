@@ -1,5 +1,5 @@
-//! The kernel records the `#[gpu]` macro writes in export mode (D46), and the `KernelDescriptor` the tool rebuilds
-//! from them.
+//! The kernel records the `#[gpu_module]` macro writes in export mode (D46), and the `KernelDescriptor` the tool
+//! rebuilds from them.
 //!
 //! For every kernel the macro writes `<key>.slang` (the clean Slang text, exact bytes) and `<key>.kernel.json`
 //! (schema 1, schema 2 for a `par_for!` call, or schema 3 for a kernel whose shape is not `grid`) under
@@ -31,11 +31,11 @@
 //! descriptor it builds has the origin of the first.
 //!
 //! Schema 3 (mx.k, D89) is schema 2's grammar plus an optional `shape` (`grid` or `pixel`; absent means `grid`), and
-//! the macro writes it only for a kernel whose shape is not `grid`: a `grid` kernel keeps schema 1 (a `#[gpu]` module
-//! or function) or schema 2 (a `par_for!` call), byte for byte. `source` is optional in schema 3: a record that has one
-//! is read like schema 1, one that has none like schema 2, with its call sites in sidecars. The number moves so that a
-//! reader of schemas 1 and 2 refuses a non-grid record instead of reading it as `grid`; this reader also refuses a
-//! `shape` in a record that says schema 1 or 2.
+//! the macro writes it only for a kernel whose shape is not `grid`: a `grid` kernel keeps schema 1 (a `#[gpu_module]`
+//! module or function) or schema 2 (a `par_for!` call), byte for byte. `source` is optional in schema 3: a record that
+//! has one is read like schema 1, one that has none like schema 2, with its call sites in sidecars. The number moves so
+//! that a reader of schemas 1 and 2 refuses a non-grid record instead of reading it as `grid`; this reader also refuses
+//! a `shape` in a record that says schema 1 or 2.
 //!
 //! Schema 4 (M8, D139) is schema 3's grammar plus two required keys, `requires` (an array of capability names, in the
 //! order of `gust::capability::Capability::ALL`, none twice, none unknown to this tool; a record that spells them in
@@ -47,6 +47,28 @@
 //! `variant` in a record that says schema 1, 2 or 3: the number is what keeps an older reader from reading a subgroup
 //! body as the portable one. A kernel's bodies are the records with one (`module`, `name`); the export groups them
 //! ([`crate::export`]) and the manifest lists them ([`crate::manifest`], schema 3).
+//!
+//! Schema 5 (m11.psplit-a, D209) is schema 4's grammar plus one required key, `split_of`: the 16 hex digits of the key of
+//! the body the record is the split variant of (the same Slang plus the hidden `__gust_launch_base` uniform, which lets a
+//! launch past the device's per-dimension workgroup limit run as pieces). The macro writes it only for such a split,
+//! beside every `grid` body's own record; every other record keeps its bytes. `module`, `name`, `entry_point`,
+//! `requires` and `variant` are the body's own (both keys are always present, empty for a plain body), `key` is the
+//! split's own, from its own text, and `parameters` are the body's plus the hidden uniform, last, as
+//! `KernelDescriptor::__gust_launch_base_parameter` describes it; the reader refuses a record whose last parameter
+//! differs. A split is not a body: the export leaves it out of the `variants` lists ([`crate::export::variant_lists`]) and the
+//! manifest says `split_of` on its entry. `split_of` in a record of schema 1 to 4 is refused, as is a schema 5 record
+//! without it, or whose `split_of` is its own key.
+//!
+//! Schema 6 (m14.pfsibS) is the record of the kernel of a `gpu_batch!` stage: schema 5's grammar (`requires` and
+//! `variant` required, `shape` and `source` optional) with `split_of` optional (a stage's own body has none, its split
+//! has the body's key), plus an optional `reach` on each storage parameter: `{"read": r, "write": w}`, each of `none`,
+//! `own` (only at the invocation's own index) or `any`, what the macro could show about how the stage reads and writes
+//! that buffer. The reader refuses `reach` by name in a record of schema 1 to 5, on a parameter that is not a storage
+//! buffer, and a schema 6 record that names none (the writer never makes one), as it does for the other keys that
+//! belong to one number: the number is what keeps an older reader from reading a stage's kernel as a plain one. Every
+//! other unknown key is ignored, as the grammar above says, and the manifest does not carry `reach`. A body split under
+//! schema 6 copies the body's `reach`. Two records of one key (equal text) may differ in `reach`: [`crate::export::dedupe`]
+//! keeps one, with the more conservative reach per parameter and direction.
 
 use std::{fs, path::Path};
 
@@ -64,7 +86,7 @@ use crate::{
     sha256::sha256_hex,
 };
 
-/// The schema of a record that carries its own `source`: a `#[gpu]` module or function.
+/// The schema of a record that carries its own `source`: a `#[gpu_module]` module or `#[gpu_fn]` function.
 pub(crate) const RECORD_SCHEMA: u32 = 1;
 /// The schema of a `par_for!` record and of its sidecars: no `source` in the record, one sidecar per call site.
 pub(crate) const SITE_RECORD_SCHEMA: u32 = 2;
@@ -73,12 +95,19 @@ pub(crate) const SHAPE_RECORD_SCHEMA: u32 = 3;
 /// The schema of a record whose body needs a capability or is a variant (M8, D139): schema 3's grammar plus `requires`
 /// and `variant`.
 pub(crate) const VARIANT_RECORD_SCHEMA: u32 = 4;
+/// The schema of the record of a split variant (m11.psplit-a, D209): schema 4's grammar plus `split_of`.
+pub(crate) const SPLIT_RECORD_SCHEMA: u32 = 5;
+/// The schema of the record of a batch stage's kernel (m14.pfsibS): schema 5's grammar, with `split_of` optional, plus
+/// `reach` on the storage parameters.
+pub(crate) const REACH_RECORD_SCHEMA: u32 = 6;
 /// Every record schema this tool reads (`RECORD_SCHEMA` of D89 is this set).
-pub(crate) const RECORD_SCHEMAS: [u32; 4] = [
+pub(crate) const RECORD_SCHEMAS: [u32; 6] = [
     RECORD_SCHEMA,
     SITE_RECORD_SCHEMA,
     SHAPE_RECORD_SCHEMA,
     VARIANT_RECORD_SCHEMA,
+    SPLIT_RECORD_SCHEMA,
+    REACH_RECORD_SCHEMA,
 ];
 
 /// The suffix of the file that holds a record's JSON.
@@ -87,6 +116,10 @@ pub(crate) const JSON_SUFFIX: &str = ".kernel.json";
 pub(crate) const SLANG_SUFFIX: &str = ".slang";
 /// The suffix of a call site's sidecar: `<key>.<16 hex digits>.site.json`.
 pub(crate) const SITE_SUFFIX: &str = ".site.json";
+
+/// The suffix of the file a further stage of one key adds beside its record: `<key>.<16 hex digits>.reach.json`, a
+/// record of the same key that differs from it only in `reach` (m14.pfsibS). The reader joins it with the record.
+pub(crate) const REACH_SUFFIX: &str = ".reach.json";
 
 /// One collected kernel: its record plus the clean Slang text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +137,10 @@ pub(crate) struct Record {
     /// The name of the variant function this record is, or `""` for the kernel's own body (every record of schema 1 to
     /// 3). `name` is the kernel's for all of its bodies.
     pub(crate) variant: String,
+    /// The key of the body this record is the split variant of (schema 5, m11.psplit-a, D209); `None` for a body. A
+    /// split is not a body: it has the body's `module`, `name`, `entry_point`, `requires` and `variant`, a key of its
+    /// own from its own Slang text, and the body's parameters plus the hidden `__gust_launch_base` uniform.
+    pub(crate) split_of: Option<String>,
     pub(crate) workgroup_size: [u32; 3],
     pub(crate) parameters: Vec<ParameterRecord>,
     /// The recorded Rust source file (relative, `/` separators); empty when unknown. For a schema 2 record: the
@@ -166,6 +203,79 @@ pub(crate) struct ParameterRecord {
     /// `(group, binding)`.
     pub(crate) binding: Option<(u32, u32)>,
     pub(crate) layout: Option<ResourceRecord>,
+    /// How the stage reads and writes this buffer (schema 6, a batch stage's storage parameter); `None` for every
+    /// other parameter.
+    pub(crate) reach: Option<ParameterReach>,
+}
+
+/// How far a stage's accesses to one buffer reach, in the order of what they allow: `none` < `own` < `any`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Reach {
+    /// Not at all.
+    None,
+    /// Only at the invocation's own index.
+    Own,
+    /// At an index the macro could not show is the own one.
+    Any,
+}
+
+impl Reach {
+    /// The reach named `name` in a record, or `None` for a name this tool does not know.
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "none" => Some(Self::None),
+            "own" => Some(Self::Own),
+            "any" => Some(Self::Any),
+            _ => None,
+        }
+    }
+}
+
+/// The `reach` of one storage parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ParameterReach {
+    pub(crate) read: Reach,
+    pub(crate) write: Reach,
+}
+
+impl Record {
+    /// Join the `reach` of `other`, another stage of the same key, into this record's: per parameter by name and per
+    /// direction the more conservative reading. A record that differs in anything but its `reach` is an error.
+    pub(crate) fn join_reach_of(&mut self, other: &Record) -> Result<(), String> {
+        // The two records must be the same but for their `reach`, so a corrupt or hand-made reach file is an error.
+        let cleared = |record: &Record| {
+            let mut record = record.clone();
+            for parameter in &mut record.parameters {
+                parameter.reach = None;
+            }
+            record
+        };
+        if cleared(self) != cleared(other) {
+            return Err("it is not a record of the same kernel".to_owned());
+        }
+        for (mine, theirs) in self.parameters.iter_mut().zip(&other.parameters) {
+            mine.reach = match (mine.reach, theirs.reach) {
+                (Some(kept), Some(other)) => Some(kept.join(other)),
+                (None, None) => None,
+                (Some(known), None) | (None, Some(known)) => Some(known.join(ParameterReach {
+                    read: Reach::Any,
+                    write: Reach::Any,
+                })),
+            };
+        }
+        Ok(())
+    }
+}
+
+impl ParameterReach {
+    /// The more conservative of two readings of one parameter, per direction. Commutative and idempotent, so the
+    /// result of joining the records of one key does not depend on their order.
+    pub(crate) fn join(self, other: Self) -> Self {
+        Self {
+            read: self.read.max(other.read),
+            write: self.write.max(other.write),
+        }
+    }
 }
 
 impl ParameterRecord {
@@ -286,7 +396,15 @@ impl Record {
         // Schema 4 is schema 3's grammar plus `requires` and `variant`, so it may carry a `shape` too.
         let shape = match root.get("shape") {
             None => Shape::Grid,
-            Some(_) if schema != SHAPE_RECORD_SCHEMA && schema != VARIANT_RECORD_SCHEMA => {
+            Some(_)
+                if ![
+                    SHAPE_RECORD_SCHEMA,
+                    VARIANT_RECORD_SCHEMA,
+                    SPLIT_RECORD_SCHEMA,
+                    REACH_RECORD_SCHEMA,
+                ]
+                .contains(&schema) =>
+            {
                 return Err(format!(
                     "record: a schema {schema} record has no `shape` (it is a schema {SHAPE_RECORD_SCHEMA} key; the number is what keeps an older reader from reading a non-grid kernel as `grid`)"
                 ));
@@ -300,6 +418,7 @@ impl Record {
         };
         let (requires, variant) = parse_variant_facts(&root, schema)?;
         let key = string(&root, "key", "record")?;
+        let split_of = parse_split_of(&root, schema, &key)?;
         let entry_point = string(&root, "entry_point", "record")?;
         let expected = key_of(&entry_point, slang);
         if key != expected {
@@ -321,13 +440,26 @@ impl Record {
         let parameters = array(&root, "parameters", "record")?
             .iter()
             .enumerate()
-            .map(|(index, parameter)| parse_parameter(parameter, &format!("parameters[{index}]")))
+            .map(|(index, parameter)| {
+                parse_parameter(parameter, &format!("parameters[{index}]"), schema)
+            })
             .collect::<Result<Vec<_>, _>>()?;
+        if schema == REACH_RECORD_SCHEMA
+            && parameters.iter().all(|parameter| parameter.reach.is_none())
+        {
+            return Err(
+                "record: a schema 6 record needs a `reach` on a storage parameter (a record with none is written as schema 1 to 5)"
+                    .to_owned(),
+            );
+        }
         // Schema 2 never names a source; schema 3 and 4 name one or not, and then they are read like schema 1 or like
         // schema 2.
         let sited = match schema {
             SITE_RECORD_SCHEMA => true,
-            SHAPE_RECORD_SCHEMA | VARIANT_RECORD_SCHEMA => root.get("source").is_none(),
+            SHAPE_RECORD_SCHEMA
+            | VARIANT_RECORD_SCHEMA
+            | SPLIT_RECORD_SCHEMA
+            | REACH_RECORD_SCHEMA => root.get("source").is_none(),
             _ => false,
         };
         let (file, lines) = if sited {
@@ -355,6 +487,7 @@ impl Record {
             shape,
             requires,
             variant,
+            split_of,
             workgroup_size,
             parameters,
             file,
@@ -362,6 +495,9 @@ impl Record {
             slang: slang.to_owned(),
             sites: Vec::new(),
         };
+        if record.split_of.is_some() {
+            record.check_launch_base()?;
+        }
         Ok((record, schema, sited))
     }
 
@@ -421,6 +557,34 @@ impl Record {
     /// body's kernel is listed with its variants in the manifest.
     pub(crate) fn has_variant_facts(&self) -> bool {
         !self.requires.is_empty() || !self.variant.is_empty()
+    }
+
+    /// Whether this record is the split variant of a body rather than a body (schema 5).
+    pub(crate) fn is_split(&self) -> bool {
+        self.split_of.is_some()
+    }
+
+    /// The last parameter of a split is the hidden uniform, described exactly as the descriptor of the macro's split
+    /// describes it (`KernelDescriptor::__gust_launch_base_parameter`): the host trusts a variant only when it has
+    /// that shape, so a record that says otherwise would give an artifact the host refuses at run time.
+    fn check_launch_base(&self) -> Result<(), String> {
+        let rebuilt = self.descriptor();
+        let Some(last) = rebuilt.parameters.last() else {
+            return Err("record: a split has the hidden `__gust_launch_base` uniform as its last parameter, but this one has no parameters".to_owned());
+        };
+        let Some(binding) = last.binding else {
+            return Err(format!(
+                "record: the last parameter of a split must be the hidden `__gust_launch_base` uniform with a binding, found `{}` without one",
+                last.name
+            ));
+        };
+        if *last != KernelDescriptor::__gust_launch_base_parameter(binding.binding) {
+            return Err(format!(
+                "record: the last parameter of a split must be the hidden `__gust_launch_base` uniform (`__GustLaunchBase`, read only, a 16 byte std140 struct of four `u32`), found `{}`",
+                last.name
+            ));
+        }
+        Ok(())
     }
 
     /// SHA-256 of the clean Slang text (D45), as 64 hex digits.
@@ -594,7 +758,8 @@ fn first_out_of_order<'a>(given: &[&'a str], known: &[&str]) -> Option<(&'a str,
 /// portable one, so a record that carries one under another number is malformed, not portable. A schema 4 record has
 /// both and names a capability or a variant: the macro writes none that does not.
 fn parse_variant_facts(root: &Json, schema: u32) -> Result<(Vec<Capability>, String), String> {
-    if schema != VARIANT_RECORD_SCHEMA {
+    // Schemas 5 and 6 are schema 4's grammar: a split always has both keys, and names the body's own (which may be none).
+    if schema < VARIANT_RECORD_SCHEMA {
         for key in ["requires", "variant"] {
             if root.get(key).is_some() {
                 return Err(format!(
@@ -617,13 +782,45 @@ fn parse_variant_facts(root: &Json, schema: u32) -> Result<(Vec<Capability>, Str
         ));
     }
     let variant = string(root, "variant", "record")?;
-    if requires.is_empty() && variant.is_empty() {
+    // The split of a plain body names neither, and is schema 5; a schema 4 body that names neither is never written.
+    if schema == VARIANT_RECORD_SCHEMA && requires.is_empty() && variant.is_empty() {
         return Err(
             "record: schema 4 needs a capability in `requires` or a function in `variant` (a body with neither is written as schema 1, 2 or 3)"
                 .to_owned(),
         );
     }
     Ok((requires, variant))
+}
+
+/// The `split_of` of a record (schema 5): the key of the body the record is the split of, 16 lower-case hex digits and
+/// not the record's own. Required under schema 5, optional under schema 6 and refused under any earlier one: the number
+/// is what keeps an older reader from reading a split as a kernel of its own, whose second record of one `module` and
+/// `name` it would refuse.
+fn parse_split_of(root: &Json, schema: u32, key: &str) -> Result<Option<String>, String> {
+    let Some(found) = root.get("split_of") else {
+        if schema == SPLIT_RECORD_SCHEMA {
+            return Err("record: a schema 5 record needs `split_of` (the key of the body it is the split of)".to_owned());
+        }
+        return Ok(None);
+    };
+    // Schema 6 may name one (the split of a stage's body) or none (the body).
+    if schema < SPLIT_RECORD_SCHEMA {
+        return Err(format!(
+            "record: a schema {schema} record has no `split_of` (it is a schema {SPLIT_RECORD_SCHEMA} key; the number is what keeps an older reader from reading a split variant as a kernel of its own)"
+        ));
+    }
+    let owner = found
+        .as_str()
+        .ok_or("record: `split_of` must be a string")?;
+    if !is_hex16(owner) {
+        return Err("record: `split_of` must be 16 lower-case hex digits".to_owned());
+    }
+    if owner == key {
+        return Err(
+            "record: `split_of` is the record's own key (a split is not its own body)".to_owned(),
+        );
+    }
+    Ok(Some(owner.to_owned()))
 }
 
 fn leak(text: &str) -> &'static str {
@@ -720,7 +917,7 @@ fn parse_lines(lines: &[Json], context: &str) -> Result<Vec<[u32; 3]>, String> {
         .collect()
 }
 
-fn parse_parameter(value: &Json, context: &str) -> Result<ParameterRecord, String> {
+fn parse_parameter(value: &Json, context: &str, schema: u32) -> Result<ParameterRecord, String> {
     let kind = match string(value, "kind", context)?.as_str() {
         "invocation" => ParameterKind::Invocation,
         "storage" => ParameterKind::Storage,
@@ -792,6 +989,7 @@ fn parse_parameter(value: &Json, context: &str) -> Result<ParameterRecord, Strin
         }
         (None, _) => {}
     }
+    let reach = parse_reach(value, context, schema, kind)?;
     Ok(ParameterRecord {
         name: string(value, "name", context)?,
         rust_type: string(value, "rust_type", context)?,
@@ -799,7 +997,40 @@ fn parse_parameter(value: &Json, context: &str) -> Result<ParameterRecord, Strin
         access,
         binding,
         layout,
+        reach,
     })
+}
+
+/// The `reach` of a parameter (schema 6): `{"read": r, "write": w}` on a storage parameter, each of `none`, `own` or
+/// `any`. The key belongs to schema 6: a record of an earlier number that carries one is malformed, not a plain kernel.
+fn parse_reach(
+    value: &Json,
+    context: &str,
+    schema: u32,
+    kind: ParameterKind,
+) -> Result<Option<ParameterReach>, String> {
+    let Some(found) = value.get("reach") else {
+        return Ok(None);
+    };
+    if schema != REACH_RECORD_SCHEMA {
+        return Err(format!(
+            "{context}: a schema {schema} record has no `reach` (it is a schema {REACH_RECORD_SCHEMA} key; the number is what keeps an older reader from reading a batch stage's kernel as a plain one)"
+        ));
+    }
+    if kind != ParameterKind::Storage {
+        return Err(format!("{context}: only a storage parameter has a `reach`"));
+    }
+    let at = format!("{context}.reach");
+    let direction = |key: &str| -> Result<Reach, String> {
+        let name = string(found, key, &at)?;
+        Reach::named(&name).ok_or_else(|| {
+            format!("{at}: unknown reach `{name}` for `{key}` (expected `none`, `own` or `any`)")
+        })
+    };
+    Ok(Some(ParameterReach {
+        read: direction("read")?,
+        write: direction("write")?,
+    }))
 }
 
 /// The facts of a `texture_v1` layout: `access`, `class`, `dimension` and `format`.
@@ -934,7 +1165,26 @@ pub(crate) fn read_records(directory: &Path) -> Result<Vec<Record>, String> {
     names.sort();
     let mut stems: Vec<&str> = Vec::new();
     let mut site_files: Vec<(&str, &str)> = Vec::new();
+    let mut reach_files: Vec<(&str, &str)> = Vec::new();
     for name in &names {
+        if let Some(stem) = name.strip_suffix(REACH_SUFFIX) {
+            // `<key>.<16 hex digits>.reach.json`, like a site file.
+            let Some((key, hash)) = stem.split_once('.') else {
+                return Err(format!(
+                    "record directory holds an unexpected file `{name}`"
+                ));
+            };
+            if !is_hex16(key) || !is_hex16(hash) {
+                return Err(format!(
+                    "record directory holds an unexpected file `{name}`"
+                ));
+            }
+            reach_files.push((key, name));
+            if !stems.contains(&key) {
+                stems.push(key);
+            }
+            continue;
+        }
         if let Some(stem) = name.strip_suffix(SITE_SUFFIX) {
             // `<key>.<16 hex digits>.site.json`; the key is 16 hex digits too.
             let Some((key, site)) = stem.split_once('.') else {
@@ -986,6 +1236,17 @@ pub(crate) fn read_records(directory: &Path) -> Result<Vec<Record>, String> {
         for (_, site_name) in site_files.iter().filter(|(key, _)| *key == stem) {
             let text = read_text(&directory.join(site_name), site_name)?;
             sites.push(Site::parse(&text, stem).map_err(|error| format!("{site_name}: {error}"))?);
+        }
+        // The reach files are joined before the sites are attached: a reach file is parsed alone, so it has no sites, and
+        // the two records are compared as they were read.
+        let mut record = record;
+        for (_, reach_name) in reach_files.iter().filter(|(key, _)| *key == stem) {
+            let text = read_text(&directory.join(reach_name), reach_name)?;
+            let (extra, _, _) = Record::parse_any(&text, &slang)
+                .map_err(|error| format!("{reach_name}: {error}"))?;
+            record
+                .join_reach_of(&extra)
+                .map_err(|error| format!("{reach_name}: {error}"))?;
         }
         let record = record
             .with_sites(schema, sited, sites)

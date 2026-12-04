@@ -6,7 +6,7 @@ name: ci
 
 on:
   push:
-    branches: [main, "release/*"]
+    branches: [main, dev, "release/*"]
   pull_request:
 
 permissions:
@@ -35,13 +35,19 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Clippy, the GUST_DEBUG test file
+        # `crates/gust-wgpu/tests/debug_assert.rs` is `test = false`, which `--all-targets` skips (m14.g3a1).
+        run: cargo clippy --locked -p gust-compute-wgpu --test debug_assert -- -D warnings
       - name: Unit suite
         # macro and xtask tests, lint, docs-check, check-arch, check-ui, check-cpu, the gust::cpu and gust::artifact
-        # tests. `--skip-difftest` leaves out the four steps of the differential test harness (fmt, clippy and tests of
-        # tests/difftest, and the batch `check-difftest --cpu-only --seeds 1-4`): the job `difftest` below runs them
-        # beside this one, because the batch builds the generated crate with `wgpu` and `gust-wgpu` (88 s cold on the
-        # development PC) and this job keeps its time (R4.10). The suite prints each skipped step; a local run of
-        # `cargo xtask test --suite Unit` runs them.
+        # tests. `--skip-difftest` leaves out three steps of the differential test harness (clippy and tests of
+        # tests/difftest, and the batch `check-difftest --cpu-only --seeds 1-4`; the fmt check of tests/difftest always
+        # runs): the job `difftest` below runs them beside this one, because the batch builds the generated crate with
+        # `wgpu` and `gust-wgpu` (88 s cold on the development PC) and this job keeps its time (R4.10). The suite
+        # prints each skipped step; a local run of `cargo xtask test --suite Unit` runs them. The suite's two doc-test
+        # steps run with Slang, the reflection helper and the Vulkan driver taken out of their environment (this runner
+        # has none of them), so a machine that has them runs the same doc tests; the fmt and clippy of tests/precompiled
+        # are Unit steps as well (the job `precompiled` below runs them too).
         run: cargo --locked xtask test --suite Unit --skip-difftest
       - name: Gallery without Slang
         # The no-Slang part of `check-gallery` (m10.g0): the gallery's release build and tests with Slang proved absent
@@ -129,12 +135,12 @@ jobs:
   difftest:
     # The differential test harness (tests/difftest, slice m5.c2, plan M5 R1-13), CPU side: a separate workspace
     # that the root's fmt, clippy and test never reach, so its own format check, clippy (all targets, warnings denied)
-    # and tests run here, then the batch `check-difftest --cpu-only --seeds 1-4` (64 generated programs, the
+    # and tests run here, then the batch `check-difftest --cpu-only --seeds 1-4` (68 generated programs, the
     # interpreter against the CPU twin; report.json judged by the xtask). A job of its own because the batch builds
     # the generated crate with `wgpu` from nothing (88 s cold on the development PC), which would lengthen `unit` past
     # its budget (R4.10); it runs beside `unit`, and `unit` and `slang` pass `--skip-difftest` (a test pins that these
-    # four steps are the ones `cargo xtask test --suite Unit` skips). Cargo only: no slangc and no GPU, so this is the
-    # Unit tier (an interpreter and a twin agreeing is never GPU evidence); the GPU side is in gpu-software.
+    # three of its four steps are the ones `cargo xtask test --suite Unit` skips). Cargo only: no slangc and no GPU, so
+    # this is the Unit tier (an interpreter and a twin agreeing is never GPU evidence); the GPU side is in gpu-software.
     # One target directory for the job: the xtask, the harness's own build, the short_circuit test (it reads
     # CARGO_TARGET_DIR) and the run crate of the batch (`difftest-run --target-dir`, which the xtask points at the same
     # directory) build `wgpu` once there, and the cache below keeps it between runs. The round-trip test builds its
@@ -227,7 +233,7 @@ jobs:
         # the pinned slangc and compares them with the committed set. The Unit suite also byte-compares all five
         # committed copies of that set with it (xtask/src/tests/web.rs: the web example's, the two UI fixtures' and
         # the fixtures of gust and gust-wgpu). Measured locally, warm, once: 36 s (on the 2026.20 install; the pin is
-        # 2026.22).
+        # 2026.22.1).
         run: >-
           cargo run --locked --quiet -p cargo-gust --
           check -p kernels --manifest-path tests/precompiled/Cargo.toml --recompile
@@ -236,6 +242,35 @@ jobs:
         # and a fresh `cargo gust build` in a scratch copy compared with them byte for byte, with the pinned Slang
         # installed above.
         run: cargo --locked xtask check-gallery --slang
+
+  window-example:
+    # Compile only (m14.devshare.1): `examples/window-share` is a workspace of its own with winit, so no other job
+    # builds it. `check-window-example` formats it, builds it with `--locked` and runs clippy; nothing is run (a window needs a display
+    # and an adapter; the run is manual and prints `GUST_OK frames=60`). Its kernel needs the pinned Slang at build time,
+    # installed as in the `slang` job. Not a required check, and not part of `verify`, `check-fast` or `check-full`.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CXX: g++
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - name: Install the pinned Slang and build the helper
+        run: |
+          gust() { cargo run --locked --quiet -p cargo-gust -- "$@"; }
+          gust slang install
+          gust slang locate > "$RUNNER_TEMP/locate.txt"
+          slangc=$(sed -n 's/^slangc: //p' "$RUNNER_TEMP/locate.txt")
+          gust slang build-helper > "$RUNNER_TEMP/helper.txt"
+          helper=$(sed -n 's/^helper: //p' "$RUNNER_TEMP/helper.txt")
+          test -n "$slangc"
+          test -n "$helper"
+          echo "SLANG_SDK=$(dirname "$(dirname "$slangc")")" >> "$GITHUB_ENV"
+          echo "GUST_SLANG_REFLECT=$helper" >> "$GITHUB_ENV"
+          dirname "$slangc" >> "$GITHUB_PATH"
+      - name: Window example (compile only)
+        run: cargo --locked xtask check-window-example
 
   precompiled:
     # D45, D46: the production-shaped consumer of precompiled kernels (tests/precompiled). `--check-only` is the mode
@@ -257,6 +292,8 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
       - name: Precompiled fixture, fmt and clippy
+        # Local equivalent: `cargo xtask test --suite Unit` runs these two commands as steps (a test pins that they are
+        # the ones below).
         run: |
           cargo fmt --manifest-path tests/precompiled/Cargo.toml --all -- --check
           cargo clippy --locked --manifest-path tests/precompiled/Cargo.toml --workspace --all-targets -- -D warnings
@@ -297,74 +334,17 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: Release checks R1 to R8
+        # Local equivalent of its rustdoc part alone, without packaging or the registry:
+        # `cargo xtask check-release --docs-only` (R5, stable).
         run: cargo --locked xtask check-release --check-only
 
-  semver:
-    # The report of what a branch breaks against the release line (M8 plan section 1, slice m8.v): `cargo
-    # semver-checks` for the two library crates, `gust-compute` and `gust-compute-wgpu`, against the git ref
-    # `release/0.1` (there is no `v0.1.0` tag and no registry baseline: 0.1.0 was never published, D177). The baseline
-    # stays `release/0.1` until 0.2.0 is published; then the release slice (m10.r3) changes it to `--baseline-version
-    # 0.2.0`. The report is uploaded as an artifact. It does not judge the macro language (the proc-macro crate has no API for the tool to compare),
-    # and its list is not a proof: its report for `gust-compute-wgpu` was empty although m8.w1 added the `GpuKernel`
-    # bound to that crate's entry points, most likely because `GpuKernel` is `#[doc(hidden)]` and the tool skips such
-    # items. It compares the `dev` profile only (no `GUST_PROFILE` is set, so items gated on `gust_profile` or
-    # `gust_capability` are not compared) and uses the tool's default feature selection.
-    # `--release-type patch` is on purpose: against that branch the versions say 0.1.0 to 0.2.0-dev, which the tool
-    # counts as a major change and then runs no lint at all ("0 checks, 260 skip"); asked for a patch, it lists every
-    # break.
-    # The job does NOT fail on what the tool finds: a 0.x minor release may break (README, "Stability"), so the
-    # findings are the list for the CHANGELOG, not a red light. It does fail when the tool, the baseline or a build is
-    # missing: the step requires a "Summary" line for each of the two crates.
-    # It runs on pull requests into `main` and on pushes to `main` only. A pull request into another branch
-    # (`release/0.1`, say) is not compared with the line it is already on, and a push to `release/0.1` never runs it
-    # (that branch has its own workflow files, which got only the trigger commit); if the job were copied there it
-    # would compare the branch with itself. The baseline rule for later lines is in docs/development/RELEASE.md.
-    if: (github.event_name == 'pull_request' && github.base_ref == 'main') || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Every branch, so that `origin/release/0.1` is there on a pull request and on a push to main.
-          fetch-depth: 0
-      - name: Install Rust
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: The baseline branch
-        # The tool clones this repository and checks the revision out, so the revision must be a local ref. A fetch into
-        # the checked-out branch is refused (a push to `release/0.1`), hence `git branch` and only when it is missing.
-        run: git rev-parse --verify -q refs/heads/release/0.1 || git branch release/0.1 origin/release/0.1
-      - name: Install cargo-semver-checks
-        # Pinned to the version of the local runs (needs Rust 1.93 or newer); `--locked` builds it with the lockfile it
-        # was published with. About 13 minutes from nothing on the development PC; no cache, as in the other jobs.
-        run: cargo install cargo-semver-checks --locked --version 0.51.0
-      - name: Semver report against release/0.1
-        run: |
-          set +e
-          # CARGO_TERM_COLOR is `always` for the whole workflow, and the tool writes its colour escapes before the
-          # right-aligned status word, so the report is plain text only with `--color never`; the sed strips any
-          # escape that still gets through, so a colour setting cannot break the pass rule.
-          cargo semver-checks -p gust-compute -p gust-compute-wgpu --baseline-rev release/0.1 --release-type patch \
-            --color never > semver-report.txt 2>&1
-          status=$?
-          set -e
-          cat semver-report.txt
-          echo "cargo semver-checks exited with $status (findings are expected; see the report)"
-          summaries=$(sed 's/\x1b\[[0-9;]*m//g' semver-report.txt | grep -c '^ *Summary ' || true)
-          if [ "$summaries" -ne 2 ]; then
-            echo "::error::expected a Summary line for each of the two crates, got $summaries"
-            exit 1
-          fi
-      - name: Upload the report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          # Artifacts are scoped to their run; the attempt keeps a re-run of the job from clashing with the first.
-          name: semver-report-${{ github.run_attempt }}
-          path: semver-report.txt
-          if-no-files-found: warn
+  # The `semver` job (cargo-semver-checks of the two library crates against a baseline) is retired until the first
+  # release (D226, 2026-11-22): its baseline was the abandoned branch `release/0.1` and nothing is published, so it
+  # compared against nothing meaningful. It returns with the first release and a baseline that exists then; see
+  # "The semver baseline" in docs/development/RELEASE.md.
 
   wasm:
-    # The browser surface of gust-wgpu (D45, R4.9, slice m4.g2): `gust`, `gust-wgpu` and `examples/web-vector-add` lint
+    # The browser surface of gust-wgpu (D45, R4.9, slice m4.g2): `gust`, `gust-wgpu`, `examples/web-vector-add` and `examples/web-batch-frames` lint
     # clean for `wasm32-unknown-unknown` under `GUST_PROFILE=web` (a plain wasm32 check infers `dev`; only `web` is the
     # strict profile). Limits of this compile: it fails when code that stays on wasm32 calls something gated off (for
     # example `pool_read`, whose gate was the one error of the unmodified tree) and when a gated-off helper is left
@@ -374,6 +354,9 @@ jobs:
     # stays local Gpu evidence. Whether a software adapter (SwiftShader) can earn `Gpu (software)` on a hosted runner is
     # slice S4 of the plan, deferred (D69).
     # The MSRV job does not build the wasm32-only dependencies, so nothing checks them against the minimum Rust version.
+    # The job also runs `cargo xtask check-cfg --require-wasm` (m13.gates-rt): the native feature sets of `gust` and
+    # `gust-wgpu` one at a time (no features, `slang-runtime`, `spirv-route`), which a workspace build never compiles alone,
+    # and the wasm32 builds above again with `spirv-route`.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -386,7 +369,11 @@ jobs:
       - name: Clippy on wasm32 (strict web profile)
         env:
           GUST_PROFILE: web
-        run: cargo clippy --locked --target wasm32-unknown-unknown -p gust-compute -p gust-compute-wgpu -p web-vector-add -- -D warnings
+        run: cargo clippy --locked --target wasm32-unknown-unknown -p gust-compute -p gust-compute-wgpu -p web-vector-add -p web-batch-frames -- -D warnings
+      - name: Lint the runtime per feature set and for wasm32 (check-cfg)
+        # The runtime crates one feature set at a time (a workspace build unifies features and compiles none of these alone),
+        # then wasm32 with the spirv-route feature; `--require-wasm` fails the step if the target is missing instead of skipping.
+        run: cargo --locked xtask check-cfg --require-wasm
       - name: Clippy on wasm32 for the gallery page (web-hello, strict web profile)
         # The gallery is a workspace of its own, so it is named by its manifest. The page's `browser` module exists on wasm32 only.
         env:

@@ -4,25 +4,32 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 
 use crate::{
     arch::check_arch,
+    check_cfg::check_cfg_report,
     checks::{GOLDEN_SPIRV_SETS, check_dual, tests_not_ok},
     difftest::check_difftest_report,
     docs::docs_check,
     gallery::check_gallery_gpu_report,
+    gpu_jobs::{EXAMPLE_JOBS_VARIABLE, JobOutput, example_jobs, run_example_calls},
     lint::lint,
     precompiled::check_precompiled_report,
     process::{
         CheckRecord, HELPER_VARIABLE, TestTotals, report_check, repository_helper, require_command,
-        require_tests_ran, run_cargo_test_captured, run_cargo_test_captured_under, run_checked,
-        run_checked_owned, run_direct_args, sum_test_results, without_colors, workspace_command,
+        require_tests_ran, run_capture, run_cargo_test_captured, run_cargo_test_captured_under,
+        run_checked, run_checked_owned, run_direct_args, step_time_line, sum_test_results,
+        without_colors, workspace_command,
     },
     reflect::{BuildOptions, build_slang_reflect},
     release::check_release_report,
     shader::{compile_golden_spirv, copy_logical_note},
-    suite::DIFFTEST_CARGO_CALLS,
+    suite::{
+        BENCH_GPU_CHECK, DEBUG_GPU_CHECK, DIFFTEST_CARGO_CALLS, run_bench_adapter_tests,
+        run_debug_adapter_tests,
+    },
     time::now_utc,
     ui::check_ui,
     validation::{AdapterRecord, ArtifactRecord, GitStamp, RunInfo, sha256_hex, write_validation},
@@ -158,8 +165,158 @@ pub(crate) fn verify(mode: VerifyMode, record: bool) -> Result<(), String> {
     verify_with(mode, record, false)
 }
 
-/// [`verify`] with `--skip-web`. Only the Full mode takes it ([`VerifyCommand::parse`] refuses it elsewhere).
+/// What a run leaves out on request: the browser check of the Full mode (`--skip-web`) and the fixture goldens of
+/// `check-artifacts` (`--skip-goldens`). Only the Full mode takes the first ([`VerifyCommand::parse`] refuses it
+/// elsewhere); the second is `check-artifacts` alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RunSkips {
+    pub(crate) web: bool,
+    pub(crate) goldens: bool,
+}
+
+/// [`verify`] with `--skip-web`.
 pub(crate) fn verify_with(mode: VerifyMode, record: bool, skip_web: bool) -> Result<(), String> {
+    verify_run(
+        mode,
+        record,
+        RunSkips {
+            web: skip_web,
+            goldens: false,
+        },
+    )
+}
+
+/// The flag that makes `check-artifacts` compile and validate the fixture goldens only: no example runs, no adapter.
+pub(crate) const GOLDENS_ONLY_FLAG: &str = "--goldens-only";
+
+/// The flag that makes `check-artifacts` run the examples and validate their own SPIR-V files only.
+pub(crate) const SKIP_GOLDENS_FLAG: &str = "--skip-goldens";
+
+/// The name of the left-out half in the closing line of a `--skip-goldens` run (see [`closing_line`]).
+pub(crate) const SKIPPED_GOLDENS: &str = "the fixture goldens of check-artifacts (--skip-goldens)";
+
+/// The name of the left-out half in the closing line of a `--goldens-only` run.
+pub(crate) const SKIPPED_EXAMPLES: &str = "the examples part of check-artifacts (--goldens-only)";
+
+/// The line a `--skip-goldens` run prints where it leaves the goldens out, as `--skip-web` prints its skip.
+pub(crate) fn skipped_goldens_notice() -> String {
+    format!(
+        "check-artifacts: the fixture goldens are SKIPPED on request ({SKIP_GOLDENS_FLAG}); \
+         `cargo xtask check-artifacts {GOLDENS_ONLY_FLAG}` checks them and needs no adapter. \
+         This run is not the full artifact check"
+    )
+}
+
+/// The line a `--goldens-only` run prints at its start: the examples part was not run.
+pub(crate) fn skipped_examples_notice() -> String {
+    format!(
+        "check-artifacts: the examples part is NOT RUN ({GOLDENS_ONLY_FLAG}); \
+         `cargo xtask check-artifacts {SKIP_GOLDENS_FLAG}` runs the examples and needs an adapter. \
+         This run is not the full artifact check"
+    )
+}
+
+/// Which part of `check-artifacts` the command line names. The three parts are told apart by the type, so the adapter
+/// path ([`verify_run`]) can never be handed `--goldens-only`: [`check_artifacts`] sends each part to its own function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArtifactPart {
+    /// Both parts in one call, as `check-artifacts` without a flag and the Full mode do.
+    Both,
+    /// The fixture goldens of [`GOLDEN_SPIRV_SETS`] only (`--goldens-only`).
+    GoldensOnly,
+    /// The examples' runs and the validation of their own `.spv` files only (`--skip-goldens`).
+    SkipGoldens,
+}
+
+impl ArtifactPart {
+    pub(crate) fn parse(args: &[String]) -> Result<Self, String> {
+        match args {
+            [] => Ok(Self::Both),
+            [flag] if flag == GOLDENS_ONLY_FLAG => Ok(Self::GoldensOnly),
+            [flag] if flag == SKIP_GOLDENS_FLAG => Ok(Self::SkipGoldens),
+            _ => Err(format!(
+                "check-artifacts takes no argument, {GOLDENS_ONLY_FLAG} or {SKIP_GOLDENS_FLAG} (not both)"
+            )),
+        }
+    }
+}
+
+/// `cargo xtask check-artifacts [--goldens-only | --skip-goldens]`. The check writes no `.ai/VALIDATION.json` in any
+/// form, so a split run never replaces the record of a full one.
+pub(crate) fn check_artifacts(args: &[String]) -> Result<(), String> {
+    match ArtifactPart::parse(args)? {
+        ArtifactPart::Both => verify_run(VerifyMode::Artifacts, false, RunSkips::default()),
+        ArtifactPart::SkipGoldens => verify_run(
+            VerifyMode::Artifacts,
+            false,
+            RunSkips {
+                web: false,
+                goldens: true,
+            },
+        ),
+        ArtifactPart::GoldensOnly => check_goldens_only(),
+    }
+}
+
+/// The goldens part of `check-artifacts` alone. Its child processes are `slangc` (`-version`, and one compile per
+/// golden entry), `spirv-val` (`--version`, and one validation per file) and `spirv-dis` (the `OpCopyLogical` count of
+/// each file, in `copy_logical_note`), plus the `/?` probes of `require_command`. It runs no cargo call, no
+/// `adapter_info`, no example and no browser, and no code that creates a wgpu instance or device, so it needs no
+/// adapter on any backend. The Slang pin is checked as in `verify_inner`; the reflection helper is not needed (the
+/// goldens are compiled with `slangc` directly) and is not built.
+fn check_goldens_only() -> Result<(), String> {
+    let root = workspace_root()?;
+    require_command("slangc")?;
+    require_command("spirv-val")?;
+    println!("{}", skipped_examples_notice());
+    let mut checks = Vec::new();
+    let mut artifacts = Vec::new();
+    run_checked(&root, &mut checks, "slangc", &["-version"])?;
+    let slangc_output = checks.last().map(printed_text).unwrap_or_default();
+    check_slangc_pin(&slangc_output, &pin_rule(&root)?)?;
+    run_checked(&root, &mut checks, "spirv-val", &["--version"])?;
+    let mut goldens = Vec::new();
+    for (area, stems, expected) in GOLDEN_SPIRV_SETS {
+        goldens.extend(compile_golden_spirv(&root, area, stems, expected)?);
+    }
+    validate_spirv_files(&root, &mut checks, &mut artifacts, goldens)?;
+    println!("{}", closing_line(&[SKIPPED_EXAMPLES.to_owned()]));
+    Ok(())
+}
+
+/// `spirv-val` for Vulkan 1.2 on each file, in order, with the artifact record (name and SHA-256), the `Validated`
+/// line and the `OpCopyLogical` note of each.
+fn validate_spirv_files(
+    root: &Path,
+    checks: &mut Vec<CheckRecord>,
+    artifacts: &mut Vec<ArtifactRecord>,
+    files: Vec<PathBuf>,
+) -> Result<(), String> {
+    for artifact in files {
+        let path = artifact.to_string_lossy().into_owned();
+        run_checked(
+            root,
+            checks,
+            "spirv-val",
+            &["--target-env", "vulkan1.2", &path],
+        )?;
+        let file = artifact
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("<invalid>")
+            .to_owned();
+        let bytes = fs::read(&artifact).map_err(|error| error.to_string())?;
+        artifacts.push(ArtifactRecord {
+            file: file.clone(),
+            sha256: sha256_hex(&bytes),
+        });
+        println!("Validated {file}");
+        println!("  {}", copy_logical_note(&artifact));
+    }
+    Ok(())
+}
+
+fn verify_run(mode: VerifyMode, record: bool, skips: RunSkips) -> Result<(), String> {
     let root = workspace_root()?;
     let started = now_utc();
     // Taken before the checks run: the record names the tree they ran against.
@@ -171,7 +328,7 @@ pub(crate) fn verify_with(mode: VerifyMode, record: bool, skip_web: bool) -> Res
     let result = verify_inner(
         &root,
         mode,
-        skip_web,
+        skips,
         &mut checks,
         &mut artifacts,
         &mut adapter,
@@ -188,15 +345,54 @@ pub(crate) fn verify_with(mode: VerifyMode, record: bool, skip_web: bool) -> Res
         write_validation(&root, &run, result.as_ref().err(), &checks, &artifacts)?;
     }
     result?;
-    if skipped.is_empty() {
-        println!("GUST verification passed.");
-    } else {
-        println!(
-            "GUST verification passed, with {} skipped on request: this is not the full release record.",
-            skipped.join(", ")
-        );
-    }
+    println!("{}", closing_line(&skipped));
     Ok(())
+}
+
+/// The start of the name of each wasm32 build that `check-cfg` skipped for want of the standard library (Fast mode).
+pub(crate) const WASM_SKIP_PREFIX: &str = "check-cfg skipped: ";
+
+/// The last line of a passing run. Checks left out on request (`--skip-web`) and wasm32 builds skipped for want of the
+/// target are named apart: the first make the run "not the full release record", the second ask for `--require-wasm`.
+pub(crate) fn closing_line(skipped: &[String]) -> String {
+    let (wasm, requested): (Vec<&String>, Vec<&String>) = skipped
+        .iter()
+        .partition(|name| name.starts_with(WASM_SKIP_PREFIX));
+    let mut line = String::from("GUST verification passed");
+    if !requested.is_empty() {
+        let names: Vec<&str> = requested.iter().map(|name| name.as_str()).collect();
+        line.push_str(&format!(
+            ", with {} skipped on request: this is not the full release record",
+            names.join(", ")
+        ));
+    }
+    if !wasm.is_empty() {
+        line.push_str(&format!(
+            ", {} wasm32 builds skipped (the target is not installed; install it, pass --require-wasm or run check-full)",
+            wasm.len()
+        ));
+    }
+    line.push('.');
+    line
+}
+
+/// Run `check-cfg` in process and record it; its skipped wasm32 builds join `skipped`.
+fn run_check_cfg(
+    root: &Path,
+    require_wasm: bool,
+    checks: &mut Vec<CheckRecord>,
+    skipped: &mut Vec<String>,
+) -> Result<(), String> {
+    let outcome = check_cfg_report(root, require_wasm).map(|report| {
+        skipped.extend(
+            report
+                .skipped
+                .iter()
+                .map(|name| format!("{WASM_SKIP_PREFIX}{name}")),
+        );
+        format!("{}\n", report.line)
+    });
+    run_integration(checks, "check-cfg", outcome)
 }
 
 /// The name `--skip-web` records for the browser entry of the gallery's GPU part (beside `check-web`).
@@ -240,12 +436,13 @@ fn run_integration(
 fn verify_inner(
     root: &Path,
     mode: VerifyMode,
-    skip_web: bool,
+    skips: RunSkips,
     checks: &mut Vec<CheckRecord>,
     artifacts: &mut Vec<ArtifactRecord>,
     adapter: &mut Option<AdapterRecord>,
     skipped: &mut Vec<String>,
 ) -> Result<(), String> {
+    let skip_web = skips.web;
     // Before anything else: a missing tool of check-web must not show up after the long steps.
     web_preflight(mode, skip_web, preflight_tools)?;
     // Cheapest checks first; they need only git, and check-ui needs cargo (no slangc, no GPU).
@@ -268,10 +465,19 @@ fn verify_inner(
     run_checked(root, checks, "slangc", &["-version"])?;
     let slangc_output = checks.last().map(printed_text).unwrap_or_default();
     prepare_helper(root, Some(&slangc_output))?;
+    // A bad width fails here, before any GPU step.
+    let example_width = mains_width(mode, env::var(EXAMPLE_JOBS_VARIABLE).ok().as_deref())?;
     // Before the first GPU step: no adapter, or one that cannot be named, fails the run here and the record says null.
     *adapter = Some(record_adapter(root, checks)?);
     clear_generated_output(root, mode)?;
-    for args in cargo_calls(mode) {
+    for step in cargo_steps(mode) {
+        let args = match step {
+            CargoStep::Mains => {
+                run_example_mains(root, mode, example_width, checks)?;
+                continue;
+            }
+            CargoStep::Call(args) => args,
+        };
         run_checked_owned(root, checks, "cargo", &args)?;
         if let Some(record) = checks.last_mut()
             && let Err(error) = guard_call(mode, &args, &record.stdout)
@@ -282,6 +488,15 @@ fn verify_inner(
                 .stderr
                 .push_str(&format!("test-count guard: {error}\n"));
             return Err(error);
+        }
+        // The runtime crates per feature set and for wasm32 (m13.sfix2): no workspace-wide build compiles them, so a
+        // gated unused import or a broken cfg showed only in CI. Fast and Full only (Smoke stays small), right after the
+        // seconds-long format check. Full requires the wasm32 standard library as CI does; Fast skips the wasm32 runs
+        // when it is missing, and the closing line says so ([`closing_line`]).
+        if args.first().is_some_and(|name| name == "fmt")
+            && matches!(mode, VerifyMode::Fast | VerifyMode::Full)
+        {
+            run_check_cfg(root, mode == VerifyMode::Full, checks, skipped)?;
         }
     }
     if matches!(mode, VerifyMode::Examples | VerifyMode::Full) {
@@ -301,6 +516,14 @@ fn verify_inner(
             .map(|summary| format!("{summary}\n"))
             .map_err(|error| vec![error]);
         report_check(checks, FULL_GPU_PROFILE_CHECK, outcome)?;
+        // The adapter tests of the benchmark workspace (m14.benchgpu), the same list and judging as the Gpu suite's step.
+        // Full runs the Gpu tier on one adapter, so they run once, here, as one recorded step.
+        let outcome = run_bench_adapter_tests(root).map_err(|error| vec![error]);
+        report_check(checks, BENCH_GPU_CHECK, outcome)?;
+        // The `gpu_assert!` tests under `GUST_DEBUG=1` (m14.g3a1), the Gpu suite's own step: without it the release gate
+        // would never run the debug build on the adapter. Nothing else builds that unit, so the variable flips nothing.
+        let outcome = run_debug_adapter_tests(root).map_err(|error| vec![error]);
+        report_check(checks, DEBUG_GPU_CHECK, outcome)?;
     }
     if runs_check_dual(mode) {
         // The dual build and the example runs with the CPU twin (D26): its cargo calls are its own, with their own
@@ -330,30 +553,16 @@ fn verify_inner(
         // uniform, and the M7 kernels are exported by tests and libraries, so nothing else covers their SPIR-V. A
         // golden of several kernels is compiled one section at a time (shader::golden_sections). Their expected names
         // are kept apart from EXPECTED_SPIRV.
-        for (area, stems, expected) in GOLDEN_SPIRV_SETS {
-            spv.extend(compile_golden_spirv(root, area, stems, expected)?);
+        // `--skip-goldens` leaves them to a `--goldens-only` call (which needs no adapter), says so and records it.
+        if skips.goldens {
+            println!("{}", skipped_goldens_notice());
+            skipped.push(SKIPPED_GOLDENS.to_owned());
+        } else {
+            for (area, stems, expected) in GOLDEN_SPIRV_SETS {
+                spv.extend(compile_golden_spirv(root, area, stems, expected)?);
+            }
         }
-        for artifact in spv {
-            let path = artifact.to_string_lossy().into_owned();
-            run_checked(
-                root,
-                checks,
-                "spirv-val",
-                &["--target-env", "vulkan1.2", &path],
-            )?;
-            let file = artifact
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("<invalid>")
-                .to_owned();
-            let bytes = fs::read(&artifact).map_err(|error| error.to_string())?;
-            artifacts.push(ArtifactRecord {
-                file: file.clone(),
-                sha256: sha256_hex(&bytes),
-            });
-            println!("Validated {file}");
-            println!("  {}", copy_logical_note(&artifact));
-        }
+        validate_spirv_files(root, checks, artifacts, spv)?;
     }
     // Last: the slowest checks, and the ones that need the most (a registry download, Chrome with a WebGPU adapter).
     for step in integration_checks(mode, skip_web) {
@@ -813,6 +1022,21 @@ pub(crate) const RELEASE_LEDGER_TESTS: [&str; 6] = [
     "a_kernel_without_storage_parameters_runs_on_the_twin",
 ];
 
+/// The clippy call for `crates/gust-wgpu/tests/debug_assert.rs`. The file is declared `test = false` in the crate's
+/// manifest (so the plain Gpu step never builds it with the switch off, m14.g3a1), and `--all-targets` selects only
+/// targets with `test = true`; this call names it, so the workspace clippy call before it does not leave it unlinted.
+pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 9] = [
+    "clippy",
+    "--locked",
+    "-p",
+    "gust-compute-wgpu",
+    "--test",
+    "debug_assert",
+    "--",
+    "-D",
+    "warnings",
+];
+
 /// Every cargo call a mode makes after its prerequisite checks, in order, as the arguments
 /// after `cargo`. `verify_inner` runs exactly this list, so a test of it is a test of the mode:
 /// the Full mode is the release gate and must not lose a step unnoticed.
@@ -835,6 +1059,7 @@ pub(crate) fn cargo_calls(mode: VerifyMode) -> Vec<Vec<String>> {
             "-D",
             "warnings",
         ]));
+        calls.push(owned(&DEBUG_ASSERT_CLIPPY));
     }
     match mode {
         VerifyMode::Fast => {
@@ -863,15 +1088,143 @@ pub(crate) fn cargo_calls(mode: VerifyMode) -> Vec<Vec<String>> {
             calls.push(owned(&["test", "-p", example, "--", "--include-ignored"]));
         }
     }
-    let examples_to_run = match mode {
-        VerifyMode::Smoke => SMOKE_EXAMPLES,
-        VerifyMode::Examples | VerifyMode::Artifacts | VerifyMode::Full => EXAMPLES,
-        VerifyMode::Fast | VerifyMode::Gpu => &[],
-    };
-    for example in examples_to_run {
+    for example in examples_to_run(mode) {
         calls.push(owned(&example_run_args(example)));
     }
     calls
+}
+
+/// The examples whose mains a mode runs, in order (the last calls of [`cargo_calls`]).
+fn examples_to_run(mode: VerifyMode) -> &'static [&'static str] {
+    match mode {
+        VerifyMode::Smoke => SMOKE_EXAMPLES,
+        VerifyMode::Examples | VerifyMode::Artifacts | VerifyMode::Full => EXAMPLES,
+        VerifyMode::Fast | VerifyMode::Gpu => &[],
+    }
+}
+
+/// Whether a mode runs its example mains together ([`run_example_mains`]): the modes that check the artifacts or the
+/// whole examples. The smoke mode runs two and keeps them one after another.
+fn runs_mains_together(mode: VerifyMode) -> bool {
+    matches!(
+        mode,
+        VerifyMode::Examples | VerifyMode::Artifacts | VerifyMode::Full
+    )
+}
+
+/// Whether a cargo call is one [`example_run_args`] builds.
+fn is_example_run(call: &[String]) -> bool {
+    call.first().is_some_and(|name| name == "run")
+}
+
+/// One step of the cargo calls of a mode: a call of its own, or the example mains run together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CargoStep {
+    Call(Vec<String>),
+    Mains,
+}
+
+/// The cargo calls of `mode` ([`cargo_calls`]) as steps: in the modes that run their mains together the example mains
+/// (the last calls) become one [`CargoStep::Mains`] at the place of the first of them; every other call stays a step.
+fn cargo_steps(mode: VerifyMode) -> Vec<CargoStep> {
+    let mut steps = Vec::new();
+    let mut mains_seen = false;
+    for call in cargo_calls(mode) {
+        if runs_mains_together(mode) && is_example_run(&call) {
+            if !mains_seen {
+                mains_seen = true;
+                steps.push(CargoStep::Mains);
+            }
+        } else {
+            steps.push(CargoStep::Call(call));
+        }
+    }
+    steps
+}
+
+/// The width at which `mode` runs its example mains for the value of [`EXAMPLE_JOBS_VARIABLE`]; a bad value is an error
+/// in the modes that run them together and ignored in the others.
+fn mains_width(mode: VerifyMode, value: Option<&str>) -> Result<usize, String> {
+    if runs_mains_together(mode) {
+        example_jobs(value)
+    } else {
+        Ok(1)
+    }
+}
+
+/// The example mains of `mode` as `cargo run` calls, at most `width` at a time (see [`EXAMPLE_JOBS_VARIABLE`]; 1 is
+/// one after another). The calls, arguments, environment and directory are the ones `run_checked` used. Each main's
+/// output is buffered and printed whole in the order of [`EXAMPLES`], then its step line, so the log reads as one after
+/// another. A main that fails does not stop the others: all run and print, each record is kept, and the error names
+/// every failure ([`judge_example_mains`]).
+fn run_example_mains(
+    root: &Path,
+    mode: VerifyMode,
+    width: usize,
+    checks: &mut Vec<CheckRecord>,
+) -> Result<(), String> {
+    let calls = examples_to_run(mode)
+        .iter()
+        .map(|example| {
+            example_run_args(example)
+                .iter()
+                .map(|argument| (*argument).to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let results = run_example_calls(root, &calls, width, |index, (output, elapsed)| {
+        print!("{}", output.stdout);
+        eprint!("{}", output.stderr);
+        println!(
+            "{}",
+            step_time_line(*elapsed, "cargo", &calls[index].join(" "))
+        );
+    });
+    let (records, outcome) = judge_example_mains(&calls, results);
+    checks.extend(records);
+    outcome
+}
+
+/// The records and the verdict for the example mains `calls` and their results (in the order of `calls`): one record
+/// per main that ran, with its exit code when the status has one, in order; the error names every main that failed and
+/// every one that did not run, and there is none when all passed.
+fn judge_example_mains(
+    calls: &[Vec<String>],
+    results: Vec<Option<(JobOutput, Duration)>>,
+) -> (Vec<CheckRecord>, Result<(), String>) {
+    let mut records = Vec::new();
+    let mut failures = Vec::new();
+    let mut results = results.into_iter();
+    for call in calls {
+        let Some((output, _)) = results.next().flatten() else {
+            failures.push(format!("cargo {} did not run", call.join(" ")));
+            continue;
+        };
+        let exit_code = output
+            .status
+            .strip_prefix("exit ")
+            .and_then(|code| code.parse::<i32>().ok());
+        if !output.success {
+            failures.push(format!(
+                "cargo {} failed ({})",
+                call.join(" "),
+                output.status
+            ));
+        }
+        records.push(CheckRecord {
+            program: "cargo".to_owned(),
+            arguments: call.clone(),
+            exit_code,
+            stdout: output.stdout,
+            stderr: output.stderr,
+        });
+    }
+    let outcome = if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    };
+    (records, outcome)
 }
 
 /// Whether a mode also runs `cargo xtask check-dual` (full mode, GPU): only the release gate does, after its cargo
@@ -930,22 +1283,42 @@ pub(crate) const GPU_SUITE_CALL: [&str; 4] = ["test", "--locked", "-p", "gust-co
 /// adapter. Run after [`GPU_SUITE_CALL`] in the Gpu mode and by the Gpu suite, so the lavapipe job runs it too.
 pub(crate) const ALGO_GPU_CALL: [&str; 4] = ["test", "--locked", "-p", "gust-algo"];
 
-/// The `gpu::` tests of `gust-algo`, by name: each must be reported `ok`, and no other `tests::gpu::` test may exist
+/// The adapter tests of `gust-algo`, by name: the `gpu::` tests of `tests::gpu`, the `gpu_` tests of `tests::record`
+/// (the recording form on an adapter) and those of `tests::batch` (the ops of a batch, m14.s2f2a). Each must be
+/// reported `ok`, and no other test of those three modules whose name starts `gpu` may exist
 /// ([`check_algo_gpu_counts`]), so a deleted or an unpinned adapter test fails the gate. The twins would still satisfy
-/// a plain "at least one test ran". Adding or removing a `gpu::` test changes this list in the same commit.
-pub(crate) const ALGO_GPU_TESTS: [&str; 54] = [
+/// a plain "at least one test ran". Adding or removing such a test changes this list in the same commit.
+pub(crate) const ALGO_GPU_TESTS: [&str; 83] = [
+    "tests::batch::gpu_an_identity_rule_over_nothing_writes_its_value_through_submit_and_encode",
+    "tests::batch::gpu_an_op_reads_the_output_of_another_op_in_the_same_frame",
+    "tests::batch::gpu_compact_over_frames_with_a_shrinking_count",
+    "tests::batch::gpu_every_op_of_a_batch_equals_the_immediate_functions_over_three_frames",
+    "tests::batch::gpu_min_and_max_over_zero_elements_are_refused_by_submit_and_encode",
+    "tests::batch::gpu_n_frames_make_n_submissions_after_the_seal",
+    "tests::batch::gpu_ops_over_zero_elements_give_their_identities_and_empty_outputs",
+    "tests::batch::gpu_stages_lists_each_output_of_a_compaction_with_its_view_and_ticket",
+    "tests::batch::gpu_the_wrapping_sum_wraps_past_two_to_the_32",
+    "tests::batch::gpu_two_frames_in_flight_each_equal_their_own_immediate_results",
     "tests::gpu::gpu_a_compaction_chain_runs_on_the_device_with_the_device_count",
+    "tests::gpu::gpu_a_compaction_past_a_lowered_workgroup_limit_is_split_and_equals_the_host_reference",
     "tests::gpu::gpu_a_compaction_past_the_binding_limit_is_a_device_limit_error_before_any_dispatch",
-    "tests::gpu::gpu_a_compaction_past_the_workgroup_limit_is_a_device_limit_error_before_any_dispatch",
-    "tests::gpu::gpu_a_first_pass_past_the_workgroup_limit_is_a_device_limit_error_before_any_dispatch",
+    "tests::gpu::gpu_a_first_pass_past_a_lowered_workgroup_limit_is_split_and_equals_the_host_reference",
     "tests::gpu::gpu_a_gather_guards_the_index_bound_and_the_count",
     "tests::gpu::gpu_a_gather_refuses_a_count_that_is_not_one_element_and_buffers_of_another_device",
+    "tests::gpu::gpu_a_reused_scan_output_holds_no_stale_data",
+    "tests::gpu::gpu_a_scan_into_a_buffer_of_the_wrong_length_is_refused",
+    "tests::gpu::gpu_a_scan_into_a_callers_buffer_equals_the_host_reference",
+    "tests::gpu::gpu_a_scan_into_past_a_lowered_workgroup_limit_is_split_and_equals_the_host_reference",
+    "tests::gpu::gpu_a_scan_into_the_input_buffer_itself_is_refused",
     "tests::gpu::gpu_a_scan_is_one_batch_of_three_five_or_seven_dispatches",
+    "tests::gpu::gpu_a_scan_past_a_lowered_workgroup_limit_is_split_and_equals_the_host_reference",
     "tests::gpu::gpu_a_scan_past_the_binding_limit_is_a_device_limit_error_before_any_dispatch",
-    "tests::gpu::gpu_a_scan_past_the_workgroup_limit_is_a_device_limit_error_before_any_dispatch",
     "tests::gpu::gpu_a_user_kernel_gathers_structs_by_the_compaction_indices",
     "tests::gpu::gpu_an_empty_compaction_has_a_resident_zero_count",
     "tests::gpu::gpu_an_input_past_the_binding_limit_is_a_device_limit_error_before_any_dispatch",
+    "tests::gpu::gpu_big_2_pow_24_plus_1000_compaction_equals_the_host_reference",
+    "tests::gpu::gpu_big_2_pow_24_plus_1000_scans_equal_the_host_reference",
+    "tests::gpu::gpu_big_2_pow_24_plus_1000_sum_wrapping_equals_the_host_reference",
     "tests::gpu::gpu_compaction_dispatch_counts_are_the_mask_the_reduction_the_scan_and_the_scatter",
     "tests::gpu::gpu_compaction_is_exact_at_every_boundary",
     "tests::gpu::gpu_compaction_leaves_the_flags_alone_and_returns_its_buffers",
@@ -969,6 +1342,7 @@ pub(crate) const ALGO_GPU_TESTS: [&str; 54] = [
     "tests::gpu::gpu_timed_calls_return_the_untimed_values_and_report_one_batch",
     "tests::gpu::gpu_timed_empty_error_and_other_threads",
     "tests::gpu::gpu_timed_multi_batch_operations_sum_their_batches",
+    "tests::gpu::gpu_timed_own_batch_and_reduce_share_one_scope",
     "tests::gpu::gpu_untimed_calls_are_unaffected_by_earlier_timed_scopes",
     "tests::gpu::gpu_v0_float_min_and_max_are_exact",
     "tests::gpu::gpu_v0_float_sums_are_within_the_per_level_bound",
@@ -978,16 +1352,27 @@ pub(crate) const ALGO_GPU_TESTS: [&str; 54] = [
     "tests::gpu::gpu_v0_wrapping_sums_are_defined_modulo_2_32_for_every_input",
     "tests::gpu::gpu_v1_dispatch_counts_follow_the_schedules",
     "tests::gpu::gpu_v1_empty_inputs",
-    "tests::gpu::gpu_v1_falls_back_to_v0_where_its_launch_does_not_fit",
     "tests::gpu::gpu_v1_float_min_and_max_are_exact",
     "tests::gpu::gpu_v1_float_sum_of_the_tie_ladder_is_within_the_bound",
     "tests::gpu::gpu_v1_float_sums_are_within_the_per_level_bound",
     "tests::gpu::gpu_v1_integer_sums_min_and_max_are_exact_at_every_boundary",
+    "tests::gpu::gpu_v1_runs_past_a_lowered_workgroup_limit_and_falls_back_to_v0_only_for_workgroup_memory",
     "tests::gpu::gpu_v1_runs_the_deepest_schedules",
     "tests::gpu::gpu_v1_scans_are_exact_at_every_boundary",
     "tests::gpu::gpu_v1_wrapping_sums_are_defined_modulo_2_32_for_every_input",
     "tests::gpu::gpu_variants_leave_the_input_alone_and_return_their_buffers",
     "tests::gpu::gpu_wrapping_sums_are_defined_modulo_2_32_for_every_input",
+    "tests::record::gpu_a_plan_held_without_a_borrow_appends_over_any_operand",
+    "tests::record::gpu_a_recorded_compaction_list_equals_the_immediate_results",
+    "tests::record::gpu_a_recorded_list_runs_in_order_and_runs_again",
+    "tests::record::gpu_a_recorded_reduction_list_equals_the_immediate_results",
+    "tests::record::gpu_a_recorded_scan_list_equals_the_immediate_results",
+    "tests::record::gpu_plans_refuse_operands_of_the_wrong_length_and_empty_shapes",
+    "tests::record::gpu_recording_refuses_what_it_cannot_record",
+    "tests::record::gpu_runs_of_one_plan_submitted_before_any_wait_equal_their_own_results",
+    // The integration tests of `crates/gust-algo/tests/compact_split_flags.rs` (m14.lim-b): no module prefix.
+    "gpu_nine_buffers_on_a_default_device_are_refused_and_the_packed_form_runs",
+    "gpu_nine_buffers_on_a_raised_device_equal_the_packed_form_and_the_reference",
 ];
 
 /// The shape of [`GPU_SUITE_CALL`]'s output: `passed` is the sum over every `test result:` line, `result_lines`
@@ -1057,10 +1442,283 @@ pub(crate) struct GpuSuitePin {
 /// `tests/graph.rs` (the timed graph: same outputs as an untimed one, indirect passes, `pixel` passes, no dispatch
 /// pass, zero-element dispatches at both ends, and the shared profiler under two threads) and one new doctest,
 /// `HeadlessDevice::execute_graph_timed`; 504 + 1 + 6 + 1 = 512.
+///
+/// Slice m11.math: 512 over 49 became 516 over 50. The new test file `tests/float_math.rs` holds four tests and adds
+/// one `test result:` line. Updated by count, not from a full Gpu suite run.
+///
+/// Slice m11.math2: 516 over 50 became 520 over 50. Four new tests in `tests/float_math.rs` (the exact group, `f32`
+/// `rem_euclid`, the integer methods, `asin` and `acos`; the file runs eight tests, the one `test result:` line is
+/// unchanged). Updated by count, not from a full Gpu suite run.
+///
+/// Slice m11.fetch: 520 over 50 became 524 over 51 (522 in the first round, four tests after the fix round). The new test file `tests/fetch.rs` holds four tests (the scatter by
+/// the old value of `atomic_add` in 1-wide and 64-wide workgroups, the signed ticket cell, the wrapping `u32` ticket cell) and adds one `test result:` line. Updated by count, not from
+/// a full Gpu suite run. A full Gpu suite on the m11.zf tree then counted 524 over 51 on the Radeon 890M and the RTX 5090.
+///
+/// Slice m11.tx: 524 over 51 became 525 over 51. One new test in `tests/textures.rs` (user structs named like the
+/// Slang texture and sampler types, and a kernel parameter named `Texture2D`). Updated by count, not from a full Gpu
+/// suite run.
+///
+/// Slice m11.g3: 525 over 51 became 528 over 52. The new test file `tests/consts.rs` holds three tests (module-level
+/// `const` items read by kernels, the literal forms including `i32::MIN`, and a struct method and a closure that read
+/// a const) and adds one `test result:` line. Updated by count, not from a full Gpu suite run. A full Gpu suite on the merged tree then counted
+/// 528 over 52 on the Radeon 890M and the RTX 5090.
+///
+/// Slice m11.ld: 528 over 52 became 529 over 52. One new test in `tests/driver_sentinel.rs` (the float-compare
+/// loop exit on the RTX 5090). Updated by count, not from a full Gpu suite run.
+///
+/// Slice m11.math3: 529 over 52 became 532 over 53. The new test file `tests/math3.rs` holds three tests (`mul_add`,
+/// `hypot` and integer `pow`) and adds one `test result:` line. Updated by count, not from a full Gpu suite run.
+///
+/// Slice m11.g4a: 532 over 53 became 539 over 54. The new test file `tests/split.rs` holds seven tests (launches
+/// split by hand through the split variant of a kernel) and adds one `test result:` line. Updated by count, not
+/// from a full Gpu suite run. A full Gpu suite on the merged tree then counted 539 over 54 on both adapters.
+///
+/// Slice m11.g4b: 539 over 54 became 556 over 54. Nine more tests in `tests/split.rs` (the host splits) and eight
+/// unit tests in `gust_wgpu` (the piece planner and the variant check), on existing `test result:` lines. A full
+/// Gpu suite on the merged tree then counted 556 over 54 on both adapters.
+///
+/// Slice m11.r4fix: 556 over 54 became 560 over 54. One unit test in `gust_wgpu` (the run-time compiler decision)
+/// and three tests in `tests/split.rs` (the hidden uniform's binding size, a split kernel with a module constant,
+/// `mul_add` and `hypot`, a staged graph node), on existing `test result:` lines. Updated by count.
+///
+/// Slice m11.loops: 560 over 54 became 564 over 55. The new test file `tests/loop_exits.rs` holds four tests (the
+/// loop-exit workaround forms of the m11.ld defect) and adds one `test result:` line. Updated by count.
+///
+/// Slice m11.xsplice: 564 over 55 became 566 over 56. The new test file `tests/shared_splice.rs` holds two tests
+/// (two modules sharing items through a user-side `macro_rules!` splice, on the GPU and in each module's Slang text)
+/// and adds one `test result:` line. Updated by count.
+///
+/// Slice m11.cexpr: 566 over 56 became 568 over 56. Two more tests in `tests/consts.rs` (the Rust values of the
+/// constant expressions, and the expressions on the GPU against them), on an existing `test result:` line. The full
+/// Gpu suite on dev `085a6e9` on the Radeon 890M matched 568 over 56 (recorded in STATUS, "Round 6 end").
+///
+/// Slice m11.psplit-a: 568 over 56 became 569 over 56. One more test in `crates/gust-wgpu/tests/split.rs` (a split
+/// launch runs the variant's own precompiled artifact and equals the unsplit launch), on an existing line.
+///
+/// Slice m12.ifx: 569 over 56 became 571 over 57. The new test file `tests/value_if.rs` holds two tests (a value
+/// `if` on the GPU and in the CPU twin, one branch per element) and adds one `test result:` line. Updated by count.
+///
+/// Slice m12.carr: 571 over 57 became 574 over 58. The new test file `tests/const_arrays.rs` holds three tests (the
+/// host expectation, tables of 16, 8 and 4 entries read at dynamic indices in a loop, and a helper, a method, a closure,
+/// a `bool` table and `.len()`, each on the GPU and on the CPU twin) and adds one `test result:` line. Updated by count.
+///
+/// Slice m13.matchu: 574 over 58 became 576 over 59. The new test file `tests/value_match_untyped.rs` holds two tests
+/// (the host expectation, and an untyped value `match` on the GPU and in the CPU twin) and adds one `test result:`
+/// line. Updated by count; the merge gate's full Gpu suite on the RTX 5090 checks it.
+///
+/// Slice m14.pad: 576 over 59 became 578 over 60. The new test file `tests/uniform_pad.rs` holds two tests (the
+/// reflection record of three `#[pad]` uniforms against their padded Rust structs, and the structs built with the
+/// generated `new` and read field by field on the GPU and on the CPU twin) and adds one `test result:` line. Updated by
+/// count, then checked by full Gpu suite runs on the Radeon 890M (lane) and the RTX 5090 (merge gate).
+///
+/// Slice g2.insp: 578 over 60 became 591 over 61. The buffer inspector adds five unit tests to the library (layout
+/// decoding, JSON rows, the bit-for-bit diff), one `no_run` doc test, and the new test file `tests/inspect.rs` with
+/// seven GPU tests, which adds one `test result:` line. Updated by count; the merge gate's full Gpu suite on the RTX
+/// 5090 checks it.
+///
+/// Slice m14.devshare.1: 591 over 61 became 604 over 65. The device-sharing slice adds new test files and library
+/// unit tests (the coordinator measured 603 over 64 on the Radeon 890M at lane commit 90aadb2), and its fix round adds
+/// `tests/device_share_default_opened.rs` (one test, one `test result:` line). Checked by a full Gpu suite run on the
+/// Radeon 890M (lane).
+///
+/// Slice m14.encb: 604 over 65 became 618 over 66. The encode slice adds `tests/encode_batch.rs` (thirteen GPU tests,
+/// one `test result:` line) and one doc test (the `encode_batch` example). Checked by a full Gpu suite run on the
+/// Radeon 890M (lane); the RTX 5090 run is owed at the merge.
+///
+/// Slice g2.cap: 618 over 66 became 629 over 67. The capture slice adds `tests/capture.rs` (ten GPU tests, one
+/// `test result:` line) and the `DeviceOptions::with_capture` doc test. Checked by a full Gpu suite run on the
+/// Radeon 890M (lane); the RTX 5090 run is owed at the merge.
+///
+/// Slice m14.rtfix1: 629 over 67 became 642 over 67. The graph fixes add six unit tests to the library (the node
+/// set, the hazard history twice, the random-graph oracle, the kept bind group of a node, the groups of two nodes) and
+/// seven GPU tests to `tests/graph.rs` (a graph of forty-four nodes, the lowest producer named for a missing edge, an
+/// overwrite after many readers, the pooled read-back staging buffers, a read-back buffer larger than its data, a
+/// read-back above the staging ceiling, a read-back inside it), on existing lines. Checked by a full Gpu suite run
+/// on the Radeon 890M at the merge; the RTX 5090 run is owed.
+///
+/// Slice m14.mapw1: 642 over 67 became 647 over 67. The struct-map slice adds five GPU tests to the existing
+/// `tests/map.rs` (no new test file, so the `test result:` lines stay). Checked by a full Gpu suite run on the
+/// Radeon 890M at the merge; the RTX 5090 run is owed.
+///
+/// Slice m14.enumr: 647 over 67 became 650 over 67. The adapter enumeration retry adds three unit tests to the
+/// library's `headless::adapter` module (an empty list retried and logged once, an empty list after the attempts, a
+/// first list returned at once), on existing lines. Checked by a full Gpu suite run on the Radeon 890M after the
+/// merge; the RTX 5090 run is owed.
+///
+/// Slice m14.mapw2: 650 over 67 became 652 over 67 (the lane counted 647 to 649 on its older base). The wide-field
+/// slice adds two GPU tests to `tests/map.rs` (a struct with a `Vec4` and a `Mat4` field, a struct that holds it), on
+/// an existing line. Checked by a full Gpu suite run on the Radeon 890M at the merge; the RTX 5090 run is owed.
+///
+/// Slice m14.s2v: 652 over 67 became 657 over 68. The batch view slice adds the new test file `tests/batch_view.rs`
+/// (five GPU tests, one `test result:` line). Checked by a full Gpu suite run on the Radeon 890M (lane); the RTX 5090
+/// run is owed.
+///
+/// Slice m14.pfbg2: 657 over 68 became 661 over 68. The bind group reuse slice adds four library unit tests to
+/// `dispatch::prepare` (identical consecutive dispatches share a group, a differing binding or kernel gets its own, a batch that
+/// shares a group gives the same results), on existing lines. Checked by full Gpu suite runs on the Radeon 890M and
+/// the RTX 5090 (lane).
+///
+/// Slice m14.lim-a: 661 over 68 became 673 over 69. The storage buffer option adds two library unit tests (the stated
+/// number against faked adapter limits, nine to seventeen buffers against a raised limit), one `no_run` doc test
+/// (`DeviceOptions::with_storage_buffers`) and the new test file `tests/storage_buffers.rs` (nine GPU tests, one
+/// `test result:` line). Updated by count; checked by a full Gpu suite run on the Radeon 890M (lane).
+///
+/// Slice m14.pftrust1: 673 over 69 became 680 over 70. The unchecked-kernels option adds three unit tests to the library's
+/// `compile::modules` module (the setting selects wgpu's checks all on or all off; only the `unsafe` constructor turns
+/// them off; the module call passes the device's setting to wgpu, which needs an adapter) and the new test file `tests/unchecked_kernels.rs` (four GPU tests, one `test result:` line). Counted from
+/// the test lists on the merged tree (rebased on m14.lim-a); a full Gpu suite run on both adapters is owed at
+/// the merge.
+///
+/// Correction after the merges of m14.s2i and m14.pftrust1: 680 over 70 became 681 over 70. Slice m14.s2i added one
+/// library unit test to `batch::counted` (`an_adapter_without_indirect_execution_takes_the_bounded_launch`) and left
+/// the count unchanged, so the count above started one short. Checked by a full Gpu suite run on the Radeon 890M (a
+/// merge gate on dev), which printed 681 over 70.
+///
+/// Slice m14.lazyts, merged on 681 over 70: 681 over 70 became 684 over 71. The lazy timestamp slice adds the new test
+/// file `tests/lazy_timestamps.rs` (three GPU tests, one `test result:` line). Updated by count; the file passed on
+/// both adapters in the lane, and the full Gpu suite is owed at the merge gate.
+///
+/// Slice m14.onepass, merged on 684 over 71: 684 over 71 became 696 over 72. The one-pass slice adds the new test file
+/// `tests/one_pass.rs` (twelve GPU tests, one `test result:` line) and changes no other test count (`tests/pixel.rs`
+/// gains an assertion in an existing test). Updated by count; the full Gpu suite run on the Radeon 890M at the merge
+/// confirms it.
+///
+/// Slice m14.lim-b, merged on 696 over 72: 696 over 72 became 698 over 72. The batch refusal adds two library unit
+/// tests to `check::limits` (`the_storage_buffer_refusal_names_the_count_the_limit_and_both_cures` and
+/// `the_device_open_refusal_has_its_own_wording_without_the_launch_cures`), on an existing line; its other tests are
+/// `#[ignore]`d example tests and a `gust-algo` integration test, which this call does not run. Updated by count; the
+/// full Gpu suite run on the Radeon 890M after the merge confirms it.
+///
+/// Slice m14.s2s, merged on 698 over 72: 698 over 72 became 699 over 72. The struct element slice adds one GPU test to
+/// `tests/limits.rs` (nine column buffers are a `DeviceLimit` against eight, the same data as one struct is two bindings)
+/// on an existing line. Updated by count; the full
+/// Gpu suite run on the Radeon 890M after the merge confirms it (the RTX 5090 ran the struct and limits tests, not the full
+/// suite).
+///
+/// Slice m14.onepassts, merged on 699 over 72: 699 over 72 became 703 over 73. The inside-pass timestamp slice adds the
+/// new test file `tests/inside_pass_timestamps.rs` (four GPU tests, one `test result:` line) and changes no other
+/// test count (`tests/one_pass.rs` renames and widens one existing test, `tests/device_share.rs` gains a feature in its
+/// hand-written request). Updated by count; the full Gpu suite run at the merge confirms it.
+///
+/// Slice m14.s2imerge, on 703 over 73: 703 over 73 became 704 over 73. The counted-stage pass slice adds one GPU test
+/// to the existing `tests/inside_pass_timestamps.rs` (a device without stamps inside passes times a counted stage as
+/// one pass of its own) and changes no other test count (`tests/one_pass.rs` and the mixed test of
+/// `inside_pass_timestamps.rs` gain an assertion for the forced form). Updated by count (the four affected test files
+/// ran on both adapters in the lane); the full Gpu suite run at the merge confirms it.
+///
+/// Slice m14.bzpre, on 703 over 73: 703 over 73 became 720 over 74 in the lane. `HeadlessDevice::precompile` adds
+/// two library unit tests (`compile::precompile`, on the existing line), one doc test (the method's example, on the
+/// existing doc-test line) and the new test file `tests/precompile.rs` (eleven GPU tests, one `test result:` line);
+/// the two-level pipeline cache adds three unit tests to `cache` (the content key), on the existing line. Merged on
+/// 704 over 73 (m14.s2imerge and m14.s2sc first): 721 over 74, measured by the full Gpu suite on the merged tree on
+/// the Radeon 890M and on the RTX 5090.
+///
+/// Slice m14.bzview, on 703 over 73 (2026-11-27): 703 over 73 became 726 over 74. The buffer view slice adds four unit
+/// tests to the library's `buffers::view` module (the length and the two rules, on layouts alone), four doc tests
+/// (`GpuBufferView`, `BufferBinding::read_only_view`, and the compile-fail and control pair on `Resource for
+/// GpuBufferView`) and the new test file `tests/buffer_view.rs` (fifteen GPU tests, one `test result:` line). The first
+/// full `cargo test -p gust-compute-wgpu` of the lane printed 725 over 74 on the Radeon 890M and on the RTX 5090, with
+/// fourteen tests in the new file; a review round added one (the reverse store at a split launch), so the pin is that
+/// count plus one, and the new file alone printed 15 passed on both adapters. Merged on 721 over 74 (m14.bzpre
+/// first): 744 over 75, measured by the full Gpu suite on the merged tree on the Radeon 890M and on the RTX 5090.
+///
+/// Slice m14.xchg, on 744 over 75: 744 over 75 became 749 over 75. The old value of `atomic_exchange` adds five tests
+/// to the existing `tests/fetch.rs` (the contended cell in 64-wide workgroups, the signed cell, the list push, the
+/// twin's own order, the emitted WGSL), so the one `test result:` line of that file is unchanged. Updated by count, not
+/// from a full Gpu suite run.
+///
+/// Slice m14.g3a1 merged on dev with m14.g1: 749 over 75 became 750 over 76. m14.g1 adds `tests/generic_kernel.rs` (one
+/// GPU test, one `test result:` line); `tests/debug_assert.rs` is `test = false` and counts in no plain run. Measured by
+/// the whole Gpu suite on the merged tree on the RTX 5090 (the Radeon 890M half is owed).
+///
+/// Slice m14.c1 merged on dev: 750 over 76 became 752 over 77. The column group slice adds `tests/column_group.rs` (two
+/// GPU tests, one `test result:` line). Measured by the whole Gpu suite on the merged tree on the RTX 5090 (the Radeon
+/// 890M half is owed).
+///
+/// Slice m14.c1g: 752 over 77 became 754 over 78. It adds `tests/generic_column_group.rs` (two GPU tests, one
+/// `test result:` line). Measured by the whole Gpu suite on the merged tree on the RTX 5090 (the Radeon 890M half is
+/// owed).
+///
+/// Slice m14.mapmo1: 754 over 78 became 758 over 78. It adds four tests to the existing `tests/map.rs` (tuple results),
+/// so the number of `test result:` lines is unchanged. The 758 is the measured sum of the whole Gpu suite on the RTX
+/// 5090 (78 lines, 0 failed), not the arithmetic 754 + 4 (the Radeon 890M half is owed).
+///
+/// Slice m14.tmaw: 758 over 78 became 759 over 78. It adds one test to the existing `tests/math3.rs` (the observation of
+/// `a * b + c`), so the number of `test result:` lines is unchanged. The 759 is the count the whole Gpu suite printed on
+/// the RTX 5090 (78 lines, 0 failed): the first run passed 759 tests and failed only the pin check, and a rerun on the new
+/// pin passed. The Radeon 890M half is owed.
+///
+/// Slice m14.arrlen: 759 over 78 became 760 over 78. It adds one test to the existing `tests/gpu_vec.rs` (a
+/// hand-built bind group of `as_binding()` shows a pooled `GpuVec`'s live length), so the number of `test result:`
+/// lines is unchanged. The 760 is the count the whole Gpu suite printed on the RTX 5090 (78 lines, 0 failed). The
+/// Radeon 890M half is owed.
+///
+/// Slice m14.wgname: 760 over 78 became 761 over 78. It adds one test to the existing `tests/workgroup_zero.rs` (a
+/// renamed `Workgroup<[T; N]>` parameter read past its length gives the clamped value), so the number of `test result:`
+/// lines is unchanged. The 761 is the count the whole Gpu suite printed on the RTX 5090. The Radeon 890M half is owed.
+///
+/// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
+/// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
+/// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 512,
-    result_lines: 49,
+    passed: 761,
+    result_lines: 78,
 };
+
+/// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
+/// feature-only test files, the unit tests of the route's SPIR-V scan and the route assertions that are no-ops without the
+/// feature all run. `--no-fail-fast` as the CI job `spirv-route` has it. No Gpu mode or Gpu suite step makes this call.
+pub(crate) const GPU_ROUTE_CALL: [&str; 7] = [
+    "test",
+    "--locked",
+    "--no-fail-fast",
+    "-p",
+    "gust-compute-wgpu",
+    "--features",
+    "spirv-route",
+];
+
+/// The target selectors of the `GpuRoute` suite's `--no-run` listing (m14.rsuite2): the library and the test targets, so
+/// that the two example executables (whose file names carry no hash on windows-msvc, so that the feature-on and
+/// feature-off builds overwrite each other) are never rebuilt by the route's feature. The test executables the call runs
+/// are the same 77 with or without them; the doc-test call stays [`GPU_ROUTE_CALL`] plus `--doc`, because cargo refuses
+/// `--doc` mixed with target selectors. A gate's prebuild is `cargo` + [`GPU_ROUTE_CALL`] + these + `--no-run`
+/// ([`crate::gpu_jobs::listing_call`] without `--message-format=json`).
+pub(crate) const GPU_ROUTE_LISTING_TARGETS: [&str; 2] = ["--lib", "--tests"];
+
+/// The variables the `GpuRoute` suite sets on its call and on every part of it, as the CI job `spirv-route` does:
+/// a software adapter may no longer fall back to WGSL where a test needs the route.
+pub(crate) const GPU_ROUTE_ENV: [(&str, &str); 1] = [("GUST_REQUIRE_SPIRV_ROUTE", "1")];
+
+/// [`GPU_ROUTE_ENV`] as it is written before a command in a label: `NAME=value ` for each variable.
+pub(crate) fn gpu_route_env_prefix() -> String {
+    GPU_ROUTE_ENV
+        .iter()
+        .map(|(name, value)| format!("{name}={value} "))
+        .collect()
+}
+
+/// The pinned shape of [`GPU_ROUTE_CALL`]'s output, checked by the `GpuRoute` suite ([`check_gpu_route_counts`]): the
+/// `passed` sum and the number of `test result:` lines, as [`GPU_SUITE_PIN`] has them for the call without the feature.
+/// Against the Gpu suite it adds the target `spirv_route` (one line), the unit tests of the route's SPIR-V scan (inside
+/// the library's line), and `precompiled`'s route test, and loses the test that only exists without the feature
+/// (`unchecked_kernels`). Every slice that adds or removes a test or test file of `gust-compute-wgpu` bumps this pin and
+/// [`GPU_SUITE_PIN`] in the same commit, a test behind the feature only this one.
+///
+/// Recompute it on a hardware adapter at the commit to be merged:
+///
+/// ```text
+/// GUST_PROFILE=dev GUST_REQUIRE_SPIRV_ROUTE=1 cargo test --locked --no-fail-fast -p gust-compute-wgpu \
+///   --features spirv-route 2>&1 | grep '^test result:' | awk '{ sum += $4; n++ } END { print sum, n }'
+/// ```
+pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
+    passed: 774,
+    result_lines: 79,
+};
+
+/// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only
+/// makes sense on a DX12 device and never runs here. A second `#[ignore]` (or a dropped one) fails the suite.
+pub(crate) const GPU_ROUTE_IGNORED: u64 = 1;
 
 /// Whether a cargo call of a mode is the one whose output [`GPU_SUITE_PIN`] describes: [`GPU_SUITE_CALL`] in the Gpu
 /// mode. The Fast mode makes the same call, but it is not the evidence the pin belongs to; the Gpu suite has its
@@ -1096,14 +1754,27 @@ pub(crate) fn check_gpu_suite_counts(
     stdout: &str,
     pin: GpuSuitePin,
 ) -> Result<(), String> {
-    check_pinned_counts(call, stdout, pin, "GPU_SUITE_PIN")
+    check_pinned_counts(call, stdout, pin, 0, "GPU_SUITE_PIN")
 }
 
-/// [`check_gpu_suite_counts`] for any pin: `pin_name` is how the messages call the constant that holds `pin`.
+/// [`check_gpu_suite_counts`] for the `GpuRoute` suite: [`GPU_ROUTE_PIN`], and exactly [`GPU_ROUTE_IGNORED`] ignored test.
+pub(crate) fn check_gpu_route_counts(call: &[String], stdout: &str) -> Result<(), String> {
+    check_pinned_counts(
+        call,
+        stdout,
+        GPU_ROUTE_PIN,
+        GPU_ROUTE_IGNORED,
+        "GPU_ROUTE_PIN",
+    )
+}
+
+/// [`check_gpu_suite_counts`] for any pin: `pin_name` is how the messages call the constant that holds `pin`, and
+/// `ignored` is the number of ignored tests the output must report (the sum over its lines).
 fn check_pinned_counts(
     call: &[String],
     stdout: &str,
     pin: GpuSuitePin,
+    ignored: u64,
     pin_name: &str,
 ) -> Result<(), String> {
     let plain = without_colors(stdout);
@@ -1122,9 +1793,9 @@ fn check_pinned_counts(
             printed - totals.summaries
         ));
     }
-    if totals.failed > 0 || totals.ignored > 0 {
+    if totals.failed > 0 || totals.ignored != ignored {
         problems.push(format!(
-            "the result lines are not all `ok` with `0 failed; 0 ignored` ({} failed, {} ignored)",
+            "the result lines are not all `ok` with `0 failed; {ignored} ignored` ({} failed, {} ignored)",
             totals.failed, totals.ignored
         ));
     }
@@ -1158,7 +1829,11 @@ fn check_pinned_counts(
 /// tests each must pass (m8.w2). The whole suite is pinned by [`GPU_SUITE_PIN`] under `dev` only; a profile run is one
 /// target, so its count is pinned here. Adding or removing a test of a listed target changes its entry in the same commit,
 /// and a target that is not listed cannot be run under a profile.
-pub(crate) const GPU_TARGET_PINS: [(&str, u64); 2] = [("capabilities", 6), ("subgroup", 17)];
+pub(crate) const GPU_TARGET_PINS: [(&str, u64); 3] = [
+    ("capabilities", 6),
+    ("subgroup", 17),
+    ("device_share_default", 1),
+];
 
 /// The cargo call of one gust-wgpu test target ([`GPU_TARGET_PINS`]). `--show-output` makes the harness print the
 /// output of the passing tests too, which is where [`BUILD_CAPABILITIES_TARGET`] reports the capabilities of the build.
@@ -1255,7 +1930,7 @@ pub(crate) fn run_gpu_target(
     let pin = gpu_target_pin(target)?;
     let call = gpu_target_call(target);
     let (_, stdout) = runner(root, &call, Some(profile))?;
-    check_pinned_counts(&call, &stdout, pin, "GPU_TARGET_PINS")?;
+    check_pinned_counts(&call, &stdout, pin, 0, "GPU_TARGET_PINS")?;
     if target == BUILD_CAPABILITIES_TARGET {
         require_capabilities_line(
             &call,
@@ -1359,14 +2034,19 @@ pub(crate) fn adapter_line(adapter: &AdapterRecord) -> String {
 
 /// Runs [`ADAPTER_INFO_ARGS`] and returns [`adapter_line`] of the adapter it names (`HeadlessDevice` picks the first
 /// Vulkan adapter, the one the Gpu suite's tests open). A run that fails or names no adapter is an error.
+///
+/// The `GpuRoute` suite names the adapter this way too, feature off: its listing builds `--lib --tests` only
+/// ([`GPU_ROUTE_LISTING_TARGETS`]), so the example executables (one file each, no hash, so a feature switch rebuilds
+/// them) keep the feature-off state the Gpu suite's build left, and no step of either suite rebuilds them.
 pub(crate) fn name_adapter(root: &Path) -> Result<String, String> {
-    let output = workspace_command("cargo")
-        .args(ADAPTER_INFO_ARGS)
-        .current_dir(root)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::inherit())
-        .output()
-        .map_err(|error| format!("could not launch cargo: {error}"))?;
+    let output = run_capture(
+        workspace_command("cargo")
+            .args(ADAPTER_INFO_ARGS)
+            .current_dir(root)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::inherit()),
+        "cargo",
+    )?;
     if !output.status.success() {
         return Err(format!(
             "cargo {} failed (exit {})",
@@ -1379,7 +2059,9 @@ pub(crate) fn name_adapter(root: &Path) -> Result<String, String> {
 }
 
 /// The guard for [`ALGO_GPU_CALL`] on its captured `stdout`: tests ran and none failed or was ignored, every test of
-/// [`ALGO_GPU_TESTS`] is reported `ok`, and no `tests::gpu::` test outside the list ran.
+/// [`ALGO_GPU_TESTS`] is reported `ok`, and no `tests::gpu::`, `tests::record::gpu_`, `tests::batch::gpu_` or integration
+/// `gpu_` (a `crates/gust-algo/tests/` file) test
+/// outside the list ran.
 pub(crate) fn check_algo_gpu_counts(call: &[String], stdout: &str) -> Result<(), String> {
     let plain = without_colors(stdout);
     let totals = sum_test_results(&plain);
@@ -1399,7 +2081,11 @@ pub(crate) fn check_algo_gpu_counts(call: &[String], stdout: &str) -> Result<(),
         .lines()
         .filter(|line| {
             let line = line.trim();
-            line.starts_with("test tests::gpu::") && line.ends_with("... ok")
+            (line.starts_with("test tests::gpu::")
+                || line.starts_with("test tests::record::gpu_")
+                || line.starts_with("test tests::batch::gpu_")
+                || line.starts_with("test gpu_"))
+                && line.ends_with("... ok")
         })
         .count();
     if ran != ALGO_GPU_TESTS.len() {
@@ -1464,7 +2150,7 @@ fn check_counted_call(call: &[String], stdout: &str) -> Result<(), String> {
             ));
         }
     }
-    Ok(())
+    crate::examples_gpu::check_pinned_example_tests(call, stdout)
 }
 
 /// The cargo call that runs one example binary and exports its SPIR-V (the Spirv suite).
@@ -1588,14 +2274,15 @@ fn run_strict_build(
     args: &[String],
 ) -> Result<(), String> {
     println!("-- GUST_PROFILE={profile} cargo {}", args.join(" "));
-    let output = Command::new("cargo")
-        .args(args)
-        .current_dir(root)
-        .env("GUST_PROFILE", profile)
-        .env("CARGO_TARGET_DIR", target)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|error| format!("could not launch cargo: {error}"))?;
+    let output = run_capture(
+        Command::new("cargo")
+            .args(args)
+            .current_dir(root)
+            .env("GUST_PROFILE", profile)
+            .env("CARGO_TARGET_DIR", target)
+            .stdin(std::process::Stdio::null()),
+        "cargo",
+    )?;
     if output.status.success() {
         return Ok(());
     }
@@ -1620,7 +2307,9 @@ fn run_strict_build(
 /// artifacts (the example has two bodies, each a WGSL file with its reflection record), so a portable artifact with
 /// wrong bytes under an unchanged key fails too.
 fn check_strict_subgroups_example(root: &Path) -> Result<String, String> {
-    run_cargo_test_captured(root, &strict_subgroups_test_args())?;
+    let call = strict_subgroups_test_args();
+    let (_, stdout) = run_cargo_test_captured(root, &call)?;
+    crate::examples_gpu::check_pinned_example_tests(&call, &stdout)?;
     let target = crate::workspace::cargo_target_dir(root).join("strict-subgroups");
     run_strict_build(
         root,
@@ -1640,14 +2329,15 @@ fn check_strict_subgroups_example(root: &Path) -> Result<String, String> {
         "-- GUST_PROFILE={STRICT_SUBGROUPS_PROFILE} cargo {}",
         args.join(" ")
     );
-    let output = Command::new("cargo")
-        .args(&args)
-        .current_dir(root)
-        .env("GUST_PROFILE", STRICT_SUBGROUPS_PROFILE)
-        .env("CARGO_TARGET_DIR", &target)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|error| format!("could not launch cargo: {error}"))?;
+    let output = run_capture(
+        Command::new("cargo")
+            .args(&args)
+            .current_dir(root)
+            .env("GUST_PROFILE", STRICT_SUBGROUPS_PROFILE)
+            .env("CARGO_TARGET_DIR", &target)
+            .stdin(std::process::Stdio::null()),
+        "cargo",
+    )?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     print!("{stdout}");
     eprint!("{}", String::from_utf8_lossy(&output.stderr));

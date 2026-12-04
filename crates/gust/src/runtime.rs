@@ -461,6 +461,63 @@ impl<T> Index<u32> for Storage<'_, T> {
     }
 }
 
+/// Rust shadow type for a read-only column group, the kernel parameter `keys: Columns<K>` (slice m14.c1).
+///
+/// `#[gpu_module]` lowers the parameter to one read-only buffer per field of `K`, so a kernel the macro builds never
+/// holds a `Columns`. This type exists so that the generic original of a kernel (the one rustc checks against its
+/// trait bounds) has a parameter of that type with the Rust meaning of the group: a slice of whole rows, indexed by a
+/// `u32` to a `K`. It is a row store, an honest stand-in and not the columns' own layout, and nothing builds it on the
+/// CPU twin.
+///
+/// ```
+/// use gust::Columns;
+///
+/// #[derive(Clone, Copy, Debug, PartialEq)]
+/// struct Key {
+///     hp: u32,
+///     ty: u32,
+/// }
+///
+/// let rows = [Key { hp: 1, ty: 2 }, Key { hp: 3, ty: 4 }];
+/// let keys = Columns::new(&rows);
+/// assert_eq!(keys.len(), 2);
+/// assert!(!keys.is_empty());
+/// let k: Key = keys[1];
+/// assert_eq!((k.hp, k.ty), (3, 4));
+/// assert_eq!(keys[0].hp, 1);
+/// let again = keys; // `Columns` is `Copy`: a use does not move it
+/// assert_eq!(again.len() + keys.len(), 4);
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct Columns<'a, T> {
+    rows: &'a [T],
+}
+
+impl<'a, T> Columns<'a, T> {
+    /// Wraps `rows` as the group a generic kernel's original takes.
+    pub const fn new(rows: &'a [T]) -> Self {
+        Self { rows }
+    }
+
+    /// The number of rows. Panics if the slice holds more than `u32::MAX`, which a GPU buffer cannot.
+    pub fn len(&self) -> u32 {
+        u32::try_from(self.rows.len()).expect("GPU buffers are limited to u32::MAX elements")
+    }
+
+    /// Whether the group holds no row.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
+impl<T> Index<u32> for Columns<'_, T> {
+    type Output = T;
+
+    fn index(&self, index: u32) -> &Self::Output {
+        &self.rows[index as usize]
+    }
+}
+
 /// Rust shadow type for Slang's read-write structured buffer.
 ///
 /// ```
@@ -511,8 +568,135 @@ impl<T> IndexMut<u32> for StorageMut<'_, T> {
     }
 }
 
+/// The slots of one scatter target that a stage run has stored, one bit per slot: the CPU twin makes one per target
+/// each time the stage runs and hands it to [`ScatterMut`]. Macro support.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct ScatterMarks {
+    words: Vec<u64>,
+}
+
+impl ScatterMarks {
+    /// No slot stored, for a target of `len` elements.
+    #[must_use]
+    pub fn new(len: usize) -> Self {
+        Self {
+            words: vec![0; len.div_ceil(64)],
+        }
+    }
+}
+
+/// Rust shadow type for a scatter target of a batch stage (`scatter(&mut out)`): a read-write structured buffer whose
+/// stores the CPU twin checks. A scatter stage declares that the places its rows store to are pairwise distinct within
+/// one run of the stage, and the GPU checks nothing (a repeated place is a race, and an out-of-range one is outside
+/// the contract); the twin panics on a repeated place, naming the stage, the target and the slot, and on an
+/// out-of-range one with the slice's own message. A body only stores to it (`out[place] = value`): a read is refused
+/// by the macro (GUST-E1008), so the `Index` impl exists only because `IndexMut` needs it. It is the type of a stage's
+/// target, which `gpu_task!` writes: a kernel of a user's `#[gpu_module]` cannot take it (GUST-E1024).
+///
+/// ```
+/// use gust::{ScatterMarks, ScatterMut};
+///
+/// let mut values = [0_u32; 4];
+/// let mut marks = ScatterMarks::new(values.len());
+/// let mut target = ScatterMut::new(&mut values, &mut marks, "demo", "out");
+/// target[3] = 7;
+/// target[0] = 5;
+/// assert_eq!(target.len(), 4);
+/// assert_eq!(values, [5, 0, 0, 7]);
+/// ```
+///
+/// A repeated place panics:
+///
+/// ```should_panic
+/// use gust::{ScatterMarks, ScatterMut};
+///
+/// let mut values = [0_u32; 4];
+/// let mut marks = ScatterMarks::new(values.len());
+/// let mut target = ScatterMut::new(&mut values, &mut marks, "demo", "out");
+/// target[2] = 1;
+/// target[2] = 2;
+/// ```
+///
+/// A stage no `let` names has an empty name, and the message says so:
+///
+/// ```should_panic(expected = "an unnamed scatter stage")
+/// use gust::{ScatterMarks, ScatterMut};
+///
+/// let mut values = [0_u32; 4];
+/// let mut marks = ScatterMarks::new(values.len());
+/// let mut target = ScatterMut::new(&mut values, &mut marks, "", "out");
+/// target[1] = 1;
+/// target[1] = 2;
+/// ```
+#[derive(Debug)]
+pub struct ScatterMut<'a, T> {
+    values: &'a mut [T],
+    marks: &'a mut ScatterMarks,
+    stage: &'static str,
+    target: &'static str,
+}
+
+impl<'a, T> ScatterMut<'a, T> {
+    /// Wraps `values` as the scatter target that a kernel parameter has in the shadow body. `marks` is made for the
+    /// stage run (see [`ScatterMarks`]) and `stage` is the name of the stage's `let` (empty for a stage no `let`
+    /// names).
+    pub fn new(
+        values: &'a mut [T],
+        marks: &'a mut ScatterMarks,
+        stage: &'static str,
+        target: &'static str,
+    ) -> Self {
+        Self {
+            values,
+            marks,
+            stage,
+            target,
+        }
+    }
+
+    /// The number of elements. Panics if the slice holds more than `u32::MAX`, which a GPU buffer cannot.
+    pub fn len(&self) -> u32 {
+        u32::try_from(self.values.len()).expect("GPU buffers are limited to u32::MAX elements")
+    }
+
+    /// Whether the buffer holds no element.
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
+impl<T> Index<u32> for ScatterMut<'_, T> {
+    type Output = T;
+
+    fn index(&self, index: u32) -> &Self::Output {
+        &self.values[index as usize]
+    }
+}
+
+impl<T> IndexMut<u32> for ScatterMut<'_, T> {
+    fn index_mut(&mut self, index: u32) -> &mut Self::Output {
+        // The slice's own bounds check comes first, so an out-of-range place is its "index out of bounds".
+        let slot = &mut self.values[index as usize];
+        let (word, bit) = (index as usize / 64, 1_u64 << (index % 64));
+        assert!(
+            self.marks.words[word] & bit == 0,
+            "{}: slot {index} of target `{}` is written twice in one run of the stage (a scatter stage declares that \
+             the places of its rows are distinct)",
+            if self.stage.is_empty() {
+                "an unnamed scatter stage".to_owned()
+            } else {
+                format!("scatter stage `{}`", self.stage)
+            },
+            self.target,
+        );
+        self.marks.words[word] |= bit;
+        slot
+    }
+}
+
 /// The read-only view of a uniform (constant buffer) that a kernel's `Uniform<T>` parameter has: `T` is a struct of the
-/// `#[gpu]` module, read one field at a time (`params.scale`). `Deref` gives that on the CPU twin, which passes
+/// `#[gpu_module]` module, read one field at a time (`params.scale`). `Deref` gives that on the CPU twin, which passes
 /// `Uniform(copy)` of the bound value.
 ///
 /// ```
@@ -590,14 +774,15 @@ use atomic_scalar::AtomicScalar;
 /// executed only by CPU twins.
 ///
 /// A twin runs one invocation at a time (`gust::cpu`), so a plain read-modify-write is atomic. On the GPU the
-/// same call lowers to the matching `Atomic<T>` method on a buffer element. The operation returns the old value in Rust; the GPU
-/// form is statement-only, so the old value is not observable in a kernel. Only `u32` and `i32` elements are
+/// same call lowers to the matching `Atomic<T>` method on a buffer element. The operation returns the old value in Rust; in a
+/// kernel only the old value of `atomic_add` and `atomic_exchange` is observable (m11.fetch, m14.xchg, as the
+/// initializer of a `let`; which invocation gets which value is schedule-dependent), the other forms are statement-only. Only `u32` and `i32` elements are
 /// accepted (a float receiver is a rustc error here, as the validator already makes it a macro error), and the
 /// validator also rejects `i32` for min and max. Add wraps modulo 2^32 on both targets.
 ///
 /// ```
 /// let mut counter = 5_u32;
-/// // The shadow returns the old value; on a GPU the old value is not observable.
+/// // The shadow returns the old value; a kernel may bind it for `atomic_add` and `atomic_exchange` only.
 /// let old = gust::atomic_add(&mut counter, 2);
 /// assert_eq!((old, counter), (5, 7));
 /// ```

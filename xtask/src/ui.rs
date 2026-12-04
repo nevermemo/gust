@@ -1,23 +1,22 @@
 use std::{
-    env,
-    ffi::OsString,
-    fs,
+    env, fs,
     path::Path,
     process::{Command, Stdio},
 };
 
 use crate::{
     json::{self, Json},
-    process::{CheckRecord, report_check, set_workspace_profile},
+    process::{CheckRecord, cargo_program, report_check, set_workspace_profile},
+    ui_stream::{PackageStream, shared_cause, split_by_package, stderr_of},
 };
 
 /// The fixture workspace, relative to the repository root. It has a `[workspace]` of its own
 /// and is not a member of the root workspace, so `cargo test --workspace` never builds it.
 pub(crate) const UI_DIR: &str = "tests/ui";
 
-/// The two-crate fixture of the facade-path option (`#[gpu(crate = ..)]`, audit S6, D48), relative to the repository
-/// root: a workspace of its own (`inner` re-exports `gust`; `outer` does not depend on it), whose package `outer` must
-/// compile. It is no case of `tests/ui` because it has two crates and no expected error.
+/// The two-crate fixture of the facade-path option (`#[gpu_module(crate = ..)]`, audit S6, D48), relative to the
+/// repository root: a workspace of its own (`inner` re-exports `gust`; `outer` does not depend on it), whose package
+/// `outer` must compile. It is no case of `tests/ui` because it has two crates and no expected error.
 pub(crate) const REEXPORT_DIR: &str = "tests/reexport";
 
 /// The package of [`REEXPORT_DIR`] that `cargo check` builds.
@@ -69,6 +68,10 @@ pub(crate) struct Expected {
     /// `label: <text>`, any number: a substring of the `label` of the primary span that carries
     /// `file` and `line` (`#[diagnostic::on_unimplemented]`'s `label` lands there, not in a child).
     pub(crate) labels: Vec<String>,
+    /// `errors: 2`: how many errors rustc must print in all (default 1). The other keys must hold for one of them. For
+    /// a fixture whose one cause rustc reports twice, such as a missing derive: the named error of a marker trait, and
+    /// rustc's own "cannot find macro".
+    pub(crate) errors: usize,
 }
 
 /// One fixture crate under `tests/ui/`.
@@ -79,6 +82,8 @@ pub(crate) struct Case {
     /// The `env.txt` of the fixture: variables its `cargo check` runs with, after the workspace profile. Empty
     /// when there is no `env.txt`.
     pub(crate) env: Vec<(String, String)>,
+    /// Whether the fixture's `Cargo.toml` names `features` (see [`manifest_sets_features`]).
+    pub(crate) features: bool,
 }
 
 /// A place in a source file: a span's own, or one of the call sites of its macro expansion.
@@ -120,7 +125,8 @@ pub(crate) struct Diagnostic {
 }
 
 /// `cargo xtask check-ui`: `cargo check` of each fixture crate under `tests/ui/`, compared with
-/// its expectation. Needs cargo only; no slangc and no GPU. Also part of the Unit suite.
+/// its expectation (the plain fixtures in one shared call, see [`shares_call`]). Needs cargo only; no slangc and no
+/// GPU. Also part of the Unit suite.
 pub(crate) fn check_ui(root: &Path, checks: &mut Vec<CheckRecord>) -> Result<(), String> {
     let outcome = run_cases(root, checks);
     report_check(checks, "check-ui", outcome)
@@ -130,44 +136,29 @@ pub(crate) fn check_ui(root: &Path, checks: &mut Vec<CheckRecord>) -> Result<(),
 fn run_cases(root: &Path, checks: &mut Vec<CheckRecord>) -> Result<String, Vec<String>> {
     let cases = discover_cases(&root.join(UI_DIR)).map_err(|error| vec![error])?;
     let mut problems = Vec::new();
-    for case in &cases {
-        let args = cargo_args(&case.name);
-        let output = case_command(root, &case.name, &case.env).output();
-        let output = match output {
-            Ok(output) => output,
-            Err(error) => {
-                problems.push(format!("{}: could not launch cargo: {error}", case.name));
-                continue;
-            }
-        };
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        problems.extend(judge(
-            &case.name,
-            &case.name,
-            &case.expectation,
-            output.status.success(),
-            &stdout,
-            &stderr,
-        ));
-        // The record keeps what a reader of the output would see: the rendered diagnostics
-        // (not the JSON, whose artifact lines carry absolute paths and are of no use here).
-        let rendered = parse_diagnostics(&stdout)
-            .iter()
-            .map(|diagnostic| diagnostic.rendered.as_str())
-            .collect::<String>();
-        checks.push(CheckRecord {
+    let (shared, own): (Vec<&Case>, Vec<&Case>) = cases.iter().partition(|case| shares_call(case));
+    if !shared.is_empty() {
+        let own_names: Vec<&str> = own.iter().map(|case| case.name.as_str()).collect();
+        let call = KeepGoingCall {
+            command: shared_command(root, &own_names),
             program: "cargo".to_owned(),
-            arguments: args,
-            exit_code: output.status.code(),
-            stdout: rendered,
-            stderr,
-        });
+            arguments: shared_args(&own_names),
+            label: SHARED_LABEL.to_owned(),
+        };
+        run_keep_going(call, &shared, checks, &mut problems);
+    }
+    for group in group_by_env(&own) {
+        match group.as_slice() {
+            [case] => run_alone(root, case, checks, &mut problems),
+            _ => {
+                run_keep_going(group_call(root, &group), &group, checks, &mut problems);
+            }
+        }
     }
     // The re-export fixture: one more `cargo check`, which must succeed.
     let reexport_started = std::time::Instant::now();
     let mut reexport = reexport_command(root);
-    // What the record shows is the command line actually run, `--target-dir` included.
+    // What the record shows is the command line actually run.
     let reexport_arguments: Vec<String> = reexport
         .get_args()
         .map(|argument| argument.to_string_lossy().into_owned())
@@ -200,10 +191,285 @@ fn run_cases(root: &Path, checks: &mut Vec<CheckRecord>) -> Result<String, Vec<S
         .filter(|case| matches!(case.expectation, Expectation::BuildFails(_)))
         .count();
     let with_env = cases.iter().filter(|case| !case.env.is_empty()).count();
+    let shared = cases.iter().filter(|case| shares_call(case)).count();
+    let own = cases.len() - shared;
     Ok(format!(
-        "UI check passed: {failing} fixture crate(s) failed to compile with exactly the expected rustc error, {refused} failed in the build script of gust with the expected text and {} compiled cleanly (tests/ui, `cargo check --locked --message-format json`; {with_env} with variables of their own from env.txt). The re-export fixture ({REEXPORT_DIR}, `#[gpu(crate = ..)]`) also compiled, with no direct dependency on gust (that step took {reexport_seconds} s). Only the keys of each expected.txt (code, file, line, message and label) are compared, all within the one error of the crate itself (warnings and other crates are ignored, a second error fails) read from cargo's JSON, not the whole rustc output; a `build-error:` text is looked up in cargo's stderr; no slangc and no GPU were involved.\n",
+        "UI check passed: {failing} fixture crate(s) failed to compile with exactly the expected rustc error, {refused} failed in the build script of gust with the expected text and {} compiled cleanly (tests/ui, `cargo check --locked --message-format json`: the {shared} fixtures without env.txt, `build-error:` or `features` in one shared `--keep-going` call split per package, each of the other {own} in a call with the fixtures of the same env.txt, or alone when it has `build-error:` or `features`, or no other fixture has its env.txt; {with_env} have variables of their own from env.txt). The re-export fixture ({REEXPORT_DIR}, `#[gpu_module(crate = ..)]`) also compiled, with no direct dependency on gust (that step took {reexport_seconds} s). Only the keys of each expected.txt (code, file, line, message and label) are compared, all within the one error of the crate itself (warnings and other crates are ignored, a second error fails) read from cargo's JSON, not the whole rustc output; a `build-error:` text is looked up in cargo's stderr; no slangc and no GPU were involved.\n",
         cases.len() - failing - refused
     ))
+}
+
+/// Whether a fixture is checked in the one shared `cargo check` (see [`shared_args`]) instead of one of the calls of
+/// [`group_by_env`]: it must compile or fail with a rustc error, and set no variable. An `env.txt` changes the build
+/// of `gust` itself (the profile, the routing), which the shared call cannot do for fixtures of different variables;
+/// those fixtures share a call only with others of the same variables (see [`groups_call`]). A `build-error:` is looked
+/// up in the stderr of the call, which a call of several fixtures does not split per fixture, so it keeps a call of its
+/// own. So does a fixture whose manifest names `features` (`features` or `default-features` of a dependency): cargo
+/// unifies features across the packages of one call, and `gust`'s build script reads the feature it would leak into
+/// every other fixture.
+pub(crate) fn shares_call(case: &Case) -> bool {
+    case.env.is_empty() && !case.features && !matches!(case.expectation, Expectation::BuildFails(_))
+}
+
+/// Whether a fixture's `Cargo.toml` names `features` on any non-comment line (conservative: a `[features]` table of its
+/// own counts too).
+pub(crate) fn manifest_sets_features(manifest: &str) -> bool {
+    manifest
+        .lines()
+        .any(|line| !line.trim_start().starts_with('#') && line.contains("features"))
+}
+
+/// The fixtures that run in a call of their own, in groups: those of one group have the same variables (see
+/// [`groups_call`]) and are checked in one `cargo check --keep-going -p a -p b ...`. A fixture that does not
+/// [`groups_call`] is a group of its own. Groups come in the order of their first fixture, the fixtures of a group
+/// in the order of `cases` (sorted by name), so the order is stable.
+pub(crate) fn group_by_env<'a>(cases: &[&'a Case]) -> Vec<Vec<&'a Case>> {
+    let mut groups: Vec<Vec<&'a Case>> = Vec::new();
+    for case in cases {
+        let joined = groups_call(case)
+            .then(|| groups.iter_mut().find(|group| same_group(group[0], case)))
+            .flatten();
+        match joined {
+            Some(group) => group.push(case),
+            None => groups.push(vec![case]),
+        }
+    }
+    groups
+}
+
+/// Whether `a` and `b` may share one call: both [`groups_call`] and the same variables, whatever order and line
+/// endings `env.txt` wrote them in (`parse_env` has already read the lines without their endings).
+fn same_group(a: &Case, b: &Case) -> bool {
+    groups_call(a) && groups_call(b) && sorted_env(a) == sorted_env(b)
+}
+
+fn sorted_env(case: &Case) -> Vec<&(String, String)> {
+    let mut env: Vec<&(String, String)> = case.env.iter().collect();
+    env.sort();
+    env
+}
+
+/// Whether a fixture of its own call may share that call with others of the same variables: it has an `env.txt`
+/// (a fixture without one shares the one call of [`shares_call`]), no `features` (cargo unifies the features of the
+/// packages of one call) and no `build-error:`, whose text is looked up in the stderr of the call, which a call of
+/// several fixtures does not split per fixture. Only the fixture's own manifest is read for `features`: a dependency
+/// that itself enables features of `gust` would unify into its group unseen (the shared call has the same gap).
+pub(crate) fn groups_call(case: &Case) -> bool {
+    !case.env.is_empty()
+        && !case.features
+        && !matches!(case.expectation, Expectation::BuildFails(_))
+}
+
+/// One fixture in a `cargo check` of its own.
+fn run_alone(root: &Path, case: &Case, checks: &mut Vec<CheckRecord>, problems: &mut Vec<String>) {
+    let args = cargo_args(&case.name);
+    let output = case_command(root, &case.name, &case.env).output();
+    let output = match output {
+        Ok(output) => output,
+        Err(error) => {
+            problems.push(format!("{}: could not launch cargo: {error}", case.name));
+            return;
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    problems.extend(judge(
+        &case.name,
+        &case.name,
+        &case.expectation,
+        output.status.success(),
+        &stdout,
+        &stderr,
+    ));
+    // The record keeps what a reader of the output would see: the rendered diagnostics
+    // (not the JSON, whose artifact lines carry absolute paths and are of no use here).
+    let rendered = parse_diagnostics(&stdout)
+        .iter()
+        .map(|diagnostic| diagnostic.rendered.as_str())
+        .collect::<String>();
+    checks.push(CheckRecord {
+        program: "cargo".to_owned(),
+        arguments: args,
+        exit_code: output.status.code(),
+        stdout: rendered,
+        stderr,
+    });
+}
+
+/// What the problems name for the one call of the fixtures that [`shares_call`].
+const SHARED_LABEL: &str = "the shared `cargo check`";
+
+/// The variables as written in a record or a label: `NAME=value` in name order, separated by spaces.
+fn env_text(env: &[(String, String)]) -> String {
+    let mut pairs: Vec<String> = env
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    pairs.sort();
+    pairs.join(" ")
+}
+
+/// What the problems name for the call of one group of [`group_by_env`], so that a reader looks at that call and
+/// not at the shared one.
+pub(crate) fn group_label(env: &[(String, String)]) -> String {
+    format!("the `cargo check` of the fixtures with {}", env_text(env))
+}
+
+/// One `cargo check --keep-going` to run: the child, the program and arguments its record shows, and the label its
+/// problems name.
+pub(crate) struct KeepGoingCall {
+    command: Command,
+    pub(crate) program: String,
+    pub(crate) arguments: Vec<String>,
+    pub(crate) label: String,
+}
+
+/// The [`KeepGoingCall`] of one group of [`group_by_env`] (the fixtures of `group` share their `env.txt`): the record
+/// shows `env <variables> cargo`, and the label names the group.
+pub(crate) fn group_call(root: &Path, group: &[&Case]) -> KeepGoingCall {
+    let names: Vec<&str> = group.iter().map(|case| case.name.as_str()).collect();
+    KeepGoingCall {
+        command: group_command(root, &names, &group[0].env),
+        program: format!("env {} cargo", env_text(&group[0].env)),
+        arguments: group_args(&names),
+        label: group_label(&group[0].env),
+    }
+}
+
+/// One [`KeepGoingCall`] of the `cases` (the fixtures that [`shares_call`], or one group of [`group_by_env`]), judged
+/// per fixture from the stream split by package. Problems and the call's record are added to `problems` and `checks`.
+fn run_keep_going(
+    mut call: KeepGoingCall,
+    cases: &[&Case],
+    checks: &mut Vec<CheckRecord>,
+    problems: &mut Vec<String>,
+) {
+    let label = call.label.as_str();
+    let output = call.command.output();
+    let output = match output {
+        Ok(output) => output,
+        Err(error) => {
+            problems.push(format!("{UI_DIR}: could not launch {label}: {error}"));
+            return;
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let packages = split_by_package(&stdout);
+    let before = problems.len();
+    for case in cases {
+        problems.extend(judge_shared(
+            case,
+            packages.get(&case.name),
+            &stderr_of(&stderr, &case.name),
+            label,
+        ));
+    }
+    // A fixture that printed nothing may have been stopped by a cause that names no fixture (lock drift, a build
+    // script of `gust`, an error in `gust` or the macro crate): the report carries that cause once.
+    if cases.iter().any(|case| !packages.contains_key(&case.name)) && problems.len() > before {
+        problems.push(shared_cause(&stdout, &stderr, label));
+    }
+    let rendered = parse_diagnostics(&stdout)
+        .iter()
+        .map(|diagnostic| diagnostic.rendered.as_str())
+        .collect::<String>();
+    checks.push(CheckRecord {
+        program: call.program,
+        arguments: call.arguments,
+        exit_code: output.status.code(),
+        stdout: rendered,
+        stderr,
+    });
+}
+
+/// The problems of one fixture of a call of several (`label` names the call): [`judge`] of what the fixture's own
+/// package printed. A fixture whose package printed no message and no artifact was never checked, which is a problem
+/// and never a pass (`stderr` is the part of cargo's stderr that names it).
+pub(crate) fn judge_shared(
+    case: &Case,
+    package: Option<&PackageStream>,
+    stderr: &str,
+    label: &str,
+) -> Vec<String> {
+    let Some(package) = package else {
+        return vec![format!(
+            "{}: {label} printed no compiler-message and no compiler-artifact for it, so it was not checked; cargo said:\n{}",
+            case.name,
+            indent(stderr.trim_end())
+        )];
+    };
+    judge(
+        &case.name,
+        &case.name,
+        &case.expectation,
+        package.compiled(),
+        &package.stdout,
+        stderr,
+    )
+}
+
+/// The cargo child that checks the fixtures that [`shares_call`] in one call, under the workspace profile.
+pub(crate) fn shared_command(root: &Path, own_call: &[&str]) -> Command {
+    let mut command = Command::new(cargo_program());
+    command
+        .args(shared_args(own_call))
+        .current_dir(root)
+        .stdin(Stdio::null());
+    set_workspace_profile(&mut command);
+    set_ui_target_dir(&mut command, root);
+    command
+}
+
+/// The arguments after `cargo` that check the whole fixture workspace except `own_call` (the fixtures that do not
+/// [`shares_call`]) in one call: those of [`cargo_args`] for the workspace, and `--keep-going`, so that a package
+/// that fails does not stop the others from being checked.
+pub(crate) fn shared_args(own_call: &[&str]) -> Vec<String> {
+    let mut args: Vec<String> = ["check", "--locked", "--keep-going", "--color", "never"]
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+    args.extend(["--manifest-path", "tests/ui/Cargo.toml", "--workspace"].map(str::to_owned));
+    for case in own_call {
+        args.extend(["--exclude".to_owned(), (*case).to_owned()]);
+    }
+    args.extend(["--message-format", "json"].map(str::to_owned));
+    args
+}
+
+/// The cargo child that checks the fixtures of one group (see [`group_by_env`]) in one call, under the workspace
+/// profile and then the variables the group shares.
+pub(crate) fn group_command(
+    root: &Path,
+    names: &[&str],
+    fixture_env: &[(String, String)],
+) -> Command {
+    let mut command = Command::new(cargo_program());
+    command
+        .args(group_args(names))
+        .current_dir(root)
+        .stdin(Stdio::null());
+    set_workspace_profile(&mut command);
+    set_ui_target_dir(&mut command, root);
+    for (name, value) in fixture_env {
+        command.env(name, value);
+    }
+    command
+}
+
+/// The arguments after `cargo` that check the packages `names` in one call: those of [`cargo_args`] for each package,
+/// and `--keep-going`, so that a package that fails does not stop the others from being checked.
+pub(crate) fn group_args(names: &[&str]) -> Vec<String> {
+    let mut args: Vec<String> = ["check", "--locked", "--keep-going", "--color", "never"]
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+    args.extend(["--manifest-path", "tests/ui/Cargo.toml"].map(str::to_owned));
+    for name in names {
+        args.extend(["-p".to_owned(), (*name).to_owned()]);
+    }
+    args.extend(["--message-format", "json"].map(str::to_owned));
+    args
 }
 
 /// The cargo child that checks one fixture crate. It runs under `GUST_PROFILE=dev` like the other children of a
@@ -211,38 +477,50 @@ fn run_cases(root: &Path, checks: &mut Vec<CheckRecord>) -> Result<String, Vec<S
 /// `env.txt` (`fixture_env`) are set after that, so a fixture that is about a profile can name `GUST_PROFILE`
 /// itself, and only that fixture does.
 pub(crate) fn case_command(root: &Path, case: &str, fixture_env: &[(String, String)]) -> Command {
-    let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo")));
+    let mut command = Command::new(cargo_program());
     command
         .args(cargo_args(case))
         .current_dir(root)
         .stdin(Stdio::null());
     set_workspace_profile(&mut command);
+    set_ui_target_dir(&mut command, root);
     for (name, value) in fixture_env {
         command.env(name, value);
     }
     command
 }
 
-/// The cargo child that checks the re-export fixture (see [`REEXPORT_DIR`]), under the same profile as the cases.
+/// The cargo child that checks the re-export fixture (see [`REEXPORT_DIR`]), under the same profile as the cases and
+/// in the same target directory (see [`ui_target_dir`]), so that it reuses the dependencies the cases built.
 pub(crate) fn reexport_command(root: &Path) -> Command {
-    let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo")));
-    command.args(reexport_args());
-    if let Some(directory) = reexport_target_dir(env::var_os("CARGO_TARGET_DIR").as_deref()) {
-        command.arg("--target-dir").arg(directory);
-    }
-    command.current_dir(root).stdin(Stdio::null());
+    let mut command = Command::new(cargo_program());
+    command
+        .args(reexport_args())
+        .current_dir(root)
+        .stdin(Stdio::null());
     set_workspace_profile(&mut command);
+    set_ui_target_dir(&mut command, root);
     command
 }
 
-/// The target directory of the re-export check: the one of the cases (`tests/ui/target`, which holds the dependencies
-/// they built) unless `CARGO_TARGET_DIR` is set, which cargo then honours for both. `None` leaves it to cargo. Without
-/// this a run in a clean checkout would build `gust-compute-wgpu` cold into an untracked `tests/reexport/target`.
-pub(crate) fn reexport_target_dir(variable: Option<&std::ffi::OsStr>) -> Option<String> {
+/// The one target directory of every cargo child of `check-ui`: `ui` inside the target directory cargo would use
+/// otherwise (`CARGO_TARGET_DIR` when set and not empty, else `<root>/target`). The fixtures build `crates/gust` under
+/// other `GUST_PROFILE` values (their `env.txt`); sharing the main target would flip the fingerprint of its build
+/// script, which then reruns for the next dev build and rebuilds `gust-compute` and what depends on it.
+pub(crate) fn ui_target_dir(root: &Path, variable: Option<&std::ffi::OsStr>) -> std::path::PathBuf {
     match variable {
-        Some(value) if !value.is_empty() => None,
-        _ => Some(format!("{UI_DIR}/target")),
+        Some(value) if !value.is_empty() => std::path::PathBuf::from(value),
+        _ => root.join("target"),
     }
+    .join("ui")
+}
+
+/// Points `command` at [`ui_target_dir`] through `CARGO_TARGET_DIR`, the same way for every child of `check-ui`.
+fn set_ui_target_dir(command: &mut Command, root: &Path) {
+    command.env(
+        "CARGO_TARGET_DIR",
+        ui_target_dir(root, env::var_os("CARGO_TARGET_DIR").as_deref()),
+    );
 }
 
 /// The arguments after `cargo` that check the package `outer` of the re-export fixture.
@@ -330,7 +608,10 @@ pub(crate) fn discover_cases(ui_root: &Path) -> Result<Vec<Case>, String> {
             } else {
                 Vec::new()
             };
+            let manifest = fs::read_to_string(ui_root.join(&name).join("Cargo.toml"))
+                .map_err(|error| format!("{UI_DIR}/{name}/Cargo.toml: {error}"))?;
             Ok(Case {
+                features: manifest_sets_features(&manifest),
                 name,
                 expectation,
                 env,
@@ -351,6 +632,7 @@ pub(crate) fn parse_expected(text: &str) -> Result<Expected, String> {
     let mut line: Option<u64> = None;
     let mut messages = Vec::new();
     let mut labels = Vec::new();
+    let mut errors: Option<usize> = None;
     let mut listed = 0_usize;
     for raw in text.trim_start_matches('\u{feff}').lines() {
         let entry = raw.trim();
@@ -360,13 +642,16 @@ pub(crate) fn parse_expected(text: &str) -> Result<Expected, String> {
         listed += 1;
         let Some((key, value)) = entry.split_once(':') else {
             return Err(format!(
-                "expected.txt line `{entry}` is not a `key: value` pair (keys: code, file, line, message, label)"
+                "expected.txt line `{entry}` is not a `key: value` pair (keys: code, file, line, message, label, errors)"
             ));
         };
         let (key, value) = (key.trim(), value.trim());
-        if !matches!(key, "code" | "file" | "line" | "message" | "label") {
+        if !matches!(
+            key,
+            "code" | "file" | "line" | "message" | "label" | "errors"
+        ) {
             return Err(format!(
-                "expected.txt has an unknown key `{key}` (keys: code, file, line, message, label)"
+                "expected.txt has an unknown key `{key}` (keys: code, file, line, message, label, errors)"
             ));
         }
         if value.is_empty() {
@@ -397,6 +682,16 @@ pub(crate) fn parse_expected(text: &str) -> Result<Expected, String> {
                     ));
                 };
                 if line.replace(number).is_some() {
+                    return Err(twice());
+                }
+            }
+            "errors" => {
+                let Some(number) = value.parse::<usize>().ok().filter(|number| *number > 1) else {
+                    return Err(format!(
+                        "expected.txt: `errors: {value}` is not a number above one (one error is the default)"
+                    ));
+                };
+                if errors.replace(number).is_some() {
                     return Err(twice());
                 }
             }
@@ -434,6 +729,7 @@ pub(crate) fn parse_expected(text: &str) -> Result<Expected, String> {
         line,
         messages,
         labels,
+        errors: errors.unwrap_or(1),
     })
 }
 
@@ -616,9 +912,14 @@ pub(crate) fn judge_for(
             "{case}: `{command}` failed but printed no error-level compiler-message of its own, so expected.txt cannot match; cargo said:\n{}",
             shown()
         )],
-        Expectation::Fails(_) if errors.len() > 1 => vec![
+        Expectation::Fails(wanted) if errors.len() != wanted.errors => vec![
             format!(
-                "{case}: expected.txt describes one error, but rustc reported {} errors: {}",
+                "{case}: expected.txt describes {}, but rustc reported {} errors: {}",
+                if wanted.errors == 1 {
+                    "one error".to_owned()
+                } else {
+                    format!("{} errors", wanted.errors)
+                },
                 errors.len(),
                 errors
                     .iter()
@@ -629,11 +930,15 @@ pub(crate) fn judge_for(
             format!("{case}: rustc output was:\n{}", shown()),
         ],
         Expectation::Fails(wanted) => {
-            let error = errors[0];
-            let missing = gaps(case, wanted, error);
-            if missing.is_empty() {
+            // The keys hold for one of the errors; the first is shown when none satisfies them.
+            if errors
+                .iter()
+                .any(|error| gaps(case, wanted, error).is_empty())
+            {
                 return Vec::new();
             }
+            let error = errors[0];
+            let missing = gaps(case, wanted, error);
             let mut problems: Vec<String> = missing
                 .iter()
                 .map(|gap| {

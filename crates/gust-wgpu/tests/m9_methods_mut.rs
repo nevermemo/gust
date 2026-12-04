@@ -1,8 +1,10 @@
 include!("../../../tests/fixtures/methods_mut.rs");
 
+mod common;
+
 use gust::Run;
 use gust::cpu::CpuDevice;
-use gust_wgpu::{GpuBufferAccess, HeadlessDevice};
+use gust_wgpu::GpuBufferAccess;
 
 // Expected values, written by hand from the fixture's rules (not computed by a function that mirrors the kernel).
 //
@@ -31,8 +33,7 @@ const NESTED: [u32; 5] = [8, 10, 12, 14, 16];
 
 #[test]
 fn mutating_methods_execute_on_gpu_and_on_the_cpu_twin() {
-    let device =
-        HeadlessDevice::new().expect("Vulkan adapter required; this test must not silently skip");
+    let device = common::device();
     eprintln!("methods_mut adapter: {:?}", device.adapter_info());
     for count in [1, 63, 64, 65, 257] {
         let input: Vec<u32> = (0..count).map(|i| (i % 5) as u32 * 2).collect();
@@ -139,7 +140,7 @@ const KEEP_SCORE: [u32; 8] = [3, 3, 3, 2, 2, 0, 0, 0];
 const KEEP_HITS: [u32; 8] = [11, 11, 11, 10, 10, 0, 0, 0];
 const KEEP_XOR: [u32; 8] = [0, 0, 0, 1, 1, 0, 0, 0];
 
-#[gust::gpu]
+#[gust::gpu_module]
 mod keep_calls {
     pub struct Probe {
         pub hits: uint,
@@ -235,8 +236,7 @@ mod keep_calls {
 
 #[test]
 fn keep_helper_lists_execute_on_gpu_and_on_the_cpu_twin() {
-    let device =
-        HeadlessDevice::new().expect("Vulkan adapter required; this test must not silently skip");
+    let device = common::device();
     for count in [1, 8, 65] {
         let input: Vec<u32> = (0..count).map(|i| (i % 8) as u32).collect();
         let input_buf = device.create_typed_buffer("keep input", &input, GpuBufferAccess::ReadOnly);
@@ -295,7 +295,7 @@ fn the_keep_helper_module_compiles_to_spirv() {
 // them. This module has no other wrapped list than the two method calls, so only the scan of method calls can define
 // `__gust_keep` here (the seed 31 shape of the difftest, `v.m2(a[i] < b, c)`). Values as above: by_ref = KEEP_SCORE,
 // by_mut = KEEP_HITS.
-#[gust::gpu]
+#[gust::gpu_module]
 mod keep_methods {
     pub struct Probe {
         pub hits: uint,
@@ -350,8 +350,7 @@ mod keep_methods {
 
 #[test]
 fn keep_helper_method_calls_execute_on_gpu_and_on_the_cpu_twin() {
-    let device =
-        HeadlessDevice::new().expect("Vulkan adapter required; this test must not silently skip");
+    let device = common::device();
     for count in [1, 8, 65] {
         let input: Vec<u32> = (0..count).map(|i| (i % 8) as u32).collect();
         let input_buf =

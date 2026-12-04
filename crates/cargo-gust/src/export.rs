@@ -17,8 +17,8 @@ use gust::{
 
 use crate::{
     manifest::{
-        FormatEntry, KernelEntry, MANIFEST_FILE, Manifest, VariantEntry, artifact_file,
-        format_name, format_rank, reflection_file,
+        FormatEntry, KernelEntry, MANIFEST_FILE, Manifest, SplitFacts, VariantEntry, artifact_file,
+        format_name, format_rank, reflection_file, split_link_problem,
     },
     record::Record,
     sha256::sha256_hex,
@@ -86,11 +86,17 @@ pub(crate) fn formats_with_wgsl(requested: &[Format]) -> Vec<Format> {
 ///
 /// Two kernels with one key are an error (R4.4): different clean text means the 64-bit FNV-1a keys collided, and
 /// the same text under two names means two kernels share one entry point. Both would share one artifact file.
+///
+/// Records of one key, one text, one module and one name that differ only in their `reach` (schema 6, m14.pfsibS: two
+/// batch stages of equal text whose bodies the macro read differently) are the same kernel: the one kept has, per
+/// parameter and per direction, the more conservative of the readings (`none` < `own` < `any`), a record without a
+/// `reach` for the parameter adding nothing. The join does not depend on the order the records arrive in, and it is
+/// neither an error nor a message.
 pub(crate) fn dedupe(mut records: Vec<Record>) -> Result<Vec<Record>, String> {
     records.sort_by(|a, b| a.key.cmp(&b.key));
     let mut kept: Vec<Record> = Vec::new();
     for record in records {
-        let Some(last) = kept.last() else {
+        let Some(last) = kept.last_mut() else {
             kept.push(record);
             continue;
         };
@@ -115,6 +121,24 @@ pub(crate) fn dedupe(mut records: Vec<Record>) -> Result<Vec<Record>, String> {
                 record.key
             ));
         }
+        for parameter in &mut last.parameters {
+            let other = record
+                .parameters
+                .iter()
+                .find(|other| other.name == parameter.name)
+                .and_then(|other| other.reach);
+            parameter.reach = match (parameter.reach, other) {
+                (Some(kept), Some(other)) => Some(kept.join(other)),
+                // Only one record knows the reach (the other is an older schema): the unknown side may reach anything.
+                (Some(known), None) | (None, Some(known)) => {
+                    Some(known.join(crate::record::ParameterReach {
+                        read: crate::record::Reach::Any,
+                        write: crate::record::Reach::Any,
+                    }))
+                }
+                (None, None) => None,
+            };
+        }
     }
     Ok(kept)
 }
@@ -131,7 +155,8 @@ pub(crate) fn variant_lists(
     records: &[Record],
 ) -> Result<Vec<(String, Vec<VariantEntry>)>, String> {
     let mut groups: Vec<((&str, &str), Vec<&Record>)> = Vec::new();
-    for record in records {
+    // A split variant has its body's `module` and `name` but is not one of the kernel's bodies (m11.psplit-a, D209).
+    for record in records.iter().filter(|record| !record.is_split()) {
         let at = (record.module.as_str(), record.name.as_str());
         match groups.iter_mut().find(|(group, _)| *group == at) {
             Some((_, members)) => members.push(record),
@@ -188,6 +213,34 @@ pub(crate) fn variant_lists(
     }
     lists.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(lists)
+}
+
+/// The links of the split records (schema 5) to the bodies in the same collection, by the rules the manifest reader
+/// holds the written entries to ([`split_link_problem`]); this refuses a collection that would write a manifest the
+/// reader refuses, before any file is compiled.
+pub(crate) fn check_splits(records: &[Record]) -> Result<(), String> {
+    let facts: Vec<SplitFacts<'_>> = records
+        .iter()
+        .map(|record| SplitFacts {
+            key: &record.key,
+            module: &record.module,
+            name: &record.name,
+            entry_point: &record.entry_point,
+            shape: record.shape,
+            split_of: record.split_of.as_deref(),
+            variants: 0,
+        })
+        .collect();
+    for (record, split) in records.iter().zip(&facts) {
+        if let Some(problem) = split_link_problem(split, &facts) {
+            return Err(format!(
+                "the split variant {} of `{}`: {problem}; run `cargo gust build` again so that the sources and the records agree",
+                record.key,
+                record.body_name()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// What `check` says about the `variants` lists: the stored manifest against the lists the collected records give
@@ -258,6 +311,7 @@ pub(crate) fn plan(
     compiler: &dyn Compiler,
 ) -> Result<Planned, String> {
     let records = dedupe(records)?;
+    check_splits(&records)?;
     let mut files = Vec::new();
     let mut kernels = Vec::new();
     let mut warnings = Vec::new();
@@ -317,6 +371,7 @@ pub(crate) fn plan(
             export_unchecked: record.unchecked_parameters(),
             formats: entries,
             variants: Vec::new(),
+            split_of: record.split_of.clone(),
         });
     }
     for (owner, bodies) in variant_lists(&records)? {
@@ -476,6 +531,7 @@ impl HelperCompiler {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::record::{ParameterReach, Reach};
     use crate::testdata::{SAMPLE_KEY, SAMPLE_RECORD_JSON, SAMPLE_SLANG};
 
     /// A compiler that returns canned, deterministic output and needs no helper.
@@ -635,6 +691,85 @@ pub(crate) mod tests {
         renamed.name = "other".to_owned();
         let error = dedupe(vec![sample(), renamed]).unwrap_err();
         assert!(error.contains("share the artifact key"), "{error}");
+    }
+
+    /// The sample with `reach` on its `pairs` parameter.
+    fn reaching(read: Reach, write: Reach) -> Record {
+        let mut record = sample();
+        let pairs = record
+            .parameters
+            .iter_mut()
+            .find(|parameter| parameter.name == "pairs")
+            .unwrap();
+        pairs.reach = Some(ParameterReach { read, write });
+        record
+    }
+
+    fn reach_of(record: &Record) -> Option<ParameterReach> {
+        record
+            .parameters
+            .iter()
+            .find(|parameter| parameter.name == "pairs")
+            .and_then(|parameter| parameter.reach)
+    }
+
+    #[test]
+    fn records_of_one_key_that_differ_in_reach_join_it_whatever_their_order() {
+        let a = reaching(Reach::Any, Reach::None);
+        let b = reaching(Reach::Own, Reach::Own);
+        let c = reaching(Reach::None, Reach::None);
+        let joined = Some(ParameterReach {
+            read: Reach::Any,
+            write: Reach::Own,
+        });
+        let orders = [
+            [a.clone(), b.clone(), c.clone()],
+            [c.clone(), b.clone(), a.clone()],
+            [b.clone(), a.clone(), c.clone()],
+            [b, c, a],
+        ];
+        for order in orders {
+            let kept = dedupe(order.to_vec()).unwrap();
+            assert_eq!(kept.len(), 1);
+            assert_eq!(reach_of(&kept[0]), joined);
+        }
+        // A record without a reach beside one with it joins to any: the unknown side may reach anything.
+        for order in [
+            vec![sample(), reaching(Reach::Own, Reach::None)],
+            vec![reaching(Reach::Own, Reach::None), sample()],
+        ] {
+            let kept = dedupe(order).unwrap();
+            assert_eq!(
+                reach_of(&kept[0]),
+                Some(ParameterReach {
+                    read: Reach::Any,
+                    write: Reach::Any
+                })
+            );
+        }
+        // Two without one stay without.
+        assert_eq!(
+            reach_of(&dedupe(vec![sample(), sample()]).unwrap()[0]),
+            None
+        );
+        // Equal text under another name is still refused, reach or not.
+        let mut renamed = reaching(Reach::Own, Reach::None);
+        renamed.name = "other".to_owned();
+        let error = dedupe(vec![reaching(Reach::Any, Reach::None), renamed]).unwrap_err();
+        assert!(error.contains("share the artifact key"), "{error}");
+    }
+
+    #[test]
+    fn the_plan_and_the_manifest_are_the_same_with_or_without_reach() {
+        let without = plan(vec![sample()], &[Format::Wgsl], &FakeCompiler::new()).unwrap();
+        for reach in [
+            reaching(Reach::Any, Reach::None),
+            reaching(Reach::Own, Reach::Own),
+        ] {
+            let with = plan(vec![reach], &[Format::Wgsl], &FakeCompiler::new()).unwrap();
+            assert_eq!(with, without);
+            assert_eq!(with.manifest.render(), without.manifest.render());
+        }
     }
 
     #[test]
@@ -904,6 +1039,166 @@ pub(crate) mod tests {
         assert!(
             problems[0].contains("has variants but no body of its own"),
             "{problems:?}"
+        );
+    }
+
+    // ---- split variants (m11.psplit-a, D209) ----
+
+    /// The split of `owner`: the same kernel and entry point, the hidden uniform's declaration added to the text, a key
+    /// of its own from that text, and `split_of` the body's key. (The fake compiler needs no real layout.)
+    pub(crate) fn split_of(owner: &Record) -> Record {
+        let mut split = owner.clone();
+        split.slang = format!(
+            "[[vk::binding(9, 0)]] ConstantBuffer<__GustLaunchBase> __gust_launch_base;\n{}",
+            owner.slang
+        );
+        split.key = crate::record::key_of(&split.entry_point, &split.slang);
+        split.split_of = Some(owner.key.clone());
+        split
+    }
+
+    #[test]
+    fn a_body_and_its_split_are_two_linked_entries_and_the_split_is_no_body() {
+        let owner = sample();
+        let split = split_of(&owner);
+        let planned = plan(
+            vec![split.clone(), owner.clone()],
+            &[Format::Wgsl],
+            &FakeCompiler::new(),
+        )
+        .unwrap();
+        // Two entries, a file pair each, and the manifest says which is the split of which.
+        assert_eq!(planned.manifest.kernels.len(), 2);
+        assert_eq!(planned.files.len(), 4);
+        assert_eq!(planned.manifest.schema(), crate::manifest::SPLIT_SCHEMA);
+        let entry = planned.manifest.entry(&split.key).unwrap();
+        assert_eq!(entry.split_of.as_deref(), Some(owner.key.as_str()));
+        assert_eq!(entry.qualified_name(), "demo::run");
+        assert_eq!(entry.entry_point, "gpu_demo_run");
+        assert!(entry.variants.is_empty());
+        assert_eq!(entry.clean_sha256, split.clean_sha256());
+        let body = planned.manifest.entry(&owner.key).unwrap();
+        assert!(body.split_of.is_none() && body.variants.is_empty());
+        let names: Vec<&str> = planned
+            .files
+            .iter()
+            .map(|file| file.name.as_str())
+            .collect();
+        assert!(
+            names.contains(&format!("{}.wgsl", split.key).as_str()),
+            "{names:?}"
+        );
+        assert!(
+            names.contains(&format!("{}.wgsl.reflection.json", split.key).as_str()),
+            "{names:?}"
+        );
+        // The reader accepts it (no "two entries of one kernel and no variants list"), and nothing is stale.
+        let parsed = crate::manifest::Manifest::parse(&planned.manifest.render()).unwrap();
+        assert_eq!(parsed.kernels.len(), 2);
+        assert_eq!(
+            variant_problems(&[owner.clone(), split.clone()], &parsed),
+            Vec::<String>::new()
+        );
+        // A split is no body: it makes no `variants` list.
+        assert!(variant_lists(&[owner.clone(), split]).unwrap().is_empty());
+        // Without the split the manifest is the schema 1 manifest it was.
+        let alone = plan(vec![owner], &[Format::Wgsl], &FakeCompiler::new()).unwrap();
+        assert_eq!(alone.manifest.schema(), crate::manifest::SCHEMA);
+        assert!(!alone.manifest.render().contains("split_of"));
+    }
+
+    #[test]
+    fn the_split_of_a_body_with_variants_leaves_the_variants_lists_as_they_were() {
+        let records = kernel_with_a_variant();
+        let without = plan(records.clone(), &[Format::Wgsl], &FakeCompiler::new()).unwrap();
+        let mut with_splits = records.clone();
+        for record in &records {
+            with_splits.push(split_of(record));
+        }
+        let planned = plan(with_splits.clone(), &[Format::Wgsl], &FakeCompiler::new()).unwrap();
+        assert_eq!(planned.manifest.kernels.len(), 6);
+        assert_eq!(planned.manifest.schema(), crate::manifest::SPLIT_SCHEMA);
+        // One list, of the two bodies, on the own body.
+        let own = body("sum", "sum", &[]).key;
+        let lists: Vec<_> = planned
+            .manifest
+            .kernels
+            .iter()
+            .filter(|entry| !entry.variants.is_empty())
+            .collect();
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0].key, own);
+        assert_eq!(
+            lists[0].variants,
+            without.manifest.entry(&own).unwrap().variants
+        );
+        assert_eq!(
+            variant_lists(&with_splits).unwrap(),
+            variant_lists(&records).unwrap()
+        );
+        // Three splits, each linked to its own body.
+        let splits = planned
+            .manifest
+            .kernels
+            .iter()
+            .filter(|entry| entry.split_of.is_some())
+            .count();
+        assert_eq!(splits, 3);
+        let parsed = crate::manifest::Manifest::parse(&planned.manifest.render()).unwrap();
+        assert_eq!(
+            variant_problems(&with_splits, &parsed),
+            Vec::<String>::new()
+        );
+        // The bodies' own entries are what they were.
+        for record in &records {
+            assert_eq!(
+                planned.manifest.entry(&record.key).unwrap().formats,
+                without.manifest.entry(&record.key).unwrap().formats
+            );
+        }
+    }
+
+    #[test]
+    fn a_split_that_does_not_fit_its_body_is_refused_before_anything_is_compiled() {
+        let owner = sample();
+        let split = split_of(&owner);
+        let refused = |records: Vec<Record>| {
+            plan(records, &[Format::Wgsl], &FakeCompiler::new()).unwrap_err()
+        };
+        // The body is not in the collection.
+        let error = refused(vec![split.clone()]);
+        assert!(
+            error.starts_with("the split variant ")
+                && error.contains("names no kernel of this set"),
+            "{error}"
+        );
+        // Another kernel's entry point.
+        let mut stray = split.clone();
+        stray.entry_point = "gpu_demo_other".to_owned();
+        stray.key = crate::record::key_of(&stray.entry_point, &stray.slang);
+        let error = refused(vec![owner.clone(), stray]);
+        assert!(
+            error.contains("is `demo::run` (entry point `gpu_demo_run`)"),
+            "{error}"
+        );
+        // Two splits of one body.
+        let mut second = split.clone();
+        second.slang.push_str("// again\n");
+        second.key = crate::record::key_of(&second.entry_point, &second.slang);
+        let error = refused(vec![owner.clone(), split.clone(), second]);
+        assert!(error.contains("has a second split variant"), "{error}");
+        // A split of a split.
+        let mut grand = split_of(&split);
+        grand.split_of = Some(split.key.clone());
+        let error = refused(vec![owner.clone(), split.clone(), grand]);
+        assert!(error.contains("is itself a split variant"), "{error}");
+        // A kernel that is not `grid`.
+        let mut pixel = split.clone();
+        pixel.shape = gust::Shape::Pixel;
+        let error = refused(vec![owner, pixel]);
+        assert!(
+            error.contains("only a `grid` kernel has a split variant"),
+            "{error}"
         );
     }
 }

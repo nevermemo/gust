@@ -229,7 +229,7 @@ fn error_of(json: &str) -> String {
 fn malformed_records_are_refused_with_the_path_of_the_problem() {
     for (json, expected) in [
         (
-            broken("\"schema\": 1", "\"schema\": 5"),
+            broken("\"schema\": 1", "\"schema\": 7"),
             "unsupported schema",
         ),
         (broken("  \"schema\": 1,\n", ""), "record: missing `schema`"),
@@ -490,10 +490,10 @@ fn a_schema_2_record_that_names_a_source_is_refused() {
 }
 
 #[test]
-fn an_unknown_schema_is_refused_naming_the_four_this_tool_reads() {
-    let error = error_of(&broken("  \"schema\": 1,", "  \"schema\": 5,"));
+fn an_unknown_schema_is_refused_naming_the_six_this_tool_reads() {
+    let error = error_of(&broken("  \"schema\": 1,", "  \"schema\": 7,"));
     assert!(
-        error.contains("unsupported schema") && error.contains("schemas 1, 2, 3 and 4"),
+        error.contains("unsupported schema") && error.contains("schemas 1, 2, 3, 4, 5 and 6"),
         "{error}"
     );
 }
@@ -628,7 +628,7 @@ fn malformed_vector_and_matrix_layouts_are_refused_with_the_path_of_the_problem(
 
 // ---- schema 3: the record of a kernel whose shape is not `grid` (mx.k, D89) ----
 
-/// The sample record as a pixel kernel's `#[gpu]` record: schema 3, `shape` between `schema` and `source`.
+/// The sample record as a pixel kernel's `#[gpu_module]` record: schema 3, `shape` between `schema` and `source`.
 fn pixel_record_json() -> String {
     broken(
         "  \"schema\": 1,\n",
@@ -862,8 +862,8 @@ fn a_record_with_a_texture_and_a_sampler_reads_and_rebuilds_the_descriptor() {
         out.layout.as_ref().unwrap().rules,
         ShaderLayoutRules::TextureV1(written)
     );
-    // The descriptor carries the same facts a `#[gpu]` module's own descriptor carries (`ResourceLayout::texture_v1`
-    // over the texel type), and the sampler has no layout.
+    // The descriptor carries the same facts a `#[gpu_module]` module's own descriptor carries
+    // (`ResourceLayout::texture_v1` over the texel type), and the sampler has no layout.
     let descriptor = record.descriptor();
     let rebuilt: Vec<_> = descriptor
         .parameters
@@ -1297,4 +1297,648 @@ fn an_array_of_arrays_in_a_record_is_refused_by_path() {
         error.contains("layout.element.element: an array of arrays"),
         "{error}"
     );
+}
+
+// ---- schema 5: the record of a split variant (m11.psplit-a, D209) ----
+
+/// The Slang text of the sample's split: the sample's text plus the hidden uniform's declaration, as the emitter writes
+/// it (the key hashes it, so the record's key is the key of this text and the entry point).
+fn split_slang() -> String {
+    format!(
+        "[[vk::binding(2, 0)]] ConstantBuffer<__GustLaunchBase> __gust_launch_base;\n{SAMPLE_SLANG}"
+    )
+}
+
+/// The hidden uniform's parameter record as the macro prints it, at binding `binding`.
+fn launch_base_json(binding: u32) -> String {
+    let word = |name: &str, offset: u32| {
+        format!(
+            "            {{\n              \"name\": \"{name}\",\n              \"offset\": {offset},\n              \"type\": {{\n                \"alignment\": 4,\n                \"kind\": \"scalar\",\n                \"name\": \"u32\",\n                \"scalar\": \"u32\",\n                \"size\": 4,\n                \"stride\": 4\n              }}\n            }}"
+        )
+    };
+    let fields = [word("x", 0), word("y", 4), word("z", 8), word("pad", 12)].join(",\n");
+    format!(
+        "    {{\n      \"access\": \"read_only\",\n      \"binding\": {{\n        \"binding\": {binding},\n        \"group\": 0\n      }},\n      \"kind\": \"uniform\",\n      \"layout\": {{\n        \"element\": {{\n          \"alignment\": 16,\n          \"fields\": [\n{fields}\n          ],\n          \"kind\": \"struct\",\n          \"name\": \"__GustLaunchBase\",\n          \"size\": 16,\n          \"stride\": 16\n        }},\n        \"element_stride\": 16,\n        \"rules\": \"std140_v1\"\n      }},\n      \"name\": \"__gust_launch_base\",\n      \"rust_type\": \"__GustLaunchBase\"\n    }}"
+    )
+}
+
+/// The sample record as the macro writes the sample's split: its own key, the three parameters and then the hidden
+/// uniform, `requires` and `variant` (the body's own: none), and `split_of` the sample's key.
+fn split_record_json(requires: &str, variant: &str) -> String {
+    let key = key_of("gpu_demo_run", &split_slang());
+    broken(
+        "    }\n  ],\n  \"schema\": 1,\n",
+        &format!(
+            "    }},\n{}\n  ],\n  \"requires\": {requires},\n  \"schema\": 5,\n",
+            launch_base_json(2)
+        ),
+    )
+    .replacen(SAMPLE_KEY, &key, 1)
+    .replace(
+        "  },\n  \"workgroup_size\"",
+        &format!(
+            "  }},\n  \"split_of\": \"{SAMPLE_KEY}\",\n  \"variant\": {variant},\n  \"workgroup_size\""
+        ),
+    )
+}
+
+fn split_error(json: &str) -> String {
+    Record::parse(json, &split_slang()).unwrap_err()
+}
+
+#[test]
+fn a_schema_5_record_is_the_split_of_its_body_and_rebuilds_with_the_hidden_uniform() {
+    let json = split_record_json("[]", "\"\"");
+    let (record, schema, sited) = Record::parse_any(&json, &split_slang()).unwrap();
+    assert_eq!((schema, sited), (5, false));
+    assert!(record.is_split());
+    assert_eq!(record.split_of.as_deref(), Some(SAMPLE_KEY));
+    assert_ne!(record.key, SAMPLE_KEY);
+    assert_eq!(record.key, key_of("gpu_demo_run", &split_slang()));
+    // The kernel's own identity, a key of its own, the body's `requires` and `variant`.
+    assert_eq!(record.qualified_name(), "demo::run");
+    assert_eq!(record.entry_point, "gpu_demo_run");
+    assert!(record.requires.is_empty() && record.variant.is_empty());
+    assert!(!record.has_variant_facts());
+    assert_eq!(record.slang, split_slang());
+    // The body's parameters, then the hidden uniform, which is the descriptor's own, binding and layout included.
+    assert_eq!(record.parameters[..3], sample().parameters[..]);
+    let descriptor = record.descriptor();
+    assert_eq!(descriptor.parameters.len(), 4);
+    assert_eq!(
+        descriptor.parameters[3],
+        KernelDescriptor::__gust_launch_base_parameter(2)
+    );
+    // The records of the schemas before it are no splits.
+    assert!(!sample().is_split() && sample().split_of.is_none());
+}
+
+#[test]
+fn a_schema_5_record_keeps_the_requires_and_variant_of_its_body_and_may_lack_a_source() {
+    let json = split_record_json("[\"subgroups\"]", "\"run_subgroups\"");
+    let record = Record::parse(&json, &split_slang()).unwrap();
+    assert_eq!(record.requires, [Capability::Subgroups]);
+    assert_eq!(record.variant, "run_subgroups");
+    assert!(record.has_variant_facts() && record.is_split());
+    assert_eq!(record.body_name(), "demo::run_subgroups");
+    // The split of a `par_for!` body has no `source`: it is read like schema 2, with sidecars.
+    let start = json.find("  \"source\": {").unwrap();
+    let end = start + json[start..].find("  },\n").unwrap() + "  },\n".len();
+    let without = format!("{}{}", &json[..start], &json[end..]);
+    let (record, schema, sited) = Record::parse_any(&without, &split_slang()).unwrap();
+    assert_eq!((schema, sited), (5, true));
+    assert!(record.file.is_empty() && record.lines.is_empty());
+}
+
+#[test]
+fn a_schema_5_record_with_a_missing_or_malformed_split_of_is_refused() {
+    let good = split_record_json("[]", "\"\"");
+    let own = key_of("gpu_demo_run", &split_slang());
+    for (what, bad, wanted) in [
+        (
+            "no split_of",
+            good.replace(&format!("  \"split_of\": \"{SAMPLE_KEY}\",\n"), ""),
+            "a schema 5 record needs `split_of`",
+        ),
+        (
+            "not a string",
+            good.replace(
+                &format!("\"split_of\": \"{SAMPLE_KEY}\""),
+                "\"split_of\": 7",
+            ),
+            "`split_of` must be a string",
+        ),
+        (
+            "not hex",
+            good.replace(
+                &format!("\"split_of\": \"{SAMPLE_KEY}\""),
+                "\"split_of\": \"ABC\"",
+            ),
+            "`split_of` must be 16 lower-case hex digits",
+        ),
+        (
+            "its own key",
+            good.replace(
+                &format!("\"split_of\": \"{SAMPLE_KEY}\""),
+                &format!("\"split_of\": \"{own}\""),
+            ),
+            "`split_of` is the record's own key",
+        ),
+        (
+            "no requires",
+            good.replace("  \"requires\": [],\n", ""),
+            "missing `requires`",
+        ),
+        (
+            "no variant",
+            good.replace("  \"variant\": \"\",\n", ""),
+            "missing `variant`",
+        ),
+    ] {
+        let error = split_error(&bad);
+        assert!(error.contains(wanted), "{what}: {error}");
+    }
+}
+
+#[test]
+fn split_of_under_schema_1_to_4_is_refused() {
+    // The number is what keeps an older reader from reading a split as a kernel of its own.
+    for schema in 1..=4 {
+        let json = split_record_json("[\"subgroups\"]", "\"v\"")
+            .replace("  \"schema\": 5,", &format!("  \"schema\": {schema},"));
+        // A schema 4 record has requires and variant, a schema 1 to 3 one has neither: either way `split_of` is refused,
+        // and for schema 1 to 3 the older refusal of `requires` comes first.
+        let error = split_error(&json);
+        assert!(
+            error.contains("has no `split_of`") || error.contains("has no `requires`"),
+            "{schema}: {error}"
+        );
+    }
+    let plain = broken(
+        "  \"schema\": 1,\n",
+        "  \"schema\": 1,\n  \"split_of\": \"0123456789abcdef\",\n",
+    );
+    let error = error_of(&plain);
+    assert!(
+        error.contains("a schema 1 record has no `split_of` (it is a schema 5 key"),
+        "{error}"
+    );
+    let schema_4 = variant_record_json("[\"subgroups\"]", "\"v\"").replace(
+        "  \"schema\": 4,\n",
+        "  \"schema\": 4,\n  \"split_of\": \"0123456789abcdef\",\n",
+    );
+    let error = error_of(&schema_4);
+    assert!(
+        error.contains("a schema 4 record has no `split_of` (it is a schema 5 key"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_split_whose_last_parameter_is_not_the_hidden_uniform_is_refused() {
+    let good = split_record_json("[]", "\"\"");
+    for (what, bad) in [
+        (
+            "no hidden uniform",
+            good.replace(&format!(",\n{}", launch_base_json(2)), ""),
+        ),
+        (
+            "another name",
+            good.replace("\"name\": \"__gust_launch_base\"", "\"name\": \"__gust_other\""),
+        ),
+        (
+            "another layout size",
+            good.replace("\"size\": 16", "\"size\": 32"),
+        ),
+        (
+            "storage access",
+            good.replace(
+                "\"access\": \"read_only\",\n      \"binding\": {\n        \"binding\": 2",
+                "\"access\": \"read_write\",\n      \"binding\": {\n        \"binding\": 2",
+            ),
+        ),
+        (
+            "no binding",
+            good.replace(
+                "\"binding\": {\n        \"binding\": 2,\n        \"group\": 0\n      },\n      \"kind\": \"uniform\"",
+                "\"binding\": null,\n      \"kind\": \"uniform\"",
+            ),
+        ),
+    ] {
+        assert_ne!(bad, good, "{what}: the edit changed nothing");
+        let error = split_error(&bad);
+        assert!(
+            error.contains("the last parameter of a split must be the hidden `__gust_launch_base` uniform"),
+            "{what}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_reader_of_schemas_1_to_4_refuses_a_schema_5_record() {
+    let before = [
+        RECORD_SCHEMA,
+        SITE_RECORD_SCHEMA,
+        SHAPE_RECORD_SCHEMA,
+        VARIANT_RECORD_SCHEMA,
+    ];
+    let json = split_record_json("[]", "\"\"");
+    let error = Record::parse_schemas(&json, &split_slang(), &before).unwrap_err();
+    assert!(
+        error.contains("unsupported schema") && error.contains("schemas 1, 2, 3 and 4"),
+        "{error}"
+    );
+    assert!(Record::parse_any(&json, &split_slang()).is_ok());
+    // The old readers still read what they always read.
+    for json in [
+        SAMPLE_RECORD_JSON.to_owned(),
+        site_record_json(),
+        pixel_record_json(),
+        variant_record_json("[\"subgroups\"]", "\"v\""),
+    ] {
+        assert!(Record::parse_schemas(&json, SAMPLE_SLANG, &before).is_ok());
+    }
+}
+
+#[test]
+fn a_directory_with_a_body_and_its_split_reads_both() {
+    let scratch = Scratch::new("split records");
+    let directory = scratch.0.join("records");
+    fs::create_dir_all(&directory).unwrap();
+    let slang = split_slang();
+    let key = key_of("gpu_demo_run", &slang);
+    fs::write(
+        directory.join(format!("{SAMPLE_KEY}.kernel.json")),
+        SAMPLE_RECORD_JSON,
+    )
+    .unwrap();
+    fs::write(directory.join(format!("{SAMPLE_KEY}.slang")), SAMPLE_SLANG).unwrap();
+    fs::write(
+        directory.join(format!("{key}.kernel.json")),
+        split_record_json("[]", "\"\""),
+    )
+    .unwrap();
+    fs::write(directory.join(format!("{key}.slang")), &slang).unwrap();
+    let records = read_records(&directory).unwrap();
+    assert_eq!(records.len(), 2);
+    let split = records.iter().find(|record| record.is_split()).unwrap();
+    let body = records.iter().find(|record| !record.is_split()).unwrap();
+    assert_eq!(
+        (split.key.as_str(), body.key.as_str()),
+        (key.as_str(), SAMPLE_KEY)
+    );
+    assert_eq!(split.split_of.as_deref(), Some(body.key.as_str()));
+    assert_eq!(split.qualified_name(), body.qualified_name());
+}
+
+/// The sample kernel as a schema 6 record: `reach` on its two storage parameters (`None` leaves one out).
+fn reach_record_json(pairs: Option<&str>, out: Option<&str>) -> String {
+    let mut json = broken(
+        "  \"schema\": 1,\n",
+        "  \"requires\": [],\n  \"schema\": 6,\n  \"variant\": \"\",\n",
+    );
+    for (name, reach) in [("pairs", pairs), ("out", out)] {
+        if let Some(reach) = reach {
+            let line = format!("      \"name\": \"{name}\",\n");
+            assert!(json.contains(&line), "{name}");
+            json = json.replacen(&line, &format!("{line}      \"reach\": {reach},\n"), 1);
+        }
+    }
+    json
+}
+
+const READS_ANY: &str = "{\"read\": \"any\", \"write\": \"none\"}";
+const WRITES_OWN: &str = "{\"read\": \"none\", \"write\": \"own\"}";
+
+#[test]
+fn a_schema_6_record_carries_the_reach_of_its_storage_parameters() {
+    let json = reach_record_json(Some(READS_ANY), Some(WRITES_OWN));
+    let (record, schema, sited) = Record::parse_any(&json, SAMPLE_SLANG).unwrap();
+    assert_eq!((schema, sited), (6, false));
+    assert_eq!(
+        record.split_of, None,
+        "`split_of` is optional under schema 6"
+    );
+    let reaches: Vec<Option<ParameterReach>> = record
+        .parameters
+        .iter()
+        .map(|parameter| parameter.reach)
+        .collect();
+    assert_eq!(
+        reaches,
+        [
+            None,
+            Some(ParameterReach {
+                read: Reach::Any,
+                write: Reach::None
+            }),
+            Some(ParameterReach {
+                read: Reach::None,
+                write: Reach::Own
+            }),
+        ]
+    );
+    // One parameter with a reach is enough; the other has none.
+    let one = reach_record_json(None, Some(WRITES_OWN));
+    let (record, _, _) = Record::parse_any(&one, SAMPLE_SLANG).unwrap();
+    assert!(record.parameters[1].reach.is_none() && record.parameters[2].reach.is_some());
+}
+
+#[test]
+fn the_reach_values_are_ordered_none_own_any_and_a_join_takes_the_larger_per_direction() {
+    assert!(Reach::None < Reach::Own && Reach::Own < Reach::Any);
+    let a = ParameterReach {
+        read: Reach::Any,
+        write: Reach::None,
+    };
+    let b = ParameterReach {
+        read: Reach::Own,
+        write: Reach::Own,
+    };
+    let joined = ParameterReach {
+        read: Reach::Any,
+        write: Reach::Own,
+    };
+    assert_eq!(a.join(b), joined);
+    assert_eq!(b.join(a), joined);
+    assert_eq!(a.join(a), a);
+}
+
+#[test]
+fn a_schema_6_record_without_any_reach_or_with_a_bad_one_is_refused() {
+    let none = reach_record_json(None, None);
+    let error = Record::parse_any(&none, SAMPLE_SLANG).unwrap_err();
+    assert!(error.contains("needs a `reach`"), "{error}");
+    let unknown = reach_record_json(Some("{\"read\": \"all\", \"write\": \"none\"}"), None);
+    let error = Record::parse_any(&unknown, SAMPLE_SLANG).unwrap_err();
+    assert!(
+        error.contains("parameters[1].reach: unknown reach `all` for `read`"),
+        "{error}"
+    );
+    let half = reach_record_json(Some("{\"read\": \"own\"}"), None);
+    assert!(Record::parse_any(&half, SAMPLE_SLANG).is_err());
+    let number = reach_record_json(Some("{\"read\": 1, \"write\": \"none\"}"), None);
+    assert!(Record::parse_any(&number, SAMPLE_SLANG).is_err());
+    // A parameter that is not a storage buffer has no reach.
+    let on_invocation = reach_record_json(Some(READS_ANY), None).replacen(
+        "      \"name\": \"id\",\n",
+        &format!("      \"name\": \"id\",\n      \"reach\": {READS_ANY},\n"),
+        1,
+    );
+    let error = Record::parse_any(&on_invocation, SAMPLE_SLANG).unwrap_err();
+    assert!(
+        error.contains("parameters[0]: only a storage parameter has a `reach`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn reach_is_refused_by_name_in_every_earlier_schema() {
+    let with_reach = |json: String, slang: &str| {
+        let line = "      \"name\": \"pairs\",\n";
+        assert!(json.contains(line));
+        let json = json.replacen(line, &format!("{line}      \"reach\": {READS_ANY},\n"), 1);
+        Record::parse_any(&json, slang).unwrap_err()
+    };
+    let schemas: [(u32, String, String); 3] = [
+        (1, SAMPLE_RECORD_JSON.to_owned(), SAMPLE_SLANG.to_owned()),
+        (
+            4,
+            variant_record_json("[\"subgroups\"]", "\"run_subgroups\""),
+            SAMPLE_SLANG.to_owned(),
+        ),
+        (5, split_record_json("[]", "\"\""), split_slang()),
+    ];
+    for (schema, json, slang) in schemas {
+        let error = with_reach(json, &slang);
+        assert!(
+            error.contains(&format!("a schema {schema} record has no `reach`")),
+            "{error}"
+        );
+    }
+    let site = site_record_json().replacen(
+        "      \"name\": \"pairs\",\n",
+        &format!("      \"name\": \"pairs\",\n      \"reach\": {READS_ANY},\n"),
+        1,
+    );
+    let error = Record::parse_any(&site, SAMPLE_SLANG).unwrap_err();
+    assert!(error.contains("has no `reach`"), "{error}");
+}
+
+#[test]
+fn a_reader_of_schemas_1_to_5_refuses_a_schema_6_record_and_still_reads_what_it_read() {
+    let before = [
+        RECORD_SCHEMA,
+        SITE_RECORD_SCHEMA,
+        SHAPE_RECORD_SCHEMA,
+        VARIANT_RECORD_SCHEMA,
+        SPLIT_RECORD_SCHEMA,
+    ];
+    let json = reach_record_json(Some(READS_ANY), None);
+    let error = Record::parse_schemas(&json, SAMPLE_SLANG, &before).unwrap_err();
+    assert!(
+        error.contains("unsupported schema") && error.contains("schemas 1, 2, 3, 4 and 5"),
+        "{error}"
+    );
+    // A record without `reach` is read as before, whatever its schema, and has none.
+    for json in [
+        SAMPLE_RECORD_JSON.to_owned(),
+        variant_record_json("[\"subgroups\"]", "\"run_subgroups\""),
+    ] {
+        let (record, _, _) = Record::parse_any(&json, SAMPLE_SLANG).unwrap();
+        assert!(
+            record
+                .parameters
+                .iter()
+                .all(|parameter| parameter.reach.is_none())
+        );
+    }
+    let (split, schema, _) =
+        Record::parse_any(&split_record_json("[]", "\"\""), &split_slang()).unwrap();
+    assert_eq!(schema, 5);
+    assert!(
+        split
+            .parameters
+            .iter()
+            .all(|parameter| parameter.reach.is_none())
+    );
+}
+
+#[test]
+fn a_split_under_schema_6_copies_its_bodys_reach() {
+    let json = split_record_json("[]", "\"\"")
+        .replacen("\"schema\": 5", "\"schema\": 6", 1)
+        .replacen(
+            "      \"name\": \"pairs\",\n",
+            &format!("      \"name\": \"pairs\",\n      \"reach\": {READS_ANY},\n"),
+            1,
+        );
+    let (record, schema, _) = Record::parse_any(&json, &split_slang()).unwrap();
+    assert_eq!(schema, 6);
+    assert!(record.is_split());
+    assert_eq!(
+        record.parameters[1].reach.map(|reach| reach.read),
+        Some(Reach::Any)
+    );
+}
+
+/// The stage record the macro writes (the fixture its own test compares byte for byte), with the key of this crate's
+/// sample text, parses with the reach on both storage parameters.
+#[test]
+fn the_stage_record_the_macro_writes_parses_with_its_reach() {
+    let written = include_str!("testdata/reach/stage.kernel.json").replace("\r\n", "\n");
+    let json = written.replacen("0123456789abcdef", SAMPLE_KEY, 1);
+    let (record, schema, _) = Record::parse_any(&json, SAMPLE_SLANG).unwrap();
+    assert_eq!(schema, 6);
+    let reaches: Vec<Option<ParameterReach>> = record
+        .parameters
+        .iter()
+        .map(|parameter| parameter.reach)
+        .collect();
+    assert_eq!(
+        reaches,
+        [
+            None,
+            Some(ParameterReach {
+                read: Reach::Own,
+                write: Reach::None
+            }),
+            Some(ParameterReach {
+                read: Reach::None,
+                write: Reach::Own
+            }),
+        ]
+    );
+}
+
+#[test]
+fn reach_files_beside_a_record_are_joined_into_it_whatever_their_names_sort_to() {
+    let scratch = Scratch::new("reach files");
+    let directory = scratch.0.join("records");
+    fs::create_dir_all(&directory).unwrap();
+    let write = |name: &str, text: &str| fs::write(directory.join(name), text).unwrap();
+    write(
+        &format!("{SAMPLE_KEY}.kernel.json"),
+        &reach_record_json(Some(WRITES_OWN), Some(WRITES_OWN)),
+    );
+    write(&format!("{SAMPLE_KEY}.slang"), SAMPLE_SLANG);
+    // Two more stages: one reads `pairs` anywhere, the other writes `out` anywhere.
+    write(
+        &format!("{SAMPLE_KEY}.ffffffffffffffff.reach.json"),
+        &reach_record_json(Some(READS_ANY), Some(WRITES_OWN)),
+    );
+    write(
+        &format!("{SAMPLE_KEY}.0000000000000001.reach.json"),
+        &reach_record_json(
+            Some(WRITES_OWN),
+            Some("{\"read\": \"none\", \"write\": \"any\"}"),
+        ),
+    );
+    let records = read_records(&directory).unwrap();
+    let [record] = &records[..] else {
+        panic!("{records:?}");
+    };
+    let reaches: Vec<Option<ParameterReach>> = record
+        .parameters
+        .iter()
+        .map(|parameter| parameter.reach)
+        .collect();
+    assert_eq!(
+        reaches,
+        [
+            None,
+            Some(ParameterReach {
+                read: Reach::Any,
+                write: Reach::Own
+            }),
+            Some(ParameterReach {
+                read: Reach::None,
+                write: Reach::Any
+            }),
+        ]
+    );
+    // A reach file of another key, or with a name that is not a hash, is a mixed-up directory.
+    write(
+        &format!("{SAMPLE_KEY}.zz.reach.json"),
+        &reach_record_json(Some(READS_ANY), Some(WRITES_OWN)),
+    );
+    assert!(
+        read_records(&directory)
+            .unwrap_err()
+            .contains("unexpected file")
+    );
+}
+
+/// The sited stage record the macro writes (its golden, kept byte equal by an xtask test), with the key of this crate's
+/// sample text and the given reach on its two storage parameters. The golden's own reach is `pairs` read own and `out`
+/// write own.
+fn sited_stage_json(pairs: &str, out: &str) -> String {
+    let written = include_str!("testdata/reach/stage.site.kernel.json").replace("\r\n", "\n");
+    assert!(!written.contains("\"source\""));
+    let mut json = written.replacen("0123456789abcdef", SAMPLE_KEY, 1);
+    for (name, read, write, new) in [("pairs", "own", "none", pairs), ("out", "none", "own", out)] {
+        let block = format!(
+            "\"name\": \"{name}\",\n      \"reach\": {{\n        \"read\": \"{read}\",\n        \"write\": \"{write}\"\n      }}"
+        );
+        assert!(json.contains(&block), "{name}");
+        json = json.replacen(
+            &block,
+            &format!("\"name\": \"{name}\",\n      \"reach\": {new}"),
+            1,
+        );
+    }
+    json
+}
+
+#[test]
+fn a_batch_stage_record_without_a_source_joins_its_reach_files_beside_its_sites() {
+    // A stage's record is a call-site record (no `source`, its sites in a sidecar) of schema 6, as the macro writes it.
+    let scratch = Scratch::new("sited reach");
+    let directory = scratch.0.join("records");
+    fs::create_dir_all(&directory).unwrap();
+    let write = |name: &str, text: &str| fs::write(directory.join(name), text).unwrap();
+    write(
+        &format!("{SAMPLE_KEY}.kernel.json"),
+        &sited_stage_json(WRITES_OWN, WRITES_OWN),
+    );
+    write(&format!("{SAMPLE_KEY}.slang"), SAMPLE_SLANG);
+    write(SITE_LIB_NAME, SITE_LIB_JSON);
+    write(
+        &format!("{SAMPLE_KEY}.ffffffffffffffff.reach.json"),
+        &sited_stage_json(READS_ANY, WRITES_OWN),
+    );
+    let records = read_records(&directory).unwrap();
+    let [record] = &records[..] else {
+        panic!("{records:?}");
+    };
+    assert_eq!(record.sites.len(), 1);
+    assert_eq!(
+        record.parameters[1].reach,
+        Some(ParameterReach {
+            read: Reach::Any,
+            write: Reach::Own
+        })
+    );
+}
+
+#[test]
+fn a_reach_file_that_differs_from_its_record_outside_reach_is_refused() {
+    let other_size = |json: String| {
+        assert!(json.contains("\"workgroup_size\": [64, 1, 1]"));
+        json.replace(
+            "\"workgroup_size\": [64, 1, 1]",
+            "\"workgroup_size\": [32, 1, 1]",
+        )
+    };
+    // The unsited case is the plain record; the sited case is the macro's sited golden.
+    let record = |is_sited: bool, pairs: &str, out: &str| {
+        if is_sited {
+            sited_stage_json(pairs, out)
+        } else {
+            reach_record_json(Some(pairs), Some(out))
+        }
+    };
+    for is_sited in [false, true] {
+        let scratch = Scratch::new("reach file of another kernel");
+        let directory = scratch.0.join("records");
+        fs::create_dir_all(&directory).unwrap();
+        let write = |name: &str, text: &str| fs::write(directory.join(name), text).unwrap();
+        write(
+            &format!("{SAMPLE_KEY}.kernel.json"),
+            &record(is_sited, WRITES_OWN, WRITES_OWN),
+        );
+        write(&format!("{SAMPLE_KEY}.slang"), SAMPLE_SLANG);
+        if is_sited {
+            write(SITE_LIB_NAME, SITE_LIB_JSON);
+        }
+        write(
+            &format!("{SAMPLE_KEY}.ffffffffffffffff.reach.json"),
+            &other_size(record(is_sited, READS_ANY, WRITES_OWN)),
+        );
+        let error = read_records(&directory).unwrap_err();
+        assert!(
+            error.contains("it is not a record of the same kernel"),
+            "sited {is_sited}: {error}"
+        );
+    }
 }

@@ -5,12 +5,473 @@ All notable changes to the published packages `gust-compute`, `gust-compute-macr
 breaks existing code bumps the minor version, and the promise is described in the
 [README](README.md#stability).
 
+## Unreleased
+
+- Internal tooling (m14.rsuite, m14.rsuite2; D335, D336): `cargo xtask test --suite GpuRoute` runs the
+  `gust-compute-wgpu` tests with the `spirv-route` feature and the route required on a real GPU, with its own pin of
+  passed, ignored and result-line counts. It runs only when named: not in the Gpu suite, `--suite Full`, `check-full` or
+  CI. The `gust-algo` half of the route tests is left out. The suite builds only the library and test targets and names
+  the adapter with the feature off, so it alternates with the Gpu suite in one target directory without a rebuild.
+- Fixed: on the SPIR-V route (the `spirv-route` feature), a dynamic index into a `Workgroup<[T; N]>` parameter whose
+  name GUST renames for Slang (a name of a Slang built-in such as `max`, `min` or `dot`) was not clamped to the array
+  length, so an index past the end read or wrote outside the array instead of reaching the last element as on the WGSL
+  route; it is clamped now, like every other workgroup array. Without the feature nothing changes (m14.wgname, D334).
+- Changed: `^` and `^=` are emitted as the plain operators, and the `__gust_xor` and `__gust_xor_assign` helpers are
+  gone, because the pinned Slang (2026.22.1) writes `^` on `bool` as `!=` in its WGSL. Every kernel of a module that uses `^` or `^=`
+  anywhere (a helper function counts) is a few lines smaller and its generated Slang text changes, so its content key
+  changes: run `cargo gust build` again under the strict profile to refresh the committed precompiled artifacts. A
+  `bool ^` needs slangc 2026.22 or newer; the release/0.1 line (2026.20) keeps the helpers (m14.xorrm, D333). The fused chain kernels' text changes too, after the readings of D320 and D332, which timed the kernels with the helper; no timing is claimed for the new text.
+- A `fuse(on);` chain of `u32` or `i32` stages drops the store of the first result when nothing after the pair
+  mentions it in code or in a string literal (m14.pfcm2). Such a block gets a different fused kernel, so under the
+  strict profile it needs `cargo gust build` again. The report line reads `fused chain: a->b, first result not stored`;
+  the first buffer is still allocated and bound and the member fallback still works. A block that returns or later
+  reads the first result expands as before. An `include!` under another name or inside another macro, or a name that
+  a proc macro builds, is not seen: rustc refuses the block, or an earlier binding of that name is read. An `f32`
+  chain keeps its store: without it the fused kernel contracted across the stage boundary on the RTX 5090 (288 of 1000
+  rows differed for a sum). Measured as built (D332), on the RTX 5090 only, `u32` columns: at 2^24 rows the GPU time of
+  a light pair with the store dropped read 0.73 of the same pair with the store kept (seeds 0.714 to 0.742) and 0.99
+  for a pair of 64-step stages. This is GPU time of the pass, not a frame, host or end-to-end time; the Radeon 890M is
+  not measured.
+- Fixed: a comparison of arrays in a `gpu_assert!` condition where one side is a `Workgroup<[T; N]>` parameter is
+  refused with GUST-E0811 with `GUST_DEBUG` off as well, under the `spirv-route` guards, with the text the switch-on
+  build gives; before, only the switch-on build refused it (m14.wgcmp, D331). No accepted program's output changes;
+  a guarded program that compared a Workgroup parameter whose name the emitter renames (for example `max`) now gets
+  the macro's refusal instead of a later one.
+- Changed: the hidden generated host code (`render_wgpu_source`) takes a `wgpu::BufferBinding` for every buffer
+  parameter instead of a `&wgpu::Buffer`, so a pooled `GpuVec` passed as `vec.as_buffer().as_binding()` shows a kernel
+  its live length as `arrayLength`, not its size class (m14.arrlen, D330); a uniform or a raw exact-size buffer passes
+  `as_entire_buffer_binding()`.
+  The generated text is not compiled or run in the repository.
+- Docs and a test (m14.s2f2d, D329): the plans of `gust-algo` (`ReducePlan`, `ScanPlan`, `CountPlan`) say that runs
+  appended from one plan may be in flight together and behave as if they ran in the order they were submitted, and a
+  GPU test submits four runs of one plan before waiting for any; no behaviour change.
+- Tests only (m14.tmaw, D328): the browser page of `web-vector-add` runs the `map_async` of a function with a
+  tuple result (the run D319 owed), and a GPU test observes `a * b + c` as fused, unfused or rounded to the other
+  neighbour (D326); no library or emitter change.
+- Internal tooling (m14.gsb1, D327): `cargo xtask test --suite Unit` and `--suite Slangc` take `--skip-bench`, which
+  leaves out the four steps of the benchmark workspace `bench/`, and `--only-bench`, which runs only them.
+- `map` with several outputs, slice 2 (m14.mapmo2, D324): under `GUST_PROFILE=cpu` a map whose function
+  returns a tuple now runs in parallel chunks of the output like a plain result, with the same `GUST_CPU_THREADS` rule
+  and errors and the same lowest-index panic rule; each chunk writes element `i` of every output at once and the
+  pieces are unzipped into one `Vec` per element (one extra copy, `cpu` profile only). The values are the ones one
+  thread gives. CPU path only: the Radeon 890M and every GPU path are not involved, and no speed is claimed.
+- Changed: `gpu_assert!` closes four of its open limits (m14.g3a2, D323). A condition that leaves itself with `return`,
+  `break` or `continue` (`gpu_assert!({ if c { return; } true })`) is refused by name, GUST-E0760, with the switch on or
+  off; before, the switch off accepted it and the twin returned from the function. Any other condition that the
+  switch-on build refuses (a block, whatever it holds, an `if` that gives a value, a comparison of arrays) is now
+  refused the same way with the switch off, with the same code and text (GUST-E0811); a macro as the whole condition
+  is GUST-E0313 in both builds. One array is not seen with the switch off: a `Workgroup<[T; N]>` parameter under the
+  `spirv-route` guards. GUST-E0761 (an assert in a closure of a generic kernel) and GUST-E0762 (no binding left) raised
+  inside an instance already named it since D315; that is now pinned by tests next to a hand-written kernel that
+  keeps its plain text. The host `assert!` twin of an asserting kernel now runs in the Unit suite, and the closure refusals of
+  GUST-E0761 (`par_for!`, `gpu_task!`, `gpu_batch!`) have `check-ui` fixtures. The switch-off build emits what it did
+  before; only a condition it used to accept and the switch-on build refuses is a new error.
+- Internal tooling (m14.gsp1, D321): `cargo xtask check-cpu` builds the test binaries of all its packages in one
+  cargo call before the counted runs.
+- Added the `chain` command to `gust-bench` and read the built `fuse(on);` chain with it (m14.pfcm1b, D320). Measured
+  as built, on the RTX 5090 only, `u32` columns: at 2^24 rows the GPU time of the fused pair read 0.84 of the block as
+  written for a light pair (seeds 0.826 to 0.851) and 0.98 for a pair of 64-step stages. This is GPU time of the pass,
+  not a frame, host or end-to-end time; `f32` chains were not timed and the Radeon 890M is not measured.
+- `map` with several outputs, slice 1 (m14.mapmo1, D319): a `#[gpu_fn]` function, free or inside a `#[gpu_module]`
+  module, may return a flat tuple of 2 to 8 elements, each an element a single result may be (`f32`, `i32`, `u32`,
+  `bool`, a vector or matrix buffer element, and a struct of the module). One kernel runs the function once per
+  element and stores element `i` of the tuple into output buffer `i`. `map`, `map_on`, `map_async` and `map_on_async`
+  return a tuple of `Vec`s in tuple order (`bool` stays `bool`), `map_gpu` and `map_gpu_on` a tuple of resident
+  `GpuVec`s that the next map takes without a round trip; a failed call returns `Err` and no partial tuple. A nested
+  tuple, a 1-tuple, more than 8 elements, a tuple parameter and a `&mut` out parameter are GUST-E0714; the refusals of
+  a result element are worded per element. A single result is unchanged, byte for byte in its Slang. Under
+  `GUST_PROFILE=cpu` a tuple map runs on one thread (the parallel chunks of several outputs are not built yet); the
+  values are the same. Run on the GPU (RTX 5090) equal to the CPU twin and to a host reference; the Radeon 890M half
+  and the browser run of a tuple `map_async` are owed.
+- Encoded frames stop re-recording every parameter (m14.s2cs, D318): a frame recorded into a caller's encoder
+  (`FrameRun::encode`) used to record again, in every later frame, the extent records of each parameter that an encoded
+  frame had set, until a frame made by `submit` cleared the list. Now the parameters of a reported frame are recorded
+  again only until the epoch word of that frame, or of a later one, says that its encoder ran; the device is asked
+  without waiting (on the CPU twin the answer is known at the next frame, on the GPU a few frames later). A stream of
+  encoded frames that reserves no ticket and reads through a `View` therefore stops recording parameters it has
+  already put on the device. A frame that was dropped or failed needs a frame after it, and a refused one is never
+  confirmed. New provided, hidden method `BatchDevice::encoder_ran` (default `None`: the stale parameters are then
+  recorded in every frame, as before, and up to four submissions are kept alive). `FrameRun::encode` and `submit` may
+  now poll the device (at most one non-blocking poll per watched frame), which runs the mapping and work-done
+  callbacks of other users of the device on the calling thread. Behaviour change: a dropped or refused encoder that is
+  submitted after a later frame was begun (which breaks the order rule of D258) can now leave a parameter wrong until
+  its next `set`; the next frame no longer repairs it. Speed: on the RTX 5090, dev profile: 8 stale stages cost 1.79 ms
+  against 0.97 ms per frame with the fix, 32 stages 4.64 ms against 1.64 ms; not slower than a stream that uses
+  `submit()` (nine rounds, median ratio 1.023 and 0.994, bound 1.03); the Radeon 890M half is owed.
+- The generic form of a read-only column group (m14.c1g, D317): a generic kernel with an instance list may take `keys:
+  Columns<K>` with `K` a type parameter (also spelled `gust::Columns<K>`). Each instance is lowered as the kernel
+  written by hand over its own struct, so `place_a(K = KeyA)` and `place_b(K = KeyB)` bind the columns of `KeyA` and of
+  `KeyB`, in the same Slang, byte for byte, as the hand-flattened kernels. `K` nested in another type (`Columns<[K;
+  N]>`, `Columns<Option<K>>`) stays GUST-E0114, and an instance whose struct a group cannot hold (also `RWColumns<K>`)
+  is GUST-E0129 with the text of the non-generic form, ending in the suffix of every instance error (m14.g1d, D315):
+  ``(in instance `x` of the generic kernel `g`: K = T)``. The messages of a hand-written kernel are unchanged, with no
+  suffix. One exception: `let c: Columns<K>` (or `RWColumns<K>`) in the body of a generic kernel stays GUST-E0114, where
+  a hand-written kernel gets GUST-E0129 for the same line. A column that a kernel never reads is allowed to be unused on
+  the generated column parameter only (`#[allow(unused_variables)]`, no effect on the Slang), so the user's own unused
+  names in a kernel with a group warn as they do in a hand-written one. Run on the GPU (RTX 5090) bit-identical to the
+  CPU twin and to the hand-flattened kernels; the Radeon 890M half is owed.
+- Changed: `fuse(on);` in `gpu_batch!` now also groups a chain (m14.pfcm, D316). An adjacent pair of free stages where
+  the second reads the first one's result at its own index, with a `u32`, `i32` or `f32` first result, runs as one
+  kernel that keeps the first value in a register and still stores it; the first result stays a result. A block that had
+  such a pair gets a new fused kernel and, under a strict profile, needs its artifact (`cargo gust build`).
+  `fuse(auto);` keeps a chain as written and says why in `cargo gust fusion` (a chain has no measured bound);
+  `fuse(off);` and a block with no clause are unchanged. Measured as built (m14.pfcm1b, below), on the RTX 5090 only,
+  `u32` columns; the Radeon 890M is not measured, so chains have no default and no row bound. For an `f32` chain
+  the fused kernel was read equal to the stages as written, bit for bit, on the RTX 5090 (slangc 2026.22.1) for the
+  tested shapes (`p + z`, `p - z` and `p * w + z` over a producer that ends in a product); that is not promised on
+  another adapter, driver or compiler, and slice 2, which drops the kept store, must read `f32` again. In this
+  repository the W-rows cell of `gust-bench` (`fusion`, Form W) now runs `rev` and `gathered` as one kernel in its
+  `fuse(on);` arm: three passes where earlier readings (D299, D307) measured four. Its W-frames cell is unchanged.
+- An error raised while an instance of a generic kernel is expanded (the classifier, the Slang emitter, the descriptor,
+  the twin) now names the instance, its generic kernel and its type map, as the validator's errors do (m14.g1d, D315);
+  the text of every other error, and the Slang, descriptors and artifacts of every kernel, are unchanged.
+- A read-only column group in kernels (m14.c1, D314): a parameter `keys: Columns<K>`, with `K` a struct of the module,
+  is lowered by the macro to one read-only buffer per field of `K`, named `{param}_{field}` in field order (`keys_hp`,
+  `keys_ty`), and read as `let k: K = keys[i];`, `keys[i].field` or `keys.len()` with an index that is a local name, a
+  literal or a field path. The lowered kernel is the hand-flattened kernel (same Slang, byte for byte), and a view
+  struct binds exactly the columns it names.
+  A column is a 32-bit scalar, a buffer-layout vector or matrix, or a struct of the
+  module (`bool` and enums are refused). A macro that names the group, such as `gpu_assert!(keys[i].hp < 64u32)`, is
+  refused: read the column into a local first. New code GUST-E0129 for the column group errors (a `#[gpu_fn]`
+  parameter is GUST-E0714 and a `par_for!` binding GUST-E0720 as before); new type `gust::Columns<'a, T>` (the Rust shadow of a
+  group: a slice of rows, never built by the twin).
+  Read-only: `RWColumns` is refused. The generated parameter names are permanent surface. Integer columns only were run
+  on the GPU (RTX 5090); the Radeon 890M half is owed.
+- `gpu_assert!(condition);` in a kernel body (m14.g3a1, D313): with `GUST_DEBUG` unset it emits nothing (kernel
+  text, content key, goldens and records unchanged); with `GUST_DEBUG=1` a failing invocation records its site and
+  element and runs on, and the host reports `GUST-R0003` lines through `HeadlessDevice::take_debug_reports`. On the
+  CPU twin it is `assert!`. New codes GUST-E0760 to GUST-E0763. Limits: one native dispatch the host waits for, a
+  `grid` kernel, no split variant, no export mode. Measured on the RTX 5090 only; Radeon 890M not measured, owed.
+- Generic kernels by declared instances (m14.g1, D312): `#[kernel(.., instances(place_a(K = KeyA), place_b(K = KeyB)))]
+  pub fn place<K: Key + Copy>(..)` becomes one ordinary kernel per instance in `#[gpu_module]`, before validation; each
+  instance has its own handle, descriptor, entry point (`gpu_{module}_{name}`), artifact and record, and the Slang of an
+  instance is the Slang of the kernel written by hand. The generic function is kept as a private function that rustc
+  checks against its bounds. New code GUST-E0128 (instance list); a generic kernel with no list, which was
+  GUST-E0114, is now GUST-E0128. No other kernel's Slang or artifact key changes. Limits: `T` is a whole type (the element of a
+  buffer, a `let` annotation, or a whole value parameter, which the emitter then refuses with GUST-E0801 as it
+  does for the kernel written by hand; no `T::f()`, `T { .. }`, patterns or macros on it), a scalar needs a wrapper struct, no `#[variant]` or
+  `requires(..)` on a generic kernel or its instances. Measured on the RTX 5090 only; Radeon 890M not measured, owed.
+- `fuse(auto);` in `gpu_batch!` (m14.pfg1, D306): an eligible sibling pair runs as one fused kernel only in a
+  frame of at least 2^22 rows on a native GPU, else as the two stages written; on wasm32 and the default CPU twin
+  it runs as written. `fuse(on);` and the default are unchanged.
+  It stays opt-in (D307). Measured on the RTX 5090 only (m14.pfg2): from 2^22 rows a guarded pair runs the fused
+  kernel and reads as `fuse(on);` does (light pairs about 0.67 to 0.72 of the as-written GPU frame time, host frame
+  time about 0.78 to 0.94); below 2^22 rows it runs the stages as written, and GPU time read level with an unguarded
+  block in every cell read, including the heavy pairs where `fuse(on);` costs up to 1.49. Limits: at 2^20 rows host
+  frame time read 1.03 to 1.09 of the unguarded block in three of five pairs, in a one-frame reading whose own
+  control scatters as much (not established as a cost, not excluded); the frame that resizes a guarded pair down
+  cost about 1.4 times the unguarded one in host time; the two light shared-input pairs at 2^22 rows were not read
+  (control out of band; every seed under 1.00 against both unguarded copies). Radeon 890M: not measured, owed.
+- A deferred target can hold an enum of the batch (m14.d1enum, D303): `b.deferred::<E, LastWriter>(n)` stores and
+  merges the enum's word and reads decode it; the enum needs a variant of word 0 (GUST-E1012). Before, an enum
+  element was GUST-E1028.
+- `cargo gust fusion` gains lines for scatter and deferred targets (m14.d1sync): per scatter target "distinct by
+  declaration; checked on the twin only"; per deferred target its rule, each sync with the stage it precedes (same
+  frame or next), "separate" (the fold is held, D298) and the dispatches added. A report only; a batch with neither
+  prints what it printed before.
+- The old value of `atomic_exchange` in kernels (m14.xchg, D302): `let old = atomic_exchange(&mut c[i], v);` binds
+  the value the cell held before this invocation's store (`u32`, `i32`; only as the whole initializer of a `let`).
+  Which invocation gets which old value is unspecified on the GPU, so compare sets or walk a list, never a
+  per-invocation value. The values of `atomic_min`, `atomic_max` and `atomic_compare_exchange` stay refused.
+- An atomic call written as the last expression of a block without `;` (the tail of a value `if` branch, a block
+  initializer, or a statement `if`/`else` branch) is now `GUST-E0606` (m14.iftail). Before, a value `if` branch could
+  give away the old value of any atomic, including `atomic_min` and `atomic_compare_exchange`. The statement form
+  with `;` is unchanged; if a kernel stops compiling, end the call with `;`.
+- Deferred writes in a batch (m14.defer1a): `b.deferred::<T, LastWriter>(n)` declares a handle and `gpu_task!(.., deferred(&mut
+  owner), |i| { owner[place] = value; })` writes it at places its rows compute, several rows to one place, the last row
+  winning (`T` is `u32`, `i32`, `f32` or a struct of the batch). GUST places the merging sync before the first stage that
+  touches the target, in the same frame or the next; `b.flush(&t)`, tickets and `dispatch()` merge it too, and
+  `Batch::view` of a target that can be pending is the new `Error::Pending`. New codes `GUST-E1028` and `GUST-E1029`,
+  `Batch::deferred()`. Nothing changes for a batch that declares no deferred handle.
+- `gpu_batch!` takes a block option `fuse(on);` (m14.pfsibM2): it runs two directly consecutive free stages that read
+  the same inputs, each at its own index, as one kernel with two results. The grouping is opt-in: a block without the
+  option (or with `fuse(off);`, the default written out) runs every stage as written, as before, and there is nothing
+  to do on upgrade unless a block says `fuse(on);`. The pair is still two stages in `Batch::stages()`,
+  `Batch::report()` and the errors, and the CPU twin runs them one by one. A pair that is offered and not fused says
+  why in `cargo gust fusion`. A crate with a `fuse(on);` block that fuses a pair must run `cargo gust build` again
+  (the fused kernel has its own artifact; under the strict profile a missing one is a build error that names
+  `cargo gust build`, or removing `fuse(on);`). The guide names the cases where `fuse(on);` was
+  measured to lose.
+- Internal plumbing for fused pairs of stages (m14.pfsibM1): two free 1-D stages that share their inputs can be one kernel with two
+  results, and the batch device says whether it runs the pair as
+  one kernel (the GPU, within its launch limits) or as the two stages (the CPU twin, or a device whose limits the fused
+  kernel exceeds). `Batch::stages()` and `Batch::report()` list the stages as written on every device, and only frame
+  timing names a fused pair (`a+b`). `gpu_batch!` groups nothing yet, so no existing batch, kernel or artifact changes.
+- Fusion legality facts for the stages of a batch (m14.pfsibS): in export mode the kernel record of a `gpu_batch!` stage
+  is schema 6 and says, for each storage parameter, how the stage reaches that buffer (`reach`: `read` and `write`, each
+  `none`, `own` or `any`), and `gpu_batch!` writes a report of the pairs of its stages that a fused kernel could take,
+  which `cargo gust fusion` prints. Nothing is fused yet; the generated Slang, the keys and the manifests are unchanged.
+- An atomic stage in a batch (m14.s2sa): `gpu_task!(count(n); CAP, atomic(&mut counts, &mut sums), |i| {
+  atomic_add(&mut counts[key[i]], 1u32); })` accumulates into one or several `u32` or `i32` handles of the block at any
+  `u32` index. A target is touched only by `atomic_add` (`u32` or `i32`), `atomic_min` and `atomic_max` (`u32`) at
+  `&mut target[place]`; a read of a target is `GUST-E1008`, any other use, `atomic_exchange` and `atomic_compare_exchange`
+  included, is the new `GUST-E1027`, and any other form of the clause is the new `GUST-E1026`. A target persists from
+  frame to frame, so the author clears it with an in-place stage. The CPU twin equals the GPU over the whole target when
+  each cell receives one kind of operation and no atomic is steered by a bound old value; a stage that binds the old
+  value has set-level equality only. The gpu_ tests of the atomic stage passed on the Radeon 890M and the RTX 5090.
+- One buffer, two element types (m14.bzview): `GpuBuffer<T>::view_as::<U>()` and `GpuVec<T>::view_as::<U>()` return a
+  borrowed, `Copy` `GpuBufferView<U>` over the same bytes, for a store of whole `UVec4` elements into a `u32` buffer that
+  later stages read word by word, or the other way round. It binds as a `GpuBuffer<U>` does (typed call,
+  `BufferBinding::read_only_view` and `read_write_view`, staged graph) and may be written when its source may; to the
+  aliasing rule and the staged graph it is one buffer with its source. A source that is not a whole number of `U`, or an
+  element type whose layout stride differs from its Rust size, is the new `Error::BufferViewSize`; its `rule`
+  (`BufferViewRule::Tail` or `Stride`) says which. GPU only, with no CPU
+  twin and no host read or write through a view. Tested on the Radeon 890M and the RTX 5090.
+- Kernels can be created ahead of use (m14.bzpre): `HeadlessDevice::precompile(&[&KernelDescriptor])` runs the
+  device-level checks of a launch and creates each named kernel's shader module, layouts and pipeline in the device's
+  pipeline cache, in order, stopping at the first error with the earlier entries kept. A later dispatch of the same
+  descriptor, typed or batched, is a cache hit. The pipeline cache now keeps a second level by content (entry point,
+  source, parameters, workgroup size, shape, `requires` and artifact, compared in full): a descriptor at an address the
+  cache has not seen is looked up by content once and then aliased, so two copies of one descriptor are one entry
+  and `PipelineCacheStats::entries` counts kernels, not addresses. `precompile` returns one `Precompiled` per
+  descriptor: `PrecompileOutcome::Hit` or `Compiled`, and the CPU time the call took for it (`None` on `wasm32`). The
+  split variant of an oversized launch is
+  created only when named (`KernelDescriptor::split`). "Created" is the promise: a driver or a browser may defer part of
+  its own compile, so a short time does not prove the pipeline is fully built; bind groups are still made at use. There
+  is no warm submission, no `Batch` call and no CPU-device counterpart. A stage sealed over an empty extent still
+  compiles at its first non-empty frame. Tested on the Radeon 890M and the RTX 5090 (native), and in Chrome on the
+  Radeon 890M.
+- A scatter stage in a batch (m14.s2sc): `gpu_task!(count(n); CAP, scatter(&mut out, &mut other), |i| { out[dst[i]] =
+  rows[i]; })` stores at places its body computes, into one or several handles of the block. The stage is 1-D with no
+  result type; a store is `target[place] = value;` (any `u32` expression as the place), at most once on every path, and a
+  path may store any subset of the targets or none. A read of a target is `GUST-E1008`, a field or compound store or a
+  store in a loop is the new `GUST-E1025`, and any other form of the clause is the new `GUST-E1024`. Two invocations of
+  one run must not name the same slot: the CPU twin panics on a repeated slot, naming the stage, the target and the slot,
+  and on the GPU the winner of such a race is unspecified. `ScatterMut`, the type of a stage's target, is refused on a kernel
+  of a user's `#[gpu_module]` (`GUST-E1024`). The browser page (`web-batch-frames`) has a scatter stage too. Atomics at a
+  computed index are not part of this slice.
+- An indirect counted stage joins the frame's compute pass (m14.s2imerge): its args dispatch and its indirect dispatch
+  are recorded, in stage order, into the pass the plain stages share, so only a `pixel` call ends a run (this replaces
+  "an indirect counted stage and a `pixel` call keep their own passes" in the m14.onepassts and m14.onepass entries
+  below, which now hold for `pixel` alone). A count another stage wrote earlier in the frame reaches the args dispatch
+  and the indirect launch in order. At `FrameTiming::Passes` on a device with `TIMESTAMP_QUERY_INSIDE_PASSES` the stage
+  is stamped inside the shared pass, one entry from before its args dispatch to after its indirect dispatch (wgpu's own
+  validation dispatch for the indirect launch falls inside that entry); without the feature it is one pass of its own
+  holding both dispatches. The hidden `force_pass_per_dispatch` keeps the old form, two passes a stage. The bounded
+  launch, the browser and the CPU twin are unchanged. Checked on the Radeon 890M and the RTX 5090.
+- Frame timing in the browser (m14.ftweb): `FrameTiming::Frame` and `Passes` now compile and run on `wasm32`. Where the
+  browser grants `timestamp-query` a frame's `f.time()` resolves to the span and, at `Passes`, one entry per stage that
+  has a pass (pass boundaries only: WebGPU has no stamps inside passes); where it does not, the time is `Ok(None)` and
+  `batch.frame_timing()` is `None`, as before. The batch states a tick of 1 ns, and the browser quantizes the values
+  (measured 65536 ns on headless Chrome 158, Radeon 890M only; RTX 5090 pending), so a span is a multiple of that step
+  and a frame shorter than it can read as 0. The `DeviceTiming` handle of the macro-support types is an `Rc` on `wasm32` and stays an
+  `Arc` elsewhere. `cargo xtask check-web` runs it on the batch page, whose label now says `frame time read` or
+  `frame time absent`.
+- Whole struct rows through `compact` in a batch (m14.s2s2): there is no op over rows. `gust::compact` stays an op over
+  `u32` flags (built in a stage from a field); the rows are gathered by a counted stage through the indices,
+  `gpu_task!(count(n); CAP, |i| -> Row { rows[idx[i]] })`, or through any other index handle, one a stage built included.
+  The gather binds four storage buffers whatever the number of fields, and rows from the count on keep what the earlier
+  frame left. `gust::compact(&rows)` stays `GUST-E1022`, with a message that now names this form. A move of rows to a
+  computed place is a `scatter` stage, committed as the next slice (m14.s2sc). The browser page (`web-batch-frames`) and the precompiled app gather through an index built by a stage (a reversal), not through `compact`; that form is covered by the batch-basics tests, not by those two examples. The new tests ran on the Radeon 890M and the RTX 5090 (both counted launches).
+- A frame timed at `FrameTiming::Passes` is now the frame that runs untimed (m14.onepassts): on a device with
+  `TIMESTAMP_QUERY_INSIDE_PASSES` (`DeviceOptions::device_request` now asks for it where the adapter offers it) the
+  stages share compute passes as they do untimed and each stage's begin and end are timestamps inside the pass, so the
+  per-stage times of stages in a shared pass no longer include a pass boundary of their own (an indirect counted stage
+  and a `pixel` call keep their own passes, as untimed). A device without the feature (a browser device, or one a
+  caller opened without it) keeps a pass per stage at this level.
+- One compute pass for a batch of `grid` dispatches (m14.onepass): `dispatch_batch` and the frame path of a `gpu_batch!`
+  record the plain `grid` dispatches of neighbouring entries (stages, library ops, a bounded counted stage) in one
+  compute pass, in order, on by default; an indirect counted stage and a `pixel` call keep their own passes. A frame
+  timed at `Passes` keeps a compute pass per stage on a device that cannot stamp inside a pass (see the entry above),
+  so there its per-stage times include the pass boundary and can sum to more than the `Frame` span. New provided
+  `BatchDevice::frame_stages` and `frame_stages_timed` hooks (the default loops `frame_stage`).
+- `unsafe fn DeviceOptions::unchecked_kernels` and `ShaderChecks` (m14.pftrust1): a device-level opt-in that builds the
+  WGSL route's shader modules without wgpu's runtime checks (bounds, loop bounding, integer division guards), with the
+  safety contract in its `# Safety` section. The default stays checked; `HeadlessDevice::shader_checks` and
+  `DeviceOptions::shader_checks` report the setting. A device adopted with `HeadlessDevice::adopt` stays checked, the
+  SPIR-V route is unaffected and `wasm32` ignores the option. Measured on loop-heavy kernels on the RTX 5090 only;
+  no gain on the Radeon 890M.
+- A `HeadlessDevice` makes its timestamp query set and buffers at the first timed dispatch batch, or timed graph run
+  (m14.lazyts), not when it opens; an untimed device creates none, and the device times come back as before.
+- `DeviceOptions::with_storage_buffers(n)` (m14.lim-a, m14.lim-web) opens a device with `n` storage buffers per shader
+  stage instead of 8; off by default, and an adapter that offers fewer than `n` is `Error::DeviceLimit` at open. It
+  works in a browser too: the page asks for `n` and gets it where the browser's adapter offers it (16 measured in
+  Chrome 158 on two adapters; other browsers unmeasured), and a browser device opened without the option still has 8.
+- A `gpu_batch!` stage over the device's storage buffer limit is refused when the batch is built, and a device error
+  raised while a stage is built is now the new `batch::Error::StageDevice`, which names the batch and the stage (it was
+  `Error::Device`); the `DeviceLimit` text for storage buffers names both cures, rows of one struct or
+  `DeviceOptions::with_storage_buffers`.
+- A counted batch stage (m14.s2i, D278): `gpu_task!(count(n); capacity, |i| -> T { .. })` in a `gpu_batch!` runs over
+  the rows `0 .. min(n, capacity)` of a one-element `u32` handle `n` that a stage wrote (a result, the count of
+  `compact`, an in-place counter), with no readback; a count above the capacity is clamped, the rows from the count on
+  keep their values, and the CPU twin is equal over the whole buffer. The GPU launches it indirectly in the frame's one
+  submission (the grid is two-dimensional, so 65535 workgroups is no ceiling; a browser runs the same stage without the
+  indirect pass). A count that a resize remakes is zero, so the stage then runs zero rows. New codes `GUST-E1013` to
+  `GUST-E1015`.
+- Frame timing for a `gpu_batch!` (m14.pfft): `b.frame_timing(FrameTiming::Frame)` or `::Passes` in the build block
+  (default `Off`, which makes no timestamp object), `FrameRun::time()` returning a ticket-like `FrameTime` future of
+  `Option<FrameTimes>` (also reachable as `Submitted::frame_time`), and `Batch::frame_timing()` for the level and the
+  adapter's tick. The span runs from the begin of the frame's first pass to the end of its last, with the frame's upload
+  and ticket copies outside it; level `Passes` adds one entry per stage that has a pass. A batch on a device without
+  timestamp queries (the CPU twin, `wasm32`) gives `Ok(None)`. A frame that does not ask records no timestamp, resolve
+  or copy. Checked on the Radeon 890M and the RTX 5090.
+- Every batch entry point (`dispatch_batch`, `dispatch_batch_timed`, `submit_batch`, `encode_batch`,
+  `submit_batch_read`, `encode_batch_read`, and the stages of a `gpu_batch!` that hold several dispatches; m14.pfbg2):
+  consecutive dispatches of a batch that run the same kernel over exactly the same resources now share one bind group
+  instead of creating one per pass (a dispatch over an empty extent in between does not break the run). Results are
+  unchanged; an API trace of such a batch shows one bind group creation where it showed one per pass. Split launches
+  and any dispatch that differs in a kernel or a binding keep their own groups.
+- An in-place enum target in a batch stage (m14.s2e2d): `gpu_task!(&mut phase, |i| { phase[i] = .. })` over a
+  `Stage<Phase>` of a `#[derive(GpuEnum)]` enum. A load decodes the word and a store writes `e as u32`; a compound
+  assignment or an atomic on it is `GUST-E0122`. A host slice of enums now gets the general `GUST-E1005`.
+  `Batch::view` takes `T: Element` and returns `View<D, T::Word>`, so an enum handle gives a view of its `u32` words.
+- `#[derive(GpuEnum)]` and the `gust::GpuEnum` trait (m14.s2e2a): for a field-less `#[repr(u32)]` enum with literal or
+  implicit discriminants that fit in `u32`, the derive implements `from_word`, `to_word` and a validating
+  `TryFrom<u32>` (error `gust::EnumWordError`, which carries the word), each a `match` over the discriminants. The enum
+  must derive `Clone`, `Copy` and `PartialEq` itself (the supertraits of `GpuEnum` make rustc say so). Any other
+  shape is `GUST-E1011`.
+- An enum parameter and a `match` in a `gpu_batch!` stage (m14.s2e2b): `b.param::<Mode>(..)` with `Mode` deriving
+  `GpuEnum`, `frame.set(&mode, Mode::Curve)`, and `match mode.get() { .. }` in a stage body, equal to the host and
+  the CPU twin. `GpuEnum` implies `ParamType`; a missing derive names the fix.
+- An enum stored as the element of a batch's buffers (m14.s2e2c): `b.input::<Phase>(n)` and a stage typed `-> Phase`,
+  read in a stage body with `phase[i]` through a `match`. The host writes and reads `Phase` itself (`frame.write`,
+  `ticket`, `Blocking::read`) through the new `gust::batch::Element` trait, whose blanket impl keeps every `GpuPod`
+  element as it was; the device holds one `u32` word per element. A word that is no variant reads as the last variant
+  in a body, and `Error::InvalidEnum` names the lowest such index on the host read. The enum needs a variant whose word
+  is 0 (`GUST-E1012`). An enum operand of a library op is refused by name.
+  A struct of your own as `b.input::<Particle>(n)` inside a `gpu_batch!` block needs `#[derive(GpuStruct)]` (below);
+  with no derive, rustc names the type ("not a GPU enum or a GPU struct") with the derive to add, and also says
+  "cannot find macro `Particle` in this scope".
+- A struct stored as the element of a batch's buffers (m14.s2s, D279): `#[derive(GpuStruct)]` on a `#[repr(C)]` struct of
+  named scalar, vector and matrix fields with no implicit padding (anything else is refused at the derive) gives
+  `b.input::<Row>(n)`, a stage typed `-> Row`, and `rows[i].life`, `rows[i].life += x` and `rows[i] = Row { .. }` in a
+  stage body. The device holds the struct itself, so a batch of rows binds one storage buffer per element type instead
+  of one per column. A struct as a library op operand is `GUST-E1022`, as a `Param` type `GUST-E1023`, and as a count
+  `GUST-E1015`; an atomic on a field is `GUST-E0609` (the ruling said `GUST-E0122`). The struct must be declared or
+  imported at module level of the call.
+- `cargo xtask check-web` runs a second page, `examples/web-batch-frames` (m14.s2c): a `gpu_batch!` with `in_flight(2)`
+  in headless Chrome records and submits frame N+1 while frame N's ticket is still pending, then checks both frames and
+  a third one against the host computation exactly. Browser run only, on the adapter Chrome picks.
+- A batch can be resized between frames (m14.s2b part 1, kernel stages; Radeon 890M and RTX 5090):
+  `FrameRun::set` of a parameter that sizes an input or a stage (or a `Derived` value, new: `p.map(|v| -> T { .. })`
+  and `p.count()`) makes the new, zeroed buffers, prepares the stages that bind them again and, when the frame is
+  submitted or encoded, moves `Batch::generation`; no GPU pass counts anything. A `set` that would change a buffer the
+  frame already wrote or read is `Error::ShapeMismatch`. Library op stages follow a resize too (m14.s2b2;
+  both adapters): the op's plan for the new length is built inside the `set` and committed with the frame (a
+  refused frame keeps the old plan), the batch keeps the plans of the last two lengths per op stage, the outputs of `scan`
+  and `compact` follow their operand and move `Batch::generation`, and a length of zero runs the op's empty rule. The
+  frame after a `set` is one submission; the `set` may take submissions of its own. `Stage::shape` (macro support) is
+  gone: an in-place stage takes `&target` as its shape.
+- Reductions in a `gpu_batch!` (m14.s2f2c, D262): `gust::sum`, `sum_wrapping`, `min`, `max`, `reduce`, `count`, `scan`,
+  `scan_exclusive` and `let (idx, n) = gust::compact(&flags);` written as the whole init of a `let` in the build block,
+  each output a handle named by its `let`. They need a `gust-algo` dependency and the native `slang-runtime` build;
+  `GUST-E1009` (an op that is not a named `let` init) and `GUST-E1010` (no `gust-algo`) refuse the rest.
+- A stage of a `gpu_batch!` refuses a `bool` element (m14.s2e part 1): a `Stage<bool>` it reads or writes, or a
+  `bool` result type, is `GUST-E1004` with `u32` as the fix. `map`, `par_for!` and a stand-alone `gpu_task!` are
+  unchanged.
+- `HeadlessDevice::enumerate` and `enumerate_async` ask again when the adapter list is empty (three attempts, with
+  the pauses device creation uses), so a transient empty answer from wgpu's Vulkan enumeration no longer reads as
+  "no adapter" (m14.enumr). A machine or backend with no adapter still gets the empty list, about half a second
+  later on native; a retry that finds adapters logs one line to stderr.
+- Tests: a `map` over a struct with `Vec4` and `Mat4` fields and over a struct that holds it now runs on the GPU and
+  the CPU twin, every field compared (m14.mapw2; Radeon 890M, RTX 5090 pending). No behaviour change.
+- `map` takes and returns user structs (m14.mapw1, D221): write `#[gpu_fn]` on a function inside the
+  `#[gpu_module]` module that declares the struct and call `module::f::map(..)` (and `map_on`, `map_gpu`,
+  `map_async`, ..) with slices, arrays, `Broadcast` values or resident buffers of the struct. The GUST-E0716 error
+  for `#[gpu_fn]` inside a module is lifted.
+- A sealed batch of stages (m14.s2a2; frames in flight above one: the m14.s2c entry below). New in `gust-compute`:
+  `gpu_batch!("name", on(&device); in_flight(1); |b| { .. })` returns a `gust::Batch` and the handles of its block; a
+  frame is `begin().await`, `write`, `set`, `ticket`, `submit()` (one queue submission on the GPU device) and
+  `ticket.await`. New public names:
+  `gust::{Batch, FrameRun, Submitted, Ticket}` and, in `gust::batch`, `Builder`, `Stage`, `Param`, `StageInfo`,
+  `Report`, `D1`, `D2`, `Rank`, `IntoShape`, `ParamType`, `BoxFuture`, `Error` (with `NotInput` and `FrameLive`) and the
+  native `Blocking` (`dispatch()`, whose every `read` is a submission of its own). `in_flight` above 4 is GUST-E1005;
+  GUST-E1006 refuses a body or a place a batch stage does not take. Runs on `CpuDevice` and `HeadlessDevice`.
+- In the unpublished `gust-algo` (m14.s2f1, D259): owned `'static` plans (`reduce::ReducePlan`, `SumWrappingPlan`,
+  `scan::ScanPlan`, `compact::CountPlan`, `CompactPlan`) whose `append` takes borrowed operands of any
+  `record::Operand` and adds the dispatches to a `record::Sink`, with `Error::Length` for an operand of the wrong
+  length; `record::Recording`, built on them, records `sum`, `min`, `max`, `sum_wrapping`, `inclusive`, `exclusive`,
+  `count` and `indices` and runs them as one batch; `reduce::Op::identity`. Past `count`, a recorded `indices` is
+  unspecified after a rerun (only the immediate `compact::indices` promises zeros). The crate compiles for `wasm32`
+  under the `dev` profile only: the strict web profile refuses it, because its kernels need precompiled artifacts the
+  crate does not include yet, so nothing runs there (the immediate functions, `timed` and `evidence` are
+  native-only). Checked on the Radeon 890M only; RTX 5090: owed.
+- Frames in flight above one and the caller's encoder (m14.s2c, m14.s2a2e). `in_flight(n)` takes 1 to 4: `begin`
+  waits only when `n` frames are in flight, for the oldest; above 4 is GUST-E1005. `FrameRun::encode(&mut encoder)`
+  records a frame into the caller's encoder (`wgpu::CommandEncoder` on the GPU device) and
+  `Encoded::submitted(&token)` reports the caller's submission, which makes the tickets live; a ticket of a frame that
+  never ran resolves to `Error::NotSubmitted`. A batch has one set of buffers whatever `n` is (D258): an input or
+  parameter that a frame does not write or set holds the value of the last frame that reached the queue; a frame
+  recorded into a caller's encoder counts by its report (a reported frame's `set`s hold, a dropped frame's are
+  discarded). SB1p (frames per second of `in_flight(2)` against `in_flight(1)`): Radeon 890M 1.462 at 2^10 (likely
+  clock-bound), 1.292 at 2^16 and 0.997 at 2^20; RTX 5090 1.74 to 1.80 at 2^10, 1.81 to 1.91 at 2^16 and 0.96 to
+  1.02 at 2^20 (three runs, D269). One-machine figures, not a speed claim (D189). New public names: `gust::batch::Encoded`
+  and `gust::cpu::CpuEncoder`. Follow-up (m14.s2cf): a frame recorded into a caller's encoder records again only the
+  extent records of the stages whose parameters were set in it or left stale by an earlier such frame (a frame made by
+  `submit` clears the list; since m14.s2cs it is also cleared once the device says that the encoder of that frame or of
+  a later one ran), counted by a hidden counter for tests; the names of the eight CPU twin tests of the
+  frames-in-flight and encode scenarios, and of two for these follow-ups, are required by `check-cpu`, and xtask's
+  pin check now reads a package's `tests/` folder too; a dropped CPU frame whose submission failed after its records
+  ran also marks its parameters stale; the retirement of a staging buffer is counted on the GPU. Radeon 890M only;
+  RTX 5090 pending.
+- A caller reads a batch's buffers on the GPU through a stable view (m14.s2v, D261). New public names:
+  `gust::batch::View` (`buffer`, `len`, `is_empty`, `width`, `height`, `generation`), `Batch::view(&handle)` (an input
+  or a stage result the block returned; `Error::Foreign` and `Error::NotOutput` as for a ticket),
+  `Batch::generation()` (one counter per batch, `0` until a later slice replaces a buffer) and
+  `GpuBuffer::as_binding()` in `gust-compute-wgpu` (offset 0 and the live elements' bytes, never the size class; a
+  buffer of no element binds one zeroed placeholder element). A view is the batch's own buffer, so a bind group built
+  once serves every frame; keep the view and the batch alive as long as any bind group built over it (a bind group
+  does not keep the buffer's pool lease alive). What a pass sees follows the queue order of D258 (a pass recorded
+  after `FrameRun::encode` reads that frame, one recorded before it the frame before) and is documented, and a view is
+  to be bound as read-only storage (a documented rule, not a check). Verified on the Radeon 890M and the RTX 5090.
+- Groundwork for reductions in a batch (m14.s2f2a, D262): `HeadlessDevice::prepare_list` builds a batch stage
+  from a list of dispatches and `CpuDevice::prepare_fn` from a host step, and gust-algo's sum, min, max, reduce,
+  count, scan and compact plans can be recorded in a build block through hidden macro-support types. The
+  `gust::sum(..)` style forms arrive with the macro (s2f2c).
+- Core rules for reductions in a batch (m14.s2f2b, D262): `gust::batch::Error::Empty` is returned by `submit` and
+  `encode` before anything is encoded for a `min` or `max` over zero elements, a sum or a count over none writes its
+  identity and a scan over none records nothing; `batch.stages()` lists one entry per output of an op; and a later
+  stage that writes an op's output is refused at build with the new `Error::Overwrite`. Radeon 890M and RTX 5090.
+
+- Capture one GPU call and replay chosen invocations on the CPU twin (g2.cap). Every kernel with a twin gets a generated
+  `capture(&gpu, &call)` (test builds and `--cfg gust_dual`) returning a `gust::capture::Captured` with
+  `run_element(id)`, `run_until(id)` and `run_all()` (a call the device refuses is not captured);
+  new `DeviceOptions::capture` / `with_capture` lets read-only buffers be copied.
+  A replay reproduces the twin's order, not the GPU's schedule.
+
+- A batch can be recorded into the caller's command encoder (m14.encb, D251). New in `gust-compute-wgpu`:
+  `HeadlessDevice::encode_batch(&mut encoder, &dispatches)` records without submitting and
+  `EncodedJob::submitted(&index)` returns the job after the caller's `queue.submit`; `submit_batch_read` and
+  `encode_batch_read` run a batch and read one buffer back in one submission, with `uncleared_buffer` and `PendingRead`;
+  `gust_submissions()` counts GUST's own submissions. Radeon 890M only; the RTX 5090 run is pending.
+
+- A renderer can share GUST's device (m14.devshare.1, D247, D248). New in `gust-compute-wgpu`:
+  `HeadlessDevice::adopt(&adapter, device, queue, capabilities)` wraps a device the caller opened in its own
+  `wgpu::Instance`; `DeviceOptions::device_request(&adapter)` returns the `DeviceRequest` (features and limits) that
+  GUST's own open asks for, to merge your own into; `set_default_device(handle)` makes a shared handle the default
+  device; `gust_wgpu::wgpu` re-exports the wgpu behind the handles. New errors: `MissingFeatures`, `AdapterMismatch` and
+  `DefaultDeviceCapability`. The text of `DefaultDeviceOpened` and of the launch refusal of a missing capability changed
+  to name `set_default_device` and `adopt`. Radeon 890M only; the RTX 5090 run is pending.
+
+- A `gpu_task!` submit is one queue submission on the GPU device (m14.taskone, D251): the dispatch, the clear of a
+  recycled output and the read-back copy share one command buffer, through a new provided method of the `MapHost`
+  device trait that `HeadlessDevice` overrides (an empty captured slice on a recycled pool buffer is still cleared
+  in a submission of its own, in a task that is then refused). Radeon 890M only; the RTX 5090 run is pending.
+
+- Added `gpu_task!`, a stage written at the call site and run as a free task: a 1-D, 2-D or in-place stage over host
+  slices and scalars, returned as a `gust::task::Task` with `submit()` (an asynchronous read-back) and `dispatch()`.
+  The example `task-basics` and the diagnostics GUST-E1001, E1002, E1003, E1007 and E1008 go with it (m14.s2a1).
+
+- The pinned Slang is now 2026.22.1 (`cargo gust slang install` fetches it; run `cargo gust build` again for a committed
+  artifact set). Two emitted differences: float and signed-integer vector negation is `-a` instead of `0 - a`, and a
+  constant out-of-range float-to-integer cast folds at compile time to another value than before (m13.pin2221).
+- Renamed the attribute: `#[gpu]` on an inline module is now `#[gpu_module]` and `#[gpu]` on a free function (the
+  element-wise map) is now `#[gpu_fn]`, with the same arguments (`route`, `crate`) and behaviour. `gust::gpu` is no
+  longer exported and there is no alias. `#[gpu_module]` on a function, or `#[gpu_fn]` on a module or any other item,
+  is `GUST-E0702` and the message names the attribute that fits. The generated Slang is unchanged (m14.rename,
+  D237, D243).
+- Added `#[pad]` for a struct of a `#[gpu_module]` module that a uniform reaches: `#[gpu_module]` inserts the `f32`
+  padding fields `_pad0`, `_pad1`, ... of its constant-buffer layout and generates `new(<your fields>)`; a misplaced
+  `#[pad]` is the new `GUST-E0219`, and an unmarked struct keeps `GUST-E0209` (m14.pad, D239).
+
 ## 0.2.0
 
-0.2.0 will be the first public release of GUST (D177). It is not published yet: the release waits for the owner's
-review of the whole project (milestone M11; D189, D198). A 0.1.0 was prepared on the branch `release/0.1` and was never
-published: it has no tag and is not on crates.io, so there is nothing to upgrade from, and a reader who meets 0.2.0 on
-crates.io can skip "Changed, and may break code written for the unpublished 0.1.0 line" and "Compatibility with the
+Nothing here has been published, and no release is planned yet: D226 abandoned the 0.1 and 0.2 plans, and releases
+wait for maturity (the hold of D189 and D199 stays). Older sentences below that say 0.2.0 will be the first public
+release, or wait for it to reach crates.io, record the plan of their time and are superseded by D226.
+A 0.1.0 was prepared on the branch `release/0.1` and was never
+published: it has no tag and is not on crates.io, so there is nothing to upgrade from, and a reader of a future first
+release can skip "Changed, and may break code written for the unpublished 0.1.0 line" and "Compatibility with the
 unpublished 0.1.0 line" below. Those two parts are kept for this repository's own fixtures and for anyone who built
 from `release/0.1`. This list describes `main` as of the M10 close: what the milestones M8, M9 and M10 merged. No
 release commit exists yet, and the semver report below will be rerun on the commit that is published.
@@ -52,9 +513,134 @@ proof.
     shipped build: a precompiled artifact keeps its WGSL, and a build with the `native` or `web` profile (which has no
     run-time compiler) stays on the WGSL route and meets the defect where the pattern occurs. The route has its own
     documented result differences (SEMANTICS section 15).
+- **An NVIDIA driver defect ends some float-compare loops at the wrong iteration** (m11.ld; observed on one device
+  only: an NVIDIA GeForce RTX 5090 through Vulkan, driver 610.88). In a loop with a constant bound whose exit is a
+  `break` on a float comparison, a `<` break due after iteration 128 is taken at 128, and an `==` break due at
+  iteration 128 or later never runs. The SPIR-V route (`spirv-route`) shows the same values; the AMD Radeon 890M
+  computes Rust's values. GUST does not refuse or rewrite the form (D39); a done flag or an integer exit avoids it,
+  and GUST's own `rem_euclid` helper uses a flag since m11.fm. The GPU test `driver_sentinel` expects these values
+  on that device, so a driver change fails it. Details: [SEMANTICS](docs/SEMANTICS.md), section 7.
 
 ### Added
 
+- The old value of `atomic_add` in kernels (m11.fetch, D203): `let old = atomic_add(&mut c[i], v);` binds the value
+  the cell held before this invocation's add (`u32`, `i32`; only as the whole initializer of a `let`). The other
+  atomics, and `atomic_add` in any other position, stay `GUST-E0606`.
+- `HeadlessDevice::wgpu_device` and `HeadlessDevice::wgpu_queue` (m11.handoff): the device and queue behind a
+  `HeadlessDevice`, an advanced escape hatch like `GpuBuffer::as_wgpu_buffer`, so a caller's own wgpu pass can read a
+  GUST buffer on the same queue without a readback (example `examples/buffer-handoff`).
+- User names spelled like Slang's texture and sampler types (m11.tx, D204): a struct, global or kernel parameter
+  named `RWTexture2D`, `WTexture2D` or `SamplerState`, and a global or kernel parameter named `Texture2D`, is
+  renamed in the emitted Slang
+  (`__gust_r_SamplerState`); before, slangc refused the module. A program that uses one of those names gets new
+  emitted text and a new artifact content key. A struct named `Texture2D` or `Sampler` stays `GUST-E0736`.
+- Module-level `const` items in a `#[gpu]` module (m11.g3, D205): `const NAME: T = <literal>;` with `T` one of `u32`,
+  `i32`, `f32` and `bool` is shared by every kernel, helper, method and closure of the module and by the host; it
+  lowers to a `static const` line and nothing is evaluated. Other forms, and a const whose name is also a type,
+  method, field or prelude name of the module or is used as a binding pattern, are the new `GUST-E0127`.
+- Constant expressions in module-level `const` items (m11.cexpr, D210): an initializer may combine literals and
+  earlier consts of the module (`u32` and `i32` arithmetic, bit operators and shifts; `f32` `+ - * /` and negation;
+  `bool` `! && ||`). rustc and slangc compile the same expression; nothing is evaluated by the macro. GPU
+  checks: Radeon 890M and RTX 5090.
+- Module-level array constants (m12.carr): `const NAME: [T; N] = [e0, e1, ..];` with `T` one of `u32`, `i32`, `f32`,
+  `bool` and `N` a literal from 1 to 256 lowers to one `static const` array line per kernel and is read as `NAME[i]` or
+  `NAME.len()`; a whole-array use, a store, a nested array and other element types are `GUST-E0127`.
+- Differential test format 14 (m11.dt2): the generated programs gain scalar math methods and module constants,
+  and a batch is 17 programs per seed (136 for the 8 default seeds). Under `--shapes grid,pixel` 104 of the 136
+  also run as `pixel`; the other 32 stay `grid`-only for the reasons the classifier reports (an unrecognised construct,
+  a write at another index, a use of an output).
+- Launches past the per-dimension workgroup limit run (m11.g4b, D208): a `grid` launch whose workgroup count on an
+  axis exceeds `max_compute_workgroups_per_dimension` is split by the host into pieces (at most
+  `MAX_SPLIT_DISPATCHES`, 4096) in one compute pass, and every invocation runs once with the ids of an unsplit
+  launch, so `id` stays the global index and kernels need no edit. Graphs, the deprecated `dispatch_f32`/`_u32`,
+  pixel kernels, hand-built descriptors without a macro-made variant and builds without run-time compilation
+  (precompiled-only, the browser) keep `DeviceLimit`; the 2^32 invocation cap is unchanged.
+- Split launches in precompiled-only builds (m11.psplit-a, D209, D214): `cargo gust build` and `bless` also write a
+  precompiled pair for the split form of each `grid` kernel, keyed on its own Slang text and named in the manifest
+  by an optional `split_of` (manifest schema 4; kernel records schema 5). A launch past the per-dimension limit then
+  runs that artifact after the usual identity check; with neither it nor a run-time compiler it is still refused
+  with `DeviceLimit`. A crate with no `grid` GPU kernel keeps its manifest bytes; the committed artifact sets were
+  re-blessed with split entries added and no existing artifact changed, and older schemas still load. The browser
+  half is m11.web (below). The split launch test ran on the Radeon 890M and, in the full Gpu suite, on the RTX 5090;
+  the precompiled half has no RTX 5090 record.
+- budget-kit rows (m11.kit3): W4 binning with the scatter (count, scan, and placement by the old value of
+  `atomic_add`, checked per cell against a host counting sort) and W7, a sustained composite step with its GPU
+  median, p95 and maximum and two host-side costs (the blocking timed batch, the return of `submit_batch`).
+- Example `mc-histogram` (m11.mc): hash-sampled points deposited into a fixed-point histogram with `atomic_add`
+  (bit-equal on the host reference, the twin and the GPU), a density through the map API, and diffusion steps with
+  `rem_euclid` and `mul_add` checked within a bound derived from the GPU model of SEMANTICS; its large run is a
+  launch the host splits.
+- Example `field-relax` (m11.field): three scalar fields relax on one wrapping grid, each with its own spread and
+  keep factor from one `Uniform` struct, checked within a per-step bound derived from the GPU model of SEMANTICS
+  (one step and sixteen steps), plus an exact `u32` channel that conserves its sum (bit-equal on the host
+  reference, the twin and the GPU). Its grid constants are constant expressions of the side. Radeon 890M and RTX 5090.
+- Example `cell-bins` (m11.bins): a reusable binning of elements by grid cell (count with `atomic_add`, an
+  exclusive scan into a kept buffer with `gust_algo::scan::exclusive_into`, scatter by the old value of a cursor).
+  The set of elements of each cell is exact; their order inside a cell is unspecified on the GPU. Checked per cell
+  as sets against a host counting sort, on the twin and the GPU. Radeon 890M and RTX 5090.
+- Example `walker-steer` (m11.steer): walkers sense a `u32` field ahead in three headings, turn toward the largest
+  (a stated tie rule, and a hash-chosen turn with a set probability), move one wrapping cell and deposit with
+  `atomic_add`; a cell kernel then relaxes the field by a shift. All integer: host reference, twin and GPU are
+  bit-equal after every step, with a proven `u32` bound. Radeon 890M and RTX 5090.
+- Example `walker-transport` (m11.transport): one composite step of the three pieces above on one grid (bins of
+  walkers by cell, a walk step with a crowding rule that reads the bin counts, an exact spread of the field and a
+  cleared deposit; four stages, the bins stage dispatching clear, count, scan and scatter), 24 steps, all integer:
+  host reference, twin and GPU are bit-equal after every step (field, walkers and the per-cell bin counts; the walkers
+  grouped by cell are equal per cell as sets after sorting), with a proven `u32` bound. Radeon 890M and RTX 5090.
+- Example `walker-life` (m11.life): walkers that move, lose energy, retire and spawn children, kept dense in their
+  buffers by an exclusive scan of per-walker counts and a compaction kernel (no atomic append, so the order of
+  spawned walkers does not depend on scheduling; the population is clamped at the capacity by slot). Host
+  reference, twin and GPU are bit-equal after every step. Radeon 890M and RTX 5090.
+- The portable floor covers every kernel form (m11.floor): a crate with `limits = "portable"` now gets GUST-E0746
+  for the kernel of a `#[gpu]` function and of a `par_for!` call too, not only for `#[kernel]` items of a `#[gpu]`
+  module. Crates without the setting are unchanged.
+- budget-kit row W8 (m11.kit4): a whole step (diffuse, step, binning with the scatter, a deposit folded into the
+  field, retire, a scan of alive flags, compaction and spawn) as one timed scope, checked against a host model
+  including a step where the capacity clamps; the note lists the storage buffers each kernel binds.
+- budget-kit cost split (m11.cost): W8's note gives the GPU time per batch and per kernel, and rows W8a-W8d
+  time the step without bins, with coarser bins, with one fused particle kernel and with the lifecycle every 4th
+  step.
+- One error for a refused `#[gpu]` module (m11.diag): when the macro refuses a module, the structs it hands back
+  keep the `Clone`, `Copy` and `GpuPod` impls a successful expansion adds (where no impl was written by hand and every
+  field is a known `Copy` type), so host code that uploads one of them no longer adds a misleading E0277 "not a GUST
+  GPU POD type" next to the GUST error. `GUST-E0811` now shows a typed binding (`let a: [u32; 3] = [1, 2, 3];`).
+- `if`/`else` as the whole initializer of a `let` (m12.ifx): `let w: u32 = if c { a } else if d { b } else { e };`
+  (typed, or untyped when a branch tail shows the type) lowers to a local declared before the `if` and assigned in
+  each branch, so the condition is evaluated once and exactly one branch runs. Scalar (`bool`, `i32`, `u32`, `f32`)
+  and vector values only; an `if` without `else`, an `if let`, an `if` anywhere but the whole initializer of a `let`,
+  and an array, struct or matrix value stay `GUST-E0811`.
+- An untyped value `match` (m13.matchu): `let x = match e { 0 => 1u32, _ => 2u32 };` takes its type from an arm by the
+  rule of an untyped value `if`, and lowers as the typed form does. When no arm shows a type, it stays `GUST-E0419`
+  and the message names the typed form.
+- Example event-drain (m11.events): a bounded GPU-to-host event queue that the host drains late, without
+  blocking the frame.
+- The browser page of web-vector-add (m11.web) runs a launch past a lowered workgroup limit from the split
+  artifact, and reports the fallback as `DeviceLimit` with the per-dimension limit; `check-web` checks both.
+- `KernelDescriptor::split` (m11.g4a, D208): every GPU `grid` kernel carries a split variant, compiled only when used,
+  with one hidden launch-base uniform that its entry point adds to the invocation id. It is the ground for launches
+  past the per-dimension workgroup limit (used by the host since m11.g4b). The kernel's own Slang,
+  bindings, content key and artifacts do not change.
+- `mul_add`, `hypot` and integer `pow` in compute kernels (m11.math3, D205): `a.mul_add(b, c)` lowers to `fma` (a
+  driver may fuse it or not; judged by the bound of the unfused evaluation, D39), `x.hypot(y)` to a scaled helper
+  (bound 22 ULP; infinite, NaN and subnormal operands are outside the domain) and `b.pow(e)` on `u32` and `i32` to a
+  square-and-multiply helper (exact inside the no-overflow domain). The three names are now reserved as method names
+  (`GUST-E0328`), so a struct method named `pow`, `hypot` or `mul_add` in a `#[gpu]` module is refused, and a user
+  name `fma` is renamed in the emitted Slang (`__gust_r_fma`, a new artifact content key for a program that has one).
+- More math methods for compute kernels (m11.math2): `round` (half-way cases away from zero), `signum` (`f32` and
+  `i32`), `to_radians`, `to_degrees`, `asin`, `acos` and `rem_euclid` (`f32`, `i32`, `u32`). `round`, `signum` and
+  `rem_euclid` lower to `__gust_`-prefixed helpers defined only in a module that calls them. The seven names are
+  reserved as method names (`GUST-E0328`), and an unsuffixed integer literal operand of `rem_euclid` is `GUST-E0326`.
+  A user helper, local or parameter named `asin` or `acos` is renamed in the emitted Slang (`__gust_r_asin`), so a
+  program that uses one of those names gets new emitted text and a new artifact content key. `hypot`, `mul_add` and integer `pow` came in m11.math3. The `f32` `rem_euclid` helper ends its halving loop by a
+  flag, not by a float-compare `break` (m11.fm): on the RTX 5090 with NVIDIA driver 610.88 that form ran a loop of
+  more than 128 steps the wrong number of times, so remainders of large quotients were wrong.
+- `gust_algo::dispatch_batch_in_scope` (m11.scope; in the unpublished `gust-algo`): dispatches a caller's own batch
+  and counts it in the enclosing `timed` scope.
+- `gust_algo::scan::exclusive_into` and `inclusive_into` (m11.fric1b; in the unpublished `gust-algo`): a scan into
+  an output buffer the caller owns, so a caller that scans every step need not allocate the result per step (each call
+  still builds its schedule, calls and host-side values, and a cold device pool can allocate the scan's temporaries);
+  `exclusive` and `inclusive` now allocate and call them. A wrong output length is the new `Error::Length` (`Error` is
+  `#[non_exhaustive]`), refused before any dispatch.
 - `#[gpu(crate = <path>)]` and the `crate(<path>);` clause of `par_for!` (audit S6, D48): for a crate that reaches
   `gust` through another crate's `pub use gust;`, the macro rewrites the `::gust::` paths of its output to the given
   path (`::inner::gust`). `::gust_wgpu` stays literal, so the function form and `par_for!` still need a direct
@@ -330,7 +916,16 @@ code built from that branch and to this repository's fixtures; code written for 
   Rust spelling again. Measured on slangc 2026.22 for `interface` and `extension`: as a local, field, helper,
   parameter or struct on its own the word compiles, and a user struct, helper or global of that name placed before an
   emitted `interface` or `extension` fails (E20001); the rename removes that. Not measured: how many 0.1.0 modules use
-  such a name (no example of this repository does; the tests that use one are the renaming's own).
+  such a name (no example of this repository does; the tests that use one are the renaming's own). The same table now
+  also holds the 18 scalar math intrinsics the float math methods emit (`abs`, `atan`, `atan2`, `ceil`, `clamp`, `cos`,
+  `exp`, `exp2`, `floor`, `log`, `log2`, `max`, `min`, `pow`, `sin`, `sqrt`, `tan`, `trunc`) and the other Slang
+  intrinsics the emitter writes unqualified (`asint`, `asuint`, `countbits`, `GroupMemoryBarrierWithGroupSync` and
+  `WaveActiveAllTrue`, `WaveActiveAnyTrue`, `WaveActiveBallot`, `WaveActiveBitAnd`, `WaveActiveBitOr`,
+  `WaveActiveBitXor`, `WaveActiveMax`, `WaveActiveMin`, `WaveActiveProduct`, `WaveActiveSum`, `WaveBroadcastLaneAt`,
+  `WaveGetLaneCount`, `WaveGetLaneIndex`, `WavePrefixProduct`, `WavePrefixSum`, `WaveReadLaneAt`,
+  `WaveReadLaneFirst`, `WaveShuffle`), so a user local, parameter or helper of one of these names no longer captures
+  the emitted call. A program with such a name now gets different emitted text and a different artifact content key
+  (a program without one is unchanged); run `cargo gust build` again and commit `gust-artifacts/`.
 - **B5: the record structs and `Route` of `gust-compute-wgpu` are `#[non_exhaustive]`** (m10.api2a.1, W8 and W13).
   `PipelineCacheStats`, `PoolStats`, `DispatchTiming`, `TransferTiming`, `GrowthRecord`, `TransferRecord`, `RouteEvent`
   and the enum `Route`. A struct literal or a struct update of one of the structs no longer compiles outside the crate,

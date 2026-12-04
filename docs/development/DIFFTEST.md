@@ -5,12 +5,14 @@ runner `difftest-run`), m5.c1c (the shrinker), m6.d (vectors and matrices, DIFFT
 file carries the build's capabilities, DIFFTEST_FORMAT 7; the program space is the one of format 6) and m9.d1a (module
 structs with methods, DIFFTEST_FORMAT 8) and m9.d1b (enums and statement `match`, DIFFTEST_FORMAT 9) and m9.d1c (the
 value-form `match`, integer patterns and tuples, DIFFTEST_FORMAT 10) and m9.d1d (arrays, DIFFTEST_FORMAT 11) and
-m9.d1e (non-capturing closures, DIFFTEST_FORMAT 12) and m9.d2 (traits and generic helpers, DIFFTEST_FORMAT 13). The crate generates integer, boolean and `f32`
-kernels from a seed, and (since format 6) kernels that compute with the `gust::math` vectors and matrices as locals and
+m9.d1e (non-capturing closures, DIFFTEST_FORMAT 12) and m9.d2 (traits and generic helpers, DIFFTEST_FORMAT 13) and
+m11.dt2 (scalar math methods and module constants, DIFFTEST_FORMAT 14) and
+m14.rename (the emitted modules say `#[gust::gpu_module]`, DIFFTEST_FORMAT 15). The crate generates integer, boolean and
+`f32` kernels from a seed, and (since format 6) kernels that compute with the `gust::math` vectors and matrices as locals and
 intermediates (buffers and results stay scalar), and (since format 8) integer kernels that call methods of module
 structs, evaluates them with an independent
 interpreter that tracks the defined domain (and, for floats, an interval of every value a conforming WGSL implementation
-may hold), writes them as a `#[gust::gpu]` crate, and `difftest-run` builds a batch of them, runs every program on the
+may hold), writes them as a `#[gust::gpu_module]` crate, and `difftest-run` builds a batch of them, runs every program on the
 interpreter, the CPU twin and the GPU, and reports what disagreed. The crate itself is std only and has no GPU code: the
 GPU code lives in the generated run crate, which depends on `gust-compute` and `gust-compute-wgpu` (library names `gust`
 and `gust_wgpu`). `difftest-run --shrink` reduces one failing program (local use only; see Shrinking). A unit test is
@@ -47,7 +49,7 @@ Types `u32`, `i32`, `bool`, and (since format 2) `f32`. One to three read-only i
   of two, masks), locals, `i`, `a[i]` and other in-bounds reads (`a[(e) % a.len()]`, `a[a.len() - 1 - i]`),
   `+ - * / % & | ^ << >>`, unary `-` (`i32` only) and `!`, comparisons, `&&`, `||`, and `as` between `u32` and `i32`.
   The right operand of a shift is always `u32`. `bool as u32` is not generated (ARCHITECTURE.md: it is unproven).
-- A divisor is never a literal zero, in any branch: the `#[gpu]` validator rejects `DivisionByLiteralZero` even where
+- A divisor is never a literal zero, in any branch: the `#[gpu_module]` validator rejects `DivisionByLiteralZero` even where
   no input reaches (a test scans 20000 decoded programs for one). An all-ones divisor (`-1` for `i32`) is biased in,
   and then the dividend is often a plain read of an `i32` input, so that `i32::MIN / -1` is reached; seed 1 of the
   corpus discards one program for it (at format 2 it was seed 2, twice). Over seeds 1 to 300 the discard fired in 23
@@ -149,10 +151,10 @@ tuples, arrays, closures) extends the space in its own small slice and bumps the
   `&mut self` call in a `for` bound. Everything else `ast::Check` accepts is generated.
 - A test compiles the method space of seeds 1 to 12 (the 16 method-space programs of each seed, 192 in all; the 36 of them
   that a batch keeps are among them, the batch programs of the other seeds are only compiled by a `check-difftest` run)
-  through `#[gust::gpu]` and rustc (`method_programs_compile_through_the_macro_without_a_gust_diagnostic`), and fails on
+  through `#[gust::gpu_module]` and rustc (`method_programs_compile_through_the_macro_without_a_gust_diagnostic`), and fails on
   any `[GUST-E` diagnostic or rustc error. Its first run found E0810 and the `bool` field; the generator now avoids both.
 
-**The interpreter's order rules** (`interp.rs`, written from the Rust Reference, not from the emitted Slang; a struct is
+**The interpreter's order rules** (`interp/`, written from the Rust Reference, not from the emitted Slang; a struct is
 a flat vector of its scalar components, a call keeps a stack of receivers):
 
 - `place = value`: the value first, then the store. `place op= value` on primitives: the value first, then the place is
@@ -354,7 +356,7 @@ to older programs in a batch are the cut: one float program fewer, one enum prog
 (D163); an order difference is never a D39 note.
 
 **Program space** (`Space::Value`, attempts from `VALUE_ATTEMPT_BASE` = 4 000 000; the enum space plus the value forms).
-- The value `match` is written only as a typed `let` initialiser (E0419). It matches on an enum (variable, call or variant
+- The value `match` is written only as a typed `let` initialiser (the macro also takes an untyped one when an arm shows the type; the generator does not write it). It matches on an enum (variable, call or variant
   path, E0515) or on an integer with literal patterns: `u32` or `i32` literals, `|` groups, each value once, a final `_`
   (E0521), no `i32::MIN` pattern. Arms are an expression, a block that ends in an expression, a nested value `match`, or
   (in helpers) a block that ends in `return`. A helper that returns from an arm carries the per-function
@@ -366,7 +368,7 @@ to older programs in a batch are the cut: one float program fewer, one enum prog
   only structs with scalar fields appear. An unannotated destructuring never has an enum element (it would not be tracked).
 - Never generated: tuple comparison (E0213), a tuple in a field or a buffer (E0212), a tuple `match` scrutinee (E0515),
   `_` or nested destructuring patterns (E0319), a 1-element tuple or one of more than eight, an unsuffixed integer literal
-  in a tuple literal (E0326), a value `match` outside a typed `let`, a name with a reserved prefix.
+  in a tuple literal (E0326), a value `match` outside a `let` initializer, a name with a reserved prefix.
 - A value program without a value form is discarded as `no-value` (a new class beside `no-call`).
 
 **Interpreter** (from the Rust Reference, not from the emitted Slang): a tuple literal evaluates its elements left to
@@ -674,7 +676,7 @@ Slang passes a parameter as a read-only value, so even a `mut` parameter is no `
 reports it, and rustc then reports a cascade of E0382 moves on the unexpanded module, which first looked like a second
 problem). The generator keeps struct parameters out of the `&mut self` receiver roots (`forbid`) and calls `&self` and
 by-value methods on them; their fields may still be written. All 192 closure programs of seeds 1 to 12 compile through
-`#[gust::gpu]` and rustc with no `[GUST-E` diagnostic (`closure_programs_compile_through_the_macro_without_a_gust_diagnostic`).
+`#[gust::gpu_module]` and rustc with no `[GUST-E` diagnostic (`closure_programs_compile_through_the_macro_without_a_gust_diagnostic`).
 
 **Interpreter rules** (Rust Reference, not the emitted Slang). The arguments of a call are evaluated left to right,
 each fully, before the body; parameters are bound by value (an array or struct argument is copied, so a callee that
@@ -761,7 +763,7 @@ of seeds 1 to 4 is pinned as format 12 and `seeds.txt` is regenerated. `xtask`: 
 
 ## The domain filter
 
-The interpreter (`interp.rs`) evaluates the AST with checked operations, in Rust's evaluation order and with
+The interpreter (`interp/`) evaluates the AST with checked operations, in Rust's evaluation order and with
 short-circuiting `&&`/`||`. It reports the first of these, which are the integer conditions of D38 and
 [SEMANTICS](../SEMANTICS.md) section 3 (items 1 to 3 and 6):
 
@@ -811,7 +813,7 @@ program that reads no input buffer is discarded as `no-input-read` (it would be 
 ## Float rules (v1, the exact-interval subset)
 
 The integer filter is exact: inside the domain all three parties agree bit for bit. Floats are not, so the oracle for
-a float program is an interval, not a value (R1-4 of the M5 plan). `float.rs` holds the arithmetic and `interp.rs`
+a float program is an interval, not a value (R1-4 of the M5 plan). `float.rs` holds the arithmetic and `interp/`
 applies it. For every float intermediate the interpreter carries the `f32` reference value (the written order, round to
 nearest even, which is what the CPU twin computes) and an `f64` interval that must contain every value a conforming
 WGSL implementation may hold for it. Numbers (`2^-50`, `2^-100`, ...) are the oracle's own choices, deliberately coarse;
@@ -829,7 +831,7 @@ the line numbers are `docs/SEMANTICS.md` and the section numbers are the WGSL sp
 | Every float intermediate must be exactly `[0, 0]` or inside `+-[2^-100, 2^100]` on one side of zero. Then no subnormal (which an implementation may flush) and no infinity or NaN (indeterminate) occurs on any party, and an interval that straddles zero is refused. | SEMANTICS.md:199; WGSL 15.7.2 |
 | The relative width of the output interval must be at most `2^-10`; a wider one is "unboundable", because the comparison would not mean anything. | R1-4 (a choice of this oracle) |
 | Float `%`, `bool` buffers, and inputs outside the bounded set (magnitudes in `[2^-20, 2^20]` or exactly zero, no negative zero) are never generated. | SEMANTICS.md:198 (float `%` has no stated bound) |
-| Vectors and matrices (format 6): every component is a float intermediate under the rows above. A component-wise `+ - * /` is the scalar operation per component. `dot` of `N` components, `(m * v)[i]` and `(m * m)[i][j]` are a sum of `N` products composed in the twin's written order, so they are one `+` chain of `N` product terms: widened by `N - 1` roundings of `S'` (the rule above), where each product is itself within 1 ULP of its exact value. A GPU that fuses (`fma`) or regroups inside the sum stays inside that interval, as for a scalar chain; there is no separate bound for vectors, the chain rule is the bound. The 4-term limit on an aggregate `+`/`-` chain (`fit_chain` in `generator.rs`) is a cap of the generator, not part of the bound: `dot` counts as one term there, so `a.dot(b) + c.dot(d)` is an 8-product chain, which is still sound because `Fl` joins the chains. | SEMANTICS.md:193, 194 and section 4 "Vectors and matrices"; WGSL 15.7.5 |
+| Vectors and matrices (format 6): every component is a float intermediate under the rows above. A component-wise `+ - * /` is the scalar operation per component. `dot` of `N` components, `(m * v)[i]` and `(m * m)[i][j]` are a sum of `N` products composed in the twin's written order, so they are one `+` chain of `N` product terms: widened by `N - 1` roundings of `S'` (the rule above), where each product is itself within 1 ULP of its exact value. A GPU that fuses (`fma`) or regroups inside the sum stays inside that interval, as for a scalar chain; there is no separate bound for vectors, the chain rule is the bound. The 4-term limit on an aggregate `+`/`-` chain (`fit_chain` in `generator/scalar.rs`) is a cap of the generator, not part of the bound: `dot` counts as one term there, so `a.dot(b) + c.dot(d)` is an 8-product chain, which is still sound because `Fl` joins the chains. | SEMANTICS.md:193, 194 and section 4 "Vectors and matrices"; WGSL 15.7.5 |
 
 Discard labels of the float rules, counted per seed beside the integer ones in `seeds.txt`:
 
@@ -863,7 +865,7 @@ against an adversarial CPU model, not against hardware.
 ## Seeds and the format stamp
 
 A program is a pure function of `(seed, attempt)`: `prng.rs` (xorshift64* seeded through SplitMix64) writes 4096 bytes,
-and `generator.rs` decodes them into the AST; bytes past the end read as zero, which selects the first option of every
+and `generator/` decodes them into the AST; bytes past the end read as zero, which selects the first option of every
 choice, so a truncated stream is still a valid, smaller program (the last pass of the shrinker relies on that).
 `generate_batch` walks attempts 0, 1, 2, ... and keeps the in-domain programs until it has seven (the float space), then
 walks attempts 1 000 000, 1 000 001, ... of the vector space until it has four more, then attempts 2 000 000, ... of the
@@ -872,12 +874,12 @@ method space until it has two more, then attempts 3 000 000, ... of the enum spa
 `Batch.method_attempts` and `Batch.method_discarded` count the second and third walks apart, and `difftest-gen stats
 SEEDS` prints them). Before format 8 it kept ten float and six vector programs, before format 6 sixteen float programs.
 
-`seeds.txt` pins seeds 1 to 8 (R1-13: 8 seeds, 16 programs each, 128 programs): per line `seed programs discarded
+`seeds.txt` pins seeds 1 to 8 (R1-13: 8 seeds, 17 programs each, 136 programs): per line `seed programs discarded
 reason=count... hash=`, where the hash is FNV-1a 64 of the emitted `src/lib.rs` followed by the input data of every
 program (type name, length and the 32-bit patterns, little endian), because the data is not part of the emitted text.
 The test `corpus::tests::the_committed_corpus_is_what_the_generator_decodes_today` regenerates the file and fails on
-any difference. A change to `prng.rs`, `generator.rs`, `ast.rs` or `emit.rs` that alters a line is
-either a bug or a deliberate format change: bump `DIFFTEST_FORMAT` (`generator.rs`; it is stamped into every emitted
+any difference. A change to `prng.rs`, `generator/`, `ast/` or `emit.rs` that alters a line is
+either a bug or a deliberate format change: bump `DIFFTEST_FORMAT` (`generator/mod.rs`; it is stamped into every emitted
 crate and `seeds.txt`) and regenerate with `cargo run --locked --bin difftest-gen -- seeds 1 8 > seeds.txt`. Do not
 regenerate to make a test pass without deciding which of the two it is.
 
@@ -970,7 +972,7 @@ them in the method space (209 method attempts: `overflow` 80, `static` 51, `no-c
 
 ## The emitter
 
-`emit.rs` writes `src/lib.rs` (one documented `#[gust::gpu] pub mod s<seed>_a<attempt>` per program with the kernel
+`emit.rs` writes `src/lib.rs` (one documented `#[gust::gpu_module] pub mod s<seed>_a<attempt>` per program with the kernel
 `k`), plus `Cargo.toml` and the template `Cargo.lock`. Conventions:
 
 - Every non-atomic operand is parenthesised, so the text never depends on precedence. A dropped parenthesis is
@@ -1065,8 +1067,8 @@ lockfile, a result file missing or malformed). `difftest-run` has no random-seed
 
 What a run does:
 
-1. For every seed, `generate_batch` and the interpreter produce the planned programs (16 per seed) and their expected
-   outputs; the number of programs must equal 16 times the number of seeds.
+1. For every seed, `generate_batch` and the interpreter produce the planned programs (17 per seed) and their expected
+   outputs; the number of programs must equal 17 times the number of seeds.
 2. It writes the run crate `<target>/difftest/run-<hash>/`: `Cargo.toml` (package `difftest-case-run-<hash>`, see the
    template lockfile above), the template `Cargo.lock`, `src/lib.rs` (the kernels of `emit_crate_source`, byte for byte,
    then a `#[cfg(test)] mod difftest_run` with one runner per program) and `data/<module>.txt` (the element count, the
@@ -1181,7 +1183,7 @@ report: 0 of the 36 `f32` programs differ in a bit between the shapes (0 element
 
 ### report.json
 
-Keys: `tool`, `format`, `mode` (`gpu` or `cpu-only`), `passed`, `seeds`, `programs_requested` (16 per seed),
+Keys: `tool`, `format`, `mode` (`gpu` or `cpu-only`), `passed`, `seeds`, `programs_requested` (17 per seed),
 `programs_executed` (the result files whose runner finished; equal to `programs_requested` on a pass), `adapter`
 (`null` for cpu-only; otherwise name, type, backend and driver of the adapter wgpu chose), `per_seed` (`programs`,
 `attempts`, `discarded`), `discards`, `mismatch_count`, `mismatches`, `coverage` and `timing` (generation, interpreter,
@@ -1281,7 +1283,7 @@ permanent tests that fail for the same reason (the second was re-run against the
 The m6.d mutations were restored with `cp backup file && touch file` and compared with `cmp` before the gates. The (b)
 row is not a GPU-side finding: with zero tolerance the reference cannot sit inside its own interval, so the interpreter
 refuses before any party runs. Mutation (b'), review of m6.d: narrow every output interval to the reference point
-(`Some((reference, reference))` in `interp.rs`, so the assert holds) and run the GPU batch of seeds 1 to 8. It fails
+(`Some((reference, reference))` in `interp/`, so the assert holds) and run the GPU batch of seeds 1 to 8. It fails
 with 8 `gpu-outside-interval` mismatches (s3_a37, s3_a44, s5_a1000003, s6_a10, s6_a1000003, s6_a1000031, s6_a1000057,
 s6_a1000058): 561 of the 8589 `f32` output elements of the 36 `f32`-output programs differ from the written-order
 reference on the RTX 5090, by a few ULP (fusing or regrouping). So the float comparison carries load on this device,
@@ -1410,7 +1412,7 @@ Linux (WSL Ubuntu 24.04, the process-group path, run by hand with `cargo test --
 
 `cargo xtask check-difftest` ([VALIDATION](VALIDATION.md), "The differential batch") is how the gates run this crate.
 It runs `difftest-run` (nothing here is reimplemented), reads `report.json` by fields, and fails unless the report has
-the mode and the seeds that were asked for, `programs_executed` equal to `16 x seeds`, no mismatch and, on the GPU
+the mode and the seeds that were asked for, `programs_executed` equal to `17 x seeds`, no mismatch and, on the GPU
 tier, an adapter. Every failure line starts with `check-difftest:` and names the seed. On the GPU tier it also runs
 `cargo test --locked --manifest-path tests/difftest/Cargo.toml --test short_circuit -- --ignored` and requires the GPU
 test to be reported `ok` by name. Both cargo calls get the cargo target directory of the run in `CARGO_TARGET_DIR`, so
@@ -1422,11 +1424,11 @@ rerun a failure with `--seeds <the printed list>`.
 
 | Gate | Command | Seeds | Programs | Parties |
 | --- | --- | --- | --- | --- |
-| Unit suite (local), CI job `difftest` | `check-difftest --cpu-only --seeds 1-4`, after the harness crate's fmt, clippy and tests | 1 to 4 | 64 | interpreter, CPU twin |
-| Gpu suite | `check-difftest` | 1 to 8 | 128 and the `short_circuit` GPU test | interpreter, CPU twin, GPU |
-| `check-full`, last integration check | `check-difftest --seeds 1-8 --shapes grid,pixel` | 1 to 8 | 128 (each also as a `pixel` kernel) and the `short_circuit` GPU test | the same, GPU on the hardware adapter, and the pixel kernel against the grid kernel |
-| `gpu-software`, pull request list | `check-difftest --seeds 1-2` | 1 to 2 | 32 and the `short_circuit` GPU test | the same, GPU on lavapipe |
-| `gpu-software`, nightly list | `check-difftest --seeds 1-72` | 1 to 72 | 1152 and the `short_circuit` GPU test | the same, GPU on lavapipe |
+| Unit suite (local), CI job `difftest` | `check-difftest --cpu-only --seeds 1-4`, after the harness crate's fmt, clippy and tests | 1 to 4 | 68 | interpreter, CPU twin |
+| Gpu suite (`--skip-difftest` leaves it out) | `check-difftest`, or `--prepare` then `--runs-only` | 1 to 8 | 136 and the `short_circuit` GPU test | interpreter, CPU twin, GPU |
+| `check-full`, last integration check | `check-difftest --seeds 1-8 --shapes grid,pixel` | 1 to 8 | 136 (104 also as a `pixel` kernel, 32 grid-only) and the `short_circuit` GPU test | the same, GPU on the hardware adapter, and the pixel kernel against the grid kernel |
+| `gpu-software`, pull request list | `check-difftest --seeds 1-2` | 1 to 2 | 34 and the `short_circuit` GPU test | the same, GPU on lavapipe |
+| `gpu-software`, nightly list | `check-difftest --seeds 1-72` | 1 to 72 | 1224 and the `short_circuit` GPU test | the same, GPU on lavapipe |
 
 Measured 2026-11-02 on the development PC (RTX 5090, Vulkan, dev profile), the whole command including the harness's
 cargo build and run: the Unit batch (`--cpu-only --seeds 1-4`) takes 88 s cold (the dependency tree of the generated
@@ -1449,9 +1451,10 @@ The harness crate has gates of its own in the Unit suite (fix round 1; the crate
 root's fmt, clippy and test never reached it): `cargo fmt --manifest-path tests/difftest/Cargo.toml -- --check`, `cargo
 clippy --locked --manifest-path tests/difftest/Cargo.toml --all-targets -- -D warnings` and `cargo test --locked
 --manifest-path tests/difftest/Cargo.toml` (the generator, interpreter, emitter, shrinker and corpus tests and the CPU
-`short_circuit` test; the GPU one is `--ignored`). They are Unit steps, next to the CPU-only batch, and the four of
-them are the steps that `cargo xtask test --suite Unit --skip-difftest` leaves out: CI runs them in the job `difftest`,
-beside `unit`, so the `unit` and `slang` jobs keep their time (R4.10). On the development PC, whole commands including
+`short_circuit` test; the GPU one is `--ignored`). They are Unit steps, next to the CPU-only batch; the clippy, the tests
+and the batch are the steps that `cargo xtask test --suite Unit --skip-difftest` leaves out (the format check always
+runs): CI runs them in the job `difftest`, beside `unit`, so the `unit` and `slang` jobs keep their time (R4.10). On the
+development PC, whole commands including
 the wrapper's cargo slot wait and the first compile of the profile: format check 49 s, clippy 55 s, tests 247 s (131
 tests, 9 s of them running).
 
@@ -1545,7 +1548,7 @@ harness.
 - `tests/roundtrip.rs`: the run crate of seeds 1 to 8 (128 kernels plus the generated test module) passes
   `cargo check --tests --locked`; all 128 corpus programs (the float ones included, so the dialect accepts `f32` buffers,
   arithmetic, comparisons and casts as emitted) in one crate pass `cargo check --locked`; a crate with a type error
-  and a crate with a module the `#[gpu]` validator rejects (`while`) each fail with the expected message (the check is
+  and a crate with a module the `#[gpu_module]` validator rejects (`while`) each fail with the expected message (the check is
   live). It runs `cargo check` directly, not through the repository's cargo lock wrapper, because the test itself runs
   inside the outer locked `cargo test` gate, which already holds the slot; its generated crates use their own target
   directory under `CARGO_TARGET_TMPDIR`.
@@ -1672,3 +1675,39 @@ Each mutant also changes generated batch programs (`the_trait_mutants_change_gen
 `corpus` (the format 13 pin; `seeds.txt` regenerated), `roundtrip` (`trait_programs_compile_through_the_macro_without_a_gust_diagnostic`:
 seeds 1 to 12, 192 programs, `cargo check`, generic methods included), `classify` (`no-trait` is a discard class), `xtask`
 (`is_shape_row` takes the `trait ` and `generic ` rows).
+
+## Math methods and module constants (format 14, slice m11.dt2)
+
+`DIFFTEST_FORMAT` is 15 (the programs are format 14's; see "Format 15" below). A batch is 17 programs per seed: one float, three vector, one method, two enum, two value, two
+array, two closure, two trait and two math programs (`PROGRAMS_PER_SEED` of the generator, `PROGRAMS_PER_SEED` of
+`xtask/src/difftest.rs`, and the report's `17 x seeds` check agree). The math space (`Space::Math`, attempts from
+8 000 000) is the scalar float space plus `a.rem_euclid(b)` on `u32` and `i32`, `a.mul_add(b, c)`, `x.abs()`,
+`x.floor()`, `x.ceil()`, `x.trunc()`, `a.min(b)`, `a.max(b)` and `x.clamp(lo, hi)` on `f32`, and one to three module
+`const` items (`u32` or `i32`; literals, earlier constants, unary `-` and `!`, and the binary integer operators; no
+cast, D210) that its integer expressions read. Older spaces decode as in format 13; the two math slots are new and the
+float part of a batch gives up one program for them (two value programs, as before format 14, stay).
+
+- **Domain.** `rem_euclid` leaves the domain on a zero divisor and on `i32::MIN` by `-1`. A constant whose initializer
+  overflows, divides by zero or shifts by 32 or more is not generated (Rust refuses the item), and a use of a constant
+  folds to its value in the static check, so a shift by `K0` of 33 in a branch no element runs is discarded as a literal
+  would be. `clamp` needs `lo <= hi` on every party (`comparison-overlap` otherwise).
+- **Float bounds.** `abs`, `floor`, `ceil`, `trunc`, `min`, `max` and `clamp` are exact and monotone, so their interval
+  is the image of the operand intervals; `mul_add` is the product's interval plus a rounding, which holds the fused and
+  the unfused result. The soundness test (`soundness.rs`) generates `mul_add` and checks both forms against the
+  interval.
+- **Minima.** The value programs are two per seed again, so the value minima of the compound field set are back to 6
+  programs and 3 changed by the place-first mutant (`MIN_FIELD_SET_PROGRAMS`, `MIN_FIELD_SET_CHANGED`).
+- **Shapes.** The math programs are `grid`-only under `--shapes grid,pixel`: the pixel classifier has no rule for the
+  new methods (GUST-E0723, no ledger entries), so the pixel round-trip test keeps its floor of 90 pixel programs
+  without them.
+- **Not generated (scout notes).** `sqrt`, `round` and the other inexact float methods, the old value of `atomic_add`
+  bound by `let`, and integer `min`, `max`, `clamp` and `abs` are not in the generator.
+
+## Format 15 (slice m14.rename)
+
+Format 15 (D237, D243) changes only the spelling of the attribute in the emitted text: `#[gust::gpu]` became
+`#[gust::gpu_module]`. The programs are format 14's, every discard count of `seeds.txt` is the same, and only its
+`hash=` column moved. A pin of an older format is read with the old spelling (`batch_hash_as_format` in
+`tests/difftest/src/corpus.rs`), and `a_batch_still_holds_the_format_14_programs_of_every_seed` pins the eight
+format-14 batch hashes of `seeds.txt` that way, so the claim "same programs" is checked for the whole batch, math
+space included.

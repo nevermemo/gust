@@ -1,6 +1,75 @@
 # Current status
 
-## Active: roadmap M11 (2026-11-17; M10 closed, D185; M11 is the owner's joint review, D198)
+## Active: roadmap M14 (its API surface landed, D337; group (3) in the owner's order, D345; M13's close owed, on the RTX 5090 plus lavapipe, D341); M11 retired (D347)
+
+Since 2026-11-22 (D226) everything is prerelease and no 0.1 or 0.2 release line is maintained; the dated records below
+that mention those lines are history. The `semver` CI job is retired until the first release (RELEASE.md).
+
+Work lands on `main` from 2026-12-04 (D348); `dev` is kept on GitHub as it was at the merge.
+
+CI fix (2026-12-04, m14.cisort): the `ci` workflow had failed on every push since the deferred-write slice (D298,
+2026-11-29). Two batch golden tests in gust-compute-macros joined the exported Slang files in `read_dir` order, which is
+sorted on NTFS and hash order on ext4, so the goldens written on Windows failed only on the Linux runner (the
+diagnostics completeness test failed as a consequence). The test helper now sorts the paths, as the `par_for` and
+`task` helpers do; the goldens are unchanged. Opus review: merge; no other `read_dir` use in the workspace is
+order-sensitive for its result. Merge gate t130 all green (890M steps and the gallery GPU part owed). The check-in now
+reads CI on the pushed head, since local gates run on Windows only.
+
+### Owed on the Radeon 890M (standing list, D341)
+
+M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 890M is back (2026-12-04).
+
+- The lock-stage steps of every merge gate that ran with the RTX 5090 as its adapter (the gate output marks them
+  `OWED t<n>_lock890m`), and the gallery's GPU part with its browser page (it needs both adapter locks).
+- The 890M halves of the slices tmaw, gsb1, s2f2d, arrlen, wgcmp, pfcm1b, pfcm2, xorrm, wgname, rsuite and rsuite2.
+- The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
+- `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341).
+- Local spikes of 2026-12-04, each with its registered rule: autodiff, MLP inference (rule (b)), neuroevolution,
+  the sort spike's three rounds (creation order rotated; the three-word pass), render interop (also the browser),
+  and the walker step (two signals at 2^20: median at most 4.0 ms, p95 at most 8.0 ms, creation order rotated).
+- Breeze gap G16 (host overhead per batch): a quiet rerun with at least 15 runs.
+
+### Provisional public API (D344)
+
+Every public item added by a ruling of the owner's proxy, marked provisional until the later review that follows
+Breeze (D344). New items are added here when they land; new things are added rather than existing signatures
+changed.
+
+| Item | Kind | Decision row | Date | Note |
+| --- | --- | --- | --- | --- |
+| `gust_wgpu::HeadlessDevice::encode_batch` | method | D251 | 2026-11-23 | raw tier: encode a batch into a caller's `wgpu::CommandEncoder` |
+| `gust_wgpu::EncodedJob` (`::submitted` -> `WgpuJob`) | type, method | D251 | 2026-11-23 | job that becomes a `WgpuJob` once the caller reports its submission |
+| `gust::batch::FrameRun::encode`, `gust::batch::Encoded` (`::submitted`) | method, type | D251 | 2026-11-23 | sealed frame's caller-encoder form (slice s2a2e) |
+| `gust::batch::Error::NotSubmitted` | error variant | D251 | 2026-11-23 | ticket of a never-submitted frame |
+| `gust_algo::record::Recording` and `record::Operand`; owned plans `ReducePlan`, `ScanPlan`, `CountPlan`, `CompactPlan`, `SumWrappingPlan` | types, trait | D259 | 2026-11-24 | recording form; plans append to any GPU resource; D329 lets runs overlap |
+| `gust::batch::Batch::view`, `gust::batch::View` | method, type | D261 | 2026-11-24 | stable GPU view of a batch input or stage result; read-only by documentation |
+| `gust_algo::batch::{Sum, SumWrapping, Min, Max, Reduce, Count, Scan, Compact}` (via `b.op(..)`) | types | D262 | 2026-11-24 | library ops inside a batch build block (there is no `gust::sum` function) |
+| `gust_algo::batch::Host` and the hidden `gust::batch` op support (`Op`, `OpDraft`, `Outputs`, `Empty`) (hidden) | trait, types | D262 | 2026-11-24 | op trait gust declares and gust-algo implements |
+| `gust_wgpu::HeadlessDevice::prepare_list`, `gust::CpuDevice::prepare_fn` | methods | D262 | 2026-11-24 | public stage constructors that ops use |
+| `#[derive(GpuEnum)]`, `gust::GpuEnum`, `gust::EnumWordError` | derive, trait, type | D270, D275 | 2026-11-25, 2026-11-26 | user enum as batch element; invalid word decodes as last variant |
+| `gust::batch::Error::InvalidEnum` | error variant | D270, D275 | 2026-11-26 | invalid stored word at ticket or `read` |
+| `gust::batch::Error::ShapeMismatch` | error variant | D272 | 2026-11-26 | set a shape parameter before writing buffers it sizes |
+| `gust::batch::FrameTiming { Off, Frame, Passes }`, `Batch::frame_timing(level)` | type, method | D277 | 2026-11-26 | batch is built with a timing level |
+| `gust::batch::FrameRun::time`, `gust::batch::FrameTime` | method, type | D277, D283, D288 | 2026-11-26 | non-blocking frame time ticket; also resolves in the browser (D288) |
+| `count(n);` clause of `gpu_task!` and `gpu_batch!` stages | macro clause | D278, D281, D285, D289 | 2026-11-26 | counted stage with indirect launch; amends the owner's D244 |
+| `#[derive(GpuStruct)]`, `gust::GpuStruct` | derive, trait | D279 | 2026-11-26 | user struct as batch element |
+| `gust_wgpu::DeviceOptions::with_storage_buffers` | method | D280, D284 | 2026-11-26, 2026-11-27 | more than 8 storage buffers; amends D84, same rule on wasm |
+| `gust_wgpu::Error::DeviceLimit` (open-time refusal added by D280) | error variant | D280, D284 | 2026-11-26 | adapter offers fewer than the requested n |
+| `scatter(&mut ..)` stage clause; `gust::ScatterMut` | macro clause, type | D290 | 2026-11-27 | scatter at a computed place; `ScatterMut` is exported and in the prelude but a user may not write it as a kernel target (E1024) |
+| `gust_wgpu::HeadlessDevice::precompile`, `gust_wgpu::Precompiled` | method, type | D293 | 2026-11-27 | create kernels ahead of use; content-keyed pipeline cache |
+| `gust_wgpu::GpuBuffer::view_as`, `GpuVec::view_as`, `gust_wgpu::GpuBufferView`, `gust_wgpu::Error::BufferViewSize` | methods, type, error variant | D294 | 2026-11-27 | one buffer viewed as two element types |
+| `atomic(&mut ..)` stage clause | macro clause | D296 | 2026-11-27 | atomic add/min/max at a computed place |
+| `gust::Batch::deferred`, `gust::Batch::flush`, `gust::LastWriter`, `deferred(&mut t)` stage clause, `gust::batch::Error::Pending` | methods, type, macro clause, error variant | D298, D303 | 2026-11-29 | deferred writes; owner ruled the go-ahead (D297), proxy ruled the form |
+| `fuse(on);` option of `gpu_batch!` | macro option | D299, D300 | 2026-11-29 | sibling fusion, opt-in |
+| `cargo gust fusion` | cargo subcommand | D299, D303 | 2026-11-29 | fusion report; gained `scatter` and `deferred` lines in D303 |
+| `atomic_exchange` returning the old value in `#[gpu_module]` kernels | semantics of existing fn | D302 | 2026-11-29 | `gust::atomic_exchange` is old; observing its result is the added form |
+| `fuse(auto);` option of `gpu_batch!`; `gust::CpuDevice::fusing` | macro option, method | D306 (D305, D307, D310) | 2026-11-30 | per-frame choice at 2^22 rows; `fusing()` runs fused always on the twin |
+| `#[kernel(.., instances(name(T = Type), ..))]`; GUST-E0128 | attribute option, diagnostic | D312, D315 | 2026-12-01 | generic kernels by declared instances |
+| `gust::Columns` (kernel parameter `Columns<K>`); GUST-E0129 | type, diagnostic | D314, D317 | 2026-12-01 | column groups, one storage buffer per field; generic form in D317 |
+| Chains under `fuse(on);` (kept store; first store dropped when unnamed afterwards) | macro behaviour | D316, D320, D332 | 2026-12-01 to 2026-12-02 | no new name; changes what `fuse(on);` does (sanity check S3, S4) |
+| `#[gpu_fn]` returning a flat tuple of 2 to 8; tuple results of `map`, `map_on`, `map_async`, `map_on_async`, `map_gpu`, `map_gpu_on` | language form, fns | D319, D324 | 2026-12-02 | multiple-output map; owner asked for the item in D221, proxy ruled the form |
+| `gust_wgpu::GpuBuffer::as_binding` (and `GpuVec::as_buffer().as_binding()`) | method | D261, D330 | 2026-12-02 | live-length `BufferBinding`; D330 makes generated host text use it |
+| `gust_wgpu::DeviceOptions::unchecked_kernels` (`unsafe`), `ShaderChecks`, `DeviceOptions::shader_checks`, `HeadlessDevice::shader_checks` | method, enum, accessors | D339 (D273 item 4) | 2026-12-04 | recorded after the fact; owner asked for the track, no proxy row at build time |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15
@@ -497,6 +566,1424 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
   m10.api2a.2). (iv) Nothing is published; no benchmark table is publishable. Rustdoc coverage: gust-compute 712
   documented (100 %), 181 with examples; gust-compute-wgpu 342 (100 %), 44 with examples. (v) What carries is in
   NEXT_TASKS, "M10 follow-ups"; M11 is next.
+- M11 design phase, merged into `dev` 2026-11-21 (D199 to D202; not pushed, release hold unchanged). Each slice had an
+  Opus review and one fix round. GPU evidence is from the AMD Radeon 890M (Vulkan) only, per D202; other adapters are
+  unmeasured.
+  - m11.rng (`962a6d7`, fixes `204d915`, merge `bba576a`): `examples/hash-rng`, a counter-based hash and a `[0, 1)`
+    map, bit-equal between a host reference, the CPU twin and the GPU over 4096 indices and three seeds.
+  - m11.kit (`8891c16`, fixes `de4c442`, merge `a5a7a63`): `examples/budget-kit`, a one-machine design aid that times
+    six workload shapes and checks each against the CPU; its output stays outside the repository (no figures here).
+    API gaps it found: `atomic_add`'s old value (E0606), `floor`, `fract` and `rem_euclid` at the time, shared `const`
+    across kernels, linear dispatch past 65,535 workgroups in a `#[kernel]`, one timing scope across own kernels and
+    `gust-algo`.
+  - m11.math (`6f13b7a`, fixes `630afa8`, merge `2d085b9`): 19 `f32` methods, `u32`/`i32` `min`/`max`/`clamp`,
+    `i32::abs`, `PI`/`TAU`/`E`; an unsuffixed integer literal operand of `min`/`max`/`clamp` is refused (E0326).
+    Bounds in SEMANTICS cite the WGSL accuracy table; observed errors are within them. `GPU_SUITE_PIN` is 516 over 50,
+    updated by count; the full Gpu suite was not run.
+  - `docs/DECISIONS.md` header fixed to the next id (`4168cc8`).
+  - Merged-tree gate on `2d085b9`: fmt, workspace clippy, macros tests, `check-ui`, `docs-check`, `check-arch`, `lint`,
+    the `float_math` GPU test, the three examples on the GPU (`budget-kit --small`), and the Unit suite all passed.
+    One GPU test needed a second adapter request after a transient NoAdapter.
+  - End-of-run review fixes and one library addition, merged the same night:
+    - m11.zb (`70836f0`, fixes `c182524`, merge `69dd0e7`): `hash-rng` and `polar-transform` are registered in the
+      example, CPU-test and workspace-exclude lists, with twin tests in `check-cpu` and GPU tests under the
+      full-verification ignore convention; `budget-kit` stays unlisted (no tests, needs `--out`). budget-kit W4 starts
+      from poisoned counts, W2, W3 and W5 require finite values, and the hash `mix` is pinned to lowbias32 known answers.
+    - m11.scope (`bd4cace`, fixes `09854af`, merge `3c08fc6`): `gust_algo::dispatch_batch_in_scope` counts a caller's
+      own batch in the enclosing `timed` scope; `ALGO_GPU_TESTS` is 55.
+    - m11.za (`ab46b4e`, fixes `8917d08` and `275a616`, merge `abef534`): user names equal to an intrinsic the emitter
+      writes unqualified (the 18 math names, `asint`, `asuint`, `countbits`, `GroupMemoryBarrierWithGroupSync` and 18
+      `Wave*` names) are renamed, so they no longer capture the emitted call; the texture and sampler type names are not
+      in the table. m11.zc measured at the validator (test in `collision_tests.rs`): a user struct named `Texture2D`
+      or `Sampler` is refused (E0736), but `Texture2D` and `Sampler` are accepted as function, local, field and
+      parameter names, and nothing refuses a struct, helper function, local, field or parameter
+      named `RWTexture2D`, `WTexture2D` or `SamplerState`, and the emitted text then spells the user's struct and the
+      texture declaration alike. Not measured with slangc, and left for the owner to decide.
+  - Merged-tree gate on `abef534`: fmt, workspace clippy, macros tests, the diagnostics tests (slangc tier), xtask
+    tests, `docs-check`, `check-ui`, `check-arch`, `lint`, on the GPU `float_math`, `polar-transform`, `hash-rng`,
+    `gust-algo` and `budget-kit --small`, and the Unit suite all passed.
+  - Two more slices the same night:
+    - m11.kit2 (`b62fb0e`, fixes `5aea4a8`, merge `e1937fe`): budget-kit W4 times its own kernels and the
+      `gust-algo` scan in one `timed` scope through `dispatch_batch_in_scope`. A probe row shows that a linear
+      launch of 65536 workgroups fails with `DeviceLimit` (maximum 65535 per dimension, limits policy Default) and
+      that the remedy, a 4096-wide `Extent` over `2^24 - 1000` elements (not a multiple of the width) with a bounds
+      check, is exact, sentinels past the end kept.
+    - m11.math2 (`2dae994`, fixes `ab6b5ae`, merge `316be62`): `round` (half away from zero), `signum` on `f32`
+      and `i32`, `to_radians`, `to_degrees`, `asin`, `acos`, and `rem_euclid` on `f32`, `i32` and `u32`. `f32`
+      `rem_euclid` uses an exact long-division helper because plain float `%` was off at exact multiples on the
+      Radeon 890M (79 of 5000 rows, which WGSL permits). `asin` and `acos` are held to the WGSL bound (the worse
+      of an absolute error and the inherited `atan2` bound). `GPU_SUITE_PIN` is 520 by count.
+    - m11.zc (end-sanity fixes): the `__gust_fmod` doubling test is `s <= (r - s)` (no overflow near `f32::MAX`) with
+      six new `f32::MAX` rows (two with a nonzero remainder; commits `937a1f0`, `6db0997`, merge `47427c5`); the float table separates WGSL's "correctly rounded" (either neighbour) from what the
+      890M was observed to do; the `asin`/`acos` ULP measure uses the larger magnitude and `asin` at zero is judged
+      by the absolute bound; the `to_degrees` overflow row is not judged; budget-kit's G4 probe accepts only the
+      intended `DeviceLimit` or a verified success; README example lists, CHANGELOG line, comment fixes.
+  - Merged-tree gate on `316be62`: fmt, workspace clippy, macros tests, the diagnostics tests, xtask tests,
+    `docs-check`, `check-ui`, `check-arch`, `lint`, on the GPU `float_math`, `polar-transform`, `hash-rng`,
+    `gust-algo` and `budget-kit --small` (with the probe and remedy rows), and the Unit suite all passed.
+  - Gate on `47427c5` (tree equal to the m11.zc lane, whose gates ran fmt, clippy, macros, diagnostics,
+    `docs-check`, `lint`, `float_math` and `budget-kit` on the GPU, and the Unit suite): xtask tests, `check-arch`,
+    `check-ui`, `docs-check`, `lint`, and on the GPU `float_math`, `polar-transform`, `hash-rng`, `gust-algo` and
+    `budget-kit --small` all passed.
+  - Merged on 2026-11-21, on `dev` (owner rulings D203 to D208):
+    - m11.handoff (`278292f`, fixes `1f4a182`, merge `4d0cd34`): `HeadlessDevice::wgpu_device` and `wgpu_queue`,
+      and `examples/buffer-handoff`, where a compute pass the example owns reads GUST's histogram buffer on the same
+      queue and only one `u32` is read back.
+    - m11.fetch (`ccdeace`, fixes `88bd3a5`, merge `3c97774`; D203): `let old = atomic_add(..);` binds the old value
+      (`u32`, `i32`); `tests/fetch.rs` scatters by it in 1-wide and 64-wide workgroups and checks a signed and a
+      wrapping `u32` ticket cell. `GPU_SUITE_PIN` 524 over 51 by count.
+    - The first full Gpu suite on `dev` (`da247e2`) failed on both adapters: on the Radeon 890M the
+      `float_math` fixture had no Slang golden (`the_goldens_are_the_fixtures_directory`), and on the RTX 5090 `f32`
+      `rem_euclid` was grossly wrong for large quotients. The merge gates had run `--test float_math`, not the suite.
+    - m11.zd (`35228e2`, merge `4bf98e4`): the `float_math` golden, its golden test and its `naga_layout` row.
+    - m11.fm (`08a7356`, merge `e1c9b2b`): measured on the RTX 5090 (NVIDIA 610.88, Vulkan) that a loop whose exit
+      is a float-compare `break` misbehaves past 128 iterations (with `==` the break never fires, with `<` the loop
+      leaves at 128), while integer-compare breaks, the flag form and loop-invariant bounds are right; the 890M is
+      right in every form. The cause (a trip-count or unroll fault in the driver) is inferred. `__gust_fmod`'s
+      halving loop now ends by a flag; new rows need 127 and 128 halvings (`2.0e38` and `f32::MAX` by `1.3`). The
+      same exposure in user loops is documented in SEMANTICS since m11.ld; a repro for NVIDIA waits on the owner.
+    - m11.zf (`bb7d27f`, merge `e0297f1`): `float_math.slang` re-blessed after m11.fm (only the halving loop
+      changed) and the `fetch` fixture's golden; `naga_layout` holds 31 goldens and 120 entries.
+  - Full Gpu suite on the m11.zf tree (equal to `e0297f1`): Radeon 890M 812 s and RTX 5090 538 s, 524 passed over
+    51 result lines on each, so `GPU_SUITE_PIN` held as a measured count, not only by count.
+    - m11.tx (`eeba3bd`, fixes `5710ec4`; D204): measured with slangc 2026.22 (WGSL and SPIR-V),
+      a user struct or global named `Texture2D`, `RWTexture2D` or `WTexture2D` breaks the emitted declaration and
+      `SamplerState` too; renamed, all compile. The four names join the rename table, which replaces the inferred
+      clash recorded for m11.zc. Tests: a Slangc-tier diagnostics test, exact-line collision tests, and a GPU test
+      (Radeon 890M) whose kernel has a parameter named `Texture2D`. Unit suite on the lane green; `GPU_SUITE_PIN`
+      525 over 51 by count.
+    - m11.g3 (`f7b911e`, fixes `0c9657d` and `15b5f61`; D205): module-level scalar `const` items lowered to
+      `static const` (`slang/consts.rs`); `GUST-E0127` refuses other forms, name clashes with types, methods,
+      fields and prelude names, and binding patterns that name a const (rustc would compare, the lowering would
+      bind). GPU tests in `tests/consts.rs` (literal forms with `i32::MIN`, a struct method and a closure reading a
+      const) on the Radeon 890M and the RTX 5090. Two Opus reviews (merge after fixes); Unit suite on the lane
+      green; `GPU_SUITE_PIN` 528 over 52, confirmed by full Gpu suites on the merged tree (890M 695 s, RTX 5090 527 s).
+    - m11.ld (`7f64c80`, fixes `34a84cf`): the NVIDIA float-compare loop-exit defect pinned by a second test in
+      `driver_sentinel` (RTX 5090, 610.88: `<` form `[100,127,128,128,128,128]`, `==` form `[100,127,0,0,0,0]` for
+      breaks due at 100, 127, 128, 129, 200 and 250; the SPIR-V route the same; the Radeon 890M and the twin give
+      Rust's values) and a SEMANTICS paragraph. Opus review: merge after fixes. `GPU_SUITE_PIN` 529 over 52 by count.
+    - m11.math3 (`1fe0df4`, fixes `60d9d05`; D205): `mul_add` (`fma`), `hypot` (scaled helper) and integer `pow`
+      (square and multiply, an integer loop exit, unlike the m11.ld form). Measured over 5000 rows per method:
+      `pow` exact on the Radeon 890M and the RTX 5090; `hypot` at most 1.72 ULP (890M) and 2.45 ULP (5090) against
+      the 22 ULP bound; `mul_add` within 0.5 ULP, and all 5000 rows bit-equal to Rust's fused result on both (printed,
+      not asserted). Opus review: merge after fixes. `GPU_SUITE_PIN` 532 over 53 by count.
+    - m11.g4a (`87a99b5`; D208): the split variant of every GPU `grid` kernel (`GRID_SPLIT`, a hidden
+      `__gust_launch_base` uniform at the next free binding, added to the id before the derived ids and the
+      workgroup zeroing) and `KernelDescriptor::split`. `tests/split.rs` launches it split by hand: 4+4+4+1 pieces,
+      2x2 pieces with x and y bases, and 65,535+1 workgroups of 256 (16,777,216 elements), each invocation once with
+      the ids of an unsplit run and of the twin; with the base forced to 0, three of the seven tests fail. Opus
+      review: merge; the `with_split` doc, a pixel descriptor that inherits a grid split (artifact.rs), a z-base GPU
+      test and the binary-size cost go to m11.g4b. `GPU_SUITE_PIN` 539 over 54, confirmed by full Gpu suites on the merged
+      tree (Radeon 890M 585 s, RTX 5090 512 s), which also confirms m11.ld and m11.math3.
+    - m11.g4b (`57c8867`, fixes `cb0b28f`; D208): the host splits a `grid` launch past the per-dimension limit
+      (`split_pieces`, `split_variant_matches`, `MAX_SPLIT_DISPATCHES` 4096, bases in one uniform buffer at the
+      device's offset alignment). Tests: planner unit tests (near 2^32, 4096 and 4097 pieces, a 21x18x19 extent),
+      the automatic split equal to the hand split on x, y, z and all three, an unguarded invocation counter (an
+      over-dispatch mutation failed it), batches, typed `submit`, refusals with a cold cache, and real sizes
+      (5,000,000 at workgroup 64 and 2^24 + 1000 at 256, exact) on the Radeon 890M and the RTX 5090. budget-kit's G4
+      probe now succeeds and matches the host; its variant-text row reads 33,193 bytes of split text beside 31,121
+      of base text over 8 kernels. Two Opus reviews. `GPU_SUITE_PIN` 556 over 54, confirmed by full Gpu suites on the
+      merged tree (Radeon 890M 563 s, RTX 5090 522 s).
+    - m11.r4fix (`e5d1035`): the round-4 sanity fixes. A split launch is refused when the variant's hidden 16-byte
+      uniform exceeds `max_uniform_buffer_binding_size` (a mutation that skipped the check failed the new test);
+      the run-time compiler decision is a function with a unit test for both builds; GPU tests of a split kernel
+      with a module constant, `mul_add` and `hypot` (split equals unsplit bit for bit, within the SEMANTICS bounds
+      on the Radeon 890M and the RTX 5090) and of a staged graph node past the limit (refused at validation, cold
+      cache). SEMANTICS: the measured math rows named, the status of each "Launch size" claim, the m11.ld
+      sentinel's real expectation and the runs behind it. budget-kit's row width is a module const (its
+      variant-text row now reads 33,385 bytes of split text beside 31,313 of base text). Opus review.
+      `GPU_SUITE_PIN` 560 over 54 by count.
+    - m11.loops (`3805abf`): the workaround forms of the m11.ld loop defect as GPU tests (`tests/loop_exits.rs`):
+      a done flag behind the `<` and the `==` exit, the `<` break with a bound read per invocation, and a
+      constant-bound loop that breaks on an integer counter (`while` is GUST-E0402). On the sentinel's inputs all
+      four gave Rust's values on the Radeon 890M, the RTX 5090 and the RTX 5090 with the SPIR-V route; SEMANTICS
+      names them and narrows the integer-exit advice. Opus review. `GPU_SUITE_PIN` 564 over 55 by count.
+    - m11.mc (`63e2f53`): the example `mc-histogram`, the first program using this milestone's additions together:
+      the hash generator, `atomic_add`, module consts, `rem_euclid`, `mul_add`, the map path and a split launch.
+      The histogram is exact (integers only on the path to the cell) and bit-equal on the host reference, the twin,
+      the Radeon 890M and the RTX 5090; 2^24 + 1000 samples needed 65,540 workgroups and were split by the host on
+      both; 8 diffusion steps stay within the derived bound (about 64 single-precision roundings, from the GPU
+      model of SEMANTICS), with the largest observed error about 21 times under it. Opus review: the first bound
+      charged one rounding per GPU addition and was corrected. Examples sit outside `GPU_SUITE_PIN`.
+    - m11.kit3 (`9ebbae1`): budget-kit's W4 scatter row (the old value of `atomic_add` places each particle; every
+      cell's range checked as a set, `order` poisoned; a mutation that wrote every particle to its cell's first
+      slot failed the row) and W7, a sustained composite step (GPU median, p95, maximum; the host time of the
+      blocking timed batch and of `submit_batch` returning). 0 rows failed on the Radeon 890M and the RTX 5090;
+      figures stay in the private output files. Opus review: the W7 particle reference now uses the GPU's field.
+      Round end at this merge: the full Gpu suite passed on the Radeon 890M (576 s) and the RTX 5090 (556 s),
+      confirming `GPU_SUITE_PIN` at 564 passed over 55 result lines on both.
+    - m11.vsize (measurement only, nothing merged; tree `450f654`): what the split variant of D208 costs, measured by
+      building with and without it (a throwaway one-line patch that gave every kernel `split: None`, reverted).
+      Release builds, `GUST_PROFILE=dev` native and `GUST_PROFILE=web` wasm32: budget-kit (8 kernels) 100,352 bytes
+      (1.61 %), vector-add (1 kernel) 4,608 bytes (0.08 %), the `web-vector-add` wasm (1 kernel) 9,056 bytes (0.50 %);
+      budget-kit compile time within noise (3 runs each). Not measured: stripped or LTO sizes, the wasm after
+      `wasm-bindgen`, `wasm-opt` or compression. D209 cites the wasm figure.
+    - m11.xmod (read-only scout, nothing merged; tree `d8e739c`): ways to share a helper, a const or a struct between
+      `#[gpu]` modules. `#[gpu]` sees only its own module's tokens, so sharing needs a design; the leading option's
+      premise (macro expansion order) is not measured yet and comes before any build.
+    - m11.algolift (`294649e`, D211, D213): `gust-algo`'s `limits::check` keeps only the storage-binding half; `admits`
+      decides v1 against v0 on workgroup memory and the storage binding, so v0 is now the fallback for too little
+      workgroup memory only. Reduce, scan and compaction launch through the host path that splits (read, then run).
+      Tests at a workgroup limit lowered to 3 now check that the split result equals the host reference (reduce
+      v0 and v1, both scans, count, indices and gather), and the v1 test keeps its dispatch counts so a regressed
+      `admits` fails; the storage-limit refusals stay. Three size tests at 2^24 + 1000 elements (the widest launch
+      is about 4,097 workgroups, so nothing splits at a limit of 65,535 or more). `gust-algo` adapter tests 55 to 58
+      (`ALGO_GPU_TESTS`). Radeon 890M only; RTX 5090 pending. Opus review: dispatch counts restored, size-test
+      wording, v0 in the large scan.
+    - m11.r5fix (`43d77e3`): the round-5 sanity fixes (Fable and Codex, both "proceed with fixes"). SEMANTICS
+      "Launch size": an indirect dispatch is neither split nor refused by the host (wgpu may zero an over-limit
+      count). `loop_exits` asserts the SPIR-V route under `spirv-route`, and that route ran on the Radeon 890M: the
+      four workaround forms gave Rust's values there (new; m11.loops had it on the RTX 5090 only). map-chain's float
+      bound is re-derived under the GPU model: nine rounding terms at up to 2u each, 18u (the 9u of the m11.mc-era
+      entries above was too tight for a GPU that may round to either neighbour); the worst error on the 890M over
+      the large input was 8.2e-8, about 0.08 of the bound (a temporary probe, not kept). budget-kit W7 now checks
+      its second step against the host reference, and a mutation that swapped the second batch's buffers failed
+      it. mc-histogram prints what it computes about the split, and its README names `GUST_PROFILE=dev`. Radeon
+      890M only; RTX 5090 pending. Opus review: the indirect wording, the SEMANTICS map-chain row, seven roundings.
+    - m11.xsplice (`2b9278d`, spike): sharing a helper, a const and a struct between two `#[gpu]` modules with a
+      plain user-side `macro_rules!` that splices them into each module before `#[gpu]` sees it works with no GUST
+      change (`tests/shared_splice.rs`: both kernels and twins equal a host reference at four counts on the Radeon
+      890M; each module's Slang carries its own copy). Ten injected errors all pointed at a usable line, with three
+      weaknesses: an error in a shared item is reported once per module, a validation error can be buried under
+      trait-bound errors on host lines, and rustc points at the macro definition. A struct shared this way is two
+      Rust types (inferred from Rust typing). Whether GUST should offer its own sharing form is the owner's call.
+      `GPU_SUITE_PIN` 566 over 56 by count. Radeon 890M only; RTX 5090 pending.
+    - m11.cexpr (`ff4d13a`, D210): module `const` initializers may be expressions of literals and earlier consts
+      (forward and self references, casts, calls and mixed types are GUST-E0127). The same expression goes to rustc
+      and slangc; a GPU test compares 16 `u32`, 13 `i32`, 8 `f32` and 4 `bool` consts with the Rust items, bit-equal
+      on the Radeon 890M, including divisions by negatives and shifts across the sign bit. slangc folds the `f32`
+      values itself (so they depend on its version too); non-finite and subnormal `f32` results compiled and read
+      back bit-equal there once (a scratch probe), documented under D39. Literal-only modules emit the same Slang
+      as before. Radeon 890M only; RTX 5090 pending. Opus review: the integer-only overflow sentence, the
+      non-finite measurement, five more folding forms.
+    - m11.fric1b (`a62a85a`): `gust_algo::scan::exclusive_into` / `inclusive_into` write into a caller's buffer (one
+      code path with the allocating forms; same v1/v0 choice, storage refusal and D211 split). A wrong length is
+      `Error::Length` with no dispatch (asserted by batch count); the input passed as the output is refused as an
+      aliased binding. budget-kit makes the scan's output buffer (and, in the scatter row, the scatter call)
+      before the timed steps, while the scan itself runs inside each step; its `Workload` is a boxed
+      closure (rows unchanged apart from timings; its wall-clock fallback no longer includes that setup). Five GPU
+      tests; `ALGO_GPU_TESTS` 58 to 63. Radeon 890M only; RTX 5090 pending. m11.fric1 (dispatch from a shared
+      device handle) stopped at its kill rule: generated `dispatch` takes the resource's `Device` type, so it needs a
+      generated-API change (a `Deref`/`Borrow` device parameter or a handle newtype); held as a design item.
+    - m11.field (`2f434c8`): the example `field-relax`: three scalar fields with their own rates from one
+      `Uniform<Params>` (eight `f32`, two pads) on a wrapping grid at sides 512 and 32, and an exact `u32` channel.
+      Per-step bound about 12u (six roundings, the `mul_add` sum charged as SEMANTICS states), checked for one
+      step from the device's own state and for sixteen steps against an `f64` trajectory; the worst observed
+      one-step error on the Radeon 890M is under a third of the bound. The `u32` channel is bit-equal on host,
+      twin and GPU and conserves its sum. Two mutations fail as intended. Wired into `check-cpu` like
+      `mc-histogram` (twin tests and the domain guard required by name); outside `GPU_SUITE_PIN`. Opus review
+      fixes: gate wiring, `twin_*` names, constant expressions (`MASK`, `CELLS`), the carry wording. Radeon 890M
+      only; RTX 5090 pending.
+    - m11.bins (`d280de2`): the example `cell-bins` with a reusable `Bins` (made once; `rebuild` reuses its buffers,
+      and the scan's temporaries come from the device pool from the second rebuild on). Per-cell sets exact, order
+      inside a cell unspecified (stated in rustdoc and README); the checks sort each cell. Cases: empty, all in one
+      cell, the last row and column, positions far past the grid and `+inf` (clamped in `f32`), a hash spread past
+      a workgroup, seven rebuilds into one `Bins`. Two mutations fail as intended. Wired into `check-cpu` (six twin
+      tests by name). Whether binning becomes a `gust-algo` operation stays the owner's question. Radeon 890M
+      only; RTX 5090 pending.
+    - m11.steer (`b07d53d`): the example `walker-steer`: a `walk` kernel per walker (sense `dist` ahead in headings
+      `h - 1`, `h`, `h + 1`; straight wins ties, then `h - 1`; a hash turn with probability `prob / 2^16`; move;
+      `atomic_add` deposit) and a `relax` kernel per cell (`f - (f >> s) + deposit`). Host, twin and GPU bit-equal
+      after every step on 16x16 and 128x128, including all walkers in one cell and `prob` 0 and `2^16`; each cell
+      stays at most `amount * walkers * 2^s` (proved in the module doc, asserted per step). Two mutations fail as
+      intended. Probes: `RangeInclusive::contains` in a kernel is GUST-E0325 and also yields a misleading E0277 on
+      the uniform struct; an untyped array literal is GUST-E0811 (typed local arrays work). Wired into `check-cpu`.
+      Radeon 890M only; RTX 5090 pending.
+    - m11.psplit-a (`472b97a`, D209, D214): a precompiled split artifact per `grid` kernel. Kernel record schema 5
+      (required `split_of`), manifest schema 4 (optional `split_of` on split entries); the split pair is keyed on
+      the split Slang text and verified like any artifact (a tampered split artifact gives the identity error).
+      The 16 precompiled sets are re-blessed (manifests changed, split files added, no existing artifact changed).
+      The precompiled app (no compiler) runs a launch past a lowered limit as pieces of the split artifact, equal
+      to the host, and gets `DeviceLimit` when the split's artifacts are absent; check-precompiled requires both
+      lines. One new test in `crates/gust-wgpu/tests/split.rs`: `GPU_SUITE_PIN` 568 to 569 over 56. Opus review
+      fixes: E3 picks the body artifact by manifest, the web fixture test keys copies by manifest, a shared split
+      link check, stale `DeviceLimit` docs. Radeon 890M only; the browser half (check-web) and RTX 5090 pending.
+    - Round 6 end (dev `085a6e9`, 2026-11-22): the full Gpu suite on the Radeon 890M (AMD driver 26.11.2, LLPC)
+      passed in 637 s: `GPU_SUITE_PIN` 568 over 56 (set by m11.cexpr), 63 pinned `gust-algo` adapter tests, the
+      difftest batches. The RTX 5090 half is pending.
+    - m11.r6fix (`e1ac7ec`): the round-6 sanity fixes (Fable, "proceed with fixes"). The field-relax and
+      walker-steer run commands set `GUST_PROFILE=dev`; SEMANTICS says slangc's `f32` folding was observed once on
+      the WGSL route and states finite `f32` constant expressions as a documented difference (D39), equal for the
+      forms the cexpr test measures; the scan-into test now asserts that a second same-size call takes no new pool
+      miss (cell-bins' docs cite it); field-relax's domain test covers both grid sizes; walker-steer's asserts
+      `s < 32`; cell-bins passes `side` in a `Uniform` made once. No new test, so the pins stay. Radeon 890M only; RTX 5090 pending.
+    - m11.transport (`19abffc`): the example `walker-transport`, the first composite of this round's pieces: per
+      step the bins of `cell-bins` (copied, integer cells), `walker-steer`'s walk plus a crowding rule (a walker in
+      a cell holding more than `crowd` walkers takes the hash-chosen turn), `field-relax`'s exact spread on
+      `field + deposit`, and a cleared deposit; four stages (the bins stage dispatches clear, count, scan and
+      scatter), one `Uniform` written per step. Host reference, twin and GPU bit-equal after every step (the bins'
+      walkers grouped by cell equal per cell as sets after sorting, since the raw order is unspecified on the GPU)
+      for six cases (fewer and more walkers than a workgroup, one crowded cell
+      with and without one heading, `crowd = 0`, and a crowd above the walker count that equals a host run without
+      the rule); the contention check rests on a derived bound. Both mutations fail. Opus review fixes: the run
+      command, `crowd < walkers`, the bound's derivation, a zero-cell guard. Helpers are still copied between
+      examples (sharing between modules is an open item). Radeon 890M only; RTX 5090 pending.
+    - m11.r6c (`bf52e99`): the Codex half of the round-6 sanity check ("proceed with fixes"; the items m11.r6fix
+      had not closed). The `_into` allocation claims say what is kept (the result buffer) and what each call still
+      builds; cell-bins promises the clamp for finite positions only (`+inf` is fed by a test, not promised, as
+      SEMANTICS 15.7.2 allows a GPU to assume no infinity); the non-finite const note says no committed test
+      reproduces it; the cexpr pin note cites the round-6 end suite; the empty-scan exception to the alias and
+      foreign-device refusals is documented. Wording only.
+    - m11.diag (`21d804c`): a refused module is handed back (`gust-macros` `recover.rs`) with the `Clone`/`Copy` derives
+      and a stand-in `GpuPod` impl (empty layout; the `compile_error!` always comes first, so no build succeeds with
+      it) for structs whose fields are all known `Copy` types and that have no hand-written impl, and `Clone`/`Copy`
+      for field-less enums. Four new `tests/ui` fixtures, each exactly one error: a refusal followed by an upload of
+      a uniform (E0325), of a buffer element (E0402), with a hand-written `impl Clone` (E0102) and with a struct that
+      holds a data enum (E0211). `GUST-E0811`'s message shows `let a: [u32; 3] = [1, 2, 3];`, and a unit test
+      compiles that exact example. Opus review: sound; its fixes (hand-written impls, non-`Copy` fields) are in.
+    - m11.life (`e8af7c1`): the example `walker-life`: `act` over the capacity's slots (a live walker turns, moves,
+      loses energy, decides to retire or spawn; slots past the live count write 0), `exclusive_into` over the
+      counts, a host read-back of the last start and count, and `compact` (a kept walker to its start, its child
+      next; slots at or past the capacity dropped). The host reference is a push-and-truncate loop. Twin and GPU
+      bit-equal per step for cases that die out, stay steady, hit the capacity, and exceed a workgroup; two
+      mutations fail. Finding: `compact` with separate keep and count buffers needs 9 storage buffers in one stage
+      and was refused with `DeviceLimit`: GUST opens devices with wgpu's default of 8 for that limit
+      (`LimitsPolicy` raises only buffer size, binding size and workgroups per dimension), not the adapter's; the
+      example packs two bits into one `flags` buffer. Raising that limit is an open design item. Radeon 890M only;
+      RTX 5090 pending.
+    - Round 8 end (dev `f5e7446`, 2026-11-22): the full Gpu suite on the Radeon 890M (AMD driver 26.11.2, LLPC)
+      passed in 620 s: `GPU_SUITE_PIN` 569 over 56 (set by m11.psplit-a), 63 pinned `gust-algo` adapter tests, the
+      difftest batches. The RTX 5090 half is pending.
+    - m11.r8fix (`d3183dd`): the rounds 7-8 sanity fixes (Fable and Codex, both "proceed with fixes"). `check-web`
+      no longer counts manifest entries with `split_of` as bodies a page may select: a report naming a split key
+      is refused (`a_page_that_selects_the_split_key_of_a_kernel_is_refused`). The refused-module recovery gives
+      a struct with a hand-written `Drop` no `Copy` derive and no stand-in, carries a struct's `cfg` and
+      `cfg_attr` to its stand-ins (a derive inside `cfg_attr` counts), and on refused `#[gpu(..)]` arguments
+      names the facade the expansion would (`crate = ..`); three `gust-macros` regression tests. The example
+      READMEs' GPU claims say "Radeon 890M only; RTX 5090 pending"; walker-transport's bins are equal per cell as
+      sets, in four stages; walker-life and its entry above put the read-back after `compact`. No GPU test added,
+      so the pins stay.
+    - m11.floor (`34a93ff`, owner proxy round 9): the portable floor (GUST-E0746, crates that set
+      `limits = "portable"`) covers the kernel of a `#[gpu]` function (checked before the route is resolved) and
+      of a `par_for!` call (reported at the call as kernel `par_for!`), not only `#[kernel]` items; crates without
+      the setting are unchanged. Five unit tests in `validate/limits.rs` (over and at the floor per form, none
+      without the setting, a `par_for!` workgroup size over the floor) and two `tests/ui` fixtures
+      (`limits-map-storage-buffers`, `limits-par-for-storage-buffers`; 259 pinned). Opus review: no must-fix; its
+      fixes are in. No device or `LimitsPolicy` change: raising GUST's storage buffer limit of 8 per stage stays an
+      open owner item.
+    - m11.kit4 (`69b0013`, owner proxy round 10): budget-kit row W8, a whole step in one timed scope of four
+      batches on a 1024 x 1024 field (diffuse, step, bin clear, count, scan and scatter, a deposit into a `u32`
+      grid folded into the field, retire by hash, a scan of alive flags, compaction and spawn) at 2^17 and 2^20
+      particles, 600 sustained steps. Checked against a host model (integer intermediates and the lifecycle
+      exactly, float values within the tolerances its README gives) after steps 1 and 2, the first step
+      the capacity clamps and the last; storage buffers per kernel are read from the generated descriptors (at
+      most 4). Opus review: no must-fix; its fixes are in. Small and full runs green on the Radeon 890M; RTX 5090
+      pending. Measured times stay outside the repository.
+    - m11.cost (`93989e8`, owner proxy round 11): budget-kit W8 is built from a list of parts grouped into
+      batches; its note gains a per-batch and a per-kernel GPU time pass after the sustained runs. New rows W8a
+      (no bins), W8b (bins on 256 x 256), W8c (step, count and deposit fused into one kernel) and W8d (the
+      lifecycle every 4th step, amortised over whole rounds), each checked against the host model. Opus review:
+      no must-fix; its fixes are in. Small and full runs green on the Radeon 890M; RTX 5090 pending. Measured
+      times stay outside the repository.
+    - RTX 5090 back (D215, 2026-11-22): the full Gpu suite on dev `e6322af` on the RTX 5090 counted 569 over 56
+      (the pin), difftest 128 programs with 0 mismatches, and the GPU tests of field-relax, cell-bins,
+      walker-steer, walker-transport and walker-life passed.
+    - m12.ifx (`4372a49`, owner proxy round 12, D216): `if`/`else` as the whole initializer of a `let`, for
+      scalars and non-matrix vectors, lowered to a Slang local assigned in each branch (SEMANTICS section 18).
+      The remaining forms stay GUST-E0811, each with its own message and test. A GPU and CPU twin test shows
+      one branch per element; GPU_SUITE_PIN 571 over 57, confirmed by the full Gpu suite on the merged tree
+      (RTX 5090); the slice's GPU test also ran on the Radeon 890M.
+      Opus review: two must-fix (the pin; inference through operators), both fixed with the should-fixes.
+    - m11.events (`6aa2437`, owner proxy round 11; kept by the owner, D217): example event-drain, a bounded
+      GPU-to-host event queue drained late without blocking (a ring of LAG + 1 queues, one non-blocking poll per
+      frame); events checked per step as a set against the host, head and overflow exactly. Opus review fixes in.
+      Its GPU tests passed on the Radeon 890M and the RTX 5090 (merge gate).
+    - m11.web (`830ec08`; Chrome run approved by the owner, D218): the browser page of
+      web-vector-add runs a launch past a lowered workgroup limit from the split artifact, and the fallback as
+      `DeviceLimit` naming the per-dimension limit; `check-web` requires both and passed on headless Chrome 158
+      (WebGPU adapter reported as nvidia blackwell, the RTX 5090).
+      Opus review fixes in (the split launch's job is checked; a gallery label with split parts is refused).
+    - m11.dt2 (`559cf9c`): the difftest generator gains scalar math methods and module constants
+      (DIFFTEST_FORMAT 14, 17 programs per seed, 136 at 8 seeds; math programs are grid-only); the soundness test
+      checks both forms of `mul_add`. The three recorded reports were regenerated with the real harness at
+      17 per seed and keep their pass assertions. Opus review fixes in. `check-difftest` passed on the Radeon
+      890M and the RTX 5090 at the merge.
+    - m12.carr (`6776dab`): module-level array constants, read-only, indexed with the local-array rule
+      (SEMANTICS section 17); stores through plain, compound and destructuring assignment and whole-array uses
+      are GUST-E0127. GPU test indices from the element id, buffer data and a loop counter; GPU_SUITE_PIN 574
+      over 58, confirmed by the full Gpu suite on the merged tree (RTX 5090); the slice's GPU test also ran on the
+      Radeon 890M. Opus review: merge, two should-fix items fixed. Decision row D219.
+    - m13.dedup-xtask (`a5c6dbc`, tidy round approved by the owner): xtask's process and JSON helpers get one
+      home each (`process::cargo_program`, `process::run_capture`, one `slangc_cannot_be_found`, JSON accessors
+      in `json.rs`), about 40 lines fewer; behaviour unchanged (xtask tests 672 before and after; Opus review:
+      every changed message compared, merge).
+    - m13.matchu (`9c7a856`, owner proxy round 13, D220): an untyped value `match` takes its type from an arm by
+      the m12.ifx rule (a suffixed literal or a typed binding in one arm is enough) and lowers as the typed form;
+      with no typed arm it stays GUST-E0419 and the message names both forms. An arm ending in `break` or
+      `continue`, and a value `match` as the tail of a value `if` branch, stay refused, typed or untyped
+      (SEMANTICS sections 9 and 18). GPU_SUITE_PIN 576 over 59, confirmed by the full Gpu suite on the merged tree
+      (RTX 5090); the slice's GPU test also ran on the Radeon 890M. Opus review: merge after fixes, fixes in.
+    - m13.split-rt (`b427881`, tidy round approved by the owner): the runtime's `lib.rs` (6,422 lines) split into
+      modules by concern (`check`, `buffers`, `dispatch`, `headless`, `compile`, `readback`, `typed_call`); lib.rs
+      keeps 157 lines of re-exports and root items. Moves only: no body changed, the same public items at the same
+      paths, 58 unit tests before and after (Opus review, line-by-line comparison). The review found three builds
+      the first round had not compiled (default features, `spirv-route`, wasm32); fixed, and the merge gate now
+      also checks the library alone, without default features, with each feature, for wasm32 and the docs build.
+      Full Gpu suite on the merged tree (RTX 5090) 576 over 59.
+    - m12.sfix (`66e0300`, the m12 sanity-check fixes): current difftest counts at 17 programs per seed (68, 34,
+      136, 1224) with the grid-only split from the committed report; RTX 5090 records named where STATUS has a
+      run; a store into an array constant through a struct or tuple-struct destructuring assignment is now
+      GUST-E0127 (test with nine cases, failing on the old code); every scalar math method is grid-only under the
+      pixel shape (E0723; `.abs()` tested); SEMANTICS rests the driver-defect argument on D169's trigger; xtask
+      follow-ups; CI workflows also run on pushes to `dev`. Opus review: merge after fixes, fixes in.
+    - m13.dedup-tests (`13432f6`, tidy round approved by the owner): the runtime's integration tests share one
+      `tests/common/mod.rs` (device setup and its adapter logging, `assert_cold`, `drive`, `ulp`, the CPU-adapter
+      check, the SPIR-V route check); 477 lines removed, 394 added; 415 tests and every test binary kept; the
+      constructor tests keep their own calls. Opus review: merge. Full Gpu suite on the merged tree (RTX 5090) 576
+      over 59; the lane's Gpu suite also passed on the Radeon 890M.
+    - m13.docs1a (`e4a36da`, D227 document diet, first part): SEMANTICS reads as a contract. Section 1 is one
+      bullet per feature with its rules kept, launch limits are section 5a, sections 9-18 share one shape, and dated
+      run records moved word for word to `docs/development/VALIDATION.md` appendix A1-A8. Every code, D id and
+      anchor kept; the stale GUST-E0813 statement on arrays now matches the code. The 1,500-line target was not met
+      (2,150 lines, and SEMANTICS started at 2,134, so its line count rose while its bytes fell): the section 1 rules
+      exist nowhere else, so the diet moves to a later slice. Opus review: merge
+      after fixes; fixed.
+    - m13.exgpu (`cc284e5`, m12 sanity follow-up): every example's ignored GPU tests are pinned by name (69 in 21
+      packages, subgroup-reduce included); check-examples and check-full fail on a missing, failed or still-ignored
+      test and on a per-package passed count that differs from its pin. `cargo xtask check-examples --gpu` names the
+      adapter and runs them on their own. Opus review: merge, with small fixes done. Runs at merge: Radeon 890M and
+      RTX 5090, 69 of 69 each.
+    - m13.dedup-macros (tidy round approved by the owner): the proc-macro crate shares one `peel_expr` and one
+      `peel_type` (names.rs), one `diagnostics::Collector` for combined errors, and one `Usage` walk in place of nine
+      visitors; 508 lines removed, 315 added. Emitted Slang and line tables byte-identical for 379 modules (444
+      kernels, texture and pixel kernels included) with the SPIR-V route's guards off and on. Opus review: merge.
+      Full Gpu suite on the merged tree (RTX 5090) at the pins.
+    - m13.docs1b (D227 document diet, second part): DIAGNOSTICS entries share one shape, slice attributions go
+      (decision ids stay), the accepted methods are listed once (GUST-E0305), and evidence moved word for word to
+      `docs/development/VALIDATION.md` appendix B1-B5. Stale facts fixed against the code (GUST-E0723, GUST-E0746,
+      GUST-E0326, D81). Every heading, code and id kept. Size 184,782 to 176,298 bytes: the quarter cut was not met
+      because the rest is rules, so the diet goes to the owner as a choice. Opus review: merge after fixes; fixed.
+    - m13.gates-rt (m12 sanity follow-up): `cargo xtask check-cfg [--require-wasm]` lints the runtime crates per
+      feature set and for wasm32 (eight single-package clippy builds), which no workspace build or local merge gate
+      compiled; each of m13.split-rt's three broken cfg builds is caught, one shown by a negative test. CI runs it in
+      the wasm job. Opus review: merge, with small fixes done.
+    - m13.prerel (D226): nothing assumes a 0.1 or 0.2 release line. RELEASE.md opens with the prerelease state
+      (hold D189/D199 stays; `release/0.1` still exists, its removal is the owner's), keeps the procedure for the
+      first release and marks the 0.1/0.2 plans superseded. The `semver` CI job is retired with a comment in its
+      place; a suite test pins the retirement and the first-release checklist restores both. Group (a) lines in
+      README, ROADMAP, HANDOFF, NEXT_TASKS changed; history and manifests (0.2.0) kept. Opus review: merge after
+      fixes; fixed.
+    - m13.t1b (tidy round): the macro crate's Slang emitter `slang/mod.rs` (4,197 lines) is split by concern into
+      15 submodules (kernel, statements, expressions, value_if, declarations, calls, control, arrays, types,
+      closures, helpers, operators, usage, lowering, records); mod.rs keeps 169 lines. Moves only: 108 private items
+      became `pub(super)`, nothing wider; emitted Slang for 379 modules and 444 kernels is byte-identical with the
+      guards off and on. Doc pointers follow. Opus review: merge after fixes (pointers); fixed.
+    - m13.uifast (build-time spike m13.btime, R5): `cargo xtask check-ui` judges the 229 plain fixtures from one
+      shared `cargo check --workspace --keep-going` call split per package; the 30 fixtures with `env.txt` or
+      dependency features (all 7 `build-error:` ones among them) keep their own call. A fixture missing from the
+      stream fails, and the shared call's stderr is then reported once. Verdicts unchanged (215 fail, 7 build-fail,
+      37 compile of 259); about 500 s to about 70 s on a busy machine (a coordinator-side measurement of the spike
+      m13.btime, not kept in the repository). Opus review: merge after fixes; fixed.
+    - m13.exmove (m12 sanity follow-up): budget-kit moved to `bench/budget-kit` (bench workspace, history kept);
+      main.rs (2,983 lines) split into setup, measure, report, the kernel module and one module per W row, moves
+      only; masked before/after output identical on the Radeon 890M. `cargo xtask check-bench --budget-kit` runs
+      `--small` and fails on a non-zero exit, a missing row or probe line, a failed check or no `ok` row; the
+      nightly bench step lints the kit. Host wall-clock figures after the move are not comparable with earlier
+      ones (the bench workspace's release profile: codegen-units 1, thin LTO). Opus review: merge after fixes; fixed.
+    - m13.profile (build-time spike m13.btime, R1-R2): dev builds keep line tables only (`[profile.dev] debug =
+      "line-tables-only"`, backtraces keep file:line) and the Windows MSVC target links with the toolchain's
+      `rust-lld`; the spike measured the incremental macro-edit and runtime-edit gates 25-31 % faster. The variant
+      with full debug info for workspace crates saved 19.8 %, under the pre-registered 20 %, so the fallback was
+      taken (both figures are coordinator-side measurements of the spike m13.btime, not kept in the repository).
+      The release and bench profiles are unchanged, but every Windows MSVC build of the checkout
+      (release and `bench/` included) links with `rust-lld`; Linux and wasm32 builds are unchanged.
+      Coordinator review (config only).
+    - m13.rulings (`db3a60b`): the owner's rulings of 2026-11-22 recorded as D221 to D238 in DECISIONS, and ROADMAP's
+      next steps follow them. Records only (DECISIONS and ROADMAP).
+    - m13.sortres: work area only.
+    - m13.fixtures: closed; done by m13.dedup-tests (above), which holds the shared test fixtures.
+    - m13.trail2rec (D4): `bench/README.md` records the walker step of a game prototype test (a local spike, code
+      not in the repository): two signals at 2^20 walkers on the Radeon 890M ran 8.06 / 9.00 ms (median / p95)
+      against the pre-registered 4.0 / 8.0 ms, so the rule failed; 2^18 fits (2.85 / 3.24 ms); the RTX 5090 ran
+      0.39 / 0.66 ms. No threshold reset, no tuning toward one adapter.
+    - m13.dtcache: the difftest trait, closure and array modules take each generated batch from a test-only
+      cache (one generation per (space or full, seed) per test binary, shared read-only). Seeds, ranges,
+      assertions and test counts are unchanged; a hash of the programs at every access (1000 accesses, 256
+      batches) is identical before and after. One before/after pair on a loaded machine: the three modules
+      500 s to 396 s (-21 %); generation dominated their time (summed over threads, so not a wall-clock
+      share). The other modules can reuse the cache in a follow-up. Opus review: merge.
+    - m14.pad (D239): `#[pad]` on a struct a uniform reaches makes GUST insert the private padding fields
+      std140 needs and generate a `const fn new` taking the user fields in declaration order (pads zero).
+      Misuse is E0219; E0208 and E0209 name `#[pad]` for a struct a uniform reaches, not for a storage-only
+      one. Eight ui fixtures, unit cases per gap kind, and `tests/uniform_pad.rs` (reflection layout against
+      the padded Rust structs, values built with `new` read back on the GPU and the CPU twin). Generated
+      Slang for unmarked modules is unchanged. Gpu suite 578 over 60 on the Radeon 890M (lane) and the
+      RTX 5090 (merge gate). Opus review: merge after fixes; fixed.
+    - m13.splitr: the `gust` crate's `reflect/mod.rs` (5,147 lines) is split by concern, moves only: a 72-line
+      `mod.rs` (module docs, `mod` lines, re-exports) and `error`, `model`, `compile`, `read`, `check`, `pod`
+      and `json` modules, with the tests under `tests/` by schema (largest file 652 lines). Public paths are
+      unchanged through re-exports; 21 items became `pub(super)`. Unit tests 355 and doctests 203 (1 ignored)
+      before and after; a token comparison finds every original item exactly once. Opus review: merge.
+    - g2.insp (D240, G2): `gust_wgpu::inspect`, a buffer inspector. `device.inspect(&buffer)` reads a buffer
+      back and decodes it through the module's type layout into named columns (nested structs, vectors,
+      matrices, arrays; padding never becomes a column): a text table and JSON rows (`{"index":..,"values":
+      {..}}`) over an index range, per-field statistics (NaN-aware) and a bit-for-bit diff of two snapshots
+      (an unchanged NaN is no change, `0.0` to `-0.0` is one). CPU tests decode planted bytes and fail when
+      either offset computation is broken; seven GPU tests on the Radeon 890M (lane) and the RTX 5090 (merge
+      gate). `wasm32` check clean; the browser path is not exercised. `GPU_SUITE_PIN` 591 over 61 by count.
+      Opus review: merge after fixes; fixed.
+    - m13.sfix2 (the M13 sanity checks' remaining fixes): `check-cfg` is a step of `check-fast` and
+      `check-full`, right after the format check (the full mode with `--require-wasm`; the fast mode's closing
+      line names the wasm32 builds it skipped) and gains `gust-algo` without `slang-runtime`; AGENTS lists
+      `check-cfg`, `check-bench --budget-kit` and `check-examples --gpu`; VALIDATION names
+      `CARGO_PROFILE_DEV_DEBUG=full`; the records above gained the lines and corrections the reviews asked for;
+      CHANGELOG and ROADMAP follow D226 and D227; the difftest workspace's rustfmt drift is fixed. Opus review:
+      merge after fixes; fixed.
+    - m14.rename (D237, D243; group 2's first slice, alone): `#[gpu]` is now `#[gpu_module]` on a module and
+      `#[gpu_fn]` on a function, through one expansion path; either attribute on the wrong item is GUST-E0702,
+      whose message names the attribute that fits (three unit tests). Diagnostics, DIAGNOSTICS, docs, guide,
+      examples, templates and fixtures use the new spellings; decision rows, history and earlier STATUS entries
+      keep the old one. The difftest corpus hashes `lib.rs`, so `DIFFTEST_FORMAT` is 15; older formats are
+      read with the old spelling and no pin changed (a test pins the format-14 hashes). The misuse errors have
+      ui fixtures. Gates on the Radeon 890M (lane and merge gate: the crate profile, the Gpu suite, check-difftest,
+      check-examples and check-gallery); the RTX 5090 Gpu suite and check-difftest passed on the merge before the
+      review fixes, which changed no emitted code. RTX 5090: owed (quiet window 2026-11-22, D250): check-examples,
+      check-web and the Gpu suite on the fixed merge. `GPU_SUITE_PIN` 591 over 61. Opus review: merge after fixes;
+      fixed.
+    - m13.pin2221 (D242 group 1, after spike m13.sl221; alone, right after the rename): the Slang pin is 2026.22.1.
+      Every committed set was regenerated with the real 2026.22.1 toolchain (map-chain, web-vector-add,
+      tests/precompiled and its fixture copies, the ten gallery sets, subgroup-reduce, gust-bench-pre, the schema-3
+      dump, and the cargo-gust array, uniform and variant testdata with the gust-wgpu array copies, rebuilt from their
+      modules in scratch crates; the variant manifest keeps its pre-split entries). No golden, `.wgsl`, `.slang` or
+      `.spv` file changed; the reflection records and manifests name the new compiler. SEMANTICS 15.7.2 and 15.7.6
+      and the edge-case ledger record that constant out-of-range float-to-int casts now fold at compile time
+      (neither route saturates like Rust, D39) and that float vector negation yields `-0.0` (inferred from IEEE, not
+      observed on a GPU). The pin-boundary tests gained the old pin as a prefix case. The D46 licence audit of the
+      three release archives passed (LICENSES-SLANG). Gates on the Radeon 890M (lane and merge gate, Reflect and
+      Slangc suites included). RTX 5090: owed (quiet window 2026-11-22, D250): check-full and check-web; the spike
+      ran this compiler's Gpu suite and difftest on the 5090 the same day. Opus review: merge after fixes; fixed.
+    - m14.s2r0 (D244 step A): the staged graph's upload copy, readback staging copy and indirect dispatch pass are
+      shared helpers in a new crate-private `encode.rs`; `graph.rs` calls them. No behaviour or public change (the
+      review compared usages, labels, sizes, offsets, timestamp writes, encoder order and staging lifetimes with the
+      old loop). The helpers take a caller's encoder and never submit, the shape D251's caller-encoder batches build
+      on. Gates on the Radeon 890M (lane and merge gate: the Gpu suite, check-examples and check-bench). RTX 5090:
+      owed (quiet window 2026-11-22, D250): the Gpu suite. `GPU_SUITE_PIN` 591 over 61. Opus review: merge; nits
+      fixed.
+    - m13.splitm (D242 group 1, step A): the macros' `validate/mod.rs` (6,936 lines) and `expand/mod.rs` (5,822
+      lines) are split into modules by concern, moves only: 14 validator modules and 11 expansion modules with their
+      tests beside them; moved items became `pub(super)`, nothing wider. Tests that read source text by path follow
+      the new files. Three files stay over 700 lines because moves alone cannot cut them (one `impl Visit`, one
+      659-line function, one former inline module). Emitted Slang compared byte-identical before and after over
+      5,406 macro-test emissions and 1,331 workspace emissions (builder hook, reverted); the review verified the
+      moves statically (removed and added lines balance; 1,258 tests before and after). Gates on the Radeon 890M
+      (lane and merge gate, check-artifacts, check-difftest, check-gallery and the Gpu suite included). RTX 5090:
+      owed (quiet window 2026-11-22, D250): the Gpu suite. Opus review: merge; comment pointers fixed.
+    - m13.xproc (D242 group 1, step A): xtask's "could not launch" errors that return go through one helper,
+      `process::run_capture_in` (18 sites; every message text unchanged, review-checked site by site; two tests pin
+      the format); sites that use `.status()`, handle the error, or say "could not run" stay as they were. No
+      `run_tar` helper: both callers already share the command builder and differ in failure handling.
+      `precompiled.rs` (3,190 lines) is split into nine modules by concern, moves only, with its tests in matching
+      files (52 tests before and after). Gates on the Radeon 890M (lane and merge gate, the full check-precompiled,
+      check-artifacts, check-gallery and check-difftest included). RTX 5090: owed (quiet window 2026-11-22, D250):
+      none beyond the head run. Opus review: merge after fixes; fixed.
+    - m14.devshare1 (D247, D248; group 2, step A): a renderer can share GUST's device. `DeviceOptions::
+      device_request` returns the features and limits GUST would ask for (`DeviceRequest`, the one source the open
+      also uses); `HeadlessDevice::adopt` takes a caller's adapter, device and queue with the capabilities to check
+      (`MissingFeatures`, `AdapterMismatch`, `MissingCapability`; it never changes the caller's device);
+      `set_default_device` installs a device as the default before first use (`DefaultDeviceOpened` after,
+      `DefaultDeviceCapability` for a device that lacks a default capability); `gust_wgpu::wgpu` is re-exported.
+      `examples/window-share` (its own workspace, one wgpu version) presents 60 frames to a window from an adopted
+      device and exits non-zero on a deadline; `cargo xtask check-window-example` builds and lints it and CI runs it.
+      Tests 1-7 of the plan on the Radeon 890M (test 2 a hand-written oracle; the real-pair case of test 5 is opt-in,
+      `GUST_DEVSHARE_REAL_PAIR=1`), and the default-capability refusal under `dev+subgroups`. The window run printed
+      `GUST_OK frames=60` on the 890M. Browser adoption is not claimed (slice 1w). `GPU_SUITE_PIN` 604 over 65.
+      RTX 5090: owed (quiet window 2026-11-22, D250): the Gpu suite, the window run, test 5's real pair and
+      presentation on DX12. Opus review: merge after fixes; fixed (two rounds).
+    - m14.s2a1 (D244, group 2 step B): a stage, `gpu_task!`, as a free task: a 1-D extent, a 2-D `(w, h)` shape
+      (row-major result) and an in-place `&mut target` form (1-D), with a written capture list of host slices and
+      scalars. It lowers through `par_for!`'s generator (same artifacts, record kind, routing and twin; existing
+      emitted code unchanged). `task.submit()` returns a future of the result on every target, `task.dispatch()`
+      waits on native. New codes E1001 (form), E1002 (a capture the macro cannot see, naming the list entry to
+      write), E1003 (a write to a capture), E1007 (index rank), E1008 (an in-place stage touching its target at
+      another index, including through a rebound index or an alias), each with a ui fixture or macro test.
+      `examples/task-basics` is exact against host code and the twin on the Radeon 890M. Known gap against D251: a
+      submit makes 2 queue submissions (3 on a recycled zeroed output), all made by `gust::task::submit_and_read`,
+      which slice m14.encb replaces with a one-submission path without changing generated code. RTX 5090: owed
+      (quiet window 2026-11-22, D250): task-basics and the Gpu suite. Opus review: merge after fixes; fixed (two
+      rounds).
+    - m14.encb (D251, group 2 step B): GUST batches recorded into a caller's command encoder.
+      `HeadlessDevice::encode_batch` records and never submits (fallible work before the first pass, except a
+      `pixel` attachment: discard the encoder on `Err`); `EncodedJob::submitted(&index)` gives the `WgpuJob`;
+      `submit_batch` uses the same path. `submit_batch_read` / `encode_batch_read` put dispatch, clear and a
+      read-back copy in one submission (3 before); a dropped `EncodedRead` retires its staging buffer.
+      `gust_submissions()` counts every GUST `queue.submit` (one wrapper, a source-scan test). Ordering rules in
+      the guide ("Batches in your own encoder"). Measured on the Radeon 890M (median of 400 frames, 2^12
+      elements): encode form 0.0095 ms over one raw submission. `GPU_SUITE_PIN` 618 over 66. Not yet done:
+      `gust::task::submit_and_read` still makes 2-3 submissions; its switch to `submit_batch_read` is the next
+      slice. RTX 5090: owed (quiet window 2026-11-22, D250): encode_batch tests and the Gpu suite. Opus review:
+      merge after fixes; fixed; re-read MERGE.
+    - g2.cap (D240, debugging design r2 section 2.5): capture one GPU call and replay it on the CPU twin. Generated
+      `capture(&gpu, &call)` (test builds and `--cfg gust_dual`) validates the call with the device's own dispatch
+      validation, copies every bound buffer and uniform, and returns `gust::capture::Captured` with `run_element`
+      (one invocation), `run_until` (twin order up to an id) and `run_all` (the twin's whole launch, padding
+      included). `DeviceOptions::with_capture` makes read-only storage copyable; without it the error names the
+      option. Textures and samplers: a typed `Unsupported`; no twin (or no portable body): `NoTwin`. Limit stated:
+      replay is the twin's order, not the GPU's history; a kernel with variants replays its portable body. Capture's
+      read-back goes through the counted submit path. Radeon 890M: capture tests 10, `GPU_SUITE_PIN` 629 over 67.
+      RTX 5090: owed (quiet window 2026-11-22, D250). Opus review: merge after fixes; fixed; re-read MERGE.
+    - m14.taskone (D251): a `gpu_task!` submit is one queue submission on the GPU device. `gust::task::submit_and_read`
+      calls `MapHost::start_read`, a provided hook that `HeadlessDevice` overrides with `submit_batch_read`, so the
+      dispatch, the clear of a recycled output and the read-back copy share one command buffer. One corner keeps its
+      own submission: an empty captured slice on a recycled pool buffer is cleared through `MapArg::bind` before the
+      task refuses it (`IndependentLengthEmpty`); documented and pinned by a test. Radeon 890M: task-basics GPU tests
+      and `check-examples --gpu` pass. RTX 5090: owed (quiet window, D250). Opus review: merge after fixes; fixed;
+      re-read MERGE (follow-ups: a test for the hook dropping its clear list, round 1 zero hits in the recycled test).
+    - m14.gskip (faster gates S3): `check-gallery --skip-web` leaves the web-hello browser run out when the GPU part
+      is selected (refused otherwise) and reports the page as no browser evidence, never a pass; the skipped line
+      names the command that asked for it (`check-full --skip-web` or `check-gallery --skip-web`). A gate that holds
+      only one adapter can now run the native gallery GPU entries and leave the browser page to a both-adapter run.
+      Opus review: merge after fixes; fixed.
+    - m14.rtfix1 (Breeze gap G16, graph overhead): `ComputeGraph::validate` checks hazards against a per-buffer
+      history (amortized linear, a reachability bitset per node) instead of the pairwise loop; a seeded oracle checks
+      it against the old loop. A node keeps its bind group between runs. Read-back staging buffers come from the
+      device's buffer pool up to a 64 MiB class (pooled, uncleared, counted in the stats and the cap); larger
+      transfers and every upload use a fresh staging buffer (upload pooling measured no gain and was reverted).
+      `GPU_SUITE_PIN` 642 over 67 (Radeon 890M, merge gate). RTX 5090: owed. Opus review: merge after fixes; fixed;
+      re-check merge after fixes; fixed.
+    - m14.cifix: dev's GitHub CI, red since 2026-11-22, fixed at the causes. After m13.splitr the tool-free doctest
+      step's `--skip` substrings no longer named the moved reflect items, so CI's helper-less `unit` runner ran six
+      helper doctests; the skips use the post-split paths and a guard test checks that every skip names an item of
+      the crate. Two stable rustdoc links (`release` job R5), thirteen wasm32-unresolved links in gust-wgpu (nightly
+      docs.rs build) and the precompiled fixture's formatting (`precompiled` job) are fixed. CI stopped each job at
+      its first failure, so the later steps of those jobs are proven by the first CI run after the merge. Opus
+      review: merge after fixes; fixed.
+    - m13.splitd: the difftest crate's three largest files (ast, generator, interp) split into module directories.
+      A move only: every old line lands in exactly one new file in its old order; no behaviour change. Opus review:
+      merge.
+    - m14.s9 (gates S9): CI parity inside xtask. The Unit suite's two tool-free doctest steps strip their own child
+      environment, so a machine with Slang runs them as CI's helper-less unit job does; `check-release --docs-only`
+      runs only R5's stable rustdoc pass; the tests/precompiled fixture's fmt and clippy are Unit steps, and the
+      tests/difftest format check runs even with `--skip-difftest`. Opus review: merge after fixes; fixed, re-checked.
+    - m14.optlvl (gates): `gust-algo` builds at opt-level 3 in the dev profile, so its CPU-side test loops stop
+      dominating the Unit and Gpu suites. An opt-level change for gust-compute-wgpu is a later spike. Opus review: merge.
+    - m14.s5a (gates S5a): `check-precompiled --prepare` and `--adapter-runs`. Prepare builds and checks everything that
+      needs no adapter and stamps HEAD, a tree hash (incl. untracked files) and each GPU binary's sha256; adapter-runs
+      refuses a stale stamp, runs E1's Slang-free checks, then the E1, E3 and E8 runs. Prepare 299 s outside the GPU
+      lock, adapter runs 6 s under it (890M), against 382 s for the full run. Opus review: merge after fixes; fixed,
+      re-checked (merge).
+    - m14.mapw1 (D253, D254): `#[gpu_fn]` inside a `#[gpu_module]` module maps over the module's own structs. New
+      refusals E0701, E0714, E0715; CPU-profile execution in tests/cpu-target; SPIR-V goldens for the struct maps
+      validated by spirv-val. The builder's last map runs skipped the GPU lock and name no adapter; the merge gate's
+      890M Gpu suite is their evidence. Vec4/Mat4 and nested structs follow after s2a2 (D254). Opus review: merge after
+      fixes; fixed, re-checked (merge).
+    - m14.dualsplit (gates): `check-dual --runs-only` runs only the example runs that open an adapter, in the target
+      directories `--check-only` leaves warm, which now also builds the run binaries in exactly their states (one
+      directory per build state: `dual`, `dual-nocfg`, `dual-native`, so no step flips another's cache). Runs-only
+      prints any cargo `Compiling` line, so a compile under the GPU lock is visible. check-only about 40-67 s outside
+      the lock, runs-only 10-12 s under it. Opus review: merge after fixes; fixed, re-checked (merge).
+    - m14.s2a2 (Breeze): `gpu_batch!("name", on(&device); in_flight(1); |b| { .. })` and `gust::batch`. A batch of
+      stages is validated once and sealed; each stage's pass (pipeline, bind group, workgroup counts) is prepared at
+      seal time, and a frame (`begin`, `write`, `set`, `ticket`, `submit`) encodes the prepared passes and read copies
+      and submits once. Tickets are `Send` on native; `Batch` and `FrameRun` stay on the thread that built them (D257).
+      CPU twin on `CpuDevice`; GUST-E1005/E1006; UI fixtures batch-body, batch-form, batch-scope (pin 280). GPU:
+      batch-basics on the 890M and the RTX 5090 (18 passed each), check-examples --gpu 80 pinned; mutation M3 (no
+      abandon) caught on the GPU and the twin. SB1 host-span ratios (0.74-0.83) are from a fixed-order harness and
+      light 890M kernels may measure the clock state (Breeze); not a speed claim. Opus review: merge after fixes;
+      fixed, re-checked (merge).
+    - m14.s5c (gates S5c): the golden SPIR-V compiles of `check-artifacts` (and of `check-feature vectors` and
+      `uniforms`) run in a bounded pool of slangc processes; results are collected in job order, so the first error
+      and the file names are the serial run's, and two jobs that would write one output file are refused before any
+      compile. Golden phase 113 s to 33 s on the 890M; check-artifacts about 330 s to 270 s. Opus review: merge after
+      fixes; fixed, re-checked (merge).
+    - m14.s8b1 (gates S8b): more threads for the host work of the two slowest gust-wgpu GPU test binaries:
+      naga_layout's shader compiles use half the hardware threads (4 to 8, was at most 4) and pixel builds its host
+      reference on scoped threads with the same cap. 890M: naga_layout 26.8 s to 17.0 s, pixel 31.4 s to 12.0 s;
+      uncapped runs were slower. The RTX 5090 run is owed (no-5090 window). Opus review: merge after fixes; fixed,
+      re-checked (merge).
+    - m14.dualf (gates): each `check-dual --runs-only` step prints cargo's `Finished` line beside any `Compiling`
+      line, reads only up to cargo's first `Running` line, and fails when no `Finished` line appears, since a quiet
+      cargo would otherwise prove nothing; m14.dualf2 forces cargo's quiet and verbose settings off for every
+      check-dual step, so a cargo config cannot hide or cut those lines. Live 890M runs: one `Finished` and no
+      `Compiling` line per step. Opus review: merge after fixes; fixed, re-checked twice (merge).
+    - m14.s2e part 1 (Breeze): in a stage of a `gpu_batch!`, a `Stage<bool>` entry or a `bool` result type is
+      GUST-E1004 (a buffer holds a `bool` as a `u32` word); a stand-alone `gpu_task!`, `map` and `par_for!` are
+      unchanged. UI fixture batch-bool (pin 281). Enum elements (part 2) follow s2c. Opus review: merge after fixes;
+      fixed, re-checked (merge).
+    - m14.s8f (gates S8f): `cargo xtask check-bench --functional` builds gust-bench in a new `functional` profile
+      (release settings without cross-crate LTO, 16 codegen units); publishable runs keep `release`. The rebuild a
+      merge gate pays fell from about 115 s to 53.5 s on the 890M, with identical functional results; the merge
+      gate's prebuild builds the same profile. The RTX 5090 run is owed. Opus review: merge after fixes; fixed,
+      re-checked (merge).
+    - m14.s8c (gates S8c): `cargo xtask check-difftest --prepare` does the adapter-free part of the GPU differential
+      test (generation, CPU oracle, both test executables) and stamps HEAD, a tree hash read before the builds, the
+      seeds, a fresh records directory and each executable's sha256; `--runs-only` refuses a stale or changed stamp,
+      compiles nothing and runs both batches and `short_circuit` on the adapter. The Gpu suite takes
+      `--skip-difftest`, so a merge gate prepares outside the GPU lock. 890M: whole 260 s, prepare 62 s outside the
+      lock, runs-only 162 s under it (98 s less lock time); 136 of 136 programs, 0 mismatches, 544 records identical.
+      The RTX 5090 run is owed. Opus review: merge after fixes; fixed, re-checked (merge).
+    - m14.enumr: `HeadlessDevice::enumerate` and `enumerate_async` retry an empty adapter list with the attempts and
+      pauses of device creation (`retry_empty_list` is built on `retry_no_adapter`), since wgpu's Vulkan enumeration
+      returned an empty list a few times in test runs; NEXT_TASKS keeps the remaining gaps. device_options 10 of 10
+      on the 890M; the RTX 5090 run is owed. Opus review: merge after fixes; fixed, re-checked (merge).
+    - m14.enumr follow-up: the next merge gate's full Gpu suite run on the Radeon 890M counted 650 passed over 67
+      result lines, all green, against a pin of 647: the three new enumeration unit tests had not moved
+      `GPU_SUITE_PIN`. The pin is now 650 over 67.
+    - m14.e8cache (gates T2): `cargo xtask check-precompiled` E8 builds its consumer in a persistent target
+      directory, so the dependencies stay built between runs; packaging, unpacked sources and the lock stay fresh per
+      run, and the four packaged crates and the consumer are cleaned before each build, so they always rebuild. E8
+      verdicts identical, cache size flat. 890M: build step 125 s cold, 28 s and 26 s warm; the RTX 5090 run is
+      owed. Opus review: merge after fixes; fixed, re-checked (merge).
+    - m14.galw (faster gates): `cargo xtask check-gallery`'s Slang part builds in one target directory again, and the
+      scratch copy carries the repository's `.cargo/config.toml`, so cargo reads the same configuration there as in
+      `gallery/`; before, every switch between the two source trees rebuilt the dependency graph (the linker setting
+      is the likely cause, inferred from timings). Every `$` step prints its elapsed seconds; `copy_gallery` and the
+      scratch-artifacts guard have tests. 890M: Slang part 905 to 1010 s before, 73 to 101 s warm after, all ten
+      entries byte-identical; `--no-slang` 70 s; the RTX 5090 run is owed. Opus review: merge after fixes; fixed,
+      re-checked (merge), plus a follow-up so the config copy is skipped when the repository has none.
+    - m14.mapw2 (wide fields in `map`): two GPU tests in `crates/gust-wgpu/tests/map.rs` run `map` over a struct with
+      `u32`, `Vec4`, `Mat4` and fill fields and over a struct that holds it, every field compared exactly against a
+      host reference; at every size no matrix is symmetric and each matrix times its `dir` differs from its transpose
+      times `dir`, so a wrong orientation would show in the values. The fixture gains `frame_mix` and `slot_step`
+      (golden reblessed), the CPU target gains `map_case.rs`, and `naga_layout` covers the struct-matrix arm. A layout
+      mutation (`row_major float4x4`) was caught by the run-time reflection check before any value comparison; the
+      value check alone was not shown on the GPU. `GPU_SUITE_PIN` 650 to 652 at the merge. Radeon 890M only; the
+      RTX 5090 run is owed. Opus review: merge after fixes; fixed, re-checked (merge), plus the orientation check.
+    - m14.s2f1 (gust-algo recording, D259): owned `'static` plans (`ReducePlan`, `SumWrappingPlan`, `ScanPlan`,
+      `CountPlan`, `CompactPlan`) made from a device, a variant and a length append their dispatches to a public
+      `record::Sink` over borrowed operands of any `record::Operand` (`GpuVec`, `GpuBuffer`); a wrong length is
+      `Error::Length` with nothing appended, length 0 is `Error::Empty`. `record::Recording` is built on them.
+      Differences from D259, named by the lane: `Operand` adds `operand_len()` because `Resource` has no length, and
+      operands are `Kind = Storage`; S4(a) was dropped because `check-cfg --require-wasm -p gust-algo` fails under
+      the strict web profile (its kernels need precompiled artifacts the crate does not include), which is also what
+      keeps gust-algo out of s2f2's check-web. Seven record GPU tests pinned (70 gust-algo adapter tests); four
+      mutations (exclusive flag, max as min, scatter removed, length check removed) each failed their test on the
+      890M. Open for s2f2: the plan docs say two runs must not be in flight at once, against D259's frames in
+      flight. Radeon 890M only; the RTX 5090 run is owed. Opus review: merge after fixes; fixed, re-checked (merge).
+    - m14.prepiso (faster gates): `cargo xtask check-precompiled --prepare` builds E6a to E6j in one target
+      directory per profile and release setting and E6i in its own, so E6d no longer flips `GUST_PROFILE` on the
+      release unit that E3 shares; E7b builds in a persistent export target that outlives the run (E6k to E6o stay
+      on the shared scratch target). 890M: `--prepare` median 168 s before, 125 s after (E3 15 to 3-4 s, E7b 35 to
+      5-6 s, E6 unchanged); verdicts and the final summary line identical; about 1.35 GB of new directories inside
+      the lane or gate target; each target pays one cold `--prepare` (about 400 s) after the merge. The stamp's
+      binary hashes differ between runs of the same code, so a hash comparison was void, not passed. Follow-ups:
+      fold the refusal-only E6 directories, and read CI's cold `precompiled` job after the push. The RTX 5090 run
+      is owed. Opus review: merge; should-fix wording and a unit test of the directory choice done.
+    - m14.s2c (frames in flight, D258): `in_flight(n)` takes 1 to 4 over the batch's one set of buffers, kept apart
+      by queue order; `begin` waits only when `n` frames are in flight, for the oldest. `FrameRun::encode` records a
+      frame into the caller's encoder and `Encoded::submitted` reports the caller's submission; a frame recorded
+      that way counts by its report (a reported frame's `set`s hold, a dropped frame's are discarded and the next
+      frame re-records every parameter). Twin and GPU tests for the persistence rule, refused sets and writes,
+      dropped encoded frames and staging-lease retirement; a removed `Claim` requeue failed its test. SB1p
+      (`in_flight(2)` against 1, Radeon 890M): 1.462 at 2^10 (likely clock-bound), 1.292 at 2^16, 0.997 at 2^20; no
+      speed claim. Breeze's harness found `in_flight(2)` at 100 % activity slow and unsteady on the 890M (its D4b,
+      measured, cause open). Follow-ups: pin the eight `twin_*` tests in `CPU_REQUIRED_TESTS` (and read `tests/` in
+      the pin check), a GPU test counting the staging retirement in `finish_if_ran`, and re-recording only the
+      parameters that changed in the encode form. Radeon 890M only; the RTX 5090 run is owed. Opus review: merge
+      after fixes; fixed, re-checked (merge).
+    - m14.s8g (faster gates): the Gpu suite takes `--gpu-jobs <n>` (default 3; 1 keeps the old single call). One
+      `cargo test --no-run` lists gust-compute-wgpu's test executables; the runner starts them longest first, three
+      at a time, each with the package environment cargo would give it (inherited package variables removed; a
+      build script is refused with a pointer to `--gpu-jobs 1`), prints each job's output as one block in job
+      order, also every finished job's block after an early stop, and kills the running jobs on a failure or the
+      900 s job limit. 890M: 302 s with one call, 169, 187 and 209 s with three jobs; 650 passed over 67 on its
+      base, 652 with m14.mapw2. A fix-round run took 260 s while another lane's Unit suite shared the CPU and the
+      lane's `--no-run` built two crates under the lock; not a regression. The RTX 5090 run is owed. Opus review:
+      merge after fixes; fixed, re-checked twice (merge).
+    - m14.difftpar (faster gates): `check-difftest --runs-only` runs its three parts at once on the prepared
+      executables: the dev batch, the `short_circuit` test and the dev+subgroups batch, each with its own report and
+      state directory (the two batches get distinct run paths). Parts are joined in the serial order and each part's
+      output is printed as one block when it ends; a failing or panicking part fails the step after all three
+      finished, and the exported-record comparison follows both batches as before. A whole run keeps the serial
+      order, because it builds. 890M: 181 s median before, 87 s after; every judged line identical (136 programs,
+      the `short_circuit` verdict, 544 exported records). The RTX 5090 run is owed. Opus review: merge after fixes;
+      fixed in two rounds, re-checked (merge).
+    - m14.utime (faster gates, measurement): every step of `cargo xtask test --suite <name>` prints its seconds when
+      it returns (also a failing step, before the error), and a passing run prints its five slowest steps and the
+      summed step seconds against the wall. No step, order or exit code changes. One cold Unit run put check-cpu
+      and check-ui first (builds included); the merge gates' Unit logs give the warm split. Opus review: merge.
+    - m14.expar (faster gates): `cargo xtask check-examples --gpu` builds every example's test executables first
+      (`cargo test --no-run`; `--prebuild` does only that, so a gate can build them before it takes the GPU lock)
+      and runs them three at a time through the shared GPU job runner instead of one `cargo test` per example in a
+      row. Examples keep their feature sets (a test checks each group's manifest features), an example that builds
+      its own kernels keeps its own group, stale executables are refused, each example's run is bounded and each
+      group's output prints as one block. 890M, interleaved: 117 s median before, 43 s after; the same 92 test
+      names and passed line. The RTX 5090 run is owed. Opus review: merge after fixes; fixed, re-checked (merge).
+    - m14.s2cf (frames in flight, the open items of m14.s2c's review): a frame recorded into a caller's encoder
+      records again only the extent records of the stages whose parameters were set in it or left stale by an
+      earlier such frame, and a frame made by `submit()` clears that list (this narrows m14.s2c's "re-records every
+      parameter"); a hidden counter (`Batch::extent_records`, test support, D111) lets tests see it. A dropped CPU
+      frame whose submission failed after its records ran marks its parameters stale. The ten CPU twin tests are
+      required by `check-cpu`, whose pin check reads a package's `tests/` folder (a renamed test failed it); a GPU test
+      counts the staging retirement. Not closed: in a stream of encoded frames only (Breeze's steady form) the list
+      never empties, so those frames keep re-recording every parameter ever set; a follow-up clears it by the
+      encoder's confirmation (measure first). One early mutation run passed without a recorded cause; the tests in the
+      final tree catch the plausible edits (read, not run). Radeon 890M only; the RTX 5090 run is owed. Opus review:
+      merge after fixes; fixed, re-checked (merge).
+    - m14.goldout (faster gates): `cargo xtask check-artifacts --goldens-only` compiles and validates the fixture
+      goldens (slangc, spirv-val, spirv-dis) and opens no adapter, so a merge gate runs it outside the GPU lock;
+      `--skip-goldens` runs the rest (the examples part needs an adapter). Together they check what one plain run
+      checks; each form names the half it left out, and the options refuse each other. The adapter-reaching
+      verification paths take a type that cannot carry `--goldens-only`, and a source test pins that the goldens
+      path calls no cargo, adapter, example, helper or browser step. `verify --mode artifacts --record` and
+      check-full still run both parts. 890M: check-artifacts under the lock 202 s median before, 123 s after (the
+      goldens move outside, about 45 to 52 s with no GPU). Opus review: merge after fixes; fixed, re-checked (merge).
+    - m14.benchw (faster gates): `check-bench --functional` passes `--warmup-secs 0` (its verdict never reads the
+      warm-up), and on an adapter that is not NVIDIA gust-bench makes no `nvidia-smi` query, says so in one line
+      and records those fields as null (`p0_reached` unknown rather than missed). NVIDIA runs are unchanged.
+      890M: 64.3 s before, 24.2 s after; part of that saving was the skipped `nvidia-smi` calls, so an NVIDIA gate
+      saves less. Opus review: merge.
+    - m14.benchfix (a failing bench test): `cargo test -p gust-bench` failed since m11.psplit-a, because the
+      particles layout test counted reflections whose entry point is `gpu_kernel_step` and found the step kernel's
+      body and its split form (D209, D214). Neither artifact is stale (`cargo gust check` matches all 24 kernels).
+      The test now selects the body and its split through the manifest's `split_of`, asserts exactly one of each,
+      and runs the unchanged layout checks on both. Not closed: nothing automated runs this crate's tests or
+      `cargo gust check` on `bench/gust-bench-pre`. Opus review: merge.
+    - Gate t22 (dev `b15fb30b`, Radeon 890M, every check green): the first gate with the fixture goldens outside
+      the lock (57 s) and without building the example binaries ahead (R3 killed: check-artifacts took 203 s and
+      222 s with it, 210 s without, 165 s here). The 890M lock was held 647 s after a 415 s wait behind other holders, the
+      both-lock gallery step 67 s; about 44 minutes wall. Owner rulings D263 to D267 recorded after it.
+    - m14.uigroup (faster gates): check-ui runs two or more fixtures that share an env.txt in one `cargo check
+      --keep-going` call, as it already did for the fixtures without one; fixtures with
+      features or a `build-error:` expectation keep their own call. 281 fixtures: 240 in the shared call, 15 own
+      calls (groups of 23, 3 and 3; 5 single-env fixtures; 7 `build-error:` fixtures). Every call carries a label,
+      so a failure names its call. Warm check-ui 89 s before, 49 s after. The verdict set over all fixtures is the
+      same as dev's. A mutation (one fixture's expected line changed) failed and named only that fixture, but it
+      ran before a last edit of `ui.rs`; the final tree passed check-ui and was not mutated again. Not closed:
+      README.md says each set of variables shares one call, but a set of one fixture runs alone; one doc line in
+      `ui_stream.rs` is 129 columns wide.
+      Opus review: merge after fixes; fixed, re-checked (merge).
+    - m14.s2v (D261): `Batch::view(&handle)` gives a stable `View` of an input or a stage result, and
+      `GpuBuffer::as_binding()` binds its live elements (one zeroed placeholder element for an empty buffer). GPU
+      tests view both the input and the output across frames and check what a pass before and after `encode`
+      reads; a write that bypasses the frame's encoder fails two of them. The API allows one encoded frame that is
+      not yet reported, so the test of two frames in flight is sequential, and that mutation is caught only at
+      `in_flight(1)`. A CPU twin checks the before-and-after reads. Radeon 890M and RTX 5090: 5 of 5 view tests
+      each. Opus review: merge after fixes; fixed, re-checked (merge; three doc nits fixed by the coordinator).
+    - m14.s2f2a (D262): the route from a batch to gust-algo's plans. `gust` declares the hidden op trait
+      (`Op`, `OpDraft`, `Outputs`, `Empty` in `batch/ops.rs`); gust-algo implements sum, sum-wrapping, min, max,
+      reduce, count, scan and compact for the GPU device (`HeadlessDevice::prepare_list`, plans built in the
+      build block) and as a host form for the CPU device (`CpuDevice::prepare_fn`). Builder-API tests run each
+      op on both devices, two frames in flight, an op reading another op's output, a wrapping sum past 2^32 and
+      a zero-length stage refused with its name; three mutations were each caught. The macro forms arrive with
+      s2f2c. Radeon 890M and RTX 5090: 147 + 6 gust-algo tests each. Opus review: merge after fixes; fixed,
+      re-checked (merge; doc wording on the CPU form's length and two line wraps fixed by the coordinator).
+    - m14.nits1: leftover review nits from m14.s2v and m14.uigroup. Test 3 of `batch_view` now records a pass
+      before `encode_frame` that reads frame A's outputs (the depth-2 ruling); a `write_buffer` mutation makes it
+      fail on the Radeon 890M. The read view doc takes the ruled wording; xtask ui gains a `group_call` helper
+      with a test. Passed on the Radeon 890M, the RTX 5090 and the CPU twin.
+    - m14.artex: `cargo xtask check-artifacts` runs its example mains three at a time by default
+      (`GUST_EXAMPLE_JOBS=1` runs them one after another). A pure function judges the batch: every main that failed
+      or never ran is named and later mains keep their records; the width is parsed before any GPU step. A soak on
+      the Radeon 890M saw no start-up failure of a main.
+    - m14.s2f2b (D262): the core rules of reductions in a batch. A stage sealed at length 0 follows its op's
+      rule before any upload: Identity writes the op's identity in the frame's encoder, Nothing skips the stage,
+      Refuse returns `Error::Empty` with nothing encoded. `StageRec::len` is the one place the length is read (the
+      seam for s2b); the hazard check covers every buffer an op writes and `Error::Overwrite` names a later stage
+      that writes an op output. Passed on the Radeon 890M, the RTX 5090 and the CPU device.
+    - m14.s2f2c (D262): reductions in a batch, the macro form. A build block's `let total = gust::sum(&x);` (and
+      `sum_wrapping`, `min`, `max`, `reduce`, `count`, `scan`, `scan_exclusive`, `let (idx, n) = gust::compact(&f);`)
+      records the gust-algo op as a stage; `GUST-E1009` refuses an op that is not the whole init of a named `let`,
+      `GUST-E1010` an op in a crate whose manifest names no `gust-algo` dependency (a renamed one does not count). The
+      macro form equals the builder API and the host, twin and GPU. Native only: the op kernels have no precompiled
+      artifacts, so a batch with an op needs `gust-wgpu`'s `slang-runtime`; in a browser batch they stay unavailable,
+      where the build block returns the run-time compile error. Passed on the Radeon 890M, the RTX 5090 and
+      the CPU device. Opus review: merge; two fix rounds.
+    - SB1p, the RTX 5090 half (D269): `in_flight(2)` against `in_flight(1)` at 2^10, 2^16 and 2^20 gave 1.74 to
+      1.80, 1.81 to 1.91 and 0.96 to 1.02 over three runs at 201b097e. By the rule registered before the run
+      (at least 1.3x on one adapter) frames in flight are kept as designed. No speed claim while D189 holds.
+    - m14.s2e2a (D270, D271): `#[derive(GpuEnum)]` and the `gust::GpuEnum` trait for a field-less `#[repr(u32)]` enum
+      (`from_word`, `to_word`, a validating `TryFrom<u32>`, each a `match` over the discriminants); `GUST-E1011`
+      refuses every other shape at its token. `Copy` and `PartialEq` come from the supertraits. Nothing in a batch uses
+      it yet (s2e2b). Evidence: Unit, doc and ui tests; mutations caught (a wrong mapping, a dropped supertrait). Opus
+      review: approve with fixes; one fix round.
+    - m14.s2c-web: `examples/web-batch-frames`, a second check-web page. A `gpu_batch!` with `in_flight(2)` in
+      headless Chrome records and submits frame N+1 while frame N's ticket is pending (its first `begin` must return at
+      once), a third `begin` must wait, and every ticket equals the host exactly. Mutations to `in_flight(1)` and
+      `in_flight(3)` fail with the page's own messages. Evidence: Gpu (WebGPU, Chrome 158.0.8127.37, nvidia blackwell),
+      the adapter Chrome picked. Opus review: merge after fixes; one fix round.
+    - m14.s2b1 (D261, D272): a batch is resized between frames for kernel stages. `FrameRun::set` of a shape
+      parameter (or a `Derived` value: `p.map(..)`, `p.count()`) stages new zeroed buffers and re-prepared stages;
+      they commit, and `Batch::generation` moves, only when the device took the frame, so a failed or dropped frame
+      leaves the batch as it was. A `set` that would change a buffer the frame already wrote or reserved is
+      `Error::ShapeMismatch` (D272: set the shape first); a resize that reaches a library op stage is
+      `Error::OpResize` until s2b2. Radeon 890M and RTX 5090 (resize tests; the last wording round re-ran the 890M
+      only), CPU device; mutations caught. Opus review: merge after fixes; three fix rounds.
+    - m14.judgeprof: the bench judge refuses a run built with a cargo profile other than `release` (from the s8f
+      review). `build.rs` derives the profile from `OUT_DIR` (`unknown` when the layout is not recognised), the run
+      file records it as `build.profile`, and the two `profile` fields no longer claim `release` for a `functional`
+      build. The judge checks the profile name, not its settings. Unit tests and a mutation; no GPU run. Opus review:
+      merge; one fix round. Found on the way: the bench workspace has no fmt or clippy check beyond `budget-kit`.
+    - m14.s2e2b (D270): a batch stage body reads a `Param<E>` of a `#[derive(GpuEnum)]` enum and `match`es on it.
+      The derive hands a private copy of the enum to a second `gpu_batch!` expansion step, which emits it and a decoder
+      into the stage's Slang (so the content hash covers it) and checks the copy against the type the host packs
+      (per-variant asserts and an exhaustive match: a mismatched copy is a compile error). A renamed import and a
+      same-name clash get their own messages; an alias or a generic parameter type is not accepted (E1005); the enum
+      must be in the same crate. A block with no user type expands token for token as before (golden test).
+      Radeon 890M and RTX 5090 (enum_param), check-examples on the 890M; mutations caught. Opus review: merge after
+      fixes; one fix round, re-check merge. Notes for later: the decoder's last-variant fallback is for parameters only
+      (stored elements follow D270: the twin panics, the ticket reports InvalidEnum, s2e2c); the blanket
+      `impl<E: GpuEnum> ParamType` rules out a second blanket on `ParamType`, so a D254 struct gets a per-type impl
+      from its derive.
+    - m14.s2b2 (D262, D274): a batch with library op stages is resized between frames. A `set` of a shape parameter
+      re-plans each op stage for the new length (`Error::OpResize` is gone); the plan joins the staged state and commits
+      with it, so a refused or dropped frame keeps the old plan, and the two most recent plans per op stage are kept
+      (measured on the 890M: a back-and-forth resize builds no plan twice). A plan binds the frame's own buffers; scan
+      and compact outputs follow their input and move the D261 generation, reductions keep one-element outputs. A `set`
+      may take submissions of its own; the frame after it is one. Radeon 890M and RTX 5090 (resize_ops, gust-algo batch
+      tests), check-examples on the 890M, CPU device; mutation caught. Opus review: merge after fixes; one fix round,
+      re-check merge.
+    - m14.pfbg2 (D273 performance track, proxy ruling qw1): consecutive dispatches of a batch that run the same
+      kernel over exactly the same resources share one bind group (pipeline entry and every binding compared; split
+      launches and graph-slot reuse reset the run). Measured on W1 1M on the RTX 5090, three seeds: no GPU-time gain
+      (docs/BENCHMARKS.md, outcome D); merged for the host-side saving, a side reading. Radeon 890M and RTX 5090 (full
+      Gpu suite), kernel-guard mutation caught. Opus review: merge after fixes; should-fixes in the tree before merge.
+    - m14.s2e2c (D275): a batch input, a stage result and a `Stage<E>` handle may hold a `GpuEnum`. A stored word
+      that is no variant decodes as the last variant on the CPU twin and the GPU alike, through one decoder per module
+      shared with parameters; a ticket or `read` reports `Error::InvalidEnum { batch, stage, index, word }` for the
+      lowest bad index. An enum element needs a variant of word 0 (GUST-E1012, enforced by the macro only). `Stage::words()`
+      is raw, also after `retype`, and `FrameRun::write` refuses it. A user struct as a `gpu_batch!` input is now taken
+      for an enum (documented; `gust::batch::build` is the way around). Radeon 890M and RTX 5090 (enum_element incl. the
+      fallback test), check-examples on the 890M, CPU twin; mutations caught. Opus review: merge after fixes; one fix
+      round, re-check merge. Open for s2e2d: in-place targets, `state` and host slice captures of enum elements; `view`
+      is still `GpuPod`-only; the ticket clones the stage name; no 2-D `-> Phase` test.
+    - m14.benchfmt: the gates format, lint and test the bench workspace. The fmt and clippy steps also run over
+      bench/Cargo.toml (all members and targets, -D warnings); the Unit stage runs the gust-bench CPU tests tool-free
+      with the Vulkan driver hidden (adapter tests skipped by exact name) and a `cargo gust check` of gust-bench-pre
+      with --allow-slang-mismatch. Bench files reformatted only. Open: adapter bench tests in a gate (m14.benchgpu);
+      the added cold-build cost in CI is unmeasured. Opus review: merge after fixes; one fix round, re-check merge.
+    - m14.s2e2d (D276): an in-place target `&mut Stage<E>` may hold a `GpuEnum`. A store writes the variant's word,
+      a load decodes through the one decoder (last-variant fallback, D275), the zero-word rule (GUST-E1012) applies at
+      the target, and compound assignment and atomics on it are GUST-E0122. `Batch::view` takes any element type and
+      returns a view of the stored word; ticket names are shared. `state` has no batch form and host slices stay
+      GUST-E1005 for every element type (D276). Radeon 890M and RTX 5090 (batch-basics incl. enum_store, frames and a
+      resize), check-examples on the 890M, CPU twin; store-encode and E0122 mutations caught. Opus review: merge after
+      fixes; one fix round, re-check merge.
+    - m14.pfft (D277): frame timing on the batch frame path. `FrameTiming { Off, Frame, Passes }` at batch build,
+      `FrameRun::time()` per frame, a non-blocking `FrameTime` from the submitted frame (one span from the first pass's
+      begin to the last pass's end; at `Passes` one entry per stage), `Batch::frame_timing()` up front; `Ok(None)` on
+      the CPU twin, without timestamp queries, on wasm32 and for `Off`, which creates nothing. The span agrees with the
+      bench's per-dispatch quantity (probe C5) on the Radeon 890M and the RTX 5090; timing on costs about 0.4 ms per timed
+      frame on the 5090 and a few percent on the 890M (probe C6, in the guide). Both adapters (frame_time, batch-basics),
+      the no-timestamp route; span-end and Off mutations caught. Opus review: merge after fixes; one fix round, re-check
+      merge. Open: pf.ft2 (split the per-frame cost; batched resolve and map), pf.ftweb.
+    - m14.lim-a (D280): `DeviceOptions::with_storage_buffers(n)`, off by default, asks for n storage buffers per
+      shader stage at open; an adapter offering fewer is `DeviceLimit` before any device exists, n below 8 and wasm32
+      are refused by name, `device_request` carries n, adopt raises nothing, launches compare against the opened
+      limits, and the exported snippet of a kernel over 8 names the limit it needs. wgpu 30.0.1 reports 429391872 (Radeon
+      890M) and 524288 (RTX 5090) storage buffers per stage; a device opened with 16 got 16 on both. Both adapters
+      (storage_buffers, limits); open-check, option-ignored, request/launch mismatch and off-by-one mutations caught.
+      Opus review: merge after fixes; one fix round, re-check merge. Limitation: `par_for!` and `map` stage their slices
+      in pooled buffers before the launch check, so a refused launch has taken and returned them (nothing outstanding,
+      no pipeline). Open: lim-b (batch-build refusal, `compact` with separate keep and count buffers, check-web over 8,
+      the raised-device precompiled case), m14.lim-web.
+    - m14.s2i (D278, D281): counted batch stages. `gpu_task!(count(n); ..)` keeps the stage's extent as its capacity
+      and runs over `0 .. min(n, capacity)` of a one-element `u32` handle a stage of the block wrote; rows from the
+      count on keep their values, the count is clamped, the CPU twin reads n. Native: a one-invocation args kernel and
+      an indirect launch on a two-dimensional grid in the frame's one submission; wasm32 and adapters without indirect
+      execution: the bounded launch, same kernel and result. Frame timing records counted stages. Codes GUST-E1013 to
+      E1015. Radeon 890M and RTX 5090 (batch-basics counted, frame timing, resize), check-precompiled (a counted
+      binary), check-web (a counted stage on the page), CPU twin; mutations caught. Opus review: merge after fixes;
+      one fix round, re-check merge. Open: s2i.m2 (pre-registered small-cell timing), the downlevel flag in place of
+      the backend check, s2i2 (the indirect launch on the page), a vacuous timed test on adapters without timestamps.
+    - m14.pftrust1: `unsafe fn DeviceOptions::unchecked_kernels` and `ShaderChecks` build the WGSL route's shader modules
+      without wgpu's runtime checks (bounds, loop bounding, integer division guards), with the safety contract in its
+      `# Safety` section; the default stays checked, adopted devices stay checked, the SPIR-V route and wasm32 ignore
+      it. Closing series (quiet window qw2, both adapters, three seeds, device order rotated): CLOSE by its rule on the
+      RTX 5090 (unchecked/checked 0.80 to 0.81 at both loop depths, the hand pair 0.80 to 0.81), no gain and no loss
+      on the Radeon 890M (medians 1.02 and 0.97). Opus review: merge after two fix rounds. Measured on loop-heavy kernels
+      on the RTX 5090 only, a ratio of two GUST rows in the bench group.
+    - Quiet window qw2 also read: pf.fuse K1 and K2 (one compute pass for a batch's dispatches recovers most of what
+      fused kernels gain at small sizes on both adapters: next slice pf.onepass, fusion deferred, its design scouted),
+      pf.dev2 GAIN in the timed path only (D282; slice pf.lazyts), pf.alone0 not reproduced at W1 1M; pf.alone0 at 16M
+      and pf.split0 lost their floors to a factor near 1.9 between identical processes on the RTX 5090 (reruns owed).
+    - Merge gate t37 found two problems on dev: GPU_SUITE_PIN one short (m14.s2i added a gust-wgpu unit test without
+      moving it; corrected to the printed count) and the batch-basics poll bound for a ticket nobody waited for, which
+      failed under machine load on the Radeon 890M and passed on quiet reruns. m14.pollsflake prints that count instead of
+      bounding it (a ticket that never resolves still fails at the polling deadline; waited tickets keep their bound).
+      Opus review: merge after one fix (VALIDATION wording). Gate t38 all green on the corrected pin.
+    - m14.lazyts merged: a headless device makes its timestamp query set and buffers at the first timed dispatch batch
+      or graph run instead of at open; untimed devices make none, and frame timing is unchanged. Opus review: merge
+      after fixes, none must-fix (count inside the profiler constructor, native-only members gated instead of a wasm32
+      dead-code allow); frame timing objects made at batch seal were ruled out of scope. Merged on dev with the pf.trust
+      bench probes kept; GPU_SUITE_PIN 684 over 71 by count, the full Gpu suite is the merge gate's.
+      Gate t39 all green on it.
+    - m14.onepass merged: a batch or frame records its plain dispatches, bounded counted stages and library ops in one
+      compute pass; an indirect counted stage and a non-compute dispatch end the run, and frame timing at level
+      `Passes` keeps a pass per dispatch. Opus review: merge after fixes (one must-fix: the default form was untested
+      on the frame path, now caught by mutation); ordering tests at 2^20 elements. Its bench rows met dev's pf.trust
+      probes in a dev merge resolved in the lane; GPU_SUITE_PIN 696 over 72, printed by a full Gpu suite run on the
+      Radeon 890M. BENCHMARKS says W6-hand on GUST now records one compute pass.
+      Gates t40 and t41 each found a gap the lane had not run: the GPU bench test it added was missing from the
+      tool-free bench step's adapter skip list, and its new bench kernels had no gust-bench-pre artifacts. Both were
+      fixed (the skip list and its count test; artifacts regenerated with the pinned Slang), and gate t42 is all green.
+    - m14.lim-b merged: a batch stage, counted stage or library op whose kernel needs more storage buffers than the
+      device was opened with is refused at build as the new `batch::Error::StageDevice` (the enum is non-exhaustive),
+      naming the batch and the stage and both cures; the device-open refusal keeps its own wording. Contract, ruled by
+      the coordinator: before any pipeline or bind group of the stage, and before a counted stage's args buffer and
+      pipeline; the stage's result buffer and op scratch buffers may exist. A stage built empty is refused by name at its
+      first resize over the limit. The edits in gust's batch code and the new public variant went beyond the brief's
+      file list and were accepted as the slice's design. Opus review: merge after fixes (counted order, cure text, the
+      gust-algo GPU tests pinned, the empty stage). GPU_SUITE_PIN 698 over 72, printed by a full Gpu suite run.
+      Gate t43 failed clippy on lim-b's wide stage in the browser example (its generated kernel function takes one
+      argument per buffer); the allow was added and gate t44 is all green.
+    - m14.s2s merged (D279): `#[derive(GpuStruct)]` on a `#[repr(C)]` struct of named scalar, vector and matrix fields
+      with no implicit padding makes it the element of a batch's buffers: `b.input::<Row>(n)`, stages typed `-> Row`,
+      field reads, compound field writes and whole-row stores in a stage body. A batch of rows binds one storage buffer
+      per element type instead of one per column. A struct as a library op operand, a `Param` type or a count is refused
+      by code. Radeon 890M (struct element and layout tests, limits, check-precompiled, check-examples, check-web on
+      Chrome 158). Opus review: merge after fixes, one fix round. Its dev merge was resolved in the lane (both
+      manifests regenerated with the pinned Slang); GPU_SUITE_PIN 699 over 72, printed by a full Gpu suite run on the
+      Radeon 890M. Not run in the lane: the full Gpu suite on the RTX 5090.
+    - m14.s2i-nits merged: a counted stage reads the adapter's `DownlevelFlags::INDIRECT_EXECUTION` (read when the
+      device is built) instead of inferring it from the backend; the timed counted test asserts that a device with
+      timestamp queries times `Frame` and `Passes`; SEMANTICS says a count of several elements is read as its first
+      after a resize. Both adapters (counted tests).
+    - Gate t45 green on the records commit (32 steps).
+    - m14.s2i.m2 merged (probe only, no timed reading yet): an opt-in test in batch-basics' counted measurements
+      (`GUST_S2I_M2_PROBE=1`, cells `small` or `all`) times a counted chain launched indirect against the same chain
+      bounded, as the frame span, with the median of the middle rounds and every round printed. Its five-run reading
+      per adapter waits for a quiet window.
+    - Gate t46 green on the s2i.m2 records (32 steps).
+    - m14.onepass-ts merged (D283 amends D277): where the adapter offers `TIMESTAMP_QUERY_INSIDE_PASSES`, a frame
+      timed at `Passes` keeps its plain stages in one compute pass and stamps each stage inside it; indirect counted
+      and `pixel` stages keep their own passes; without the feature, or with the pass-per-dispatch form forced, a pass
+      per stage as before. New test file `inside_pass_timestamps.rs` (four GPU tests) ran on the Radeon 890M and the
+      RTX 5090; the pin is 703 over 73 by count, and the merge gate's full Gpu suite confirms it.
+    - m14.lim-web merged (D284 amends D280): `with_storage_buffers(n)` follows one rule on every target, so a page
+      may ask for more than 8 storage buffers per stage; a browser device without the option keeps 8. `check-web`'s
+      batch page refuses a wide stage on the default 8 and runs it exactly on a device that asked for 16 (Chrome 158,
+      Radeon 890M). Other browsers are unmeasured.
+    - Quiet window qw3 read four pre-registered measurements. s2i.m2 (counted stages, GPU span, five runs per cell,
+      both adapters): the two launches of a counted stage rank in opposite directions on the two adapters below 16M
+      rows, so by proxy ruling no launch hint is added and the default stays Indirect (D285); the pass structure of
+      several indirect counted stages is queued as speed spike s2i.pass. pf.fma (fused multiply-add, a scratch spike
+      outside the repo, three seeds per adapter): closed by D326; on both adapters the default route already
+      contracts `a*b+c`, and forbidding contraction cost time in the multiply-add-bound cells; any change to the
+      semantics contract is the owner's. pf.alone0 rerun: not reproduced at W1 1M; at 16M the floor was not held
+      again (identical processes differ by a factor near 1.2 to 1.9 on the RTX 5090), nothing concluded, and the
+      isolation slice that depended on it is not ordered. pf.split0 rerun (seeds 11 and 33, as ruled): KILL, the step
+      does not reproduce through GUST's path; no pf.split slice. Seed 22, outside the ruling, showed the same factor
+      near 1.9 between cells.
+    - m14.s2s2 merged (D286 corrects D279): whole struct rows go through `compact` by the form the ruling names.
+      `gust::compact` stays over `u32` flags; a counted stage gathers `rows[idx[i]]` through the index handle, and a
+      struct operand of an op stays GUST-E1022 with a message naming that form. Tests compare whole buffers against a
+      host model at the edges 0, 1, CAP-1 and CAP, plus a stage-built permutation, on both adapters and in the browser
+      example. The three planned mutations ran on the CPU twin only, and each failed the twin tests; the GPU tests use
+      the same assertion functions, so they would catch the GPU-side form, but that is inferred, not run. Two review
+      points go into m14.s2sc: the browser example's `build(n)` assumes `n == LENGTH`, and the refusal test at three
+      buffers does not name the refused stage.
+    - Quiet window qw4 read six pre-registered measurements. The CPU-stage chains (D287 amends D268) stay the default
+      on the whole-stage wall of one clean pair; the statistic registered first is withdrawn because both legs lose
+      time at every stage boundary, and a second pair is owed once that time is removed. Spike s2i.pass (the passes of
+      several indirect counted stages merged into one) survived its kill rule on both adapters, and by proxy ruling it
+      becomes a slice with the merged layout as the only one, honouring the forced pass-per-dispatch form; its D-row is
+      written at merge. Spike pf.sib (sibling stages fused into one kernel): siblings that read the same inputs gain on
+      both adapters at the larger sizes, siblings with disjoint inputs lose, so by proxy ruling fusion goes ahead for
+      shared-input siblings only, in three staged slices, and disjoint siblings are never fused. pf.ft2 (the cost of
+      reading frame times) closes by its K1 rule, with a guide sentence; the pf.onepass closing series closes with all
+      clauses held on both adapters; pf.lazyts held its floors in three of six runs, so those runs and their partner
+      legs run again in the next window.
+    - m14.ftweb merged (D288 amends D277 and D283): batch frame timing works on wasm32 when the browser grants
+      timestamp queries, and the browser example reads and checks the third frame's time (check-web label `frame time
+      read` in headless Chrome 158 on the Radeon 890M; the RTX 5090 has not run the browser check). The quantum the
+      browser applies, 65536 ns, was measured by a step-zero probe outside the repo; the page does not measure it.
+      The guide states the pf.ft2 result (a read that does not block costs the batch less, on both adapters) without
+      figures. The plan's SEMANTICS sentence was not needed: SEMANTICS has no frame-timing paragraph. Native timing
+      tests pass on both adapters.
+    - m14.s2imerge merged (D289 amends D278, D281 and D283): an indirect counted stage now records its args and
+      indirect dispatches into the frame's shared compute pass, and only a `pixel` stage ends the run. The spike's
+      split layout and its knob are gone; the hidden pass-per-dispatch form keeps two passes. Tests are exact against
+      the CPU twin on both adapters, at count 0, mid and capacity, with frames in flight and a flag pattern that
+      changes every frame. Without stamps inside passes a timed frame gives the stage a pass of its own and an untimed
+      frame does not, as for plain stages. wgpu validation was on with no error; the Vulkan validation layer loaded
+      in a debug run but its messages were not captured, so the frame is not checked by that layer. The closing
+      series runs in the next quiet window.
+    - m14.s2sc merged (D290): a batch stage can store rows at places its body computes, through `scatter(&mut a, ..)`
+      over one or several targets, each element stored whole at most once per path. A repeated slot is a race the
+      GPU does not check and the CPU twin panics on; unwritten slots keep their bytes. A scatter target on a user's
+      module kernel is refused (GUST-E1024). Tests compare against the CPU twin on both adapters at sizes up to
+      capacity, across resizes, with a second target and an op output refused as one; the browser example has a
+      scatter stage, checked on the Radeon 890M. The mutations ran on the CPU twin only.
+    - Quiet-window readings, 2026-11-27: the CPU chains stay (D291, the second pair D287 asked for). The closing
+      series of m14.s2imerge holds both clauses: on the RTX 5090, six indirect stages in the shared pass cost under
+      half of what the forced two-pass form adds over the bounded launch, and no cell is resolved worse than the
+      forced form on either adapter (the Radeon 890M runs were interleaved, without a pre-heat). The timer spike
+      pf.lazyts did not hold its floor in its rerun, so nothing is concluded and no further runs are ordered. pf.bgratio is void and parked (D292).
+    - m14.bzprecompile merged (D293): `HeadlessDevice::precompile` creates named kernels ahead of use and reports
+      per kernel whether it was a hit or compiled and how long the call took on the CPU. The pipeline cache now
+      finds a kernel by content when its addresses differ, so a typed call after a precompile of its `DESCRIPTOR`
+      is a hit, and `entries` counts kernels. Tests pass on both adapters natively and in the browser example.
+    - m14.bzview merged (D294): `view_as::<U>()` gives a buffer a second element type over the same bytes, for typed
+      calls, bindings and staged graph nodes, readable or writable. To the aliasing and ordering checks a view and its
+      source are one buffer. GPU only, with no CPU twin. SEMANTICS section 5 says how the memory rules read through a
+      view. Tests pass on both adapters.
+    - m14.uitarget merged (D295): `check-ui` builds in its own target directory, so the Unit suite no longer
+      rebuilds `gust-compute` after it in a warm target.
+    - m14.s2sa merged (D296): a batch stage can count at a computed index with `atomic(&mut counts, ..)` and
+      `atomic_add`, `atomic_min` or `atomic_max`; later stages read the counts as plain words. Tests pass on the
+      CPU twin and on both adapters, including a split launch of 65539 workgroups.
+    - m14.pfsibS merged (legality facts for batch-stage fusion, ROADMAP item 3): each stage kernel's record
+      (schema 6) carries per-buffer read and write facts, and `cargo gust fusion` reports the chain and sibling
+      pairs that may fuse and names the stages it cannot read. Facts reach the record only; no run-time reading
+      path. The registered order rule chose sibling fusion first (2 sibling pairs, 4 chains in the rule set).
+    - m14.pfsib0 and m14.pfsibM1 merged (pf.sib M slices 0 and 1): retype views of every handle keep their
+      buffer; a fused sibling pair runs as one kernel through a hidden clause, equal to its members on the CPU
+      twin and on both adapters; no batch fuses yet (slice 2 adds the grouping). Early gate (kill only) not
+      killed: on the Radeon 890M the fused pair took 0.71 to 0.78 of its members' time at 2^22 and 2^24 rows;
+      the RTX 5090 run was void by its speed-state probe. Owner, not blocking: the AC power overlay reads
+      best power efficiency and the vendor profiles were not read; timed series record it.
+    - m14.pfsibM2 merged (pf.sib M slice 2, D299): `fuse(on);` in a `gpu_batch!` block groups a directly
+      consecutive pair of free 1-D stages that read the same inputs into one fused kernel on a device that fuses;
+      without it, with `fuse(off);` and on the CPU twin the stages run as written. Opt-in by the owner's proxy
+      (verdict OPT-IN, case B after pooling): the closing series and its rerun on both adapters, every whole buffer
+      equal to the CPU batch and the CPU fused twin. The series ran with the grouping on by default; the merged
+      tree differs in the default only, and a smoke on both adapters covers the flip. Gains for light pairs at
+      2^22 rows and above; losses named in the guide (890M heavy pair at 1024 rows; 5090 heavy pairs at 1024 and
+      16 384 rows; 5090 f32 + Row pair at 2^20 rows, confined to that size and adapter). The rerun covered the
+      5090 at 2^20 and 2^22 with six seeds and the 890M at 2^10 with three; no cell is left not read. The
+      repository's own batches stay as written. Queue: priority 1, the "pf.sib default" spike (loop weight at
+      small sizes, per-pass record), which gates any default-on; priority 2, what sets the times of a single frame
+      at 2^20 on the RTX 5090. For the owner, not blocking: after the first window the proxy relaxed two clauses
+      of its own rule (OPT-IN's bar and REVERT on a single confined cell), with reasons in D299.
+    - m14.pfdflt merged (the "pf.sib default" spike, bench only, D300): `fusion run --cells d` times a heavy pair
+      grouped with `fuse(on);` at 1024 and 4096 rows with 64, 256 and 1024 loop steps. Reading "scaling" on both
+      adapters (the loss grows with the bodies' weight), so a default-on is closed until a size guard at build is
+      designed (L). The pass record could not show the suspected overlap of two small dispatches.
+    - m14.pfsibfu merged (tests and test data only): the macro's sited stage record with reach is a golden, with a
+      byte-equal copy in cargo-gust's reach testdata; the sited join and refusal tests read it, so no fixture is made
+      by deleting `source` any more. Retype tests check that views of an annotated input, of a view, of an op output
+      and of an in-place result resolve to the receiver's buffer and that a write through one blocks a reorder of
+      its readers; each assertion was shown to fail under a mutation.
+    - Deferred writes (D297, D298): the premise spike, hand-written kernels on a local branch, never merged, opened
+      the gate for defer1. The last-writer form cost 1.2 to 1.4 times the atomic add in every usable judged cell on
+      both adapters (limit 4), every arm exact against a sequential host loop; one seed, a stand-in for Breeze's
+      own measurement, which governs if it disagrees. The first-reading report for defer1a read "go"; the proxy
+      added three files with bounds and a reviewed checkpoint before the frame work. m14.defer1a merged (the
+      first slice, `LastWriter` on 1-D targets): each writer gets a sync kernel placed at seal, a ticket or
+      `dispatch()` syncs a carried target, a view of one is `Error::Pending`, and a host write or resize replaces
+      what was pending. Elements are `u32`, `i32`, `f32` or a batch struct stored whole; enums (GUST-E1028) and
+      the fusion report's sync lines come with defer1b. Whole buffers match a host loop on the twin, the Radeon
+      890M and the RTX 5090. The fold of the sync into a reader is held, not built (D298): hand-written kernels
+      read about even with a separate sync where its kill rule asks for a gain.
+    - m14.p2a merged (the 5090 2^20 question, first spike, bench only, D301): `fusion run --order O1..O5` fixes
+      the device creation order and adds a second fused arm (F2); `fusion cells` lists a set's ids without a GPU.
+      The spike read NOT REPRODUCED by its registered rule, which read only one order; in the other four the loss
+      was there. Instance levels moved in steps with the place in the creation order, for both kinds and between
+      two copies of one kernel, so whether the loss is the fused kernel's or the creation order's is not
+      established. The guide's sentence stays, the cell is no input to a size guard and the second stage is not
+      opened; a repeat with the time order reversed is to be registered first.
+    - m14.xchg merged (D302, extending D203): `let old = atomic_exchange(&mut c[i], v);` binds the old value in
+      module kernels, for `u32` and `i32` cells, only as the whole initializer of a `let`; min, max and
+      compare-exchange values stay GUST-E0606 and a batch stage keeps GUST-E1027. GPU tests on the Radeon 890M and
+      the RTX 5090 check that old values with the final value permute the initial value and the stores, and that a
+      keyed list push reaches every writer once; the twin's order is tested on its own. Breeze's linked-list form
+      of its ALL rule can now be written.
+    - m14.iftail merged (review of m14.xchg, S-1): an atomic call written as a block's last expression without `;`
+      was taken as the statement form, so a value `if` branch could bind the old value of any atomic; it is now
+      GUST-E0606 and the statement form needs its `;`. m14.nagafix: the naga_layout pins for the fetch golden
+      (missed by m14.xchg; merge gate t67 caught it on the 890M).
+    - m14.d1sync merged (defer1b part 1, report only): `cargo gust fusion` prints a `scatter` line per scatter
+      target and a `deferred` line per deferred target (its rule, each sync with the stage it precedes and the
+      frame, separate while the fold is held (D298), the dispatches added). The macro replays the builder's
+      placement on its summaries; a writer counts only for its own target.
+    - m14.d1enum merged (defer1b part 2, D303): a deferred target holds an enum of the batch as its word; whole
+      targets match a host loop on the twin, the Radeon 890M and the RTX 5090 (same frame, carried, flush, two
+      writers, a carried ticket with a host write, dispatch and resizes). A type named only by `b.deferred` is now
+      collected for the block. The fold stays held (D298).
+    - The 5090 2^20 question closed (D304): the registered repeat in a second window read not separable in this
+      bench, cause not established; D299 stays as measured.
+    - The size guard's premise spike read "rows suffice" (m14.pfg, D305): the row count alone with a bound of 2^22
+      is the variable of a written option `fuse(auto);`. G1 (the option) is next; the default is unchanged.
+    - m14.benchgpu merged: the 14 gust-bench tests that open an adapter (seven gust_gpu, seven wgsl_wgpu; a 14th
+      was added after m14.benchfmt) run as a named step of the Gpu suite, after the algorithm suite, from the same
+      list the Unit stage skips; each must report ok. check-full's Full mode runs the step after its Gpu pass. Pin
+      tests guard the list, the step and its place. All 14 pass on the Radeon 890M and the RTX 5090 by hand; the
+      merge gate runs the Gpu suite on the 890M; no check-full has run the step yet. Opus review: merge after fixes;
+      one fix round, re-check merge.
+    - m14.pfg1 merged (G1, D306): `fuse(auto);` groups an eligible sibling pair per frame at or above the
+      device's row bound (2^22 native; none on wasm32 and the default twin), else runs the members as written.
+      Twin, check-cpu, check-cfg (wasm32 built), GPU tests and check-examples green on the RTX 5090; the
+      Radeon 890M runs are owed (890M away). Opus review: merge after fixes; one fix round, re-check merge.
+      Open: a unit test of the hidden clause's refusal, a golden of the `fused("c", auto)` expansion, a few
+      redundant asserts (review nits).
+    - m14.pfg1n merged: those nits. A unit test of the hidden clause's refusal; goldens of the clause's choice code
+      only (the chooser and its two member drafts, kernel module names numbered), bless writes on a mismatch and
+      fails; debug-only checks that a guard is followed by its two drafts (before sync placement) and that the
+      alternate dims agree; the twin test's stage count is now relative. Each new test was shown to fail when its
+      guarded code was broken. Guarded GPU tests, ignored ones included, green on the RTX 5090 after the last edit;
+      890M owed. Opus review: merge after fixes; one fix round, re-check merge.
+    - m14.benchnits merged: two text nits of m14.benchgpu. The Full suite's not-covered text says that of bench/
+      only the adapter tests run, the Full covers text is pinned like the Gpu one, and the pin test's doc comment
+      matches what it checks. The new pin was shown to fail when the phrase was dropped. Opus review: ready.
+    - m14.dualvb merged: `GUST_DUAL_VERBOSE=1` makes check-dual's cargo steps verbose (all but the example runs
+      and the cargo tree step) and prints each capturing step's Dirty lines, so a gate log shows why a step
+      rebuilds. Unset or any other value keeps the old environment byte for byte; no verdict reads the extra
+      output. Tests pin the exact switch value and the per-kind environment. Opus review: ready, nits fixed.
+    - m14.bzdiag merged: GUST-E0102's module-item message now names a macro call as a module item next to a
+      nested `mod`, both refused by the item loop's catch-all arm. A regression test fails on the old text.
+      Opus review: ready; three text nits left open (test name, the message's double "and", no fix line for
+      a nested `mod` in DIAGNOSTICS).
+    - m14.doctarget merged (D308): the release doc runs, the merge gate's docs-only step among them, build in
+      `doc` under the target directory, so their removal of GUST_PROFILE no longer makes the next dev build
+      rebuild gust-compute. In a warm lane target a dev build of gust-compute is Fresh after a doc run; the
+      new directory costs one cold doc build. Opus review: ready; the rename to `doc-target` was declined (D308).
+    - m14.benchprov merged (D309): a bench record's provenance is the source-tree identity of the covered paths
+      at the run-time HEAD, read HEAD first; the binary carries a build-time dirty flag that sees untracked
+      files in those paths, and the build script watches `bench` whole in the gate setting. Shown in a scratch
+      tree: a docs-only commit leaves gust-bench Fresh, an untracked file under crates/ marks the build dirty,
+      a new top-level file under bench/ reruns the script. Opus review: two rounds, ready; text nits open.
+    - m14.pfg2h read (D310): the 2^20 host reading on the RTX 5090, six seeds, five pairs: no cost at this
+      resolution (G/U 0.997 to 1.013, U2/U 0.986 to 1.009). `fuse(auto);` stays opt-in until the 890M half.
+    - m14.pfpc0 read (D311, bench only, not merged; pinned binary of the lane): producer-consumer chains on the
+      RTX 5090 read BUILD-M with elision a candidate (light chain of 2 at 2^24 rows: K 0.827, E 0.609; chain of 3:
+      K 0.800, E 0.517). The kept-store chain may be built as an opt-in, default off; the 890M half is owed. A first
+      start was refused at its first call by the coordinator's own quiet-window file before anything was timed;
+      the series was started again from nothing and the refused attempt's records are kept.
+    - m14.g1 merged (D312): generic kernels by declared instances, one ordinary kernel per instance before
+      validation; GUST-E0128; golden identity, spirv-val of both entry points, RTX 5090 exact at 1000 and 777 rows.
+      P5 narrowed (classifier and emitter errors do not name the instance; follow-up m14.g1d). The 890M half is owed.
+    - m14.g3a1 merged (D313): `gpu_assert!` with the `GUST_DEBUG=1` build, SEMANTICS section 20; the merge fixed dev's
+      Gpu suite after m14.g1 (generic_kernel golden registered in the naga layout walk, pin 750/76 measured on the
+      RTX 5090). Merge gate t76 on the m14.g1 head had failed on exactly that. The 890M half is owed.
+    - m14.c1 merged (D314): read-only column groups `Columns<K>` in kernels, SEMANTICS section 21, GUST-E0129; a
+      generic kernel with a group is GUST-E0114 until a later round. Gpu suite pin 752/77 measured on the RTX 5090
+      (column_group golden registered). The 890M half is owed.
+    - m14.g1d merged (D315, amends D312 P5): errors raised while an instance is walked (classifier, emitter,
+      descriptor, twin, debug errors) name the instance; errors before validation and `compile_error!` items do not.
+    - m14.pfcm merged (D316): the chain pair with the store kept under `fuse(on);` (u32, i32, f32; f32 bit-equal
+      for the tested shapes on the RTX 5090 only); gust-bench W-rows F now three passes. Next: the 1b reading of
+      the built kernel (registered, judge built), then slice 2 (store elision). The 890M half is owed.
+    - m14.c1g merged (D317): generic `Columns<K>` in a kernel with an instance list, each instance lowered as the
+      hand-written kernel; column-pass errors of an instance carry D315's suffix. The 890M half is owed.
+    - m14.s2cs merged (D318): encoded frames re-record a stale parameter only until its encoder ran (epoch word,
+      `BatchDevice::encoder_ran`); RTX 5090 dev profile: 8 / 32 stale stages 1.79 / 4.64 ms per frame before,
+      0.97 / 1.64 ms after, not slower than the `submit()` bound (q 1.023 / 0.994, bound 1.03, nine rounds).
+      The late-confirmation order is covered by unit tests only. The 890M half is owed.
+    - m14.mapmo1 merged (D319): a `#[gpu_fn]` may return a flat tuple of 2 to 8 map elements, one output buffer per
+      element; host calls return tuples of `Vec`s or resident `GpuVec`s; GUST-E0714 for the refused shapes; the `cpu`
+      profile runs a tuple map on one thread (slice 2: the parallel path). RTX 5090: four GPU tests and the
+      gust-compute-wgpu suite (758 over 78). The 890M half and the browser run of a tuple `map_async` are owed.
+    - m14.pfcm1b read AS BUILT (5090 half) and merged (D320), 2026-12-02: `fuse(on);` chain of two, GPU time 0.84 of
+      as written at 2^24 light, 0.98 heavy; host time unchanged at size; `gust-bench chain` is in dev. Slice 2 (store
+      elision, M form) is open to start. Owed: the 890M half of the built chain (its own registration first); the
+      f32 word is read again in slice 2.
+    - m14.gsp1 merged (D321): `cargo xtask check-cpu` builds all its test binaries in one cargo call before the
+      counted runs; coverage unchanged. Timing informational only (358 s before, 89 to 140 s after, lane runs).
+    - m14.fxcr merged (D322): the macro tests' batch census leaves the chain bench out of its rule set; dev was red
+      on the macro tests from D320 until this fix.
+    - m14.g3a2 merged (D323): `gpu_assert!` conditions are judged alike with the switch on and off (GUST-E0760 for
+      jumps, GUST-E0811 for what the emitter refuses, arrays included); corrects D315 on GUST-E0761 in a helper.
+      Limit: `Workgroup<[T; N]>` comparisons under the `spirv-route` guards with the switch off. 890M half owed.
+    - m14.mapmo2 merged (D324): under the `cpu` profile a tuple map runs in parallel chunks like a plain result
+      (unzip, one extra copy); D319's one-thread note is superseded. CPU path only; no speed claim.
+    - Merge gate, the owner's proxy ruling of 2026-12-02: the gallery's Slang and no-Slang parts run outside the GPU
+      lock when the no-GPU wrapper's driver check is younger than 30 days (was 7) and its key (wrapper, drivers,
+      loader) matches; the check reruns at the first both-lock window after the Radeon 890M returns, and at 30
+      days with the 890M away the proxy is asked again. Gate t84 (all green): the 5090 lock stage took 687 s
+      against about 970 s in t81, about 280 s saved per gate. The older merge script still uses 7 days.
+    - pf.bg closed as built by m14.pfbg2 (D325, proxy ruling): no GPU-time gain on the RTX 5090, not measured on
+      the Radeon 890M and not owed; the roadmap's performance track now matches the records.
+    - pf.fma closed as a report (D326, proxy ruling): GUST forbids no contraction and both measured adapters fuse
+      `a * b + c` on both routes; SEMANTICS section 4 gains the contraction limitation; a strict mode is not
+      planned. A never-failing GPU observation test of the fused emission is in slice m14.tmaw, with the browser
+      run of a tuple `map_async` that D319 owes. Next speed question: the W3 degree-64 remainder (pf.w3gap),
+      planned as an untimed check and then a zero-code timed reading after the pfcm2 series (proxy ruling).
+    - m14.gsb1 merged (D327): `--skip-bench` and `--only-bench` split the Unit suite's four `bench/` steps from
+      the rest, so the merge gate can run them on its second CPU chain. Opus review: merge after fixes; one fix
+      round. The bench half alone took about 150 to 260 s in the lane.
+    - m14.tmaw merged (D328): the browser page runs a tuple `map_async` exactly (RTX 5090, Chrome 158), and a GPU
+      test observes `a * b + c` as fused, unfused or the other neighbour (RTX 5090 WGSL: all fused). Opus review:
+      merge after fixes; one fix round. The Radeon 890M halves are owed.
+    - m14.s2f2d merged (D329): gust-algo's plan docs allow runs of one plan in flight together (they behave as if
+      run in submission order); a GPU test submits four runs before any wait (RTX 5090). Opus review: merge after
+      fixes; one fix round. This closes the in-flight question the s2f2 entry left open; the 890M half is owed.
+    - m14.arrlen merged (D330): the hidden generated host code takes buffer bindings, so a pooled `GpuVec` shows a
+      kernel its live length as `arrayLength`; a GPU test checks a hand-built bind group (RTX 5090). Opus review:
+      merge after fixes; one fix round. The 890M half is owed.
+    - m14.wgcmp merged (D331): a `gpu_assert!` comparison of a `Workgroup<[T; N]>` parameter under the
+      `spirv-route` guards is refused alike with the switch on and off (closes D323's limit). Opus review: merge
+      after fixes; one fix round. Queued: the emitter's guards table keys renamed `Workgroup` parameters wrongly.
+    - m14.pfcm2 read ELIDED PAYS (5090 half) and merged (D332): elided `fuse(on);` chain, GPU time 0.73 of the
+      kept form and 0.62 of as written at 2^24 light, 0.99 and 0.97 heavy; host time unchanged at size. Owed:
+      the 890M half.
+    - m14.xorrm merged (D333): `^` and `^=` emitted plainly, the xor helper overloads removed; content keys change
+      where `^` is used. Needs slangc 2026.22 or newer (release/0.1 keeps the helpers). Opus review: merge after
+      fixes; one fix round; merged after pfcm2 under the proxy's three conditions. The 890M half is owed.
+    - m14.wgname merged (D334): a renamed `Workgroup<[T; N]>` parameter keeps its index clamp on the SPIR-V
+      route (the old code read 0 past the end on the RTX 5090). Opus review: merge after fixes; one fix round.
+      The guarded-route run was by hand; a merge gate step for `spirv-route` is queued. The 890M half is owed.
+    - m14.dx20 and m14.dx20b merged (DX20, no behaviour change, no D-row): the six `Result` regression tests moved
+      to `tests/result.rs`, and the single-stage plan emission of `task.rs` moved to `task/emit.rs` (verbatim, one
+      visibility change; no golden moved). Opus reviews: merge; merge after fixes (a NEXT_TASKS conflict).
+      m14.dx20c merged too: the two `Option` tests moved to `tests/option.rs` (Opus review: merge).
+    - m14.dx20d, m14.dx20e, m14.dx20f and m14.dx20g merged (DX20, no behaviour change, no D-row): the batch
+      emission joined `task/emit.rs`; the call checks of the restricted-body visitor moved to `validate/calls.rs`
+      and its statement and `let` checks to `validate/statements.rs` (one-line delegates, bodies verbatim); the
+      atomics regression tests moved to `tests/atomics.rs`. Opus reviews: merge, all four.
+    - m14.dx20h and m14.dx20i merged (DX20, no behaviour change, no D-row): the matrix and vector operator-overload
+      tests moved to `tests/operators.rs`, and the type checks of the restricted-body visitor to
+      `validate/type_checks.rs`. Opus reviews: merge, both.
+    - m14.dx20j and m14.dx20k merged (DX20, no behaviour change, no D-row): the arrays regression tests moved to
+      `tests/arrays.rs` (with the product goldens and one star-assign test joining `tests/operators.rs`), and the
+      control-flow checks of the restricted-body visitor to `validate/control_flow.rs`. Opus reviews: merge, both.
+      Next: the operator and cast checks, the last visitor concern worth a move; then the wgpu runtime internals.
+    - m14.dx20l and m14.dx20w merged (DX20, no behaviour change, no D-row): the operator and cast checks of the
+      restricted-body visitor moved to `validate/operators.rs`, which ends the visitor split, and the device options
+      with the policies that shape them moved from `crates/gust-wgpu/src/device.rs` to `device/options.rs`, the first
+      wgpu runtime internals move (public API unchanged; Gpu and GpuRoute suites at their pins on the RTX 5090). Opus
+      reviews: merge, both. Next: a `pool.rs` move.
+    - m14.dx20p merged (DX20, no behaviour change, no D-row): the pooled readback moved from
+      `crates/gust-wgpu/src/pool.rs` to `pool/readback.rs` (no widening; Gpu and GpuRoute suites at their pins on the
+      RTX 5090). Opus review: merge. Next: a `texture.rs` move.
+    - m14.dx20o merged (DX20, no behaviour change, no D-row): the regressions of methods in `impl` blocks (slices
+      m9.a1 and m9.a2) moved from `tests/regression.rs` to `tests/methods.rs`; the shared `with_kernel` helper and the
+      `ORDER_ITEMS` fixture stay in `regression.rs`. A first pick, the evaluation-order tests alone, stopped at its
+      kill rule (169 lines over four sections). Opus review: merge after fixes; one fix round.
+    - m14.dx20t and m14.dx20q merged (DX20, no behaviour change, no D-row): the texture binding moved from
+      `crates/gust-wgpu/src/texture.rs` to `texture/binding.rs` (Gpu and GpuRoute suites at their pins on the RTX
+      5090; one fix round restored a public doc line the move had changed), and the regressions of traits and generic
+      helpers (slices m9.g1 and m9.g2) moved to `tests/traits.rs`, which the code-coverage test now counts as a
+      pipeline test file. Opus reviews: merge after fixes, and merge.
+    - m14.dx20r merged (DX20, no behaviour change, no D-row): the regressions of enums and `match` (slices m9.e1,
+      m9.e2 and its review r1) moved to `tests/enums.rs`. The code-coverage test's list of pipeline test files gains
+      it and the three files it missed (`methods.rs`, `value_if.rs`, `value_match_untyped.rs`). Opus review: merge.
+    - m14.dx20x merged (DX20, no behaviour change, no D-row): the error messages (the `Display` impl of the public
+      `Error`) moved from `crates/gust-wgpu/src/error.rs` to `error/display.rs`; Gpu and GpuRoute suites at their pins
+      on the RTX 5090. Opus review: merge after fixes (a missing module doc line); one fix round.
+    - m14.dx20y and m14.dx20s merged (DX20, no behaviour change, no D-row): `device/options.rs` and
+      `pool/readback.rs` name their imports instead of `use super::*`, and `HeadlessDevice::float32_filterable` joined
+      the device capability accessors in `headless/accessors.rs` (Gpu and GpuRoute suites at their pins on the RTX
+      5090, wasm32 lint clean); the regressions of the scalar math methods and of user names that collide with
+      intrinsics (slices m11.math, m11.za, m11.math2, m11.math3) moved to `tests/math.rs`. Opus reviews: merge, and
+      merge.
+    - m14.dx20u merged (DX20, no behaviour change, no D-row): the regressions of non-capturing closures (slice m9.c)
+      moved to `tests/closures.rs`, which the code-coverage test now counts as a pipeline test file. Opus review:
+      merge.
+    - m14.dx20z and m14.dx20v merged (DX20, no behaviour change, no D-row): the hazard check of the staged graph
+      (`NodeSet`, `Touches`, the derived edges and the validation of every node and edge, with their unit tests)
+      moved from `crates/gust-wgpu/src/graph.rs` to `graph/hazards.rs` (Gpu and GpuRoute suites at their pins on the
+      RTX 5090); the regressions of `gpu_assert!` and the `GUST_DEBUG=1` switch (slices m14.g3a1, m14.g3a2,
+      m14.wgcmp) moved to `tests/gpu_assert.rs`. Opus reviews: merge, and merge.
+    - m14.dx20m and m14.dx20n merged (DX20, no behaviour change, no D-row): the vocabulary of the shape classifier
+      (`Shape`, `AttributeFacts`, `ShapePin`, `Why`, `Exclusion`, `Classification`) moved from
+      `validate/classify.rs` to `validate/classify/model.rs`; the regressions of textures and samplers (slice
+      mx.t3) moved to `tests/textures.rs`. Opus reviews: merge, and merge.
+    - m14.dx21a and m14.dx21b merged (DX20, no behaviour change, no D-row): the regressions of tuples (slice m9.t)
+      moved to `tests/tuples.rs`; the docs and failure message of the code-coverage test now name the listed
+      pipeline test files, the `gpu_assert` and textures test modules name their slices, and the test-only `Code`
+      import of the shape classifier moved to its tests. Opus reviews: merge, and merge after fixes (one fix
+      round, a doc wording).
+    - m14.dx21c merged (DX20, no behaviour change, no D-row): the regressions of uniforms (slice m6.u2) moved to
+      `tests/uniforms.rs`; the shared expansion helper and the uniform kernel const became visible to it. Opus
+      review: merge.
+    - m14.dx21d and m14.dx21e merged (DX20, no behaviour change, no D-row): the default device (its handle,
+      options, setters and capability check) moved from `crates/gust-wgpu/src/device.rs` to `device/default.rs`
+      (Gpu and GpuRoute suites at their pins on the RTX 5090); the core scalar golden and the constant
+      shift-amount refusal moved to their sections of `tests/regression.rs`. Opus reviews: merge, and merge.
+    - m14.dx21g merged (DX20, no behaviour change, no D-row): the regressions of vector and matrix types (slice
+      m6.m1) moved to `tests/vectors.rs`; the layout count helper became visible to it. The module name puts six
+      more vector and matrix tests into `cargo xtask check-feature vectors` (47 macro tests, was 41). Opus
+      review: merge after fixes (one fix round, a decision id in the module head).
+    - m14.dx21f and m14.dx21h merged (DX20, no behaviour change, no D-row): the texture calls of the device moved
+      from `crates/gust-wgpu/src/texture.rs` to `texture/calls.rs` (Gpu and GpuRoute suites at their pins on the
+      RTX 5090); the raw-identifier regressions (slices m9.z and m9.x3) moved to `tests/raw_identifiers.rs`, and
+      the order audit of indexed places stays in `tests/regression.rs`. Opus reviews: merge, and merge after fixes
+      (one fix round, comments only).
+    - m14.dx21j merged (DX20, no behaviour change, no D-row): the CPU twin and build profile regressions (slices
+      m3.c, m5.e1 and m6.u2) moved to `tests/cpu_twin.rs`; two typed host helpers and the vector-add kernel
+      became visible to it, and the validator coverage list names the new file. Opus review: merge.
+    - m14.dx21i and m14.dx21k merged (DX20, no behaviour change, no D-row): the graph executor moved from
+      `crates/gust-wgpu/src/graph.rs` to `graph/execute.rs` and the texture read-back joined the texture calls
+      (Gpu and GpuRoute suites at their pins on the RTX 5090); the typed host API regressions (slices m2.d1, m7.d
+      and m6.u2) moved to `tests/typed_host_api.rs` with no widening. Opus reviews: merge, and merge.
+    - m14.dx21m merged (DX20, no behaviour change, no D-row): the const layout assertion regressions
+      (`LAYOUT_MODULE` and seven tests of slices m2.d2, m6.m1 and m6.u2) moved to `tests/layout_asserts.rs`
+      with no widening. Opus review: merge after fixes (one comment fix).
+    - m14.dx21n merged (DX20, no behaviour change, no D-row): the `__gust_keep` regressions (`keep_module` and
+      four tests of slices fx.wgsl and m9.f1) moved to `tests/keep.rs` with no widening. Opus review: merge
+      after fixes (one comment fix).
+    - m14.dx21l and m14.dx21o merged (DX20, no behaviour change, no D-row): the growable typed pool moved from
+      `crates/gust-wgpu/src/pool.rs` to `pool/growable.rs`, re-exported from `pool` (Gpu and GpuRoute suites at
+      their pins on the RTX 5090); the test module of the CPU runtime moved from `crates/gust/src/cpu.rs` to
+      `cpu/tests.rs` under the same test paths, and the xtask check that finds two of its tests reads the new
+      file. Opus reviews: merge, and merge.
+    - m14.dx21p merged (DX20, no behaviour change, no D-row): the wrapping-method regressions (five tests of
+      slice m7.w, D87; the old header said m6.n) moved to `tests/wrapping_methods.rs` with no widening, and the
+      CPU twin comments point at `crates/gust/src/cpu/tests.rs`. Opus review: merge.
+    - m14.dx21r merged (DX20, no behaviour change, no D-row): the module-recovery regressions (twelve tests of
+      slices M1.4, m11.diag and m11.r8fix, with their private helpers) moved to `tests/recovery.rs` with no
+      widening, and the diagnostics coverage check counts the new file as a pipeline test file. Opus review:
+      merge.
+    - m14.dx21q merged (DX20, no behaviour change, no D-row): `create_indirect_buffer` moved from
+      `crates/gust-wgpu/src/pool/growable.rs` to `buffers/io.rs` next to `create_typed_buffer`, and the `pool.rs`
+      head names both pools and their files, with its imports, child modules and re-exports regrouped (Gpu and
+      GpuRoute suites at their pins on the RTX 5090). Opus review: merge.
+    - m14.dx21s merged (DX20, no behaviour change, no D-row): the line-table regressions (slices M1.1 and m9.f1)
+      moved to `tests/line_tables.rs` with no widening, the E0811 array example joined `tests/arrays.rs`, and the
+      `recovery.rs` head names every case it covers. Opus review: merge.
+    - m14.dx21u merged (DX20, no behaviour change, no D-row): the batch lowering of `gpu_task!` (`lower_batch`,
+      the enum and struct books, the host path helpers and the body rewrite) moved from
+      `crates/gust-macros/src/task.rs` to `task/lowering.rs` with six `pub(super)` widenings; emitted text is
+      unchanged. Opus review: merge, with one follow-up (four helpers used only by the lowering move next).
+    - m14.dx21t merged (DX20, no behaviour change, no D-row): the tests of the parallel Gpu-suite runner moved
+      from `xtask/src/tests/suite.rs` to `xtask/src/tests/gpu_jobs.rs`, the test module of `gpu_jobs.rs`, with
+      no widening; their 12 test paths changed module. Opus review: merge.
+    - m14.dx21w merged (DX20, no behaviour change, no D-row): the test module of the artifact expansion moved
+      from `crates/gust-macros/src/expand/artifact.rs` to the `#[path]` sibling `expand/artifact_tests.rs`
+      (test paths and `include_str!` paths unchanged), excluded from the package like `fusion_tests.rs`. Opus
+      review: merge after one fix (the package exclude), applied.
+    - m14.dx21x merged (DX20 follow-up of m14.dx21u, no behaviour change, no D-row): the four helpers used only
+      by the batch lowering (`is_scalar_type` and the enum decoder function, variant reader and copy check)
+      moved from `task.rs` to `task/lowering.rs`; `is_scalar_type` and `HOST_PATH_MARKER` became private, with
+      no widening. Opus review: merge.
+    - m14.dx21v merged (DX20, no behaviour change, no D-row): the sealed batch (`Batch`, `Core`, `StageRec`,
+      `RunState` and the buffer and parameter records) moved from `crates/gust/src/batch/mod.rs` to
+      `batch/state.rs`, with `pub use state::Batch` keeping the public path; five `pub(super)` widenings
+      (state.rs:125, 145, 175, 182, 189) keep the old in-`batch` reach. Rustdoc pass (`check-release
+      --docs-only`) green on the lane. Opus review: merge.
+    - m14.dx21y merged (DX20, no behaviour change, no D-row): the `check-dual` command moved from
+      `xtask/src/checks.rs` to `checks/dual.rs`, re-exported from `checks` by a glob; four `pub(super)`
+      widenings (dual.rs:675, 681, 686, 694) keep the reach of its test module, whose paths are unchanged.
+      VALIDATION.md's E5 row follows. Opus review: merge.
+    - m14.dx21z merged (DX20, no behaviour change, no D-row): the test module of `crates/gust/src/dispatch.rs`
+      moved to `dispatch/tests.rs`, left as `mod tests;` with its test paths unchanged and no widening; the
+      module head now says "the tests of this module". Opus review: merge after that one doc fix, applied.
+      Follow-up, settled by m14.dx22b: xtask's feature-area routing named `dispatch.rs`, not the `dispatch/`
+      folder (the moved tests still ran through the core area).
+    - m14.dx22a merged (DX20, no behaviour change, no D-row): the test module of `crates/gust/src/slang/mod.rs`
+      moved to `slang/tests.rs`, left as `mod tests;` with its test paths unchanged and no widening. Opus
+      review: merge.
+    - m14.dx22b merged (xtask follow-up of m14.dx21z, no behaviour change outside routing, no D-row): the dispatch
+      needle of the feature-area routing of `cargo xtask check-changed` is now `crates/gust/src/dispatch`, so a
+      change to `dispatch/tests.rs` alone selects the dispatch area beside core, pinned by a new row of the
+      dispatch routing test; no other area needle names a file with a child module. `mod dual;` and its re-export
+      moved to just after the `use` block of `xtask/src/checks.rs`. Opus review: merge.
+    - m14.dx22c merged (DX20, no behaviour change, no D-row): the error type of `crates/gust/src/cpu.rs` (`Error`,
+      its `Display` and `std::error::Error` impls and its doctest) moved to `cpu/error.rs`, re-exported from `cpu`
+      with no widening; a `#[cfg(doc)]` import keeps its intra-doc links (rustdoc pass green on the lane). The
+      comment of `the_flag_is_the_text_the_compile_paths_of_gust_pass` in `xtask/src/tests/shader.rs` (m14.dx22a
+      review nit) now says where the unit tests keep their copies of the literal. Opus review: merge after one
+      comment fix, applied.
+    - Records of 2026-12-04 (D337, no code): D242 group (2) is recorded as landed, item by item, and D223's
+      runtime fixes as done; M14's surface part closes with an outside sanity check of the whole surface, not
+      run yet. DX20 ownership splits stop (m14.dx22d, `batch/mod.rs`, is not started). The roadmap's Now and
+      next is one screen again, with the older paragraphs kept below it as milestone notes.
+    - M14 surface sanity check (D338, D339, no code; an independent Fable read of the public surface at dev head):
+      proceed with fixes. D337's sentence that Breeze had run on the surface is corrected: Breeze uses the raw
+      tier (kernels, `dispatch_batch`, `encode_batch`, adoption, generics, column groups), and its spikes pin
+      older GUST commits. `gpu_assert!` also fails in a frame of several dispatches. Fixes: the owner's digest of
+      the rulings on public surface since D258, and one docs slice for the batch tier. `unchecked_kernels` gets
+      its decision row (D339).
+    - m14.docbatch merged (docs only, no D-row; must-fix M3 of the surface sanity check, D338): the `gpu_batch!`
+      rustdoc names all four options, with what `fuse(on|off|auto);` groups (chains under `on` only) and what
+      `crate(..);` is for; the guide's chapter 5 teaches tasks and batches under their own headings; the guide
+      index and the README name `gpu_task!` and `gpu_batch!`, and the README points to SEMANTICS for tuple maps,
+      `instances(..)` and `Columns<K>`. Gated on the lane (fmt, docs, lint, rustdoc, both doctest runs) and
+      covered by the next full merge gate. Opus review: merge after fixes; one fix round.
+    - m14.rsuite merged (D335): `cargo xtask test --suite GpuRoute` runs the `spirv-route` tests on a real GPU against
+      its own pin (774 passed over 79 lines, one ignored, on the RTX 5090); opt-in only. Opus review: merge after
+      fixes; one fix round. A merge gate step for it waits for a measurement of the feature switch in one target
+      directory (m14.rflip). The 890M half is owed.
+    - m14.rsuite2 merged (D336): the GpuRoute suite builds and lists only the library and test targets and names the
+      adapter with the feature off (option (a) of the m14.rflip measurement), so it alternates with the Gpu suite in
+      one target directory with no "Compiling" line; on the RTX 5090 it passed twice at its pin after feature-off
+      listings. Opus review: merge after fixes; one fix round. Next: the merge gate step that runs it.
+    - m14.pfg2 (G2 of D305, bench only, not merged; the timed series ran from a pinned binary of the lane): the size
+      guard's closing series, RTX 5090 half, registered and hashed before the run, reads FAIL on K4 (host time at
+      2^20 rows in three of five pairs, 1.03 to 1.09, in a one-frame reading whose control scatters as much); no
+      GPU-time failure in the 39 cells read. Proxy ruling (D307): `fuse(auto);` stays the written option, the
+      default (G3) is closed, no rerun. Owed: the Radeon 890M half, and m14.pfg2h (a pooled host reading at 2^20
+      rows on the RTX 5090, registered with a kill rule).
 
 - M4 m4.i (`b508e42`, fix round `08914bc`, merge `27b342b`): the M4 sanity-check fixes. A `CXX` whose file stem
   is `cl` gets MSVC arguments; the precompiled consumer prints "no GPU adapter" only for `Error::NoAdapter`, so

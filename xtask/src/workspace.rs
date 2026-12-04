@@ -4,6 +4,8 @@ use std::{
     process::Command,
 };
 
+use crate::process::run_capture;
+
 pub(crate) const EXAMPLES: &[&str] = &[
     "atomic-counter",
     "vector-add",
@@ -16,10 +18,36 @@ pub(crate) const EXAMPLES: &[&str] = &[
     "map-chain",
     "texture-threshold",
     "shape-bench",
+    "hash-rng",
+    "polar-transform",
+    "buffer-handoff",
+    "mc-histogram",
+    "field-relax",
+    "cell-bins",
+    "walker-steer",
+    "walker-transport",
+    "walker-life",
+    "event-drain",
+    "task-basics",
+    "batch-basics",
 ];
 
 /// Examples that write no artifact: `export-artifacts` does not run them.
-pub(crate) const NO_EXPORT_EXAMPLES: &[&str] = &["shape-bench"];
+pub(crate) const NO_EXPORT_EXAMPLES: &[&str] = &[
+    "shape-bench",
+    "hash-rng",
+    "polar-transform",
+    "buffer-handoff",
+    "mc-histogram",
+    "field-relax",
+    "cell-bins",
+    "walker-steer",
+    "walker-transport",
+    "walker-life",
+    "event-drain",
+    "task-basics",
+    "batch-basics",
+];
 
 pub(crate) const SMOKE_EXAMPLES: &[&str] = &["vector-add", "typed-pipeline"];
 
@@ -35,6 +63,18 @@ pub(crate) const WORKSPACE_EXCLUDES: &[&str] = &[
     "map-chain",
     "texture-threshold",
     "shape-bench",
+    "hash-rng",
+    "polar-transform",
+    "buffer-handoff",
+    "mc-histogram",
+    "field-relax",
+    "cell-bins",
+    "walker-steer",
+    "walker-transport",
+    "walker-life",
+    "event-drain",
+    "task-basics",
+    "batch-basics",
 ];
 
 /// SPIR-V files the examples export to `generated-wgpu/`, one `<module>__<kernel>.spv` per
@@ -122,11 +162,7 @@ pub(crate) fn changed_paths() -> Result<Vec<String>, String> {
         ["diff", "--name-only", "HEAD"].as_slice(),
         ["ls-files", "--others", "--exclude-standard"].as_slice(),
     ] {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(&root)
-            .output()
-            .map_err(|error| format!("could not launch git: {error}"))?;
+        let output = run_capture(Command::new("git").args(args).current_dir(&root), "git")?;
         if !output.status.success() {
             return Err(String::from_utf8_lossy(&output.stderr).into_owned());
         }
@@ -144,17 +180,18 @@ pub(crate) fn changed_paths() -> Result<Vec<String>, String> {
 /// Repository-relative paths (forward slashes) of the files the next commit would contain:
 /// tracked files plus untracked files that are not ignored, limited to files that exist.
 pub(crate) fn project_files(root: &Path) -> Result<Vec<String>, String> {
-    let output = Command::new("git")
-        .args([
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ])
-        .current_dir(root)
-        .output()
-        .map_err(|error| format!("could not launch git: {error}"))?;
+    let output = run_capture(
+        Command::new("git")
+            .args([
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ])
+            .current_dir(root),
+        "git",
+    )?;
     if !output.status.success() {
         return Err(format!(
             "git ls-files failed: {}",

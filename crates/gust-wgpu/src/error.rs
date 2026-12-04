@@ -1,4 +1,4 @@
-use std::{error, fmt};
+use std::error;
 
 use gust::{
     Access, BindingKind, ParameterKind, ResourceLayout, Shape, capability::Capability,
@@ -6,6 +6,8 @@ use gust::{
 };
 
 use crate::GpuBufferAccess;
+
+mod display;
 
 /// Label `Error::AliasedBinding` carries as `second` when the buffer is the arguments buffer of an
 /// indirect dispatch in a staged graph. It stands where a parameter name would.
@@ -210,6 +212,19 @@ pub enum Error {
         /// The parameter's name.
         parameter: String,
     },
+    /// `GpuBuffer::view_as` (or `GpuVec::view_as`) refused: `rule` says whether the buffer's bytes are not a whole number
+    /// of the view's elements (a tail would be left over; nothing is rounded down) or an element type's layout stride
+    /// differs from its Rust size.
+    BufferViewSize {
+        /// The bytes of the source buffer's live elements.
+        buffer_bytes: u64,
+        /// The element type the rule failed for: the view's for a tail, the offending type's for a stride.
+        element: &'static str,
+        /// That element type's layout stride in bytes.
+        stride: u32,
+        /// The rule that failed.
+        rule: crate::BufferViewRule,
+    },
     /// A graph node depends on a node that is not an earlier node of the same graph.
     GraphDependencyOrder {
         /// The index of the node.
@@ -260,6 +275,13 @@ pub enum Error {
     /// an encoder or submitted work. An indirect dispatch is never
     /// checked against `max_compute_workgroups_per_dimension`, because the host does
     /// not see its workgroup count; every other limit GUST checks applies to it.
+    ///
+    /// A `grid` launch past `max_compute_workgroups_per_dimension` is not refused when the host can cut it (slice
+    /// m11.g4b): the kernel has a split variant, this build can compile it, the variant fits the device's other limits,
+    /// and the launch is no indirect dispatch, graph node or deprecated one-shot call. It runs as pieces, every
+    /// invocation once with the ids of an unsplit launch. What is still this error: the invocation cap
+    /// (`global_invocation_id`, 2^32), more than `MAX_SPLIT_DISPATCHES` pieces (`split dispatches`), and any launch that
+    /// cannot be cut, with the unchanged text of the workgroup limit.
     ///
     /// `kernel` is the qualified name of the kernel; for a limit met outside a launch it names the operation
     /// (`create_texture_2d 5x1`, a buffer label).
@@ -411,302 +433,53 @@ pub enum Error {
         /// The largest subgroup size wgpu reports for the adapter (`AdapterInfo::subgroup_max_size`).
         subgroup_max: u32,
     },
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoAdapter(error) => {
-                write!(formatter, "no Vulkan compute adapter is available: {error}")
-            }
-            Self::RequestDevice(error) => {
-                write!(formatter, "could not open the GPU device: {error}")
-            }
-            Self::MissingSlangSource(kernel) => {
-                write!(formatter, "kernel `{kernel}` has no generated Slang source")
-            }
-            Self::Reflection(error) => {
-                write!(formatter, "could not validate kernel reflection: {error}")
-            }
-            Self::NoArtifact { kernel, profile } => write!(
-                formatter,
-                "kernel `{kernel}` has no precompiled WGSL artifact, and this build of gust-compute-wgpu (profile `{profile}`) was built without the `slang-runtime` feature, so it cannot compile the kernel at run time; run `cargo gust build` in the crate that defines the kernel and rebuild, or enable the `slang-runtime` feature in a dev build",
-            ),
-            Self::ShapeUnsupported {
-                kernel,
-                shape,
-                reason,
-            } => write!(
-                formatter,
-                "kernel `{kernel}` has the shape {shape:?}, which cannot be used here: {reason}"
-            ),
-            Self::ShapeIndependentOutput { kernel, parameter } => write!(
-                formatter,
-                "output `{parameter}` of the pixel kernel `{kernel}` was bound with an independent length; a pixel output holds exactly the call's element count (drop `Independent`)"
-            ),
-            Self::UnsupportedWorkgroupSize(size) => {
-                write!(
-                    formatter,
-                    "workgroup size {size:?} has a zero axis; every axis must be at least 1"
-                )
-            }
-            Self::UnsupportedParameter { name, kind } => {
-                write!(
-                    formatter,
-                    "parameter `{name}` has unsupported resource kind {kind:?}"
-                )
-            }
-            Self::InvalidResourceLayout { parameter, actual } => write!(
-                formatter,
-                "parameter `{parameter}` requires a valid resource layout for its kind (StorageV1 or StorageV2 for a storage buffer, Std140V1 for a uniform), got {actual:?}"
-            ),
-            Self::BindingKind {
-                parameter,
-                expected,
-                actual,
-            } => write!(
-                formatter,
-                "parameter `{parameter}` expects a {expected:?} binding, got a {actual:?} one",
-            ),
-            Self::InvalidUniformType { type_name, reason } => {
-                write!(formatter, "`{type_name}` cannot be a uniform: {reason}",)
-            }
-            Self::UnsupportedResourceLayout {
-                parameter,
-                expected,
-                actual,
-            } => write!(
-                formatter,
-                "parameter `{parameter}` has resource layout {actual:?}, but the f32 backend requires {expected:?}",
-            ),
-            Self::UnsupportedBindGroup(group) => {
-                write!(
-                    formatter,
-                    "only bind group 0 is supported, got group {group}"
-                )
-            }
-            Self::BindingCount { expected, actual } => {
-                write!(
-                    formatter,
-                    "kernel expects {expected} resource bindings, got {actual}"
-                )
-            }
-            Self::BindingAccess {
-                parameter,
-                expected,
-                actual,
-            } => write!(
-                formatter,
-                "parameter `{parameter}` expects {expected:?} access, got {actual:?}",
-            ),
-            Self::BufferLength {
-                parameter,
-                expected,
-                actual,
-            } => write!(
-                formatter,
-                "parameter `{parameter}` expects {expected} elements, got {actual}",
-            ),
-            Self::ForeignPersistentBuffer => {
-                write!(
-                    formatter,
-                    "persistent buffer belongs to a different GPU device"
-                )
-            }
-            Self::AliasedBinding {
-                kernel,
-                first,
-                second,
-            } if second == INDIRECT_ARGUMENTS => write!(
-                formatter,
-                "the dispatch-arguments buffer of kernel `{kernel}` is also bound read-write by parameter `{first}`, which wgpu does not allow while the GPU reads it as indirect arguments (bind `{first}` read-only, or use a separate arguments buffer)",
-            ),
-            Self::AliasedBinding {
-                kernel,
-                first,
-                second,
-            } => write!(
-                formatter,
-                "parameters `{first}` and `{second}` of kernel `{kernel}` are the same buffer and at least one of them is written; a buffer may be bound twice only read-only (bind it once, or use separate buffers)",
-            ),
-            Self::PersistentBufferAccess {
-                parameter,
-                buffer,
-                binding,
-            } => write!(
-                formatter,
-                "parameter `{parameter}` was bound as {binding:?}, which the {buffer:?} persistent buffer does not allow",
-            ),
-            Self::PersistentBufferLength { expected, actual } => write!(
-                formatter,
-                "persistent buffer expects {expected} elements, got {actual}",
-            ),
-            Self::PersistentBufferNotReadable => write!(
-                formatter,
-                "readback requires a persistent buffer created with read-write access",
-            ),
-            Self::IndependentLengthEmpty { parameter } => write!(
-                formatter,
-                "parameter `{parameter}` was bound with an independent length but the buffer is empty; the GPU would observe a one-element placeholder",
-            ),
-            Self::GraphDependencyOrder { node, dependency } => write!(
-                formatter,
-                "graph node {node} depends on node {dependency}, which is not an earlier node of the same graph",
-            ),
-            Self::GraphMissingDependency { node, producer } => write!(
-                formatter,
-                "graph node {node} touches a buffer last written or read by node {producer} without declaring a dependency on it",
-            ),
-            Self::GraphUnknownReadback(node) => write!(
-                formatter,
-                "graph node {node} is not a readback node of this execution",
-            ),
-            Self::GraphReadbackType { expected, actual } => write!(
-                formatter,
-                "graph readback holds `{expected}` elements, but `{actual}` was requested",
-            ),
-            Self::IndirectArgsLayout(name) => write!(
-                formatter,
-                "indirect dispatch arguments must come from `create_indirect_buffer` with a non-empty struct of exactly three `u32` fields (x, y, z workgroups); got `{name}`",
-            ),
-            Self::IndirectBindingLength { parameter } => write!(
-                formatter,
-                "parameter `{parameter}` of an indirect dispatch must be bound with `independent_length()` and a non-empty buffer; the element count is decided on the GPU",
-            ),
-            Self::PoolTruncateGrows { len, requested } => write!(
-                formatter,
-                "pool truncate to {requested} exceeds the logical length {len}; use push or reserve to grow",
-            ),
-            Self::DeviceLimit {
-                kernel,
-                limit,
-                requested,
-                maximum,
-            } => {
-                // A buffer allocation reports its label in `kernel` (the pre-check of the fallible buffer functions).
-                let what = if *limit == "max_buffer_size" {
-                    "buffer"
-                } else {
-                    "kernel"
-                };
-                write!(
-                    formatter,
-                    "{what} `{kernel}` needs {requested} for `{limit}`, the limit is {maximum}"
-                )?;
-                // The remedy of a workgroup count over the limit: x names no axis, y and z end in `(y)` and `(z)`.
-                if *limit == "max_compute_workgroups_per_dimension" {
-                    write!(
-                        formatter,
-                        "; split the work into several dispatches, or spread it over y and z with a \
-                         multi-dimensional extent"
-                    )?;
-                } else if limit.starts_with("max_compute_workgroups_per_dimension (") {
-                    write!(
-                        formatter,
-                        "; split the work into several dispatches, or use fewer invocations along that axis"
-                    )?;
-                }
-                Ok(())
-            }
-            Self::LimitRaised {
-                limit,
-                requested,
-                device,
-            } => write!(
-                formatter,
-                "`with_limits` may only lower limits: `{limit}` is {requested}, which is better than the {device} the device was opened with",
-            ),
-            Self::Poll(error) => write!(formatter, "GPU synchronization failed: {error}"),
-            Self::Map(error) => write!(formatter, "GPU readback failed: {error}"),
-            Self::WouldBlock(what) => write!(
-                formatter,
-                "`{what}` would block, which the browser cannot do; any work submitted will run: await a \
-                 readback (`read_typed_buffer_async`) to synchronise, or read the job's `status`",
-            ),
-            Self::OutOfMemory { label, bytes } => write!(
-                formatter,
-                "the adapter is out of memory allocating `{label}` ({bytes} bytes)",
-            ),
-            Self::MixedDevices { first, second } => write!(
-                formatter,
-                "resident buffers of devices {first} and {second} cannot be used together; every resident argument of one operation must share one device",
-            ),
-            Self::Extent { extent, reason } => {
-                write!(
-                    formatter,
-                    "dispatch extent {extent:?} is unusable: {reason}"
-                )
-            }
-            Self::DefaultDeviceOpened => write!(
-                formatter,
-                "the default device is already open; call `set_default_options` before the first `default_device()`",
-            ),
-            Self::TextureUse {
-                parameter,
-                required,
-                actual,
-            } => write!(
-                formatter,
-                "`{parameter}` needs the texture use {required:?}, and the texture offers {actual:?}",
-            ),
-            Self::TextureFormat {
-                parameter,
-                expected,
-                actual,
-            } => write!(
-                formatter,
-                "`{parameter}` needs {expected}, got a {actual} texture",
-            ),
-            Self::TextureFilter {
-                parameter,
-                filter,
-                feature,
-            } => write!(
-                formatter,
-                "`{parameter}` filters with {filter:?}, which needs the `{feature}` device feature; open the device with `FeaturesPolicy::Adapter` on an adapter that offers it, or bind a Nearest sampler",
-            ),
-            Self::TextureSize {
-                width,
-                height,
-                reason,
-            } => write!(formatter, "texture of {width}x{height} texels: {reason}"),
-            Self::SamplerOptions { filter, address } => write!(
-                formatter,
-                "this backend maps no sampler with filter {filter:?} and address mode {address:?}",
-            ),
-            Self::MissingCapability {
-                capability,
-                adapter,
-                kernel: None,
-            } => write!(
-                formatter,
-                "the adapter `{adapter}` does not offer the `{}` capability that the device options request",
-                capability.name(),
-            ),
-            Self::MissingCapability {
-                capability,
-                adapter,
-                kernel: Some(kernel),
-            } => write!(
-                formatter,
-                "kernel `{kernel}` requires the `{}` capability, which this device (adapter `{adapter}`) was not opened with; open it with `DeviceOptions::with_capabilities`",
-                capability.name(),
-            ),
-            Self::KernelTarget { kernel, target } => write!(
-                formatter,
-                "kernel `{kernel}` is built for the `{}` target and cannot run on a GPU device; run it on a `CpuDevice`, or route its tag to `gpu`",
-                target.name(),
-            ),
-            Self::SubgroupSize {
-                kernel,
-                invocations,
-                subgroup_max,
-            } => write!(
-                formatter,
-                "kernel `{kernel}` runs {invocations} invocations per workgroup, which is not a multiple of {subgroup_max}, the largest subgroup size wgpu reports for this adapter; a subgroup kernel needs full subgroups",
-            ),
-        }
-    }
+    /// `HeadlessDevice::adopt` was given a device that lacks features a capability needs: the caller opened it without
+    /// the features of [`DeviceOptions::device_request`](crate::DeviceOptions::device_request), or in a browser, where
+    /// no capability can be requested. `features` are the missing ones and `needed_by` names the capability.
+    /// `adapter` is the name of the adapter given to `adopt`.
+    MissingFeatures {
+        /// The name of the adapter the device is on.
+        adapter: String,
+        /// The features the device lacks.
+        features: wgpu::Features,
+        /// What needs them, in words.
+        needed_by: String,
+    },
+    /// `HeadlessDevice::adopt` was given an adapter that is not the one the device was opened on. Both names are the
+    /// adapters' own (`wgpu::AdapterInfo::name`); the comparison covers the whole `AdapterInfo`.
+    AdapterMismatch {
+        /// The name of the adapter given to `adopt`.
+        adapter: String,
+        /// The name of the adapter the device reports.
+        device_adapter: String,
+    },
+    /// `set_default_device` was given a device that was not opened or adopted with a capability this build was
+    /// compiled for ([`gust::capability::enabled`]), so the kernels that `require` it could not run on the default
+    /// device. `adapter` is the name of the device's adapter.
+    DefaultDeviceCapability {
+        /// The capability the device lacks.
+        capability: Capability,
+        /// The name of the device's adapter.
+        adapter: String,
+    },
+    /// A kernel built with `GUST_DEBUG=1` (it has a hidden debug buffer) was launched through a path that does not
+    /// bind that buffer: a debug kernel runs through `submit_batch` and the typed calls built on it, as a single
+    /// blocking dispatch (slice m14.g3a1).
+    DebugPath {
+        /// The kernel's `module::name`.
+        kernel: String,
+    },
+    /// A batch of `dispatches` other than one included a kernel built with `GUST_DEBUG=1`: a debug kernel runs as a
+    /// single dispatch in this slice.
+    DebugBatch {
+        /// The number of dispatches in the batch.
+        dispatches: usize,
+    },
+    /// A kernel built with `GUST_DEBUG=1` was launched in a wasm32 build: the debug buffer is read back with a
+    /// blocking wait, which the browser has not.
+    DebugUnsupported,
+    /// The debug buffer a dispatch left behind could not be read; the text says why.
+    DebugReadback(String),
 }
 
 impl error::Error for Error {

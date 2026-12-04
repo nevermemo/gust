@@ -33,7 +33,7 @@ use gust_wgpu::{BufferDispatch, GpuVec};
 
 use crate::{Error, limits, schedule::BlockSchedule};
 
-#[gust::gpu]
+#[gust::gpu_module]
 pub mod block_sum_kernels {
     // The block step of `sum_u32`: lane t adds `block + t + 256 * k` for k in 0..32 (the lane chain of v1) and writes
     // `partials[gid]`, the workgroup's total. The portable body is v1's tree. The subgroup body replaces the tree by a
@@ -146,11 +146,11 @@ pub(crate) fn check_subgroup_sizes(
 ///
 /// # Errors
 ///
-/// `Error::Device` for a device failure, an input past the storage binding limit or a first dispatch past the
-/// workgroup limit (before any buffer is taken), or the capability error of a build whose body needs `subgroups` on a
-/// device opened without it. A build that selects the subgroup body also gets `Error::Device(gust_wgpu::Error::DeviceLimit)` (limit
-/// `subgroup_min_size`, before any buffer is taken) on a device whose reported minimum subgroup size is below
-/// [`MIN_SUBGROUP_SIZE`], where the body would add a wrong sum (see the limitations in the module doc).
+/// `Error::Device` for a device failure, an input past the storage binding limit (before any buffer is taken; a first
+/// dispatch past the workgroup limit is split by the host, D211), or the capability error of a build whose body needs
+/// `subgroups` on a device opened without it. A build that selects the subgroup body also gets
+/// `Error::Device(gust_wgpu::Error::DeviceLimit)` (limit `subgroup_min_size`, before any buffer is taken) on a
+/// device whose reported minimum subgroup size is below [`MIN_SUBGROUP_SIZE`], where the body would add a wrong sum (see the limitations in the module doc).
 pub fn sum_u32(input: &GpuVec<u32>) -> Result<u32, Error> {
     if input.is_empty() {
         return Ok(0);
@@ -162,14 +162,7 @@ pub fn sum_u32(input: &GpuVec<u32>) -> Result<u32, Error> {
         device.subgroup_sizes(),
     )?;
     let passes = schedule.passes();
-    let workgroups = passes.first().map_or(1, |pass| pass.workgroups);
-    limits::check(
-        device,
-        "gust_algo::evidence",
-        workgroups,
-        input.len(),
-        size_of::<u32>(),
-    )?;
+    limits::check(device, "gust_algo::evidence", input.len(), size_of::<u32>())?;
     let partials = passes[..passes.len() - 1]
         .iter()
         .map(|pass| GpuVec::<u32>::zeroed_on(device, pass.workgroups))
@@ -191,6 +184,6 @@ pub fn sum_u32(input: &GpuVec<u32>) -> Result<u32, Error> {
         source = destination;
     }
     let batch: Vec<BufferDispatch<'_>> = calls.iter().map(BufferDispatch::from).collect();
-    crate::timing::dispatch_batch(device, &batch)?;
+    crate::timing::dispatch_batch_in_scope(device, &batch)?;
     Ok(out.to_vec()?[0])
 }

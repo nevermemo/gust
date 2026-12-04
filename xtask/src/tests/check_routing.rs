@@ -132,6 +132,7 @@ fn the_par_for_and_grid_sources_and_tests_select_the_dispatch_area_beside_the_br
     }
     for (path, broader) in [
         ("crates/gust/src/dispatch.rs", "core"),
+        ("crates/gust/src/dispatch/tests.rs", "core"),
         ("crates/gust-macros/src/par_for.rs", "macro"),
         ("crates/gust-macros/src/tests/par_for.rs", "macro"),
         ("crates/gust-macros/src/tests/grid.rs", "macro"),

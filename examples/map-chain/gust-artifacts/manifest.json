@@ -7,7 +7,7 @@
         {
           "file": "443ab55c412cf3e5.wgsl",
           "format": "wgsl",
-          "reflection_sha256": "fdba862b05c3fa6d6d86519ac721eb55b4159a0136cd9eae1347b3c5cbbad7b9",
+          "reflection_sha256": "69d013d536fc8b264598690480e8f678df0a5f009b6c946322941ea8390e08b7",
           "sha256": "10308234e9752d1b46d8e8ce62ed8bfe6e28e814e967dfd0889176f5bdb2c537"
         }
       ],
@@ -16,13 +16,29 @@
       "name": "map_kernel"
     },
     {
+      "clean_sha256": "d4a9977e3a3b4d640cd788062188bceb7dcb3df9bf663b4f845459c1a23335d0",
+      "entry_point": "gpu_rescale_map_kernel",
+      "formats": [
+        {
+          "file": "449b5edaa482c750.wgsl",
+          "format": "wgsl",
+          "reflection_sha256": "1839ce6ef290ab862b4665ad7707358f9d60545ec309e0bf747b35ae5119c14e",
+          "sha256": "b92c7e3e6f879caa7a6a86c7d26906a6cc2c1e0df64cdfb16231c1f0124d527e"
+        }
+      ],
+      "key": "449b5edaa482c750",
+      "module": "rescale",
+      "name": "map_kernel",
+      "split_of": "f456c511b99696af"
+    },
+    {
       "clean_sha256": "794dba9a580f259556183dc475639ff9edc87c204455b734ba9de0dec418bf2d",
       "entry_point": "gpu_damp_map_kernel",
       "formats": [
         {
           "file": "7a31d859726fa88f.wgsl",
           "format": "wgsl",
-          "reflection_sha256": "7ae025561d903a99a20d9bd9c8fe0b2c271bb6dc9b91110921dcd1681142f450",
+          "reflection_sha256": "9fa5fe2907041eec7d79c64f63f3d87a56d8515edfdff808abaf5187cf46699b",
           "sha256": "2665aa3e4314197d437f2d2ecd777247326ee416f6a79bf181dd797ffc9643cf"
         }
       ],
@@ -31,21 +47,53 @@
       "name": "map_kernel"
     },
     {
+      "clean_sha256": "47c5f1699fe8c7fd2b7c0facfc5b12543eb98ddf68eac73e95b4cdc7601a462e",
+      "entry_point": "gpu_curve_map_kernel",
+      "formats": [
+        {
+          "file": "e1a6a90357570cc1.wgsl",
+          "format": "wgsl",
+          "reflection_sha256": "43bae74a2a97b11fdd34f8dc332f638a1789c364cbbd029270970ffd54205e4c",
+          "sha256": "122a73fbfd90066e54de0d0d9d230125e12a5c17f0fabf4094b5cb72285a2fd0"
+        }
+      ],
+      "key": "e1a6a90357570cc1",
+      "module": "curve",
+      "name": "map_kernel",
+      "split_of": "443ab55c412cf3e5"
+    },
+    {
       "clean_sha256": "6420659a40a09aa85a374156185088b3d60218e34aea87340030c26039618185",
       "entry_point": "gpu_rescale_map_kernel",
       "formats": [
         {
           "file": "f456c511b99696af.wgsl",
           "format": "wgsl",
-          "reflection_sha256": "0b7da6abfb747c48b1ae855693f6db07c53b83682a0e12ab220d524946ee8745",
+          "reflection_sha256": "b31f6c3bdf5530d0a2961178033a94e017746c9815dbe1944655f18467988f58",
           "sha256": "49280e467f7929bf88c97623878f1b75932e4f6855eed81ec627a4213b5cdf21"
         }
       ],
       "key": "f456c511b99696af",
       "module": "rescale",
       "name": "map_kernel"
+    },
+    {
+      "clean_sha256": "0eba3ec3edfbbb92a91364c7537bc7d75fffa782301ac49bfa497222c037d5b8",
+      "entry_point": "gpu_damp_map_kernel",
+      "formats": [
+        {
+          "file": "fe86c9a1a4c898c0.wgsl",
+          "format": "wgsl",
+          "reflection_sha256": "11bc785b69f324f285fa540f303226e73d28be554a9ab8a451dd3ce1d462e1a9",
+          "sha256": "bcb240f5f68488c59b9cf75ab13c6f62cdb73264d26f3b6398054ab55c674e4d"
+        }
+      ],
+      "key": "fe86c9a1a4c898c0",
+      "module": "damp",
+      "name": "map_kernel",
+      "split_of": "7a31d859726fa88f"
     }
   ],
-  "schema": 1,
-  "slang": "2026.22"
+  "schema": 4,
+  "slang": "2026.22.1"
 }

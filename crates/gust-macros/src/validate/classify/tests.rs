@@ -5,6 +5,7 @@
 use proc_macro2::TokenStream;
 
 use super::*;
+use crate::diagnostics::Code;
 use crate::{
     diagnostics::testing::{assert_code, parse_str},
     expand::{Environment, Profile, expand, kernel_attribute_facts, map_kernel},
@@ -568,7 +569,7 @@ fn the_map_generators_kernel_is_grid_only_by_the_rules() {
     assert!(whys.contains(&Why::OwnIndexWrite), "{whys:?}");
 
     // And the descriptor the expansion gives it says so.
-    let item: TokenStream = "#[gpu] fn add(x: f32, y: f32) -> f32 { x + y }"
+    let item: TokenStream = "#[gpu_fn] fn add(x: f32, y: f32) -> f32 { x + y }"
         .parse()
         .unwrap();
     let expansion = without_whitespace(crate::gpu_impl_with(
@@ -701,9 +702,10 @@ fn a_pixel_pin_is_per_kernel_and_a_module_may_mix_shapes() {
         1,
         "{text}"
     );
+    // The grid kernel's descriptor and its split variant's (m11.g4a); the pixel kernel has no variant.
     assert_eq!(
         text.matches("shape:::gust::Shape::Grid,").count(),
-        1,
+        2,
         "{text}"
     );
     assert_eq!(text.matches("call_extent<").count(), 1, "{text}");
@@ -978,3 +980,16 @@ fn a_refused_pin_counts_the_other_constructs_that_rule_the_shape_out() {
 
 // The ledger of accepted constructs, and the tests that tie it to the validator and the emitter (D94).
 mod ledger_tests;
+
+/// A scatter target (slice s2sc) is stored at a place the row computes, so the kernel is `grid` only, even where the
+/// place is spelled like the own index.
+#[test]
+fn a_scatter_target_keeps_the_kernel_grid_only() {
+    let source = kernel(
+        "#[kernel]",
+        "id: SV_DispatchThreadID, mut out: ScatterMut<f32>",
+        "out[id.x] = 1.0f32;",
+    );
+    let exclusion = assert_excluded(&source, Why::ScatterTarget);
+    assert_eq!(exclusion.why.code(), Code::ShapeExcluded);
+}

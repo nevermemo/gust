@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{CPU_REQUIRED_TESTS, CPU_TESTS, check_cpu_output, cpu_test_package};
+use super::{CPU_REQUIRED_TESTS, CPU_TESTS, check_cpu_output, cpu_prebuild_args, cpu_test_package};
 use crate::workspace::workspace_root;
 
 // ---- the pins read the example sources ----
@@ -68,12 +68,13 @@ fn parse_tests(prefix: &str, text: &str) -> Vec<SourceTest> {
 /// The `#[test]` functions of `examples/<package>/src`, named as libtest prints them. The convention this relies on
 /// (and that the required names then check): the tests of `app.rs` (or any other module file) sit in a top-level
 /// `mod tests`, so they are `<file>::tests::<fn>`, and those of `main.rs` and `lib.rs` (the crate root) are
-/// `tests::<fn>`. A test elsewhere gets a wrong name here, so a required one is "not found" and fails.
+/// `tests::<fn>`. A test elsewhere gets a wrong name here, so a required one is "not found" and fails. The package's
+/// `tests/` folder, when it has one, is read too: libtest names an integration test by its bare function name.
 fn source_tests(package: &str) -> Vec<SourceTest> {
     let root = workspace_root().unwrap();
-    let src = root.join("examples").join(package).join("src");
+    let example = root.join("examples").join(package);
     let mut files = Vec::new();
-    rust_files(&src, &mut files);
+    rust_files(&example.join("src"), &mut files);
     let mut tests = Vec::new();
     for file in files {
         let stem = file.file_stem().unwrap().to_string_lossy().into_owned();
@@ -84,6 +85,14 @@ fn source_tests(package: &str) -> Vec<SourceTest> {
         };
         let text = fs::read_to_string(&file).unwrap();
         tests.extend(parse_tests(&prefix, &text));
+    }
+    let integration = example.join("tests");
+    if integration.is_dir() {
+        let mut files = Vec::new();
+        rust_files(&integration, &mut files);
+        for file in files {
+            tests.extend(parse_tests("", &fs::read_to_string(&file).unwrap()));
+        }
     }
     tests
 }
@@ -269,6 +278,40 @@ fn a_package_without_required_tests_is_an_error() {
     let error = check_cpu_output("not-an-example", "test x ... ok\n").unwrap_err();
     assert!(error.contains("CPU_REQUIRED_TESTS"), "{error}");
     assert!(error.contains("`not-an-example`"), "{error}");
+}
+
+#[test]
+fn the_prebuild_call_builds_every_cpu_tests_package_once_and_runs_nothing() {
+    // The prebuild only names packages, so its calls must stay exactly `test --locked -p <pkg>`: a call that gains
+    // `--features` or `--test` would rebuild in its counted run. Change `cpu_prebuild_args` together with such a call.
+    for call in CPU_TESTS {
+        assert!(
+            call.len() == 4 && call[..3] == ["test", "--locked", "-p"],
+            "{call:?} is not `test --locked -p <package>`; cpu_prebuild_args must follow the change"
+        );
+    }
+    let args = cpu_prebuild_args().unwrap();
+    assert_eq!(&args[..3], ["test", "--locked", "--no-run"]);
+    let packages: Vec<&str> = args[3..]
+        .chunks(2)
+        .map(|pair| {
+            assert_eq!(pair[0], "-p");
+            pair[1]
+        })
+        .collect();
+    let expected: Vec<&str> = CPU_TESTS
+        .iter()
+        .map(|call| cpu_test_package(call).unwrap())
+        .collect();
+    assert_eq!(packages, expected);
+    let mut unique = packages.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        packages.len(),
+        "a package repeats in CPU_TESTS"
+    );
 }
 
 #[test]

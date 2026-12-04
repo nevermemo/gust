@@ -21,7 +21,120 @@ changing public APIs: macro validation by concern, macro regressions by feature,
 or wgpu runtime internals by ownership. Use a no-behavior-change contract and
 one focused check per move. Start with extracting the Result/Result-match
 regressions from `crates/gust-macros/src/tests/regression.rs` into a feature-owned
-test module; do not mix that mechanical move with behavior changes.
+test module; do not mix that mechanical move with behavior changes. The Result move is
+done (m14.dx20, now `crates/gust-macros/src/tests/result.rs`), and so is the Option
+move (m14.dx20c, now `crates/gust-macros/src/tests/option.rs`). The atomics
+regressions moved too (m14.dx20f, now `crates/gust-macros/src/tests/atomics.rs`). The
+matrix and vector operator overloads followed (m14.dx20h, now
+`crates/gust-macros/src/tests/operators.rs`). The arrays regressions came next
+(m14.dx20j, now `crates/gust-macros/src/tests/arrays.rs`). The regressions of methods
+in `impl` blocks followed (m14.dx20o, now `crates/gust-macros/src/tests/methods.rs`).
+The regressions of traits and generic helpers came next (m14.dx20q, now
+`crates/gust-macros/src/tests/traits.rs`). The regressions of enums and `match`
+followed (m14.dx20r, now `crates/gust-macros/src/tests/enums.rs`). The scalar math
+regressions came next (m14.dx20s, now `crates/gust-macros/src/tests/math.rs`). The
+regressions of non-capturing closures followed (m14.dx20u, now
+`crates/gust-macros/src/tests/closures.rs`). The regressions of `gpu_assert!` and the
+`GUST_DEBUG=1` switch came next (m14.dx20v, now
+`crates/gust-macros/src/tests/gpu_assert.rs`). The regressions of textures and
+samplers followed (m14.dx20n, now `crates/gust-macros/src/tests/textures.rs`). The
+tuple regressions came next (m14.dx21a, now `crates/gust-macros/src/tests/tuples.rs`).
+The uniform regressions followed (m14.dx21c, now
+`crates/gust-macros/src/tests/uniforms.rs`). The vector and matrix regressions came
+next (m14.dx21g, now `crates/gust-macros/src/tests/vectors.rs`). The raw-identifier
+regressions followed (m14.dx21h, now
+`crates/gust-macros/src/tests/raw_identifiers.rs`). The CPU twin and build profile
+regressions came next (m14.dx21j, now `crates/gust-macros/src/tests/cpu_twin.rs`). The
+typed host API regressions followed (m14.dx21k, now
+`crates/gust-macros/src/tests/typed_host_api.rs`). The const layout assertion
+regressions came next (m14.dx21m, now
+`crates/gust-macros/src/tests/layout_asserts.rs`). The `__gust_keep` regressions
+followed (m14.dx21n, now `crates/gust-macros/src/tests/keep.rs`). The wrapping-method
+regressions came next (m14.dx21p, now
+`crates/gust-macros/src/tests/wrapping_methods.rs`). The module-recovery regressions
+followed (m14.dx21r, now `crates/gust-macros/src/tests/recovery.rs`). The line-table
+regressions came next (m14.dx21s, now `crates/gust-macros/src/tests/line_tables.rs`);
+the E0811 array example joined `crates/gust-macros/src/tests/arrays.rs`.
+The `task.rs` split of the plan emission (the fused kernel, the kernel body
+statements, the host function and the value of the call, for a single stage and for a
+stage of a batch, now `task/emit.rs`) is done (m14.dx20b, m14.dx20d). The batch
+lowering (`lower_batch`, the enum decoder, the enum and struct books, the host path
+helpers and the body rewrite, now `task/lowering.rs`) followed (m14.dx21u, m14.dx21x).
+The test module of the artifact expansion (content keys, layouts, kernel and site
+records and their goldens) moved from `crates/gust-macros/src/expand/artifact.rs` to
+the sibling `expand/artifact_tests.rs`, wired with `#[path]` so that its
+`include_str!` paths and its `expand::artifact::tests::` paths stay as they were; like
+`fusion_tests.rs`, it is kept out of the package (m14.dx21w). Macro validation by
+concern has started: the call checks of the restricted-body visitor (`visit_expr_call`
+and `visit_expr_method_call`) moved from `validate/visit_impl.rs` to
+`validate/calls.rs` (m14.dx20e), its statement and `let` checks (`visit_stmt` and
+`visit_local`) to `validate/statements.rs` (m14.dx20g), its type checks
+(`visit_type_path`, `visit_type_array`, `visit_type_slice` and `visit_type_tuple`) to
+`validate/type_checks.rs` (m14.dx20i), its control-flow checks (`if`, `match` and
+`let` expressions, loops, blocks, ranges, `break`, `continue` and `.await`) to
+`validate/control_flow.rs` (m14.dx20k), and its operator and cast checks
+(`visit_expr_binary`, `visit_expr_unary`, `visit_expr_assign` and `visit_expr_cast`)
+to `validate/operators.rs` (m14.dx20l). That ends the visitor split: the rest of
+`validate/visit_impl.rs` (names, paths, fields, indexes, tuples and arrays) stays
+where it is. Macro validation by concern went on in the shape classifier: its
+vocabulary (`Shape`, `AttributeFacts`, `ShapePin`, `Why`, `Exclusion` and
+`Classification`) moved from `validate/classify.rs` to `validate/classify/model.rs`
+(m14.dx20m). The wgpu runtime internals move by ownership has started too: the device
+options and the policies that shape them moved from `crates/gust-wgpu/src/device.rs`
+to `device/options.rs` (m14.dx20w). The pooled readback (`PooledReadback`,
+`StagedReadback` and the `HeadlessDevice` methods that start and read them) moved from
+`crates/gust-wgpu/src/pool.rs` to `pool/readback.rs` (m14.dx20p). The texture binding
+(the coherence of texture and sampler parameter descriptors, their layout entries
+under the device's layout variant and the submit-time checks of their bindings) moved
+from `crates/gust-wgpu/src/texture.rs` to `texture/binding.rs` (m14.dx20t). The error
+messages (the `Display` impl of the public `Error`, one arm per variant) moved from
+`crates/gust-wgpu/src/error.rs` to `error/display.rs` (m14.dx20x). A follow-up gave
+`device/options.rs` and `pool/readback.rs` explicit imports in place of `use super::*`
+and moved `HeadlessDevice::float32_filterable` from `texture/binding.rs` to
+`headless/accessors.rs`, among the other device capability accessors (m14.dx20y). The
+hazard check of the staged graph (the set and history types it runs on, the edges a
+typed node derives and the validation of every node and edge) moved from
+`crates/gust-wgpu/src/graph.rs` to `graph/hazards.rs` (m14.dx20z). The default device
+(the process-wide handle on native and in the browser, its options, its setters and
+the capability check of a set device) moved from `crates/gust-wgpu/src/device.rs` to
+`device/default.rs` (m14.dx21d). The texture calls of the device (creating, writing
+and reading back a texture, and creating a sampler) moved from
+`crates/gust-wgpu/src/texture.rs` to `texture/calls.rs` (m14.dx21f). The graph
+executor of the device (`execute_graph`, `execute_graph_timed` and the encode, submit
+and read-back path they share) moved from `crates/gust-wgpu/src/graph.rs` to
+`graph/execute.rs`, and the texture read-back (`TextureReadback`) joined the texture
+calls in `texture/calls.rs` (m14.dx21i). The growable typed pool (`GpuPool`,
+`GrowthRecord` and the pool calls of the device, with `create_indirect_buffer`, which
+shared their impl block) moved from `crates/gust-wgpu/src/pool.rs` to
+`pool/growable.rs`, re-exported from `pool` (m14.dx21l). In the core crate, the test
+module of the CPU runtime (its hand-written kernels, the specification the macro's CPU
+twin follows) moved from `crates/gust/src/cpu.rs`, the crate's largest module, to
+`cpu/tests.rs`, under the same `cpu::tests::` paths (m14.dx21o).
+`create_indirect_buffer` then moved on from `pool/growable.rs` to `buffers/io.rs`,
+next to `create_typed_buffer`, and the `pool.rs` head names both pools and their files
+(m14.dx21q). In xtask, the tests of the parallel Gpu-suite runner (its job planner,
+output judge, scheduler and process supervisor) moved from `xtask/src/tests/suite.rs`,
+the tool's largest file, to `xtask/src/tests/gpu_jobs.rs`, the new test module of
+`gpu_jobs.rs`; their 12 paths changed from `suite::suite_tests::` to
+`gpu_jobs::gpu_jobs_tests::` (m14.dx21t). Back in the core crate, the sealed batch
+(`Batch` and the state its handles share: `Core`, `StageRec`, `RunState` and the
+buffer and parameter records) moved from `crates/gust/src/batch/mod.rs`, then the
+crate's largest file, to `batch/state.rs`, re-exported from `batch` (m14.dx21v). Back
+in xtask, the `check-dual` command (its steps as data, the judging of each step and
+the cargo command builder that E5 of `check-precompiled` shares) moved from
+`xtask/src/checks.rs`, then the tool's largest file outside its tests, to
+`checks/dual.rs`, re-exported from `checks` (m14.dx21y). Back in the core crate, the
+test module of the typed call surface (its hand-written kernels, the recording device
+and the CPU `Run` impls in the macro's shape) moved from
+`crates/gust/src/dispatch.rs`, then the crate's largest file, to `dispatch/tests.rs`,
+under the same `dispatch::tests::` paths (m14.dx21z). Next, the test module of the
+Slang runtime access (its `slangc` pin and retry checks, the diagnostic mapping and
+the `#line` copy) moved from `crates/gust/src/slang/mod.rs`, then the crate's largest
+file, to `slang/tests.rs`, under the same `slang::tests::` paths (m14.dx22a). Then the
+error type of the CPU runtime (`Error` with its `Display`) moved from
+`crates/gust/src/cpu.rs` to `cpu/error.rs`, re-exported from `cpu` (m14.dx22c).
+Stopped on 2026-12-04 (D337): no further split is started on its own; a split rides along only with a slice
+that changes the file for another reason.
 
 ## Later engine proofs
 
@@ -38,6 +151,9 @@ test module; do not mix that mechanical move with behavior changes.
   of resting on blocking calls; a non-blocking `dispatch_batch` would remove it silently today (m7.t14 review).
 - Culling -> compacted visibility -> indirect arguments -> rendering.
 - Entity identity/lifecycle and storage choices, guided by measured workloads.
+- The rendered host snippet (`render_wgpu_source`) is not compiled or run anywhere in the repository; only its text is
+  asserted (m14.arrlen, D330). A compile-and-run harness (render, write to a scratch crate, build, run on a GPU) would
+  let a test reach the generated `encode` itself.
 
 ## M2 follow-ups (filed at M2 close, D37)
 
@@ -51,7 +167,7 @@ test module; do not mix that mechanical move with behavior changes.
   `F32Binding`/`U32Binding` types are deprecated since 0.2.0, removal planned for 1.0.
 - O4: access typestate on `GpuBuffer` (`GpuBuffer<T, A>`) so a read-only buffer passed
   as read-write fails at compile time; changes every `create_*` signature and the pool.
-- O3: a `#[gpu]` parameter attribute for independent length, if D15's call-site
+- O3: a `#[gpu_module]` parameter attribute for independent length, if D15's call-site
   `Independent(&buf)` is revisited when M7's primitives need it.
 - Kernels with a `Uniform<T>`/`ConstantBuffer<T>` parameter have no generated typed call,
   and the headless runtime rejects them (`Error::UnsupportedParameter`); plain value
@@ -91,8 +207,8 @@ test module; do not mix that mechanical move with behavior changes.
   and derivation-domain tests of each check-cpu example (`CPU_REQUIRED_TESTS`) are required
   by name; the example calls of `check-examples` and `check-full` and the filtered
   check-feature calls are still counted only.
-- The module-wide `#[allow(unexpected_cfgs)]` that the `#[gpu]` expansion carries also
-  silences a user's cfg typos inside the `#[gpu]` module; narrow it to the emitted twin
+- The module-wide `#[allow(unexpected_cfgs)]` that the `#[gpu_module]` expansion carries also
+  silences a user's cfg typos inside the `#[gpu_module]` module; narrow it to the emitted twin
   items.
 - `invocations` in `gust::cpu` (done in m7.d, D102): it walks the rounded grid in all three axes, caps its range at
   2^32 ids and debug-asserts that `validate` already refused a larger launch (it uses `launch_invocations`). The twin
@@ -131,7 +247,7 @@ test module; do not mix that mechanical move with behavior changes.
 
 ## M6 follow-ups (filed during M6)
 
-- `cargo xtask check-artifacts` does not export the `#[gpu]` modules of integration tests (for example
+- `cargo xtask check-artifacts` does not export the `#[gpu_module]` modules of integration tests (for example
   `crates/gust-wgpu/tests/vectors.rs`); their kernels are checked only where the tests run them (m6.g1). Done
   in m6.x for the three golden modules (products, vectors, uniforms); other test modules are still unexported.
 - A constant float2x2 or float3x3 (`Mat2::IDENTITY`, `Mat3::IDENTITY`) crashes the runner when its SPIR-V is
@@ -144,7 +260,7 @@ test module; do not mix that mechanical move with behavior changes.
   rustc types the local from its later uses. Measured: `let mut d = 7; d /= y` with `y: u32` divides signed, so for
   `y >= 2^31` Rust gives 0 and the GPU gives `0xFFFFFFF9` (found in the m6.dv review; older than m6.dv). Signed
   comparisons (`d < y`), `>>` and casts of such a local very likely go wrong the same way; that part is inferred from
-  the lowering (`slang/mod.rs` emits `var` for every unannotated local), **not measured**. It is a silent
+  the lowering (`slang/statements.rs` emits `var` for every unannotated local), **not measured**. It is a silent
   difference inside D22's domain, not a D39 edge case. The difftest emitter always annotates its `let`s
   (`tests/difftest/src/emit.rs:207`), so no gate sees this class. Decided approach: type the local from its uses
   when they agree, otherwise a compile error asking for a suffix or an annotation; a GPU regression case for
@@ -155,7 +271,8 @@ test module; do not mix that mechanical move with behavior changes.
   unchanged, with its authorship kept, and replaces that PR's emitted-text test with a run-time test on every target;
   #14198 was closed in its favour. Once it is in a Slang release the pin adopts, the bool overloads of `__gust_xor` and
   `__gust_xor_assign` can go (a pin bump with the usual re-bless; D46). Until then the overloads stay. Recorded here
-  because the repository did not mention it (sanity-fable and sanity-opus, 2026-11-02).
+  because the repository did not mention it (sanity-fable and sanity-opus, 2026-11-02). Done: the pin has the PR and
+  the overloads are removed (m14.xorrm, D333).
 - Gate the layouts of the emitted WGSL with naga's validator and `proc::Layouter`: closed, done in mx.n (merge `4d4dafe`,
   D98), through `wgpu::naga`, so the D02 allow-list is unchanged; it replaces m6.m2's by-hand run. Left: exported
   WGSL (`compile_reflected_clean`) is gated only through the one committed precompiled file.
@@ -165,10 +282,10 @@ test module; do not mix that mechanical move with behavior changes.
   edge (D02), and a licence check first. Follow-ups, not M6 (sanity-fable and sanity-opus, 2026-11-02).
 - "Default limits" has two meanings since m7.a0: `HeadlessDevice::new()` keeps wgpu's portable defaults
   (`LimitsPolicy::Default`), while `DeviceOptions::default()` and so `default_device()` take the adapter's own limits on
-  native (`LimitsPolicy::Adapter`; `LimitsPolicy` and `DeviceOptions` in `crates/gust-wgpu/src/device.rs`). A kernel
-  validated through one entry point can exceed the other's limits, for example in a browser. For 0.1.0 the docs of both
-  name the difference and nothing else changes (D132); whether they should agree stays in M8's portable-floor work
-  (sanity-fable and sanity-opus, 2026-11-02).
+  native (`LimitsPolicy::Adapter`; `LimitsPolicy` and `DeviceOptions` in `crates/gust-wgpu/src/device/options.rs`). A
+  kernel validated through one entry point can exceed the other's limits, for example in a browser. For 0.1.0 the docs
+  of both name the difference and nothing else changes (D132); whether they should agree stays in M8's portable-floor
+  work (sanity-fable and sanity-opus, 2026-11-02).
 - The crate-path question before m7.p: the macro writes `::gust::` in about 90 places
   (`crates/gust-macros/src`, tests excluded), MR renames the crates (D48) and m7.p adds more generated paths.
   Decide between `[lib] name = "gust"` on the renamed crate and a macro that resolves the imported crate path (the ROADMAP's MR row
@@ -178,10 +295,13 @@ test module; do not mix that mechanical move with behavior changes.
 
 ## M7 follow-ups (filed during M7)
 
-- Generated host code binds a buffer with `as_entire_binding()`, so a pooled `GpuVec` passed through
-  `as_buffer().as_wgpu_buffer()` shows its whole size class to the kernel (`arrayLength`, the previous owner's
-  tail). m7.p did not size them: `generated_host.rs` still emits `as_entire_binding()` (m7.a0 review). Open; the next
-  slice that changes the generated host code takes it, with a test that reads `arrayLength` of a pooled `GpuVec`.
+- Done (m14.arrlen, D330): generated host code bound a buffer with `as_entire_binding()`, so a pooled `GpuVec` passed
+  through `as_buffer().as_wgpu_buffer()` showed its whole size class to the kernel (`arrayLength`, the previous
+  owner's tail). The generated `encode` now takes a `wgpu::BufferBinding<'_>` per buffer parameter (storage and
+  uniform) and binds it with `wgpu::BindingResource::Buffer`; a GUST buffer passes `buffer.as_binding()` and a
+  `GpuVec` passes `vec.as_buffer().as_binding()`. Evidence: text assertions on the rendered snippet and one GPU test
+  of a hand-built bind group of that form (`tests/gpu_vec.rs`); the generated text itself was not run. The open
+  compile-and-run harness is filed under "Later engine proofs".
 - Before MR publishes (D132): nothing left but the closing gates and the owner's publish (RELEASE.md). Done:
   `#[non_exhaustive]` with builders (mr.b3) and the wasm32 `Job` contract (mr.b4, D131), the CPU texture ownership and
   the classifier's ledger (mr.b5, D133), the filtering assumption and the default-limits docs (mr.p, D134), the fixes of
@@ -196,10 +316,9 @@ test module; do not mix that mechanical move with behavior changes.
   refused with `MatchPattern`); a classifier unit test of the map kernel passes an empty helper set and so sees a
   spurious `Unrecognised` (pass `helper_names` of the module); `Error::Borrowed`'s doc in `gust::cpu` still says "the
   buffer"; `expand` computes `helper_names` once per kernel instead of once per module.
-- Partly done in M8 (m8.v, D132): the CI job `semver` runs `cargo-semver-checks` for `gust-compute` and
-  `gust-compute-wgpu` against the branch `release/0.1` on pull requests into `main` and on pushes to `main`. Still open:
-  after 0.1.0 is published, the baseline becomes the published version, and a 0.1.x branch gets its own job (RELEASE.md,
-  "The semver baseline").
+- Done in M8 (m8.v, D132) and retired by D226 (2026-11-22): the CI job `semver` ran `cargo-semver-checks` for
+  `gust-compute` and `gust-compute-wgpu` against the branch `release/0.1`. It has no baseline now (nothing is
+  published, no release line is maintained) and returns with the first release (RELEASE.md, "The semver baseline").
 - mr.t2 follow-ups (Opus review): xtask still starts the helper without the ETXTBSY retry (the two launches in
   `xtask/src/verify.rs`; xtask has no `gust` dependency); a third copy of `HELPER_VARIABLE` and `default_helper` is left
   in `xtask/src/release.rs`; `gust::slang` now checks the `slangc` version, so D72's `__gust_keep` follow-up can be
@@ -211,7 +330,14 @@ test module; do not mix that mechanical move with behavior changes.
   rerun). Find out whether an empty enumeration is transient on this driver under concurrent load, and whether
   `enumerate` or the test should report or retry it (m7.a1). (The `Error::Map` m7.r1 saw is a separate readback
   race, fixed in m7.rb, D97.) Third sighting: m7.rb's fix round (`an_adapter_is_chosen_by_index_and_by_name`, 12 of
-  12 reruns passed); m7.rb's probe of about 360 concurrent enumerations found none empty.
+  12 reruns passed); m7.rb's probe of about 360 concurrent enumerations found none empty. Further sightings: the pad
+  gate of 2026-11-22 (RTX 5090) and gate t14c of 2026-11-24 (Radeon 890M). m14.enumr is the mitigation: `enumerate`
+  and `enumerate_async` ask again when the list is empty (three attempts, as device creation does); whether it
+  absorbs the real transient is unproven. Gaps that remain: raw `enumerate_adapters` calls bypass the retry
+  (`device_options.rs` `coherent_storage_is_reported_only_when_the_adapter_offers_it`, `textures.rs`
+  `adapter_offers_float32_filterable`, `device_share.rs`, gust-bench `wgsl_wgpu.rs`); a partial list (one of two
+  adapters missing) is not retried; libtest captures the retry's `eprintln!` for passing tests, so a gate shows it
+  only with `--nocapture`.
 - mx.t0b: drop schema 2 from xtask's `check_helper_pin` once every helper in use reports schema 3 (mx.t0a accepts
   both so lanes on older trees keep working).
 - The mutex that serialised gust-algo's GPU tests is gone (m7.r3; heavy tests share one lock). The first
@@ -268,7 +394,7 @@ test module; do not mix that mechanical move with behavior changes.
   check the cpu-target `par_for` line.
 - Gate honesty (M7 sanity, Fable/Opus): xtask does not assert the cpu-target `par_for` line (m7.p, above); the
   lavapipe schedule skip shows only on stderr, so put it in the gate summary.
-- m7.d follow-ups: staged graphs are 1D only, and graph.rs validates with the x axis before `prepare_batch`, so a
+- m7.d follow-ups: staged graphs are 1D only, and graph/hazards.rs validates with the x axis before `prepare_node`, so a
   16x16 dispatch with a shared buffer fails with `BufferLength` and a zero y or z axis is refused rather than `Ok`
   (still open); `Call::element_count()` is the x axis only, a trap for buffer sizing; for m7.g2 the
   twin walks the grid x-fastest, so a 2D workgroup is not contiguous and a lockstep twin must group by workgroup;
@@ -287,16 +413,16 @@ test module; do not mix that mechanical move with behavior changes.
   scaling from 1e6 in all three runs (smoke and two published) while 1 and 256 multiply-adds scale linearly
   (not investigated). Probe slice (M7 sanity, Fable/Opus): time the dense64 cell at 4.2e6 with timestamp queries; in
   run 1 dense64 took 69.95 ms and dense256 took 69.88 ms, and across runs the cell took 43.6, 50.9 and 70.0 ms.
-  Also: a `#[gpu] fn` from an artifact under `native` (the workspace profile pin requires
+  Also: a `#[gpu_fn] fn` from an artifact under `native` (the workspace profile pin requires
   `slang-runtime` on every
-  example's gust-wgpu, and `native` refuses it; tests/precompiled has no `#[gpu] fn`); `map_async` runs in
+  example's gust-wgpu, and `native` refuses it; tests/precompiled has no `#[gpu_fn] fn`); `map_async` runs in
   headless Chrome inside `check-web` (web-vector-add awaits `double_add::map_async` and fails unless the page logs
   `GUST_OK`), on one adapter and browser only, and it opens a second device through
   `default_device_async` beside the explicit one; the resident chain's count sees only pooled buffers, so a
   submission or read-back counter would close the gap (m7.a2 review).
 - m7.a1 follow-ups: a `#[diagnostic::on_unimplemented]` on `MapArg` so a type mismatch
   reads in GUST's words (re-pin the two check-ui fixtures); `missing_docs` fires on generated constants of both
-  `#[gpu] mod` and `#[gpu] fn` (older); `TooLong` is unit-tested only.
+  `#[gpu_module] mod` and `#[gpu_fn] fn` (older); `TooLong` is unit-tested only.
 - m7.a0 follow-ups (filed at the M7 close): only `create_zeroed_buffer` has an `_async` sibling, and only on wasm32;
   `try_create_typed_buffer` has none, and the wasm32 synchronous forms apply the size pre-check without the
   out-of-memory scope. The out-of-memory path is unit-test only (no allocation was driven to a real device
@@ -369,7 +495,7 @@ test module; do not mix that mechanical move with behavior changes.
 - SPIR-V execution of the goldens, after 0.1.0 (slice mr.v: D95 placed it in MR, the MR plan's Q5 deferred it to 0.1.x,
   D132; it replaces the M6 follow-up of the same gap, sanity-opus 2026-11-02, ruling 4). `gust-wgpu` executes WGSL only
   (D82). A passthrough needs `Features::PASSTHROUGH_SHADERS` (wgpu 30), a second `create_shader_module` path and a
-  per-adapter record, all in `gust-wgpu/src/lib.rs`. 0.1.0 ships the exported SPIR-V to Vulkan users, and MX adds
+  per-adapter record, all in `gust-wgpu/src/compile/` and `gust-wgpu/src/headless/`. 0.1.0 ships the exported SPIR-V to Vulkan users, and MX adds
   nothing that executes it: the SPIR-V of the golden sets (`textures` and `pixel` among the eleven) is validated with
   `spirv-val` and nothing more. The same gap leaves the matrix and uniform layout decorations unexecuted (SEMANTICS
   section 4).
@@ -439,11 +565,11 @@ test module; do not mix that mechanical move with behavior changes.
 - A prebuilt reflection helper per platform: `cargo gust slang build-helper` compiles the helper with a C++ compiler
   against the managed Slang. A prebuilt binary per platform, fetched and checked like the Slang pin, would drop the
   compiler from the first-user path (MR plan, mr.z).
-- `#[gpu(crate = ..)]` and a `$crate` forwarder in `par_for!`: generated code names `::gust::` and `::gust_wgpu::`
+- `#[gpu_module(crate = ..)]` and a `$crate` forwarder in `par_for!`: generated code names `::gust::` and `::gust_wgpu::`
   (D106), so a consumer that renames a dependency adds `extern crate <name> as gust;`. A `crate = ..` argument, and
   `par_for!` forwarding `$crate`, would remove that step.
 - Release tooling for 0.1.x (the Fable and Codex sanity checks): `cargo-semver-checks` (done in M8 as the CI job
-  `semver`, above, D132) and still open `cargo-release` or `release-plz` for the four-way version bump RELEASE.md does
+  `semver`, above, D132; superseded by D226: the `semver` job is retired) and still open `cargo-release` or `release-plz` for the four-way version bump RELEASE.md does
   by hand; `cargo-msrv` adds nothing the MSRV gate lacks. check-release stays the gate: no tool builds the README
   recipe from the unpacked crates.
 - check-release R5 against docs.rs: closed by m10.r1 (R5's full run builds each docs.rs target on nightly, wasm32 for
@@ -470,7 +596,7 @@ test module; do not mix that mechanical move with behavior changes.
 - For the 0.2.0 release (the m8.v re-check; done in m8.x2): RELEASE.md's "Releasing 0.2.0 from main" now lists every
   version literal (the README's renamed-dependency example, "Not supported in 0.1.0" and "known limit of 0.1.0", the two
   crate READMEs' `~0.1`, the doc comment of `cargo-gust`'s `main.rs`), and CHANGELOG's `toml` text left "may break" for
-  its own section. Open at release: rerun the `semver` job and update the "Compatibility with the unpublished 0.1.0 line" part of the
+  its own section (superseded by D226; the `semver` job is retired). Open at release: rerun the `semver` job and update the "Compatibility with the unpublished 0.1.0 line" part of the
   CHANGELOG entry (run id and counts).
 - The routed device handle (D136, D137; spike m9.h, built in m9.h1 as `gust::routed::RoutedDevice`, additive, `Run` and
   `Call` unchanged) is built for storage buffers only. What remains: uniforms, textures and samplers through the handle
@@ -498,7 +624,7 @@ test module; do not mix that mechanical move with behavior changes.
   recurs: retry the enumeration, or fail with a message that names the empty enumeration (a test is never skipped
   silently, AGENTS.md).
 - The portable floor (`limits = "portable"`, GUST-E0746) checks `#[kernel]` functions only. It does not check the
-  `#[gpu] fn` element-wise maps or `par_for!` calls, which stay with the launch checks of `gust-compute-wgpu`
+  `#[gpu_fn] fn` element-wise maps or `par_for!` calls, which stay with the launch checks of `gust-compute-wgpu`
   (`DeviceLimit` at run time). README's "The portable floor is opt-in" bullet, SEMANTICS' "The portable floor (opt-in,
   m8.f, D143)" and DIAGNOSTICS' GUST-E0746 entry say so. A build-time check for them is open and filed with no slice.
 - A run of `crates/gust-wgpu/tests/subgroup.rs` on the Radeon 890M with adapter selection (`DeviceOptions` by index or
@@ -538,7 +664,7 @@ test module; do not mix that mechanical move with behavior changes.
   GUST-E0333 on a `&mut self` call (m9.z round 3 fixed the `let` shadow and its block scope only; Opus round 3 N5).
   The validator keys the by-value parameters by name and removes a name only at a `let`.
 - m9.x3 nits (Opus review and re-check): the comment on the raw Option/Result method test
-  (`crates/gust-macros/src/tests/regression.rs`) says it covers the Option and Result usage scans, which it cannot
+  (`crates/gust-macros/src/tests/raw_identifiers.rs`) says it covers the Option and Result usage scans, which it cannot
   (any program calling `is_some` or `is_ok` names the type elsewhere); drop the redundant method arms of those
   scans or reword the comment; `names.rs` has a 143-column line; the rc records of revert experiments say rc=0
   whatever the tests did (only the logs show it).
@@ -584,7 +710,11 @@ test module; do not mix that mechanical move with behavior changes.
   search still sees module methods only, not atomics; refusing an atomic in both the index and the value would
   replace the note (and the form was not run on a GPU in m9.z, only read in slangc's WGSL).
 - Remove `__gust_xor`: with Slang 2026.22 (#14324) bool `^` is valid WGSL from naga's view; emit `^` directly and
-  re-bless the goldens that change (D173).
+  re-bless the goldens that change (D173). Done (m14.xorrm, D333); needs slangc 2026.22 or newer, so release/0.1
+  (2026.20) must not take it.
+- Let `^=` match `+=` in the E0421 rule (`validate/operators.rs`): measure the evaluation order of the plain `^=` on an
+  indexed place with a `&mut self` call on the right with a GPU order test, then drop `BitXorAssign` from the rule and
+  from the difftest generator (`tests/difftest/src/generator/array_gen.rs`, which mirrors it).
 - m9.x1 nits (the compiler-tag check now reads the `{` lines of `crates/cargo-gust/src/testdata/schema3/expected.txt`
   and counts a tagged file that is not UTF-8 or holds a NUL as a problem, m9.z): a JSON top level that is not an
   object passes the tag check; no test shows that `lint_tracked_files` calls it (the pure `compiler_tag_check` is
@@ -617,7 +747,7 @@ test module; do not mix that mechanical move with behavior changes.
   not, and the opt-in `spirv-route` feature (m9.rt2, D172, D174) takes that route, but only with run-time compilation: a
   shipped `native` or `web` build and a precompiled artifact stay on WGSL. Still open: a production route (SPIR-V
   artifacts). The feature is off by default, so the difftest guard stays.
-- m9.d1e re-check nits: the `CLOSURE_INFO` registry (`tests/difftest/src/ast.rs`) is thread-local state that
+- m9.d1e re-check nits: the `CLOSURE_INFO` registry (`tests/difftest/src/ast/shapes_more.rs`) is thread-local state that
   `bin_shape` and `closure_call_names` depend on silently (pass it explicitly); the high closure mutant counts come
   mostly from the fixed kernel-result probes, so measure order and by-value observation for closures bound in
   helpers and methods apart; the self-assignment scan should check that a plain dynamic set's value reads nothing
@@ -645,7 +775,9 @@ joint review, which is milestone M11, Realignment. Everything below that waits f
 milestones after it. Ids written "pack D1", "pack V1" and so on are the review pack's (work area, plans/review/pack.md),
 not rows of docs/DECISIONS.md.
 
-- The 0.2.0 candidate and the release lines (m10.r3; D177, D189, D198). The candidate `83124ad` (PR #54) passed the full
+- The 0.2.0 candidate and the release lines (m10.r3; D177, D189, D198). Superseded by D226 (2026-11-22): the 0.1 and
+  0.2 plans are abandoned, no release line is maintained, and the first release waits for maturity; the text below is
+  the record of what was open. The candidate `83124ad` (PR #54) passed the full
   `check-release` and `check-full` and stays gated and unpublished. Not done: RELEASE.md steps 0 to 8 (publish the four
   packages, post-publish verification, the `v0.2.0` tag and the GitHub release, the 0.0.0 yanks after 0.2.0 is up),
   cutting `release/0.2` at the published commit, moving `main` to the next `-dev` version, and the `semver` job's

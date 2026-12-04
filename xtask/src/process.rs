@@ -1,12 +1,16 @@
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     io::{self, BufRead, BufReader, Write},
     path::Path,
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
     sync::Once,
+    time::{Duration, Instant},
 };
 
-use crate::test_exact::parse_result_line;
+use crate::{
+    precompiled::{StripReport, child_environment, directory_has_slang_tool},
+    test_exact::parse_result_line,
+};
 
 /// The variable that selects the profile `gust` is built under (D44, plan M4 R4.2).
 pub(crate) const PROFILE_VARIABLE: &str = "GUST_PROFILE";
@@ -93,6 +97,36 @@ pub(crate) fn workspace_command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
+/// Runs `command` to completion and captures its output. When it cannot be started the error is
+/// `could not launch {program}: {error}`, where `program` is the name shown (not always the command's own program).
+pub(crate) fn run_capture(command: &mut Command, program: &str) -> Result<Output, String> {
+    command
+        .output()
+        .map_err(|error| format!("could not launch {program}: {error}"))
+}
+
+/// [`run_capture`] for a step of a named check: the error is `{context}: could not launch {program}: {error}`, where
+/// `context` is the check (and step) that failed, such as `check-precompiled E2`.
+pub(crate) fn run_capture_in(
+    command: &mut Command,
+    context: &str,
+    program: &str,
+) -> Result<Output, String> {
+    run_capture(command, program).map_err(|error| format!("{context}: {error}"))
+}
+
+/// The line printed after each step of a run (`run_checked`, and each example main of `check-artifacts`): how long it took.
+/// It starts with [`STEP_TIME_PREFIX`], so a comparison of two logs can leave the timings out.
+pub(crate) fn step_time_line(elapsed: Duration, program: &str, arguments: &str) -> String {
+    format!(
+        "{STEP_TIME_PREFIX}{:.1} s: {program} {arguments}",
+        elapsed.as_secs_f64()
+    )
+}
+
+/// What every line of [`step_time_line`] starts with.
+pub(crate) const STEP_TIME_PREFIX: &str = "step time ";
+
 pub(crate) struct CheckRecord {
     pub(crate) program: String,
     pub(crate) arguments: Vec<String>,
@@ -107,15 +141,19 @@ pub(crate) fn run_checked(
     program: &str,
     args: &[&str],
 ) -> Result<(), String> {
-    let output = workspace_command(program)
-        .args(args)
-        .current_dir(root)
-        .output()
-        .map_err(|error| format!("could not launch {program}: {error}"))?;
+    let started = Instant::now();
+    let output = run_capture(
+        workspace_command(program).args(args).current_dir(root),
+        program,
+    )?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     print!("{stdout}");
     eprint!("{stderr}");
+    println!(
+        "{}",
+        step_time_line(started.elapsed(), program, &args.join(" "))
+    );
     let exit_code = output.status.code();
     checks.push(CheckRecord {
         program: program.to_owned(),
@@ -176,11 +214,7 @@ pub(crate) fn run_direct_args(root: &Path, program: &str, args: &[String]) -> Re
 }
 
 pub(crate) fn print_command(root: &Path, program: &str, args: &[&str]) -> Result<(), String> {
-    let output = Command::new(program)
-        .args(args)
-        .current_dir(root)
-        .output()
-        .map_err(|error| format!("could not launch {program}: {error}"))?;
+    let output = run_capture(Command::new(program).args(args).current_dir(root), program)?;
     print!("{}", String::from_utf8_lossy(&output.stdout));
     eprint!("{}", String::from_utf8_lossy(&output.stderr));
     if output.status.success() {
@@ -212,6 +246,59 @@ pub(crate) fn command_exists(program: &str) -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok()
+}
+
+/// `$CARGO` when set (it is under `cargo xtask`), else `cargo`.
+pub(crate) fn cargo_program() -> OsString {
+    std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"))
+}
+
+/// Whether the shell of the platform finds `slangc` with the `PATH` of `environment`: `Ok(())` when it does not, an
+/// error when it does or when the lookup itself fails. The lookup is `where slangc` under `cmd` on Windows and
+/// `command -v slangc` under `/bin/sh` elsewhere. It runs through a shell because `Command::new("slangc")` is no test:
+/// on Windows std falls back to the parent's `PATH` after the one it was given, so it would find the tool that the
+/// stripping removed from the child. The shell is named by an absolute path on Unix: the probe runs under
+/// `env_clear`, so a bare `sh` would be looked up in the stripped `PATH` (without one, libc falls back to a default
+/// search path), which makes the lookup of the shell depend on the very variable under test; a program name that
+/// contains `/` is never searched for.
+pub(crate) fn slangc_cannot_be_found(environment: &[(OsString, OsString)]) -> Result<(), String> {
+    let mut probe = if cfg!(windows) {
+        let mut probe = Command::new("cmd");
+        probe.args(["/d", "/c", "where", "slangc"]);
+        probe
+    } else {
+        let mut probe = Command::new("/bin/sh");
+        probe.args(["-c", "command -v slangc"]);
+        probe
+    };
+    probe
+        .env_clear()
+        .envs(environment.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::null());
+    let output = probe
+        .output()
+        .map_err(|error| format!("could not run the lookup of `slangc`: {error}"))?;
+    let code = output.status.code();
+    // `where` answers 1 when it finds nothing and 2 for an error; `command -v` answers non-zero when it finds nothing.
+    let absent = if cfg!(windows) {
+        code == Some(1)
+    } else {
+        !output.status.success()
+    };
+    if absent {
+        return Ok(());
+    }
+    if output.status.success() {
+        return Err(format!(
+            "`slangc` is found with the stripped environment: {}",
+            String::from_utf8_lossy(&output.stdout).trim()
+        ));
+    }
+    Err(format!(
+        "the lookup of `slangc` failed (exit {}): {}",
+        exit_code(output.status),
+        String::from_utf8_lossy(&output.stderr).trim()
+    ))
 }
 
 /// Prints the outcome of an in-process check and records it like a command run, so lint-style
@@ -346,6 +433,20 @@ pub(crate) fn cargo_test_command(profile: Option<&str>) -> Command {
     command
 }
 
+/// [`run_cargo_test_captured_under`] with more variables set on the child (m14.g3b: the Gpu suite's `GUST_DEBUG=1`
+/// run of the `debug_assert` test file).
+pub(crate) fn run_cargo_test_captured_env(
+    root: &Path,
+    args: &[String],
+    env: &[(&str, &str)],
+) -> Result<(TestTotals, String), String> {
+    let mut command = cargo_test_command(None);
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    run_cargo_test_command(command, root, args)
+}
+
 /// [`run_cargo_test_captured`] with the `GUST_PROFILE` of the child replaced by `profile` when it is `Some` (m8.w2:
 /// `cargo xtask test --suite Gpu --profile dev+subgroups --test <target>`); see [`cargo_test_command`].
 pub(crate) fn run_cargo_test_captured_under(
@@ -353,7 +454,156 @@ pub(crate) fn run_cargo_test_captured_under(
     args: &[String],
     profile: Option<&str>,
 ) -> Result<(TestTotals, String), String> {
-    let mut command = cargo_test_command(profile);
+    run_cargo_test_command(cargo_test_command(profile), root, args)
+}
+
+/// What a child changes in the parent's environment to see what the helper-less, GPU-less runner of the CI job `unit`
+/// sees: no variable that names Slang, a reflection helper that is a path that does not exist (not an unset variable:
+/// the lookup would then fall back to a helper built in the checkout, which a checkout may have and CI
+/// has not), no `PATH` folder that holds a Slang tool, a `GUST_SLANG_HOME` that names an empty directory (the default
+/// cache is not consulted), and, with `hide_vulkan`, the Vulkan loader pointed at no driver. `GUST_PROFILE`, the
+/// rustflags variables and the rest are left alone, so the build is the workspace's own (the strict profile of the
+/// precompiled consumer would refuse `slang-runtime`).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ToolFreeEnvironment {
+    /// The variables the child does not get.
+    pub(crate) unset: Vec<OsString>,
+    /// The variables the child gets with these values (`PATH` without its Slang folders, the empty Slang home, the
+    /// missing Vulkan driver files). Applied after `unset`.
+    pub(crate) set: Vec<(OsString, OsString)>,
+    /// How many `PATH` folders were dropped.
+    pub(crate) dropped_folders: usize,
+}
+
+/// [`ToolFreeEnvironment`] of `parent`, from the stripping that `check-precompiled` E1 does ([`child_environment`]):
+/// its report names the variables and the folders to take out. `home` is the empty directory for `GUST_SLANG_HOME`.
+pub(crate) fn tool_free_environment(
+    parent: &[(OsString, OsString)],
+    has_tool: &dyn Fn(&Path) -> bool,
+    home: &Path,
+    hide_vulkan: bool,
+) -> ToolFreeEnvironment {
+    let mut report = StripReport::default();
+    let stripped = child_environment(parent, has_tool, &mut report);
+    // The helper variable is set below to a missing path: `gust::toolchain::helper_path_in` returns an explicit path as
+    // `GUST_SLANG_HOME` is set below too, to the empty home.
+    // given, while an unset variable falls back to the checkout's own helper (`checkout_helper`). `workspace_command`
+    // exports the repository's helper when the parent names none, so the variable is set whether or not the parent
+    // has it.
+    let mut unset: Vec<OsString> = report
+        .variables
+        .iter()
+        .filter(|name| {
+            !name.eq_ignore_ascii_case(HELPER_VARIABLE)
+                && !name.eq_ignore_ascii_case("GUST_SLANG_HOME")
+        })
+        .map(OsString::from)
+        .collect();
+    let mut set: Vec<(OsString, OsString)> = stripped
+        .into_iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+        .collect();
+    set.push((
+        OsString::from("GUST_SLANG_HOME"),
+        home.as_os_str().to_owned(),
+    ));
+    set.push((
+        OsString::from(HELPER_VARIABLE),
+        home.join("no-helper")
+            .join("gust-slang-reflect")
+            .into_os_string(),
+    ));
+    if hide_vulkan {
+        let nowhere = home.join("no-vulkan-driver").into_os_string();
+        for name in ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"] {
+            set.push((OsString::from(name), nowhere.clone()));
+        }
+        // The loader adds these drivers even when the variables above name none.
+        unset.push(OsString::from("VK_ADD_DRIVER_FILES"));
+    }
+    ToolFreeEnvironment {
+        unset,
+        set,
+        dropped_folders: report.directories.len(),
+    }
+}
+
+impl ToolFreeEnvironment {
+    pub(crate) fn apply(&self, command: &mut Command) {
+        for name in &self.unset {
+            command.env_remove(name);
+        }
+        for (name, value) in &self.set {
+            command.env(name, value);
+        }
+    }
+}
+
+/// The cargo child of [`run_counted_tool_free`]: [`cargo_test_command`] with the environment changes of
+/// [`tool_free_environment`] for `parent` applied, and those changes. A function of its own so that a unit test can
+/// read the environment the child will get (that the step applies the stripping at all is what it pins).
+pub(crate) fn tool_free_command(
+    parent: &[(OsString, OsString)],
+    home: &Path,
+    hide_vulkan: bool,
+) -> (Command, ToolFreeEnvironment) {
+    let environment = tool_free_environment(parent, &directory_has_slang_tool, home, hide_vulkan);
+    let mut command = cargo_test_command(None);
+    environment.apply(&mut command);
+    (command, environment)
+}
+
+/// [`run_counted`] in the tool-free environment of [`tool_free_environment`] (m14.s9): the doc-test steps that the
+/// `unit` CI job runs without Slang and without a GPU driver behave the same on a machine that has both. The empty
+/// Slang home is a fresh directory of the temporary folder, removed afterwards.
+pub(crate) fn run_counted_tool_free(
+    root: &Path,
+    args: &[&str],
+    hide_vulkan: bool,
+) -> Result<TestTotals, String> {
+    let home =
+        std::env::temp_dir().join(format!("gust-tool-free-slang-home-{}", std::process::id()));
+    match std::fs::remove_dir_all(&home) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(format!("cannot clear {}: {error}", home.display()));
+        }
+        _ => {}
+    }
+    std::fs::create_dir_all(&home)
+        .map_err(|error| format!("cannot create {}: {error}", home.display()))?;
+    let parent: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let (command, environment) = tool_free_command(&parent, &home, hide_vulkan);
+    println!(
+        "   tool-free environment: {} variable(s) unset ({}), {} PATH folder(s) with a Slang tool dropped, \
+         GUST_SLANG_HOME is set to an empty directory, GUST_SLANG_REFLECT to a file that does not exist{}",
+        environment.unset.len(),
+        environment
+            .unset
+            .iter()
+            .map(|name| name.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(", "),
+        environment.dropped_folders,
+        if hide_vulkan {
+            ", the Vulkan loader finds no driver"
+        } else {
+            ""
+        }
+    );
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let outcome = run_cargo_test_command(command, root, &args).map(|(totals, _)| totals);
+    // Best effort: a leftover empty folder of the temporary directory is harmless.
+    let _ = std::fs::remove_dir_all(&home);
+    outcome
+}
+
+/// Runs `command` (a cargo child) with `args` in `root`, streaming and capturing its output as
+/// [`run_cargo_test_captured_under`] does.
+fn run_cargo_test_command(
+    mut command: Command,
+    root: &Path,
+    args: &[String],
+) -> Result<(TestTotals, String), String> {
     let mut child = command
         .args(args)
         .current_dir(root)
@@ -430,6 +680,10 @@ pub(crate) fn run_counted_captured(
 mod test_counts_tests;
 
 #[cfg(test)]
+#[path = "tests/tool_free.rs"]
+mod tool_free_tests;
+
+#[cfg(test)]
 #[path = "tests/workspace_profile.rs"]
 mod workspace_profile_tests;
 
@@ -475,6 +729,36 @@ mod cargo_test_command_tests {
         assert_eq!(
             profile_of(&workspace_command("cargo")),
             Some(OsString::from("dev"))
+        );
+    }
+}
+
+#[cfg(test)]
+mod run_capture_tests {
+    use std::process::Command;
+
+    use super::{run_capture, run_capture_in};
+
+    const MISSING: &str = "gust-xtask-no-such-program";
+
+    #[test]
+    fn a_program_that_cannot_start_is_named_in_the_launch_error() {
+        let error = run_capture(&mut Command::new(MISSING), "cargo tree").unwrap_err();
+        assert!(
+            error.starts_with("could not launch cargo tree: "),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_context_of_a_step_leads_the_launch_error() {
+        let plain = run_capture(&mut Command::new(MISSING), "cargo").unwrap_err();
+        let error = run_capture_in(&mut Command::new(MISSING), "check-precompiled E2", "cargo")
+            .unwrap_err();
+        assert_eq!(error, format!("check-precompiled E2: {plain}"));
+        assert!(
+            error.starts_with("check-precompiled E2: could not launch cargo: "),
+            "{error}"
         );
     }
 }

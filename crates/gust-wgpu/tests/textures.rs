@@ -1,9 +1,9 @@
 //! Textures in `gust-wgpu` (roadmap MX, slice mx.t2, decision D64): `GpuTexture2d<F>`, `GpuSampler`, the host
 //! transfers, the two bind-group layout variants, and the submit-time checks of texture and sampler parameters.
 //!
-//! The kernels are hand-written descriptors with hand-written Slang (the `#[gpu]` macro does not emit texture kernels
-//! until slice mx.t3), built for one property each. Expectations come from host loops and constants, never from a
-//! shader shadow body:
+//! The kernels are hand-written descriptors with hand-written Slang (the `#[gpu_module]` macro does not emit texture
+//! kernels until slice mx.t3), built for one property each. Expectations come from host loops and constants, never from
+//! a shader shadow body:
 //!
 //! - `read_texture` returns exactly what `write_texture` stored, bit for bit, on all nine formats.
 //! - A sampled `Texture2D` reads through a `Nearest` sampler on the default device (the non-filterable layout variant)
@@ -19,13 +19,9 @@
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(clippy::disallowed_methods))]
 
-use std::{
-    future::Future,
-    pin::pin,
-    task::{Context, Poll, Waker},
-    thread,
-    time::{Duration, Instant},
-};
+mod common;
+
+use common::{assert_cold, device, drive};
 
 use gust::{
     Access, Call, GpuPod, Kernel, KernelDescriptor, LengthRule, ParameterDescriptor, ParameterKind,
@@ -44,10 +40,6 @@ use gust_wgpu::{
     StagedGraph, render_wgpu_source,
 };
 
-fn device() -> HeadlessDevice {
-    HeadlessDevice::new().expect("Vulkan adapter required; this test must not silently skip")
-}
-
 /// Options as `device()` opens (Vulkan, the portable limits) with the given optional features.
 fn options(features: FeaturesPolicy) -> DeviceOptions {
     DeviceOptions::default()
@@ -61,32 +53,6 @@ fn options(features: FeaturesPolicy) -> DeviceOptions {
 fn feature_device() -> HeadlessDevice {
     HeadlessDevice::with_options(options(FeaturesPolicy::Adapter))
         .expect("Vulkan adapter required; this test must not silently skip")
-}
-
-/// Poll `future` every millisecond until it is ready (see `async_readback.rs`).
-fn drive<F: Future>(future: F) -> F::Output {
-    let mut context = Context::from_waker(Waker::noop());
-    let mut future = pin!(future);
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
-            return output;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the texture readback was still pending after 60 s"
-        );
-        thread::sleep(Duration::from_millis(1));
-    }
-}
-
-fn assert_cold(device: &HeadlessDevice) {
-    let stats = device.pipeline_cache_stats();
-    assert_eq!(
-        (stats.entries, stats.misses, stats.hits),
-        (0, 0, 0),
-        "the error must precede compilation and the cache lookup"
-    );
 }
 
 // ---- host transfers: create, write, read ----
@@ -779,7 +745,7 @@ fn a_linear_sampler_needs_float32_filterable() {
         }
         other => panic!("expected TextureFilter, got {other:?}"),
     }
-    assert_cold(&plain);
+    assert_cold(&plain, "the error");
     // The device is still usable: a nearest sampler binds.
     let nearest = plain.create_sampler(SamplerOptions::default()).unwrap();
     assert_eq!(
@@ -1000,7 +966,7 @@ fn one_texture_bound_sampled_and_as_storage_is_aliased() {
         matches!(result, Err(Error::AliasedBinding { .. })),
         "{result:?}"
     );
-    assert_cold(&device);
+    assert_cold(&device, "the error");
 }
 
 #[test]
@@ -1056,7 +1022,7 @@ fn a_texture_without_the_sampled_use_is_refused_for_a_sampled_parameter() {
         }
         other => panic!("expected TextureUse, got {other:?}"),
     }
-    assert_cold(&device);
+    assert_cold(&device, "the error");
 }
 
 // ---- storage textures ----
@@ -1107,7 +1073,7 @@ fn a_storage_parameter_needs_the_storage_use_and_its_exact_format() {
         }
         other => panic!("expected TextureFormat, got {other:?}"),
     }
-    assert_cold(&device);
+    assert_cold(&device, "the error");
 }
 
 #[test]
@@ -1192,7 +1158,7 @@ fn incoherent_texture_descriptors_are_refused() {
             "{name}: the generated host refuses it too"
         );
     }
-    assert_cold(&device);
+    assert_cold(&device, "the error");
 }
 
 #[test]
@@ -1242,7 +1208,7 @@ fn a_missing_or_extra_sampler_is_a_binding_count_error() {
         matches!(result, Err(Error::BindingCount { .. })),
         "{result:?}"
     );
-    assert_cold(&device);
+    assert_cold(&device, "the error");
 }
 
 #[test]
@@ -1376,7 +1342,7 @@ fn the_staged_graph_refuses_texture_and_sampler_kernels() {
         }
         other => panic!("expected UnsupportedParameter, got {:?}", other.err()),
     }
-    assert_cold(&device);
+    assert_cold(&device, "the error");
 }
 
 // ---- limits ----
@@ -1426,7 +1392,7 @@ fn sampled_textures_above_the_limit_are_an_error_before_compilation() {
         ])
         .err();
     assert_limit(error, "max_sampled_textures_per_shader_stage", 1, 0);
-    assert_cold(&device);
+    assert_cold(&device, "the error");
 }
 
 #[test]
@@ -1446,7 +1412,7 @@ fn storage_textures_above_the_limit_are_an_error_before_compilation() {
         .dispatch_buffers(&Fill::DESCRIPTOR, 32, &bindings)
         .err();
     assert_limit(error, "max_storage_textures_per_shader_stage", 2, 1);
-    assert_cold(&device);
+    assert_cold(&device, "the error");
 }
 
 #[test]
@@ -1468,7 +1434,7 @@ fn samplers_above_the_limit_are_an_error_before_compilation() {
         ])
         .err();
     assert_limit(error, "max_samplers_per_shader_stage", 1, 0);
-    assert_cold(&device);
+    assert_cold(&device, "the error");
 }
 
 #[test]
@@ -1494,7 +1460,7 @@ fn a_texture_side_above_the_limit_is_an_error_at_creation_and_at_launch() {
         .dispatch_buffers(&LoadUint::DESCRIPTOR, 15, &bindings)
         .err();
     assert_limit(error, "max_texture_dimension_2d", 5, 4);
-    assert_cold(&device);
+    assert_cold(&device, "the error");
 }
 
 // ---- the generated host ----
@@ -1575,7 +1541,8 @@ fn the_generated_host_takes_the_feature_only_when_the_layout_depends_on_it() {
     }
 }
 
-// ==== slice mx.t4: `#[gpu]` texture kernels on the GPU, against the CPU twin and an independent host reference ====
+// ==== slice mx.t4: `#[gpu_module]` texture kernels on the GPU, against the CPU twin and an independent host reference
+// ====
 //
 // Everything above this line drives hand-written descriptors. From here on the kernels are written in Rust: the module
 // `textures` is the fixture of `tests/fixtures/textures.rs` (its Slang is the golden `textures.slang`), and the module
@@ -1588,7 +1555,7 @@ fn the_generated_host_takes_the_feature_only_when_the_layout_depends_on_it() {
 
 include!("../../../tests/fixtures/textures.rs");
 
-#[gust::gpu]
+#[gust::gpu_module]
 mod evidence {
     // One copy kernel per format class: every texel of three sampled textures is `load`ed and `store`d into three
     // write-only textures of the same formats. With the three classes this is `load` and `store` on all nine formats.
@@ -2859,4 +2826,162 @@ fn the_fixture_kernels_that_sample_agree_with_the_twin_within_the_bound() {
             "gather texel {n} loads"
         );
     }
+}
+
+// ==== slice m11.tx: user structs named like the Slang texture and sampler types ====
+
+#[allow(non_snake_case)] // the kernel parameter named like a Slang type
+#[gust::gpu_module]
+mod renamed_texture_names {
+    // These three names are Slang's own texture and sampler types, which the emitter writes for the parameters below.
+    // The collision table renames them in the emitted text, so the user's structs and the emitted declarations coexist.
+    pub struct RWTexture2D {
+        pub a: u32,
+    }
+
+    pub struct WTexture2D {
+        pub b: u32,
+    }
+
+    pub struct SamplerState {
+        pub c: u32,
+    }
+
+    // `WTexture2D` and `SamplerState` are fields of the element of the second buffer (the lint allows seven parameters).
+    pub struct Rows {
+        pub write: WTexture2D,
+        pub sampler: SamplerState,
+    }
+
+    #[kernel(workgroup_size(8, 8, 1))]
+    pub fn run(
+        id: SV_DispatchThreadID,
+        image: Texture2D<f32>,
+        filter: Sampler,
+        mut field: StorageTexture2D<R32Float>,
+        mut out: WriteTexture2D<Rgba32Float>,
+        // A kernel parameter named like the Slang texture type is a global named `__gust_r_Texture2D`, beside the
+        // `Texture2D<float>` declaration of `image` (the parameter path of the rename).
+        mut r#Texture2D: RWStructuredBuffer<RWTexture2D>,
+        mut rows: RWStructuredBuffer<Rows>,
+    ) {
+        let w = field.width();
+        let h = field.height();
+        if id.x < w && id.y < h {
+            let i = id.y * w + id.x;
+            // Nearest sampling at the texel centre reads the texel itself.
+            let u = (id.x as f32 + 0.5f32) / (w as f32);
+            let v = (id.y as f32 + 0.5f32) / (h as f32);
+            let seen = image.sample(filter, u, v);
+            let old = field.load(id.x, id.y);
+            field.store(id.x, id.y, old + seen);
+            out.store(id.x, id.y, Vec4::new(seen, old, 3.0f32, 4.0f32));
+            r#Texture2D[i] = RWTexture2D {
+                a: id.x * 100u32 + id.y,
+            };
+            let write = WTexture2D {
+                b: id.y * 1000u32 + id.x + 7u32,
+            };
+            let sampler = SamplerState { c: i * 3u32 + 1u32 };
+            rows[i] = Rows { write, sampler };
+        }
+    }
+}
+
+/// A user struct named `RWTexture2D`, `WTexture2D` or `SamplerState` is a buffer element (the first directly, the other
+/// two as fields of an element) beside a sampled texture, a storage texture, a write texture and a sampler of one
+/// kernel. The emitted declarations of the texture parameters keep Slang's type names and the structs are renamed, so
+/// the kernel compiles and runs, and the results equal the host loops, on the GPU and on the twin.
+#[test]
+fn user_structs_named_like_slang_texture_types_coexist_with_texture_parameters_on_the_gpu() {
+    use renamed_texture_names as k;
+    const W: u32 = 5;
+    const H: u32 = 3;
+    let count = W * H;
+    let device = device();
+    let cpu = CpuDevice::new();
+    let extent = Extent::new(W, H, 1);
+    let nearest = SamplerOptions::new(Filter::Nearest, Address::ClampToEdge);
+
+    let image: Vec<f32> = (0..count)
+        .map(|i| ((i * 7) % 33) as f32 / 16.0 - 1.0)
+        .collect();
+    let before: Vec<f32> = (0..count).map(|i| 100.0 + i as f32).collect();
+    let after: Vec<f32> = image.iter().zip(&before).map(|(s, o)| o + s).collect();
+    let written: Vec<Vec4> = image
+        .iter()
+        .zip(&before)
+        .map(|(s, o)| Vec4::new(*s, *o, 3.0, 4.0))
+        .collect();
+    let a_expected: Vec<u32> = (0..count).map(|i| (i % W) * 100 + i / W).collect();
+    let b_expected: Vec<u32> = (0..count).map(|i| (i / W) * 1000 + i % W + 7).collect();
+    let c_expected: Vec<u32> = (0..count).map(|i| i * 3 + 1).collect();
+    let a_blank = vec![k::RWTexture2D { a: u32::MAX }; count as usize];
+    let rows_blank = vec![
+        k::Rows {
+            write: k::WTexture2D { b: u32::MAX },
+            sampler: k::SamplerState { c: u32::MAX },
+        };
+        count as usize
+    ];
+    let a_of = |rows: &[k::RWTexture2D]| rows.iter().map(|row| row.a).collect::<Vec<_>>();
+    let b_of = |rows: &[k::Rows]| rows.iter().map(|row| row.write.b).collect::<Vec<_>>();
+    let c_of = |rows: &[k::Rows]| rows.iter().map(|row| row.sampler.c).collect::<Vec<_>>();
+
+    // The GPU.
+    let gimage = gpu_texture::<R32Float>(&device, W, H, TextureUse::SAMPLED, &image);
+    let gfield = gpu_texture::<R32Float>(&device, W, H, TextureUse::STORAGE, &before);
+    let gout = gpu_texture::<Rgba32Float>(
+        &device,
+        W,
+        H,
+        TextureUse::STORAGE,
+        &zeros::<Rgba32Float>(count),
+    );
+    let sampler = device.create_sampler(nearest).unwrap();
+    let ga = device.create_typed_buffer("a rows", &a_blank, GpuBufferAccess::ReadWrite);
+    let grows = device.create_typed_buffer("rows", &rows_blank, GpuBufferAccess::ReadWrite);
+    k::run::dispatch_extent(
+        &device, extent, &gimage, &sampler, &gfield, &gout, &ga, &grows,
+    )
+    .expect("the GPU refused the kernel");
+    assert_eq!(device.read_texture(&gfield).unwrap(), after, "GPU field");
+    assert_eq!(
+        raw(&device.read_texture(&gout).unwrap()),
+        raw(&written),
+        "GPU out"
+    );
+    let gpu_a = device.read_typed_buffer(&ga).unwrap();
+    let gpu_rows = device.read_typed_buffer(&grows).unwrap();
+    assert_eq!(a_of(&gpu_a), a_expected, "GPU RWTexture2D rows");
+    assert_eq!(b_of(&gpu_rows), b_expected, "GPU WTexture2D fields");
+    assert_eq!(c_of(&gpu_rows), c_expected, "GPU SamplerState fields");
+
+    // The twin.
+    let timage = twin_texture::<R32Float>(&cpu, W, H, TextureUse::SAMPLED, &image);
+    let tfield = twin_texture::<R32Float>(&cpu, W, H, TextureUse::STORAGE, &before);
+    let tout = twin_texture::<Rgba32Float>(
+        &cpu,
+        W,
+        H,
+        TextureUse::STORAGE,
+        &zeros::<Rgba32Float>(count),
+    );
+    let (ta, trows) = (cpu.buffer(&a_blank), cpu.buffer(&rows_blank));
+    k::run::dispatch_extent(
+        &cpu,
+        extent,
+        &timage,
+        &cpu.sampler(nearest),
+        &tfield,
+        &tout,
+        &ta,
+        &trows,
+    )
+    .expect("the twin refused the kernel");
+    assert_eq!(tfield.read(), after, "twin field");
+    assert_eq!(raw(&tout.read()), raw(&written), "twin out");
+    assert_eq!(a_of(&ta.read()), a_expected, "twin RWTexture2D rows");
+    assert_eq!(b_of(&trows.read()), b_expected, "twin WTexture2D fields");
+    assert_eq!(c_of(&trows.read()), c_expected, "twin SamplerState fields");
 }

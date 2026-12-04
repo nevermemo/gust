@@ -6,9 +6,13 @@ use crate::{Error, validate_kernel};
 
 /// Render the descriptor-specific wgpu host code used to encode a dispatch.
 ///
-/// The generated source intentionally starts with already-created `wgpu::Buffer`
-/// parameters so the binding layout, shader/pipeline construction, and dispatch
-/// mechanics remain easy to inspect without including upload/readback policy.
+/// The generated source intentionally starts with already-created buffer parameters, each a
+/// `wgpu::BufferBinding` (a GUST buffer passes `buffer.as_binding()`, a `GpuVec` passes `vec.as_buffer().as_binding()`,
+/// both its live length; a uniform passes `uniform.as_wgpu_buffer().as_entire_buffer_binding()`, and so does a raw
+/// exact-size `wgpu::Buffer` as `buffer.as_entire_buffer_binding()`), so the binding layout, shader/pipeline
+/// construction, and dispatch mechanics remain easy to inspect without including upload/readback policy. A kernel's
+/// `arrayLength` is the bound size, so a pooled `GpuVec` does not show its size class when it is passed as
+/// `as_binding()`. The text itself is not compiled or run anywhere in the repository.
 ///
 /// The generated `encode` takes the launch size in one of two shapes (m7.d). A kernel whose workgroup is
 /// one-dimensional (`y` and `z` are 1) takes `element_count: u32` and dispatches `element_count.div_ceil(x)`
@@ -90,6 +94,18 @@ pub fn render_wgpu_source(kernel: &KernelDescriptor) -> Result<String, Error> {
         );
         render_struct_fields(&mut source, parameter.name, layout.element, 0);
     }
+    let storage_buffers = resources
+        .iter()
+        .filter(|parameter| parameter.kind == ParameterKind::Storage)
+        .count();
+    if storage_buffers > 8 {
+        write_line(
+            &mut source,
+            format_args!(
+                "// This kernel binds {storage_buffers} storage buffers: its device must be opened with max_storage_buffers_per_shader_stage of at least {storage_buffers} (wgpu's default is 8; see DeviceOptions::with_storage_buffers)."
+            ),
+        );
+    }
     write_line(
         &mut source,
         format_args!("// Construct this pipeline once, then reuse encode() for every dispatch."),
@@ -97,6 +113,24 @@ pub fn render_wgpu_source(kernel: &KernelDescriptor) -> Result<String, Error> {
     write_line(
         &mut source,
         format_args!("// Call encode() repeatedly on one command encoder to batch dispatches."),
+    );
+    write_line(
+        &mut source,
+        format_args!(
+            "// Each buffer parameter of encode() is a wgpu::BufferBinding, so the caller says how many bytes the kernel sees (`arrayLength`):"
+        ),
+    );
+    write_line(
+        &mut source,
+        format_args!(
+            "// pass a GUST buffer as `buffer.as_binding()` and a GpuVec as `vec.as_buffer().as_binding()` (the live length, not the pooled size class),"
+        ),
+    );
+    write_line(
+        &mut source,
+        format_args!(
+            "// a uniform as `uniform.as_wgpu_buffer().as_entire_buffer_binding()`, and a raw wgpu::Buffer that is exactly as large as its data as `buffer.as_entire_buffer_binding()`."
+        ),
     );
     source.push('\n');
     write_line(&mut source, format_args!("pub struct {pipeline_type} {{"));
@@ -196,7 +230,7 @@ pub fn render_wgpu_source(kernel: &KernelDescriptor) -> Result<String, Error> {
         let argument = match parameter.kind {
             ParameterKind::Texture => "&wgpu::TextureView",
             ParameterKind::Sampler => "&wgpu::Sampler",
-            _ => "&wgpu::Buffer",
+            _ => "wgpu::BufferBinding<'_>",
         };
         write_line(
             &mut source,
@@ -237,7 +271,7 @@ pub fn render_wgpu_source(kernel: &KernelDescriptor) -> Result<String, Error> {
             _ => write_line(
                 &mut source,
                 format_args!(
-                    "                resource: {}.as_entire_binding(),",
+                    "                resource: wgpu::BindingResource::Buffer({}),",
                     parameter.name
                 ),
             ),

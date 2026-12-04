@@ -1,13 +1,29 @@
 {
   "kernels": [
     {
+      "clean_sha256": "889ea069b23efbb3ba9172ccd5c25fc762c1d4455758d2cf025d6cd054e804f9",
+      "entry_point": "gpu_scanner_scan",
+      "formats": [
+        {
+          "file": "ab3ad2c5e932c839.wgsl",
+          "format": "wgsl",
+          "reflection_sha256": "772d73fb7048c729ec7a58fd68e733ed79caa17ec5cdbb6ff45da89cdc23f084",
+          "sha256": "d500b8f8e2c415bba9a66b120d9c64aee0c297a4c08785c7c7ad67546eb093d9"
+        }
+      ],
+      "key": "ab3ad2c5e932c839",
+      "module": "scanner",
+      "name": "scan",
+      "split_of": "bacf6392c8bb91c0"
+    },
+    {
       "clean_sha256": "bc13a4efe4a00e9cee00e833850d5fed799a5a800927f0bc5c503381920271c1",
       "entry_point": "gpu_scanner_scan",
       "formats": [
         {
           "file": "bacf6392c8bb91c0.wgsl",
           "format": "wgsl",
-          "reflection_sha256": "b5d1f96a27f33d60fb95d9a74fb83bf44e6fcbc3dbc8d8bf784cd8684e3e24cd",
+          "reflection_sha256": "df6c414d47bb49b26afbac40b4b02c96118888f1af63d673e8900e4c3ba3cba3",
           "sha256": "44b5015cdadaef4391e74886201c208955b40fb84920e6a407eab5afbb589bc0"
         }
       ],
@@ -16,6 +32,6 @@
       "name": "scan"
     }
   ],
-  "schema": 1,
-  "slang": "2026.22"
+  "schema": 4,
+  "slang": "2026.22.1"
 }

@@ -6,41 +6,21 @@
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(clippy::disallowed_methods))]
 
+mod common;
+
+use common::{device_handle as device, drive};
+
 use std::{
     future::Future,
-    pin::pin,
     sync::Arc,
-    task::{Context, Poll, Waker},
-    thread,
-    time::{Duration, Instant},
+    task::{Context, Waker},
 };
 
 use gust::{
     Access, GpuPod, KernelDescriptor, ParameterDescriptor, ParameterKind, ResourceBinding,
     ResourceLayout,
 };
-use gust_wgpu::{BufferBinding, DeviceHandle, Error, GpuVec, HeadlessDevice};
-
-fn device() -> DeviceHandle {
-    Arc::new(HeadlessDevice::new().expect("Vulkan adapter required"))
-}
-
-/// Drive a future that completes only while the device is polled (each poll of it polls the device once).
-fn drive<T>(future: impl Future<Output = T>) -> T {
-    let mut future = pin!(future);
-    let mut context = Context::from_waker(Waker::noop());
-    let started = Instant::now();
-    loop {
-        if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
-            return value;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "the readback never completed"
-        );
-        thread::sleep(Duration::from_millis(1));
-    }
-}
+use gust_wgpu::{BufferBinding, Error, GpuVec, HeadlessDevice};
 
 const fn storage(name: &'static str, access: Access, binding: u32) -> ParameterDescriptor {
     ParameterDescriptor {
@@ -164,6 +144,89 @@ fn a_binding_exposes_the_logical_length_not_the_pooled_size() {
         )
         .unwrap();
     assert_eq!(out.to_vec().unwrap(), [17_000, values[16_999], 3]);
+}
+
+/// The form the generated host code takes (m14.arrlen): a bind group built by hand from `BufferBinding`s, each given as
+/// `BindingResource::Buffer(buffer.as_binding())`. A kernel's `arrayLength` of a pooled `GpuVec` is then `len()`; the
+/// whole-buffer binding of the raw allocation shows the size class instead (the premise this test must not lose).
+#[test]
+fn a_hand_built_bind_group_of_as_binding_shows_the_live_length_of_a_pooled_vec() {
+    let device = device();
+    let values = ramp(17_000);
+    let src = GpuVec::from_slice_on(&device, &values).unwrap();
+    let class_elements = src.as_buffer().as_wgpu_buffer().size() / 4;
+    assert_eq!(
+        class_elements, 32_768,
+        "17 000 elements sit below their class"
+    );
+    let out = GpuVec::<u32>::zeroed_on(&device, 2).unwrap();
+
+    let module = device
+        .wgpu_device()
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("array length probe"),
+            source: wgpu::ShaderSource::Wgsl(
+                "@group(0) @binding(0) var<storage, read> src: array<u32>;
+                 @group(0) @binding(1) var<storage, read_write> out: array<u32>;
+                 @compute @workgroup_size(1)
+                 fn main() {
+                     let n = arrayLength(&src);
+                     out[0] = n;
+                     out[1] = src[n - 1u];
+                 }"
+                .into(),
+            ),
+        });
+    let pipeline = device
+        .wgpu_device()
+        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("array length probe"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+    let run = |src_binding: wgpu::BufferBinding<'_>| -> Vec<u32> {
+        let entries = [
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(src_binding),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Buffer(out.as_buffer().as_binding()),
+            },
+        ];
+        let bind_group = device
+            .wgpu_device()
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("array length probe"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &entries,
+            });
+        let mut encoder = device
+            .wgpu_device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        device.wgpu_queue().submit([encoder.finish()]);
+        out.to_vec().unwrap()
+    };
+
+    // The generated form: the live range of the vector.
+    assert_eq!(
+        run(src.as_buffer().as_binding()),
+        [17_000, values[16_999]],
+        "arrayLength must be len()"
+    );
+    // The old form shows the whole class.
+    let whole = run(src.as_buffer().as_wgpu_buffer().as_entire_buffer_binding());
+    assert_eq!(u64::from(whole[0]), class_elements, "{whole:?}");
 }
 
 /// A dispatch over a pooled vector writes exactly its logical length and the typed length checks use it.

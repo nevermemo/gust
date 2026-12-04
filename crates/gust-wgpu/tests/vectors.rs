@@ -34,6 +34,10 @@
 // Kernel signatures list one parameter per buffer, and the host loops index several arrays in step.
 #![allow(clippy::too_many_arguments, clippy::needless_range_loop)]
 
+mod common;
+
+use common::device;
+
 use std::collections::BTreeMap;
 
 use gust::GpuPod;
@@ -45,7 +49,7 @@ use gust_wgpu::{BufferBinding, Error, GpuBuffer, GpuBufferAccess, HeadlessDevice
 /// The element count of every dispatch: not a multiple of the workgroup width, so the guard matters.
 const N: usize = 131;
 
-#[gust::gpu]
+#[gust::gpu_module]
 mod vectors {
     // A struct of vector and matrix fields. Offsets (StorageV2): color 0, xf 16, frame 80, mass 96, tag 100,
     // extra 104, size 112 (alignment 16), with no padding anywhere.
@@ -659,10 +663,6 @@ fn gpu_out<T: GpuPod + Clone>(
     zero: T,
 ) -> GpuBuffer<T> {
     device.create_typed_buffer(label, &vec![zero; length], GpuBufferAccess::ReadWrite)
-}
-
-fn device() -> HeadlessDevice {
-    HeadlessDevice::new().expect("Vulkan adapter required; this test must not silently skip")
 }
 
 /// Independent host references (column-major, `f64`; no `gust::math`).

@@ -1,7 +1,7 @@
 //! `cargo gust`: the export tool for GUST kernels (D45, D46).
 //!
-//! A `#[gpu]` module is compiled to Slang by the macro; this tool turns the Slang into WGSL (and SPIR-V) ahead of
-//! time and commits the result, so that a production build needs no Slang at all. The pieces:
+//! A `#[gpu_module]` module is compiled to Slang by the macro; this tool turns the Slang into WGSL (and SPIR-V) ahead
+//! of time and commits the result, so that a production build needs no Slang at all. The pieces:
 //!
 //! 1. **Collect.** `cargo check -p <crate>` runs in an isolated target directory (`<target>/gust-export`) with
 //!    `GUST_EXPORT_DIR` set to a directory that is new for the run and `GUST_PROFILE=dev`. In export mode the macro
@@ -55,9 +55,14 @@
 //!   summary and the notes on a preset `GUST_ROUTE__*` variable go to standard error. An error names `gust.toml`, the
 //!   line and the tag, and cargo does not build (`cargo metadata` runs to read the declarations). The driver also sets
 //!   `GUST_ROUTED_PROFILE` to the profile it resolved the routes for, read from the command line and `GUST_PROFILE`;
-//!   the `#[gpu]` expansion of a routed module fails the compilation of its crate when `gust` was built for another
-//!   profile (a target from `build.target` or `CARGO_BUILD_TARGET`, or a custom profile that inherits `release`), so a
-//!   kernel is never routed for the wrong profile. A run that applies no `gust.toml` removes the variable.
+//!   the `#[gpu_module]` expansion of a routed module fails the compilation of its crate when `gust` was built for
+//!   another profile (a target from `build.target` or `CARGO_BUILD_TARGET`, or a custom profile that inherits
+//!   `release`), so a kernel is never routed for the wrong profile. A run that applies no `gust.toml` removes the variable.
+//! - `cargo gust fusion [-p <crate>] [--manifest-path <path>] [--all-targets]` runs the collect step once, adding
+//!   `--all-targets` when asked so that tests, examples and benches count, and prints what the macro's fusion analysis
+//!   found in each of the package's `gpu_batch!` blocks, then totals. It is a report: it exits with 0 whatever it
+//!   finds, and the layout and wording of what it prints may change between versions and are not for parsing (there
+//!   is no `--json`). See `fusion.rs`.
 //! - `cargo gust doctor` shows the located Slang and where its licence notices are, the helper (refused when it was
 //!   built against another Slang than the located `slangc`), `spirv-val`, the profile a build here would get and the
 //!   install command.
@@ -89,6 +94,14 @@
 //! element of a `Uniform<T>` and any storage element whose types are all scalars, vectors, matrices and structs of
 //! this module, so those are checked in full at export and are not listed.
 //!
+//! A `grid` kernel built for the GPU also has a split variant (m11.psplit-a, D209): the same Slang plus one hidden
+//! uniform, which lets a launch past the device's per-dimension workgroup limit run as pieces (D208). `build` compiles
+//! it as a second artifact of the body, under a key of its own (`<split key>.wgsl` and its reflection file beside the
+//! body's), and the manifest says so: schema 4, with `"split_of": "<key of the body>"` on the split's entry, which has
+//! the body's `module`, `name` and `entry_point`. A manifest without a split keeps schema 1, 2 or 3 and its bytes. The
+//! macro's export mode writes the split's record (`<key>.kernel.json`, schema 5: schema 4's grammar plus `split_of`)
+//! for every `grid` body, selected or not; `check` is red on a set whose split is missing.
+//!
 //! The Slang version recorded is the build tag the helper writes into every reflection JSON (`compiler`): the build
 //! that actually compiled. With `--allow-slang-mismatch` that can differ from the pin (`SLANG_PIN` in
 //! `gust::toolchain`), and then the manifest says so by carrying the other tag; `build` and `locate` print a note
@@ -109,8 +122,8 @@
 //!   put the release archive in `<cache>/archives/` and run the command again; its digest is checked the same way.
 //! - `cargo gust slang locate [--allow-slang-mismatch]` prints the `slangc` a build would use: the cache
 //!   (`GUST_SLANG_HOME` when set, else the default), then a `slangc` on `PATH`. A `PATH` slangc counts when its
-//!   `-version` is the pin exactly or a build listed in `VALIDATED_BUILDS` (the release prints `2026.22`; the list is
-//!   empty, since 2026.22 was validated with the release itself). Anything else is an error naming the install
+//!   `-version` is the pin exactly or a build listed in `VALIDATED_BUILDS` (the release prints `2026.22.1`; the list is
+//!   empty, since 2026.22.1 was validated with the release itself). Anything else is an error naming the install
 //!   command and the download URL; a `PATH` slangc of another version is used only with the flag, and is printed.
 //! - `cargo gust slang build-helper [--force] [--sdk-root <dir> --out-dir <dir>]` builds `gust-slang-reflect` from
 //!   `assets/slang-layout.cpp` (a copy of `scripts/probes/slang-layout.cpp`, kept equal by a test) with the first of
@@ -145,8 +158,8 @@
 //! # Limits
 //!
 //! Only kernels in the package's library and binary targets are collected (`cargo check -p`), not tests or examples.
-//! The `#[gpu]` macro names records by their 64-bit key. In export mode it never overwrites an existing record whose
-//! bytes differ: the second kernel with that key fails to expand (E0712, naming both kernels when it can read the
+//! The `#[gpu_module]` macro names records by their 64-bit key. In export mode it never overwrites an existing record
+//! whose bytes differ: the second kernel with that key fails to expand (E0712, naming both kernels when it can read the
 //! first one's name, else the key), and rewriting identical bytes is fine. The tool still rejects a record whose text
 //! does not match its key, and two records that share a key and differ in text, as defence in depth.
 //!
@@ -164,6 +177,7 @@ mod commands;
 mod doctor;
 mod export;
 mod fill;
+mod fusion;
 mod helper;
 mod json;
 mod manifest;
@@ -211,6 +225,7 @@ fn main() -> ExitCode {
         cli::Command::Init(target) => commands::init(&target),
         cli::Command::Build(options) => commands::build(&options),
         cli::Command::Check(options) => commands::check(&options),
+        cli::Command::Fusion(options) => commands::fusion(&options),
         cli::Command::Run(options) => commands::cargo_with_routes("run", &options),
         cli::Command::Test(options) => commands::cargo_with_routes("test", &options),
         cli::Command::Doctor => commands::doctor(),

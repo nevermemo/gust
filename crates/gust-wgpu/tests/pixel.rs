@@ -23,6 +23,10 @@
 
 include!("../../../tests/fixtures/pixel.rs");
 
+mod common;
+
+use common::{device, is_cpu_adapter};
+
 use std::thread;
 
 use gust::{
@@ -44,7 +48,7 @@ use gust_wgpu::{
 /// would dominate the test), `iota` writes a function of the index alone. Most grid kernels take the default workgroup
 /// of 64; `grid_iota` sets 128 beside the `pixel` kernels of the module (a mix the emitter refused with E0707 before
 /// slice mx.p1b's macro fix).
-#[gust::gpu]
+#[gust::gpu_module]
 mod ident {
     fn mix(i: u32) -> u32 {
         i * 2654435761u32 + 12345u32
@@ -320,10 +324,6 @@ fn host_h_v4(v: Vec4, i: u32) -> Vec4 {
 
 // ---- helpers ----
 
-fn device() -> HeadlessDevice {
-    HeadlessDevice::new().expect("Vulkan adapter required; this test must not silently skip")
-}
-
 /// A device with the adapter's own limits: the 2^26 case needs a 256 MiB storage binding (wgpu's default is 128 MiB)
 /// and the larger squares of the wide element types need more than the default as well.
 fn wide_device() -> HeadlessDevice {
@@ -340,10 +340,6 @@ fn grid_extent(n: u32) -> Extent {
 
 /// The most elements a `Cpu` adapter (a software rasteriser) is asked to draw: its cost is the CPU's, not a bug's.
 const CPU_ADAPTER_MAX_ELEMENTS: u32 = 1_000_003;
-
-fn is_cpu_adapter(device: &HeadlessDevice) -> bool {
-    device.adapter_info().device_type == wgpu::DeviceType::Cpu
-}
 
 /// The sizes of the identity test, ascending and without repeats: X-S1's 17 squares, 64^3 + 1, 0, 1, 63, 65, the row
 /// width and its neighbours, `8192k + 1` for k in 1, 2, 7 and 1000, two rows and a bit, and 1 000 003.
@@ -384,6 +380,10 @@ fn skipped(device: &HeadlessDevice, test: &str, n: u32, stride: usize) -> bool {
 /// The 32-bit words in which `left` and `right` differ (all of the longer one's, when the lengths differ).
 fn differing_words<T: GpuPod>(left: &[T], right: &[T]) -> usize {
     let (left, right) = (pod_slice_as_bytes(left), pod_slice_as_bytes(right));
+    // Equal bytes (the usual case, and a memcmp even in a debug build) differ in no word.
+    if left == right {
+        return 0;
+    }
     let common = left
         .as_chunks::<4>()
         .0
@@ -392,6 +392,38 @@ fn differing_words<T: GpuPod>(left: &[T], right: &[T]) -> usize {
         .filter(|(left, right)| left != right)
         .count();
     common + left.len().abs_diff(right.len()).div_ceil(4)
+}
+
+/// `(0..n).map(element).collect()`, computed on several threads in chunks of consecutive indices (a debug build
+/// makes the serial loop over 16M elements the cost of the test); the values are those of the serial loop, in order.
+fn host_reference<T: Send>(n: u32, element: impl Fn(u32) -> T + Sync) -> Vec<T> {
+    const SERIAL_BELOW: u32 = 1 << 16;
+    let threads = if n < SERIAL_BELOW {
+        1
+    } else {
+        // Several tests run at once on a shared machine: half the hardware threads, at least four, at most eight.
+        thread::available_parallelism().map_or(1, |threads| {
+            (threads.get() / 2).clamp(4, 8).min(threads.get()) as u32
+        })
+    };
+    let chunk = n.div_ceil(threads).max(1);
+    let element = &element;
+    thread::scope(|scope| {
+        let parts: Vec<_> = (0..threads)
+            .map(|k| {
+                let range = (k * chunk).min(n)..((k + 1) * chunk).min(n);
+                scope.spawn(move || range.map(element).collect::<Vec<T>>())
+            })
+            .collect();
+        let mut all = Vec::with_capacity(n as usize);
+        for part in parts {
+            all.extend(
+                part.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            );
+        }
+        all
+    })
 }
 
 fn typed<T: GpuPod>(device: &HeadlessDevice, label: &str, values: &[T]) -> GpuBuffer<T> {
@@ -438,7 +470,7 @@ macro_rules! identity_test {
                 ident::$pixel::dispatch(&device, n, &input, &pixel_out).unwrap();
                 let grid = device.read_typed_buffer(&grid_out).unwrap();
                 let pixel = device.read_typed_buffer(&pixel_out).unwrap();
-                let want: Vec<$ty> = (0..n).map(|i| $host_h($host_seed(i), i)).collect();
+                let want: Vec<$ty> = host_reference(n, |i| $host_h($host_seed(i), i));
                 assert_eq!(
                     differing_words(&pixel, &grid),
                     0,
@@ -838,7 +870,10 @@ fn a_batch_mixes_pixel_calls_of_different_sizes_with_a_grid_call() {
         (&third).into(),
     ];
 
+    let passes_before = gust_wgpu::batch_passes_recorded();
     device.dispatch_batch(&batch).unwrap();
+    // A batch with a pixel call keeps a pass per call: 4 passes (the grid calls of a batch without one share a pass).
+    assert_eq!(gust_wgpu::batch_passes_recorded() - passes_before, 4);
     // Two kernels (one pixel, one grid) compiled once each.
     assert_eq!(stats(&device), (2, 2, 2));
     for ((output, values), &n) in outputs.iter().zip(&values).zip(&sizes) {

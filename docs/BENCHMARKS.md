@@ -134,9 +134,9 @@ There are two GUST forms, reported as two workload ids that share the kernels, t
 | id | what runs | what one timed sample includes |
 |---|---|---|
 | `W6-graph` | six typed `Call`s added to a `StagedGraph` (`graph.run`, derived edges), `device.execute_graph` | building the graph, validating it (the edges are checked), encoding six compute passes into one command buffer, one submit and the wait. End to end adds five upload nodes (`graph.write`) and one read-back node (`graph.read`) in the same graph, each upload through a staging buffer the graph owns |
-| `W6-hand` | the same six calls as one `dispatch_batch` of six `BufferDispatch`es, no graph | the six passes (one compute pass per dispatch) in one submit and the wait; no graph build, no validation of edges. End to end adds five `write_typed_buffer` uploads and the typed read-back |
+| `W6-hand` | the same six calls as one `dispatch_batch` of six `BufferDispatch`es, no graph | the six dispatches recorded in one compute pass (since pf.onepass; before it, one compute pass per dispatch) in one submit and the wait; no graph build, no validation of edges. End to end adds five `write_typed_buffer` uploads and the typed read-back |
 
-Both forms of GUST and the hand WGSL do one submit with six compute passes per run; they differ in the host work around it.
+GUST's `W6-graph` and the hand WGSL do one submit with six compute passes per run; `W6-hand` on GUST does one submit with the six dispatches in one compute pass (pf.onepass). They differ in the host work around it.
 The hand WGSL (`bench/shaders/signal_pipeline.wgsl`, six entry points of one module, one three-binding layout, one bind group per
 stage, dispatched in hand order) is the baseline of both forms: `wgsl-prebuilt` builds its bind groups once, `wgsl-percall`
 builds one per pass per run. Both GUST forms have GPU timestamps and both are in the kill rule (see "The kill rule"): for
@@ -254,7 +254,8 @@ differences: GUST's per-call pooling and zeroing, a different chain length and w
 read-back inside the library call. They are different algorithms, so no GUST/hand ratio is a GUST overhead.
 
 *What the timings of W7 are.* GUST's GPU time goes through `gust_algo::timed` (D194): `gpu_single` is one public sum in one
-`timed` scope, `gpu_batch_per_dispatch` is `batch` sums in one scope divided by `batch`. `GpuTime.batches` counts the
+`timed` scope, `gpu_batch_per_dispatch` is `batch` sums in one scope divided by `batch`. A caller's own batches count in
+the same scope when dispatched through `gust_algo::dispatch_batch_in_scope`. `GpuTime.batches` counts the
 `dispatch_batch` submissions of the scope; one sum of a non-empty input is one, so it must read `batch` (the harness
 refuses a cell where it does not, and a test pins it), which makes the division per sum. The span is, per sum, the time from
 the beginning of the first compute pass to the end of the last (the v1 block kernels, each dispatch a pass), summed over
@@ -484,12 +485,17 @@ that fails is written with the header "shared machine, not publishable" and the 
 renderer.
 
 1. The commit is an ancestor of `origin/main`, the work tree is clean (untracked files included) at the start and at the
-   end of the run, and the build is a release build with none of the tainting features (`profile-counts`, `wgpu-trace`).
+   end of the run, and the build is a release build (the cargo `release` profile, recorded as `build.profile`) with none
+   of the tainting features (`profile-counts`, `wgpu-trace`). The judgement checks the profile's name (its target
+   directory), not its settings: overrides of `release` (`CARGO_PROFILE_RELEASE_*`, `--config profile.release.*`,
+   `RUSTFLAGS`) are not detected, and such runs must not be published.
    A run that is `--quick`, `--functional`, `--cold-only`, `--sizes`, asks for fewer than 30 samples, changes the settle,
    the window, the sample cap or the warm-up (`--settle-secs`, `--window-secs`, `--cap-secs`, `--warmup-secs`), is on a
    software adapter, is in the ablation group or has probe backends is never publishable, each with a named blocker. So
-   is a run whose compiled-in git HEAD differs from its run-time HEAD, or where either is unknown (build from the commit
-   you run). A quantity with fewer than 5 collected samples blocks its cell.
+   is a run whose compiled-in source-tree ids differ from those of its run-time HEAD, or where either is unknown (D309:
+   the ids are the git tree ids of `crates`, `bench`, the root `Cargo.toml`, `rust-toolchain.toml`, `.cargo` and
+   `tests/fixtures`, so a docs-only commit does not invalidate a binary; build at a commit whose covered source you
+   run). A quantity with fewer than 5 collected samples blocks its cell.
 2. Three complete runs of one session (the first start to the last end within 12 hours, distinct seeds), all checks
    passed, no failures, one route, one build, one adapter.
 3. A quiet window before every cell. The harness settles for 3 s, then samples a 2 s window at 4 Hz (8 samples) of the
@@ -642,6 +648,8 @@ Closed as "unexplained, not tuned".
 - A probe that runs the hand kernel on a separate device opened like GUST's sits in the same slow state as GUST (1.24 to
   1.29). That is an observation, not a cause, because the probe changes three things at once.
 - No further ablation was run (the kill rule).
+- Bind group reuse (pf.bg2): r = 1.03-1.07 after/before on W1 1M, RTX 5090, three seeds: no GPU-time gain. The host dispatch medians
+  were about 5-11 % lower (one median each, a side reading, not a result).
 
 **Limitation as measured.** On an RTX 5090, in runs the harness marks not publishable, the ratio of GUST's batched GPU
 time (16 dispatches) to hand WGSL's on vector-add at 1M elements is 1.22 to 1.28 in the last measurement. Over earlier
@@ -669,7 +677,7 @@ On an RTX 5090, in runs the harness marks not publishable, the GPU-time ratio of
 on the polynomial workload is 0.80 at degree 16 and 0.70 at degree 64, both inside the derived bound. Most of the difference is wgpu's shader runtime checks on the WGSL route (naga's
 loop-bound counter, absent from slangc's SPIR-V): the same ratio for hand WGSL without those checks is 0.81 and 0.80. At degree
 16 the checks account for nearly all of the gap; the remainder at degree 64 (about 0.10) is observed, and its cause is not
-identified. The arithmetic is the same in both routes (no fused multiply-add, no unrolling). This is an observation about
+identified. The arithmetic is the same in the text of both routes (the same multiply and add, no unrolling; both drivers were later observed to fuse them on both routes, SEMANTICS section 4). This is an observation about
 the method, not a result of this page. The owner's ruling D193 answered the question it raised: the SPIR-V route is judged in the `spirv` group, against hand WGSL that has the checks off too, so the checks no longer account for a gap there; a cell of that group that is much faster than 1 is a `reading_step` (not a re-opening of C), and the remainder at degree 64 is what such a reading would examine. These W3 runs were taken before that group existed and are not publishable.
 
 ## Other limits of the measurements
@@ -693,9 +701,10 @@ No results are filed. Nothing here is publishable until three complete runs of o
 ## Reproducing
 
 From `bench/` (the bench is a workspace of its own; every cargo command there runs with `GUST_PROFILE=dev`; its
-`bench/target/` is gitignored, so the build leaves the tree clean). Build from a clean tree at the commit you will run:
-the binary embeds its build commit and whether tracked files had uncommitted changes then, and a run whose build commit
-differs from the checked-out one, or whose build was dirty (or whose build state is unknown), is not publishable.
+`bench/target/` is gitignored, so the build leaves the tree clean). Build from a clean tree at a commit whose covered source you will run:
+the binary embeds the source-tree ids of the covered paths (D309) and whether they had uncommitted changes then (untracked files included),
+and a run whose embedded ids differ from those of the checked-out commit, or whose build was dirty (or whose build state is
+unknown), is not publishable; the commit the run file names is the run-time one.
 
 ```text
 mkdir -p OUTSIDE_THE_WORK_TREE

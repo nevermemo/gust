@@ -1,6 +1,6 @@
 # Scalar coretests transcription
 
-This page records which scalar integer and float cases of the Rust core tests GUST transcribes into `#[gpu]`
+This page records which scalar integer and float cases of the Rust core tests GUST transcribes into `#[gpu_module]`
 kernels, the literals they must produce, the sets the GPU may produce instead, and what was left out and why. It is
 the record of roadmap slice m5.d1 (M5, "coretests on every target"). The kernels are `tests/fixtures/coretests.rs`;
 `crates/gust/tests/coretests_twin.rs` runs the CPU twin of every kernel against the literals of the table below
@@ -180,7 +180,7 @@ operator on the same type with an operand of the same class inside the domain: a
 `crates/gust-wgpu/tests/mismatch.rs` (GPU, twin and plain Rust) or an operation in another file of `tests/fixtures/`
 (the evidence column names the case). The class is a judgement; the evidence is the column. An operator-type pair is
 `existing` when any of those kernels runs that operator on that type at all. The kernels of `examples/` and of the
-other `#[gpu]` modules in `crates/*/tests/` were also searched, by reading their operator lines, for the pairs reported
+other `#[gpu_module]` modules in `crates/*/tests/` were also searched, by reading their operator lines, for the pairs reported
 `new`, and none uses them.
 
 Unique coverage: triples=70 new=50 existing=20
@@ -299,7 +299,11 @@ Each exclusion has its reason. "Dialect" means `docs/SEMANTICS.md` section 1, "L
   `copysign`, `rem_euclid`, `div_euclid`, `floor`, `ceil`, `round`, `round_ties_even`, `trunc`, `fract`, `signum`,
   `is_*`, `classify`, `next_up`, `next_down`, `sqrt_domain`, `clamp*`, `total_cmp*`, `recip`, `powi`, `powf`, `exp*`,
   `ln*`, `log*`, `asinh`, `acosh`, `atanh`, `gamma`, `ln_gamma`, `to_degrees`, `to_radians`, `to_algebraic`,
-  `to_bits_conv`, `mul_add`: method calls, and the validator accepts no method other than `.len()`, `.global_id()` and
+  `to_bits_conv`, `mul_add`: method calls. Since slice m11.math the dialect accepts `min`, `max`, `abs`, `floor`, `ceil`,
+  `trunc`, `fract`, `clamp` and the `f32` methods of its float math list (since m11.math2 also `round`, `signum`,
+  `to_radians`, `to_degrees` and `rem_euclid`), so a transcription of those cases is possible
+  (not done: most also use associated constants, NaN or `f64`); the others stay outside. The validator accepts no
+  further method than `.len()`, `.global_id()` and
   the `Option` and `Result` helpers. Several also use associated constants (`Float::MAX`) or `f64`.
 - `floats.rs` `nan`, `infinity`, `neg_infinity` and every NaN or infinity assertion inside other tests: outside the
   defined domain (`docs/SEMANTICS.md` section 3, item 5; D39).
@@ -414,7 +418,7 @@ What the runs show and what they do not:
 - Both adapters converted 16777217 and -16777217 to the nearest even neighbour (16777216 and -16777216), which is the
   twin's value; the set also accepts 16777218 and -16777218, and neither adapter used that slack. This is an
   observation of two adapters, not a bound, and it changes no label of `docs/SEMANTICS.md` section 2.
-- CT-30 (`bool ^`) runs on both adapters, which is the regression for the `__gust_xor` lowering.
+- CT-30 (`bool ^`) runs on both adapters, which is the regression for `^` on `bool`.
 - Nothing here changes a statement of `docs/SEMANTICS.md`; the values are inside the defined domain, so a difference on
   any adapter would have been a failure to investigate, not a second observation.
 

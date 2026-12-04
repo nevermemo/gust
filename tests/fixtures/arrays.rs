@@ -1,4 +1,4 @@
-#[gust::gpu]
+#[gust::gpu_module]
 mod arrays {
     // Slice m9.r1 (D159): fixed-size arrays `[T; N]` as values: `N` a literal above zero, `T` a scalar, vector, matrix or
     // struct or enum of the module. Literals `[a, b]` and repeats `[e; N]`; indexing with `i as usize` (the only place
@@ -113,7 +113,7 @@ mod arrays {
         [v, v + 1u32, v + 2u32]
     }
 
-    // Compound assignment on an element of a parameter: `-=` and `<<=` are plain operators, `/=`, `%=` and `^=` with a
+    // Compound assignment on an element of a parameter: `-=`, `<<=` and `^=` are plain operators, `/=` and `%=` with a
     // divisor that is not a literal go through the `inout` helpers. The result weighs the five elements apart.
     fn ops(mut x: [u32; 5], d: u32) -> u32 {
         x[0] -= d;

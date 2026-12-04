@@ -61,7 +61,7 @@ no `Vec3`, `IVec3`, `UVec3` or `Mat3`), is a `StorageV1` or `StorageV2` layout o
 alignment, and is never `Std140V1` (a scope choice of D159, E0215); the element rule is a constant evaluated after
 monomorphisation (`cargo build` reports it, `cargo check` may not). The macro emits the layout of an array field and of
 an array buffer element into the export record (the `array` layout kind, m9.pa); an array value in a body is lowered by
-`slang/mod.rs` (`T[N]`, section 11 of SEMANTICS).
+`slang/statements.rs` and `slang/expressions.rs` (lengths and scopes in `slang/arrays.rs`; `T[N]`, section 11 of SEMANTICS).
 
 The current translator emits one self-contained Slang compilation unit per
 kernel. It includes the module's struct declarations, non-kernel helper functions,
@@ -94,7 +94,7 @@ row width exists twice, `ROW_WIDTH` in `gust-macros` and `gust::PIXEL_ROW_WIDTH`
 depend on `gust`; a `gust` test compares the emitted text with the constant.
 
 Which shapes a kernel can take is the classifier's job, a separate module (`validate/classify.rs`, mx.c, D94). It lives
-under `validate/` but runs in the expansion (`expand/mod.rs`), for every kernel and before the profile is chosen, on the
+under `validate/` but runs in the expansion (`expand/module.rs`), for every kernel and before the profile is chosen, on the
 signature and the body by conservative syntactic rules, gives the descriptor's `compatible_shapes`, and checks the
 `#[kernel(shape = ..)]` pin against them. Anything it does not recognise is `grid`-only with the span of the construct
 named, so a wrong guess costs a pin error and never a wrong shader. It does not read the map generator's `own_index`
@@ -120,8 +120,11 @@ graph runs after the per-item checks, the trait desugaring before validation, th
   specialises it per instantiation. The CPU twin keeps the generic as Rust. A type parameter named like an item of the
   module is GUST-E0328 (`name_problem`).
 - Name collisions (`slang/collisions.rs`, D81). The table of reserved Slang names, now with `Tuple`, `makeTuple`,
-  `this`, `interface`, `extension` and the 46 interface names of Slang's standard module,
-  renames a colliding user name to `__gust_r_<name>`.
+  `this`, `interface`, `extension`, the 18 scalar math intrinsics the float math methods lower to (`sqrt`, `sin`,
+  `log`, `pow`, `min` and the rest, and `fma` for `mul_add`, slice m11.math3), the other intrinsics the emitter
+  writes unqualified (`asint`, `asuint`, `countbits`, the barrier and the `Wave*` names; slice m11.za), the texture and sampler type names `Texture2D`,
+  `RWTexture2D`, `WTexture2D` and `SamplerState` (slice m11.tx) and the 46 interface names of Slang's standard
+  module, renames a colliding user name to `__gust_r_<name>`.
 
 The SPIR-V route has a macro half and a runtime half (D172, D174). `slang/guards.rs` makes the emitter write the guards
 that naga adds on the WGSL route (array index clamp, `__gust_div` and `__gust_rem` for a zero divisor and signed
@@ -161,9 +164,11 @@ exception (`gust::cpu::parallel`, below). `cargo xtask check-cpu-target` is the 
 docs/development/VALIDATION.md).
 
 The map generator (D60, slice m7.a1, amended by D99 and D122; `crates/gust-macros/src/expand/map.rs`).
-`#[gpu]` on a free scalar function (an `fn`, not a module) builds a synthetic module and hands it to the same
-`expand_validated` path as a written module, so the body gets the validation and the lowering of any kernel. The module
-holds one kernel, `map_kernel`, which is grid-stride at `workgroup_size(256, 1, 1)` and binds every buffer
+`#[gpu_fn]` inside a `#[gpu_module]` module (m14.mapw1, D221) is expanded with the module: its struct parameters and
+result are the module's own structs, each function adds a `<fn>_map_kernel` to the module and a host module
+`module::<fn>`. `#[gpu_fn]` on a free scalar function (an `fn`, not a module) builds a synthetic module and hands it to
+the same `expand_validated` path as a written module, so the body gets the validation and the lowering of any kernel.
+The module holds one kernel, `map_kernel`, which is grid-stride at `workgroup_size(256, 1, 1)` and binds every buffer
 `Independent`. The host launches `min(n, CEILING)` invocations, where `CEILING` is 65535 * 256 = 16,776,960
 (`gust::map::CEILING`), and runs ceil(n / CEILING) rounds. The signature rules (GUST-E0714, E0715 and, for a 3-wide
 type, E0204) ask for at least one parameter, each a plain identifier of a type that can be a buffer element, and a
@@ -173,7 +178,7 @@ result of such a type; a name that the generated module uses itself (`GENERATED_
 generator. It reuses the element-type lookup (`ElementTypes`, `element_types`) for its buffer elements and refuses a
 `bool` buffer there; a `bool` is a scalar binding, a `u32` word in the extent record. A call
 `par_for!(i in 0..n, [a: &[f32], out: &mut [f32]] { out[i] = a[i]; })` validates its body
-with the same rules as a `#[gpu]` kernel (an error in the body carries the code and the
+with the same rules as a `#[gpu_module]` kernel (an error in the body carries the code and the
 span of the offending statement, D33), lowers it once into a kernel `run` with an extent
 uniform and a bounds guard, and expands to a block that holds a module named
 `__gust_pf_<hash16>` and a launch of it. The hash is `content_key` of the entry point and
@@ -186,13 +191,14 @@ invocation cap (`Extent::MAX_INVOCATIONS`) is the device's `DeviceLimit` error, 
 uniform is created or anything is uploaded. The twin (`CpuDevice`; every build under `GUST_PROFILE=cpu`, test and
 dual builds otherwise) runs the loop sequentially.
 
-Export records. A `#[gpu]` module or function writes a schema 1 `<key>.kernel.json`
+Export records. A `#[gpu_module]` module or `#[gpu_fn]` function writes a schema 1 `<key>.kernel.json`
 whose `source` names its file and line table. A `par_for!` body can stand at any number
 of call sites, so its record is schema 2 and has no `source`: equal bodies write equal
 record bytes (`write_once` makes the second write a no-op). Each call site writes a
 sidecar `<key>.<site16>.site.json` (`schema` 2, `key`, `file`, `lines`), where `site16`
 is FNV-1a 64 over the relative file, a zero byte and the decimal line of the call.
-`cargo gust` reads schemas 1, 2, 3 and 4 (schema 3 adds a pixel shape, schema 4 a capability variant: below); the
+`cargo gust` reads schemas 1 to 6 (schema 3 adds a pixel shape, schema 4 a capability variant, schema 5 the split of a
+grid body, schema 6 the `reach` of a batch stage's buffers: below); the
 record keeps every call site, sorted by file and first line, and the
 `SourceOrigin` of a schema 2 kernel is the first one's. A `.site.json` next to a schema 1 record, a schema 2
 record without one, and a sidecar of another key are errors.
@@ -244,7 +250,7 @@ can collide.
 `gust::routed` (m9.h1, D65, D137; `crates/gust/src/routed.rs`, with `GpuBackend for HeadlessDevice` in
 `crates/gust-wgpu/src/routed.rs`) is the device handle that follows the route. `RoutedDevice<G>` holds a `CpuDevice`
 and, optionally, a GPU device `G: GpuBackend`, and implements `Run<K, N>` for every `K: Routed` by the kernel's
-associated `Routed::Side` (`OnGpu` or `OnCpu`), which the `#[gpu]` macro writes beside the `GpuKernel` marker (one
+associated `Routed::Side` (`OnGpu` or `OnCpu`), which the `#[gpu_module]` macro writes beside the `GpuKernel` marker (one
 associated type, because two blanket impls bounded on the two markers overlap, E0119). The dispatch is static, `gust`
 does not depend on `gust-wgpu`, and the explicit-device entry points are unchanged. Its buffers keep a host copy and a
 device copy and copy the whole buffer to the side that runs a call; a call that writes a buffer makes its side the only
@@ -252,8 +258,10 @@ valid one. It covers storage buffers only and its calls are synchronous; the lim
 documentation.
 
 `gust::map` (D60, slice m7.a1, amended by D99 and D122) is the host side of the element-wise map.
-`MapHost: TypedDevice` is what a device offers it (`upload`, `zeroed`, `readback`, `readback_async` and `map_error`);
-`CpuDevice` implements it in `gust`, and `HeadlessDevice` in `gust-wgpu` (`map_host.rs`). `MapArg<H, D>` is what a call
+`MapHost: TypedDevice` is what a device offers it (`upload`, `zeroed`, `readback`, `readback_async` and `map_error`,
+plus `start_read`, the hidden hook `gpu_task!` submits through: by default two queue submissions, one in
+`HeadlessDevice`'s override, m14.taskone); `CpuDevice` implements it in `gust`, and `HeadlessDevice` in `gust-wgpu`
+(`map_host.rs`). `MapArg<H, D>` is what a call
 argument may be (a slice, a `&Vec`, a `&[T; N]`, `Broadcast`, or a `&R` for a `Resident` buffer), and the sealed
 `MapElement` ties a host type to its device element. The element count is checked before anything is bound or
 uploaded (`Error::LengthMismatch`, `TooLong`, `Empty`); `MixedDevices` is a resident argument of another device and
@@ -310,13 +318,61 @@ persistent dispatch and graph dispatch node) is checked against the stored limit
 before the pipeline cache is consulted, so an over-limit launch compiles nothing
 and encodes nothing (an indirect dispatch node is checked for everything except
 its workgroup count): workgroup width (`max_compute_workgroup_size_x`), invocations
-per workgroup, workgroup count per dimension, storage buffers per shader stage,
+per workgroup, storage buffers per shader stage,
 binding index (`max_bindings_per_bind_group`) and storage binding size are
-`Error::DeviceLimit`. The limits are those the device was opened with; `with_limits`
+`Error::DeviceLimit`, and so is a workgroup count per dimension that the host cannot cut (below). The limits are
+those the device was opened with; `with_limits`
 can only lower them, to emulate a weaker target. "Default" has two meanings since m7.a0:
 `HeadlessDevice::new()` requests wgpu's portable defaults, while `DeviceOptions::default()`
 (what `default_device()` opens) asks a native adapter for its own buffer, binding and dispatch
-limits (`LimitsPolicy::Adapter`), so a kernel validated on one can exceed the other's limits.
+limits (`LimitsPolicy::Adapter`), so a kernel validated on one can exceed the other's limits. Storage buffers per
+stage stay at wgpu's 8 under both policies unless the developer states a number with
+`DeviceOptions::with_storage_buffers(n)` (m14.lim-a, D84 as amended): the request carries `n`, an adapter that offers
+fewer is `Error::DeviceLimit` at open, `n` below 8 is refused by name, and launches are checked against the limit the
+device was opened with. Measured with wgpu 30.0.1 on two Vulkan adapters: the Radeon 890M reports 429391872 storage
+buffers per stage and the RTX 5090 524288. Any other adapter is refused at open when it offers fewer than `n`. A browser
+page asks for `n` the same way (m14.lim-web): a browser device opened without the option has 8, and one opened with it
+gets `n` where the browser's adapter offers it. Measured in Chrome 158 on those two adapters: an adapter limit of 16 per
+stage, and a device that asked for 16 got 16; other browsers and vendors are unmeasured.
+
+A batch checks its stages against that limit when it is built (m14.lim-b, D280): a stage that binds more storage
+buffers than the device was opened with makes `gpu_batch!` return `batch::Error::StageDevice` with the batch, the stage
+and the `DeviceLimit` (its count and the limit), before any frame, and the `DeviceLimit` text names both cures, rows of
+one struct (`#[derive(GpuStruct)]`) or `with_storage_buffers`. A counted stage counts its count buffer among its
+buffers, and its args kernel binds the count and the args buffer. A browser device opened without the option has 8, so
+the same refusal is the one a page sees there, and a device the page opened with `with_storage_buffers(16)` builds and
+runs the wide stage (`examples/web-batch-frames` checks both under `check-web`).
+
+The split variant (m11.g4a, m11.g4b, owner ruling "Option 3": the host splits, `id.x` stays the global index). The
+`#[gpu_module]` macro gives every `grid` kernel built for the GPU a second descriptor, `KernelDescriptor::split`: the same
+Slang plus one hidden uniform (`__gust_launch_base`, 16 bytes) at the next free binding, whose `x`, `y` and `z` the
+prologue adds to the dispatch-thread id before anything reads it. When a launch needs more workgroups on an axis than
+`max_compute_workgroups_per_dimension`, `prepare_dispatches` plans pieces (`split_pieces`: the 2^32 cap first,
+then at most
+`MAX_SPLIT_DISPATCHES` pieces of at most that many workgroups per axis, x innermost, then y, then z), writes the base of
+each piece (its first workgroup times the workgroup size, so local and group ids are unchanged) into one uniform
+buffer at a stride of `max(16, min_uniform_buffer_offset_alignment)`, and encodes one bind group and one
+`dispatch_workgroups` per piece in the one compute pass of the call. Only the variant is compiled for a split launch
+(lazily, with its own cache key) and only the base for an unsplit one. The variant's shader is its own precompiled
+WGSL artifact when the crate holds one (m11.psplit-a, D209), else the run-time compiler's (D208), the same policy as
+any kernel (D45: an artifact wins); a browser build has no run-time compiler, so it splits from the artifact alone (the
+page `examples/web-vector-add` runs a launch past a limit lowered with `with_limits` that way, and the launch without the artifact as
+`DeviceLimit`, m11.web). The artifact is a second artifact of the same kernel body: its key is
+`content_key(entry_point, split Slang text)` (the entry point is the body's; the text differs), its files are
+`<key>.wgsl` and `<key>.wgsl.reflection.json` beside the body's, and the link between the two is explicit. The macro
+exports a record for the split of every grid body that gets a record and is not routed to the CPU, selected or not,
+looks the pair up like a body's and puts it in the split descriptor's `artifacts` (`&[]` when the pair is absent;
+there is no strict-profile requirement for it, and half a pair is the same error as for a body, and counts as absent
+in export mode). Record schema 5 is schema 4's grammar plus a required `split_of` (the 16-hex key of the body; its
+record always has `requires` and `variant`, empty for a plain body); manifest schema 4 is schema 3's grammar plus an
+optional `split_of` on the split's entry, written exactly when some entry has one, so a crate with no grid GPU kernel
+keeps the bytes it had. The split's entry has the body's module, name and entry point and no `variants` list, a body
+has at most one split, and the variant checks and lists ignore split entries. `cargo gust` reads record schemas 1 to 6
+and manifest schemas 1 to 4; `split_of` under an older schema is refused (an unknown key in a manifest). The host runs a
+`split` only when it has the macro's shape (`split_variant_matches`: the kernel's parameters and then the hidden
+uniform, the same entry point and workgroup size, no variant of its own, no artifact or WGSL artifacts only) and the
+build has a shader source for it (`split_variant_has_a_shader_source`); the graph, the indirect path and the deprecated
+one-shot functions do not use it.
 `max_buffer_size` is checked only by the fallible buffer functions (`try_create_typed_buffer`,
 `create_zeroed_buffer`, `GpuVec`); `create_typed_buffer` is infallible and never checks it. Indirect
 workgroup counts are written by the GPU and cannot
@@ -397,10 +453,16 @@ drops the least recently returned idle buffers past an idle cap of 1 GiB by defa
 the vector, and every binding exposes the logical bytes only. A recycled buffer is cleared in a submission of its own
 before it is handed out as zeroed, and a buffer with a mapping pending is never put back. `PoolStats` reports the
 hand-outs, the returns and the idle bytes. `DeviceHandle` is the shared handle that `default_device()` returns, opened
-with `DeviceOptions` (`#[non_exhaustive]`; `DeviceOptions::default()` and `with_backends`, `with_adapter`, `with_limits`
-and `with_features`; `features` asks for `float32-filterable` when the adapter offers it on native and for nothing on
-`wasm32`; slice mx.t2); `set_default_options` applies to the first `default_device()` and is
-`Error::DefaultDeviceOpened` after that.
+with `DeviceOptions` (`#[non_exhaustive]`; `DeviceOptions::default()` and `with_backends`, `with_adapter`, `with_limits`,
+`with_storage_buffers` (off by default, m14.lim-a) and `with_features`; `features` asks for `float32-filterable` when
+the adapter offers it on native and for nothing on `wasm32`; slice mx.t2); `set_default_options` applies to the first `default_device()` and is
+`Error::DefaultDeviceOpened` after that. A renderer that presents from the device GUST runs on opens the device itself,
+in its own `wgpu::Instance`, with the features and limits of `DeviceOptions::device_request` (which the open also uses,
+so there is one source of truth; `crates/gust-wgpu/src/headless/adopt.rs`), and hands it over with
+`HeadlessDevice::adopt` (m14.devshare.1, D247, D248). `set_default_device` installs the shared handle as the default
+device (a handle that lacks a capability of the build is `Error::DefaultDeviceCapability`), and `gust_wgpu::wgpu`
+re-exports the wgpu the handles come from. The window example `examples/window-share` is a workspace of its own,
+built only by `cargo xtask check-window-example`.
 
 ### `gust-algo`
 
@@ -411,7 +473,7 @@ and `exclusive` prefix sums of a `GpuVec<u32>` in plain `+`, up to the device's 
 set flags through the exclusive scan and a scatter, and `gather_u32`, `gather_i32` and `gather_f32` by those indices; no
 readback anywhere, so the indices and the gathers are as long as the flags, zero from the count on; a generic gather
 of structs waits for M9 and is a user kernel until then). The kernels are ordinary GUST kernels in
-`tests/fixtures/reduce.rs`, `tests/fixtures/scan.rs` and `tests/fixtures/compact.rs` (one `#[gust::gpu]` module each,
+`tests/fixtures/reduce.rs`, `tests/fixtures/scan.rs` and `tests/fixtures/compact.rs` (one `#[gust::gpu_module]` module each,
 included as `kernels`, `scan_kernels` and `compact_kernels` and compiled at run time through the `slang-runtime`
 feature; the crate ships no precompiled artifact), and the host code only picks the schedule, takes one pooled
 `GpuVec` per level and submits the dispatches in one `dispatch_batch`.
@@ -444,7 +506,7 @@ kernel's descriptor has `workgroup_size` `[1, 1, 1]`. `gust::PIXEL_ROW_WIDTH` (8
 (2^26) sit beside `Shape` in `descriptor.rs`. The shape is not part of the content key: the stage is already in the
 clean Slang text, so one body under two shapes gives two keys. Schema 3 is schema 2's grammar plus an optional `shape` (`grid` or `pixel`; absent means `grid`) and an
 optional `source` (a record with one is read like schema 1, one without like schema 2). The macro writes it only for a
-kernel whose shape is not `grid`: a `#[gpu]` grid kernel keeps schema 1 and a `par_for!` grid kernel keeps schema 2,
+kernel whose shape is not `grid`: a `#[gpu_module]` grid kernel keeps schema 1 and a `par_for!` grid kernel keeps schema 2,
 byte for byte. A reader of schemas 1 and 2 refuses a schema 3 record, and a `shape` in a record that says schema 1 or
 2 is an error. The manifest (`gust-artifacts/manifest.json`) is schema 1 while every kernel is a grid kernel (no
 `shape` key anywhere; `cargo gust init` writes it) and schema 2 once one is not: then every kernel entry carries
@@ -452,7 +514,39 @@ byte for byte. A reader of schemas 1 and 2 refuses a schema 3 record, and a `sha
 (M8, D139) is schema 2's grammar plus a `variants` list on the entry of a kernel that has a variant or needs a
 capability (one `{key, requires, variant}` item per body, sorted by key); it is written exactly when some entry has
 `variants`, so a crate without variants keeps the bytes it had, and a reader of schemas 1 and 2 refuses it. The record
-of a body is schema 4 (below), and `cargo gust` reads record schemas 1 to 4 and manifest schemas 1 to 3.
+of a body is schema 4 (below), the record of a split is schema 5 and its manifest entry makes the manifest schema 4
+(`split_of`: see the split variant above), and `cargo gust` reads record schemas 1 to 6 and manifest schemas 1 to 4.
+
+Fusion reach and `cargo gust fusion` (m14.pfsibS). The macro has a pure, syntactic analysis of a `gpu_batch!` block
+(`gust-macros/src/fusion.rs`): per stage and per buffer it reads whether the body reaches the buffer not at all
+(`none`), only at the invocation's own index (`own`), or at an index it cannot show is the own one (`any`), for reads and
+for writes, and from those it classifies each pair of stages as a chain, siblings, a reorder or blocked, with the
+hazards (read after write, write after read, write after write), the binding cap of 8 and the same-launch-shape rule.
+The reach of a stage's storage parameter is the optional `reach` key `{"read", "write"}` of record schema 6. A reader
+refuses the key by name in a record of schema 1 to 5, on a parameter that is not a storage buffer and with a value other
+than `none`, `own` or `any`, and refuses a schema 6 record that has no `reach` at all; `split_of` is optional under
+schema 6, since the record of a batch stage is a schema 6 record whether or not it is a split. Records of one key with equal text
+may differ in `reach`. The macro never rewrites a record: the first stage of a key writes it, and a later stage whose
+`reach` is larger in some direction adds `<key>.<16 hex digits>.reach.json` (a record of the same key, the digits a hash
+of its reach), so parallel expansions cannot lose each other's update. `cargo gust` joins those files into the record when
+it reads the directory, and `dedupe` joins the records of one key, both per parameter by name and per direction to the
+more conservative reading, so the result does not depend on the order of the stages or the records. `reach` is not part of the manifest or of any file `build` writes:
+the same records with and without it give the same artifacts and manifest.
+
+`cargo gust fusion [-p <crate>] [--manifest-path <path>] [--all-targets]` runs the collect step of `build` and `check`
+once (adding `--all-targets` when asked, so tests, examples and benches count). In export mode the macro writes one
+report file per batch beside the records, `<package>.fusion/<16 hex digits>.json`; the file is internal to the macro and
+`cargo gust fusion` and has no promised schema. The directory is not under `<package>/`,
+so `build` and `check` read exactly the records they read without it. The command prints one block per batch and a
+totals table, removes the record root as the other commands do, and exits with 0: it is a report, not a gate. The
+wording of the blocks and the layout of the totals may change and are not for parsing; there is no `--json`. A block
+also has, after its pair and grouping lines, one `scatter` line per scatter target the macro read a scatter stage of
+("distinct by declaration; checked on the twin only") and one `deferred` line per deferred target the macro read a
+writer of (m14.d1sync; a writer it could not read leaves its target out): the rule, whether it can be pending when a frame ends,
+each sync the builder places with the stage it precedes (same frame or next) and "separate" (the fold of a sync into a
+reader is held, D298), and the dispatches those syncs add per frame. The places are the macro's replay of the builder's
+rule; when another stage of the block could not be read, the line says the places are decided when the block runs. A batch
+with neither kind of target has no such line.
 
 Textures (slices mx.t1 to mx.t3, D64, D90, D92). `gust::texture` names no wgpu type (D02). It holds the formats
 (`Format`, nine variants, tied to the Rust type of one texel by the sealed marker types `R32Uint` to `Rgba32Float`),
@@ -613,7 +707,7 @@ rustc proves the signatures equal with a const that makes the two functions the 
 Since m8.r1 the macro sets each descriptor's `target` from the module's route (`Target::Cpu` for a module routed to the
 CPU and for the `cpu` profile, `Target::Gpu` otherwise), and a module with no route tag expands as it did before
 routing. `gust-compute-macros` declares the `toml` crate (1.x, `std` and `parse` only) for the reader of
-`[package.metadata.gust]` (m8.a: `profiles`, `limits`, `routes`) that every `#[gpu]` expansion and every `par_for!`
+`[package.metadata.gust]` (m8.a: `profiles`, `limits`, `routes`) that every `#[gpu_module]` expansion and every `par_for!`
 expansion uses.
 
 ## Struct ABI
@@ -628,7 +722,8 @@ named-field structs therefore receive `repr(C)`, `Clone`, `Copy`, and a generate
   alignment implies, but a `GpuPod` type is only the padding-free subset, so no uninitialised byte is uploaded.
 - `Std140V1` (M6) for `Uniform<T>` and `ConstantBuffer<T>`: `StorageV2` with structs rounded up to a multiple of 16 and
   no 2x2 matrix. The macro marks a struct a uniform reaches `#[repr(C, align(16))]` and const-asserts the offsets;
-  padding is explicit, written by the user as fields (E0208, E0209), and the same struct cannot also be a storage
+  GUST inserts padding only into a struct marked `#[pad]` (D239); anywhere else it is explicit, written by the user as
+  fields (E0208, E0209), and the same struct cannot also be a storage
   element (E0207).
 
 3-wide vectors and `Mat3` are locals, helper parameters and results only: no buffer element, storage field or uniform
@@ -692,9 +787,10 @@ adds a note naming an outdated helper when the stage argument fails. The private
 (reached through `cached_kernel`) calls both on every pipeline-cache miss and refuses
 to build the pipeline on any error; the WGSL it feeds to wgpu is the helper's
 artifact, so the executed shader and the reflected layout come from one compilation.
-The cache key is descriptor identity (`&'static` source and parameter slices plus
-entry point), so a descriptor whose contract differs from a cached one produces a
-different key, misses, and is checked before it can run (see
+The cache key is an address alias over a content key (entry point, source, parameters,
+shape, workgroup size, `requires` and artifact, compared in full), so a descriptor whose
+contract differs from a cached one produces a different key, misses, and is checked
+before it can run, and two copies of one descriptor are one entry (see
 `crates/gust-wgpu/tests/reflection.rs`). The helper's SPIR-V is byte-identical
 to `slang::compile_spirv`; its WGSL differs from `slang::compile_wgsl` only in line
 endings.
@@ -734,7 +830,7 @@ dependency tracking beyond the content key remain future work.
 
 ## CPU comparison policy
 
-Independent CPU reference code lives outside `#[gpu]` modules. GPU authoring types are
+Independent CPU reference code lives outside `#[gpu_module]` modules. GPU authoring types are
 Rust shadows for Slang concepts, and the shadow body is not the oracle for them (D04,
 D26).
 
@@ -760,7 +856,7 @@ The test devices in the `gust::dispatch` unit tests exist only to exercise the t
 call surface: the recording mock mirrors a GPU backend and never runs a kernel body,
 and the CPU side is the real `gust::cpu::CpuDevice` (since m3.b), on which those tests
 run hand-written test bodies through the same `Call`. The recording mock is not a CPU
-runtime for `#[gpu]` shadow bodies. The macro-emitted CPU twin (the `Run<K, N>` impl for
+runtime for `#[gpu_module]` shadow bodies. The macro-emitted CPU twin (the `Run<K, N>` impl for
 `CpuDevice`) exists under `cfg(test)` of the defining crate, under `--cfg gust_dual`, and
 in every build under `GUST_PROFILE=cpu`. A GPU production build (`native`, `web`) never
 has it.
@@ -968,7 +1064,8 @@ recorded in D18. The `loops` fixture locks the Slang, both targets compile, and 
 real-GPU test matches an independent host reference (closed forms where possible) at
 workgroup boundaries, including a body that shrinks its own end bound.
 
-Atomics are statement-only calls on a direct `&mut buffer[index]` element of a
+Atomics are statement calls (the old value of `atomic_add` or `atomic_exchange` may also be the initializer of a `let`, m11.fetch, m14.xchg; the others
+return no value) on a direct `&mut buffer[index]` element of a
 `RWStructuredBuffer<u32>` or `RWStructuredBuffer<i32>` (T10). `u32` accepts
 `atomic_add`, `atomic_min`, `atomic_max`, `atomic_exchange`, and
 `atomic_compare_exchange`; `i32` accepts all of them except min and max. A buffer used

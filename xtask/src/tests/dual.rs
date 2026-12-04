@@ -5,10 +5,12 @@ use std::{
 };
 
 use super::{
-    DUAL_DIR, DUAL_RUSTFLAGS, DUAL_TESTS, DualKind, DualMode, DualStep, RUSTFLAGS_VARIABLES,
-    dual_command, dual_dir_under, dual_problems, dual_run_steps, dual_steps, dual_steps_for,
-    explain_check, parse_dual_args, parse_twin_match, refuse_preset_rustflags,
-    rustflags_config_files, target_rustflags_variables, tests_not_ok, twin_run_problems,
+    DUAL_DIR, DUAL_RUSTFLAGS, DUAL_TESTS, DUAL_VERBOSE_VARIABLE, DualKind, DualMode, DualStep,
+    RUSTFLAGS_VARIABLES, compile_lines, dirty_lines, dirty_report, dual_command, dual_command_with,
+    dual_dir_under, dual_problems, dual_run_steps, dual_steps, dual_steps_for, dual_verbose,
+    explain_check, finished_lines, missing_finished_problem, parse_dual_args, parse_twin_match,
+    precompiled_dual_steps, refuse_preset_rustflags, run_status_lines, rustflags_config_files,
+    target_rustflags_variables, tests_not_ok, twin_run_problems,
 };
 use crate::{
     ui::parse_expected,
@@ -148,19 +150,26 @@ fn the_spawned_child_has_no_rustflags_variable_but_the_cfg_on_the_cfg_steps() {
             ("E3", false),
             ("E4-routed", false),
             ("E4-control", false),
+            ("build-vector-add", true),
+            ("build-polynomial", true),
+            ("build-vector-add-no-cfg", false),
             ("run-vector-add", true),
             ("run-polynomial", true),
             ("run-vector-add-no-cfg", false),
         ]
     );
     let os = |text: &str| OsString::from(text);
-    // Every step, cfg or not, removes all three variables (absent, not inherited) ...
+    // Every step, cfg or not, removes the three rustflags variables (absent, not inherited) and sets cargo's quiet and
+    // verbose terminal settings to false (which overrides a cargo config file too) ...
     let removed = |name: &str| (os(name), None);
+    let off = |name: &str| (os(name), Some(os("false")));
     // ... and builds the workspace under the `dev` profile whatever the parent has (R4.2).
     let profile = (os("GUST_PROFILE"), Some(os("dev")));
     let without_cfg = vec![
         removed("CARGO_BUILD_RUSTFLAGS"),
         removed("CARGO_ENCODED_RUSTFLAGS"),
+        off("CARGO_TERM_QUIET"),
+        off("CARGO_TERM_VERBOSE"),
         profile.clone(),
         removed("RUSTFLAGS"),
     ];
@@ -171,6 +180,8 @@ fn the_spawned_child_has_no_rustflags_variable_but_the_cfg_on_the_cfg_steps() {
             os("CARGO_ENCODED_RUSTFLAGS"),
             Some(os("--cfg\u{1f}gust_dual")),
         ),
+        off("CARGO_TERM_QUIET"),
+        off("CARGO_TERM_VERBOSE"),
         profile,
         removed("RUSTFLAGS"),
     ];
@@ -184,7 +195,7 @@ fn the_spawned_child_has_no_rustflags_variable_but_the_cfg_on_the_cfg_steps() {
         if step.id == "E4-routed" {
             // The route variable of E4 is the one addition, and it sorts between the profile and RUSTFLAGS.
             let mut routed = without_cfg.clone();
-            routed.insert(3, (os("GUST_ROUTE__kernel_lib__physics"), Some(os("cpu"))));
+            routed.insert(5, (os("GUST_ROUTE__kernel_lib__physics"), Some(os("cpu"))));
             assert_eq!(envs, routed, "{}", step.id);
             continue;
         }
@@ -359,6 +370,18 @@ fn the_argument_lists_are_exactly_these() {
                 "json",
             ]),
         ),
+        (
+            "build-vector-add",
+            owned(&["build", "--locked", "-p", "vector-add"]),
+        ),
+        (
+            "build-polynomial",
+            owned(&["build", "--locked", "-p", "polynomial"]),
+        ),
+        (
+            "build-vector-add-no-cfg",
+            owned(&["build", "--locked", "-p", "vector-add"]),
+        ),
     ];
     let actual: Vec<(&str, Vec<String>)> = dual_steps("TARGET")
         .into_iter()
@@ -443,6 +466,9 @@ fn the_check_only_mode_has_no_example_run_and_the_full_mode_adds_them_last() {
             "E3",
             "E4-routed",
             "E4-control",
+            "build-vector-add",
+            "build-polynomial",
+            "build-vector-add-no-cfg",
         ]
     );
     let mut full = check_only.clone();
@@ -509,10 +535,18 @@ fn the_dual_build_has_its_own_target_directory_under_the_normal_one() {
             continue;
         }
         assert_eq!(pairs.len(), 1, "{}", step.id);
-        assert_eq!(pairs[0][1], "/cache/target/dual", "{}", step.id);
+        assert_eq!(
+            pairs[0][1],
+            format!("/cache/target/dual{}", step.state_suffix()),
+            "{}",
+            step.id
+        );
         // The shown command line names a placeholder, never the directory itself.
         assert!(
-            step.shown().contains("--target-dir <target>/dual"),
+            step.shown().contains(&format!(
+                "--target-dir <target>/dual{}",
+                step.state_suffix()
+            )),
             "{}",
             step.id
         );
@@ -545,6 +579,9 @@ fn the_steps_run_in_the_order_fmt_build_clippy_e1_e2_e3_and_e2_is_judged_by_its_
             "E3",
             "E4-routed",
             "E4-control",
+            "build-vector-add",
+            "build-polynomial",
+            "build-vector-add-no-cfg",
         ]
     );
     assert_eq!(step("fmt").kind, DualKind::Build);
@@ -599,20 +636,131 @@ fn the_steps_run_in_the_order_fmt_build_clippy_e1_e2_e3_and_e2_is_judged_by_its_
 }
 
 #[test]
-fn only_check_only_or_no_argument_is_accepted() {
+fn only_check_only_runs_only_or_no_argument_is_accepted() {
     assert_eq!(parse_dual_args(&[]), Ok(DualMode::Full));
     assert_eq!(
         parse_dual_args(&owned(&["--check-only"])),
         Ok(DualMode::CheckOnly)
     );
+    assert_eq!(
+        parse_dual_args(&owned(&["--runs-only"])),
+        Ok(DualMode::RunsOnly)
+    );
     for bad in [
         owned(&["--check"]),
         owned(&["check-only"]),
         owned(&["--check-only", "--check-only"]),
+        owned(&["--runs-only", "--runs-only"]),
         owned(&["--check-only", "x"]),
     ] {
         assert!(parse_dual_args(&bad).is_err(), "{bad:?}");
     }
+}
+
+#[test]
+fn check_only_together_with_runs_only_is_refused_by_name() {
+    for args in [
+        owned(&["--check-only", "--runs-only"]),
+        owned(&["--runs-only", "--check-only"]),
+    ] {
+        let error = parse_dual_args(&args).unwrap_err();
+        assert!(
+            error.contains("--check-only")
+                && error.contains("--runs-only")
+                && error.contains("exclude"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn runs_only_selects_exactly_the_run_steps_and_both_modes_together_are_the_full_list() {
+    let ids = |mode| -> Vec<&'static str> {
+        dual_steps_for(mode, "TARGET")
+            .iter()
+            .map(|step| step.id)
+            .collect()
+    };
+    assert_eq!(
+        ids(DualMode::RunsOnly),
+        ["run-vector-add", "run-polynomial", "run-vector-add-no-cfg"]
+    );
+    let mut both = ids(DualMode::CheckOnly);
+    both.extend(ids(DualMode::RunsOnly));
+    assert_eq!(both, ids(DualMode::Full));
+    // Whole steps, not only ids: the same states and directories as the full run.
+    let mut whole = dual_steps_for(DualMode::CheckOnly, "TARGET");
+    whole.extend(dual_steps_for(DualMode::RunsOnly, "TARGET"));
+    assert_eq!(whole, dual_steps_for(DualMode::Full, "TARGET"));
+    for step in dual_steps_for(DualMode::RunsOnly, "TARGET") {
+        assert!(matches!(step.kind, DualKind::Runs { .. }), "{}", step.id);
+    }
+}
+
+#[test]
+fn each_run_step_has_a_build_step_in_exactly_its_state_directory_and_flags() {
+    for (build, run) in [
+        ("build-vector-add", "run-vector-add"),
+        ("build-polynomial", "run-polynomial"),
+        ("build-vector-add-no-cfg", "run-vector-add-no-cfg"),
+    ] {
+        let (build, run) = (step(build), step(run));
+        assert_eq!(build.cfg, run.cfg, "{}", build.id);
+        assert_eq!(build.profile, run.profile, "{}", build.id);
+        assert_eq!(build.env(), run.env(), "{}", build.id);
+        // The same arguments but the subcommand.
+        assert_eq!(build.args[0], "build", "{}", build.id);
+        assert_eq!(run.args[0], "run", "{}", run.id);
+        assert_eq!(build.args[1..], run.args[1..], "{}", build.id);
+    }
+}
+
+#[test]
+fn each_state_builds_in_its_own_directory_and_no_two_states_share_one() {
+    let directory = |step: &DualStep| -> Option<String> {
+        let at = step.args.iter().position(|arg| arg == "--target-dir")?;
+        Some(step.args[at + 1].clone())
+    };
+    let mut steps = dual_steps_for(DualMode::Full, "TARGET");
+    steps.extend(precompiled_dual_steps("TARGET"));
+    // (cfg, profile) of a step -> its directory; both must determine each other.
+    let mut states: Vec<((bool, Option<&str>), String)> = Vec::new();
+    for step in &steps {
+        let Some(directory) = directory(step) else {
+            // `fmt` and `E5-tree` build nothing.
+            assert!(matches!(step.id, "fmt" | "E5-tree"), "{}", step.id);
+            continue;
+        };
+        let expected = match (step.cfg, step.profile) {
+            (true, None) => "TARGET",
+            (false, None) => "TARGET-nocfg",
+            (true, Some("native")) => "TARGET-native",
+            other => panic!("{}: unexpected state {other:?}", step.id),
+        };
+        assert_eq!(directory, expected, "{}", step.id);
+        let state = (step.cfg, step.profile);
+        match states.iter().find(|(known, _)| *known == state) {
+            Some((_, known)) => assert_eq!(*known, directory, "{}", step.id),
+            None => {
+                assert!(
+                    states.iter().all(|(_, other)| *other != directory),
+                    "{}: {directory} is shared by two states",
+                    step.id
+                );
+                states.push((state, directory));
+            }
+        }
+    }
+    assert_eq!(states.len(), 3);
+    // The run steps share the states of the check steps, so a `--check-only` run leaves them warm.
+    assert_eq!(
+        step("run-vector-add").state_suffix(),
+        step("build").state_suffix()
+    );
+    assert_eq!(
+        step("run-vector-add-no-cfg").state_suffix(),
+        step("E3").state_suffix()
+    );
 }
 
 #[test]
@@ -1170,4 +1318,249 @@ fn ci_runs_check_dual_check_only_in_the_unit_job() {
     );
     // One step, in the unit job only, and never the GPU mode (the runner has none).
     assert_eq!(ci.matches("check-dual").count(), 1, "{ci}");
+}
+
+// ---- the cargo lines `--runs-only` prints ----
+
+const COLD_STDERR: &str = "   Compiling gust-compute v0.1.0 (/work/crates/gust-compute)\n   Compiling vector-add v0.1.0 (/work/examples/vector-add)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.21s\n     Running `target/dual/debug/vector-add`\n";
+const WARM_STDERR: &str = "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.31s\n     Running `target/dual/debug/vector-add`\n";
+
+#[test]
+fn compile_lines_finds_plain_and_indented_compiling_lines() {
+    assert_eq!(
+        compile_lines(COLD_STDERR),
+        [
+            "Compiling gust-compute v0.1.0 (/work/crates/gust-compute)",
+            "Compiling vector-add v0.1.0 (/work/examples/vector-add)",
+        ]
+    );
+    assert_eq!(
+        compile_lines("\t   Compiling gust-compute v0.1.0 (path)\r\n"),
+        ["Compiling gust-compute v0.1.0 (path)"]
+    );
+}
+
+#[test]
+fn run_status_lines_are_found_through_colors() {
+    let coloured = "\u{1b}[1m\u{1b}[92m   Compiling\u{1b}[0m gust-compute v0.1.0 (path)\n\u{1b}[1m\u{1b}[92m    Finished\u{1b}[0m `dev` profile in 1.00s\n";
+    assert_eq!(
+        run_status_lines(coloured),
+        [
+            "Compiling gust-compute v0.1.0 (path)",
+            "Finished `dev` profile in 1.00s"
+        ]
+    );
+}
+
+#[test]
+fn run_status_lines_are_the_compiling_lines_then_the_finished_line() {
+    assert_eq!(
+        run_status_lines(COLD_STDERR),
+        [
+            "Compiling gust-compute v0.1.0 (/work/crates/gust-compute)",
+            "Compiling vector-add v0.1.0 (/work/examples/vector-add)",
+            "Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.21s",
+        ]
+    );
+    assert!(run_status_lines("").is_empty());
+}
+
+#[test]
+fn warm_build_has_a_finished_line_and_no_compiling_line() {
+    assert!(compile_lines(WARM_STDERR).is_empty());
+    assert_eq!(finished_lines(WARM_STDERR).len(), 1);
+    assert!(missing_finished_problem("run-x", &run_status_lines(WARM_STDERR)).is_none());
+}
+
+#[test]
+fn coloured_stderr_with_a_finished_line_is_accepted() {
+    let coloured = "\u{1b}[1m\u{1b}[92m    Finished\u{1b}[0m `dev` profile in 1.00s\n";
+    assert!(missing_finished_problem("run-x", &run_status_lines(coloured)).is_none());
+}
+
+#[test]
+fn stderr_without_a_finished_line_is_refused() {
+    let lines = run_status_lines("     Running `target/dual/debug/vector-add`\n");
+    let problem =
+        missing_finished_problem("run-x", &lines).expect("no Finished line must be refused");
+    assert!(
+        problem.contains("run-x") && problem.contains("no `Finished` line"),
+        "{problem}"
+    );
+    assert!(!problem.contains("CARGO_TERM_QUIET set?"), "{problem}");
+    assert!(missing_finished_problem("run-x", &[]).is_some());
+}
+
+#[test]
+fn compiling_in_the_middle_of_a_line_is_not_counted() {
+    let text = "warning: Compiling is slow here\n  = note: see Compiling notes\n    Finished `dev` profile in 0.1s\n";
+    assert!(compile_lines(text).is_empty());
+}
+
+#[test]
+fn lines_after_cargos_running_line_are_the_examples_own() {
+    let text = "    Finished `dev` profile in 0.1s\n     Running `target/dual/debug/vector-add`\nCompiling the shader\nFinished the frame\n";
+    assert!(compile_lines(text).is_empty());
+    assert_eq!(finished_lines(text), ["Finished `dev` profile in 0.1s"]);
+    // An example's `Finished` line alone does not satisfy the step.
+    assert!(
+        missing_finished_problem(
+            "run-x",
+            &run_status_lines("     Running `target/dual/debug/vector-add`\nFinished the frame\n")
+        )
+        .is_some()
+    );
+}
+
+// ---- the verbose switch (a measurement aid, off by default) ----
+
+/// The environment changes of the real `Command` of `step`, sorted, with a removed variable as `(key, None)`.
+fn envs_of(command: &std::process::Command) -> Vec<(OsString, Option<OsString>)> {
+    let mut envs: Vec<(OsString, Option<OsString>)> = command
+        .get_envs()
+        .map(|(key, value)| (key.to_owned(), value.map(ToOwned::to_owned)))
+        .collect();
+    envs.sort();
+    envs
+}
+
+#[test]
+fn the_verbose_switch_is_on_only_for_exactly_one() {
+    assert_eq!(DUAL_VERBOSE_VARIABLE, "GUST_DUAL_VERBOSE");
+    assert!(!dual_verbose(environment(&[])));
+    assert!(dual_verbose(environment(&[(DUAL_VERBOSE_VARIABLE, "1")])));
+    for other in ["", "0", "true", "11", " 1", "1 ", "yes"] {
+        assert!(
+            !dual_verbose(environment(&[(DUAL_VERBOSE_VARIABLE, other)])),
+            "{other:?}"
+        );
+    }
+}
+
+#[test]
+fn the_verbose_switch_changes_only_cargo_term_verbose_and_never_on_runs_or_tree_steps() {
+    let mut all = steps();
+    all.extend(precompiled_dual_steps("TARGET"));
+    assert!(
+        all.iter()
+            .any(|step| matches!(step.kind, DualKind::Runs { .. }))
+    );
+    assert!(all.iter().any(|step| step.kind == DualKind::Tree));
+    let os = |text: &str| OsString::from(text);
+    for step in &all {
+        let off = envs_of(&dual_command(Path::new("ROOT"), step));
+        // Unset (and any other value of the variable): the command is the one of before the switch existed.
+        assert_eq!(
+            off,
+            envs_of(&dual_command_with(Path::new("ROOT"), step, false))
+        );
+        assert!(
+            off.contains(&(os("CARGO_TERM_VERBOSE"), Some(os("false")))),
+            "{}",
+            step.id
+        );
+        let on = envs_of(&dual_command_with(Path::new("ROOT"), step, true));
+        let quiet_kind = matches!(step.kind, DualKind::Runs { .. } | DualKind::Tree);
+        if quiet_kind {
+            assert_eq!(on, off, "{}", step.id);
+            continue;
+        }
+        let expected: Vec<_> = off
+            .iter()
+            .map(|(key, value)| {
+                if key == "CARGO_TERM_VERBOSE" {
+                    (key.clone(), Some(os("true")))
+                } else {
+                    (key.clone(), value.clone())
+                }
+            })
+            .collect();
+        assert_eq!(on, expected, "{}", step.id);
+        // Quiet stays false, so cargo still prints its status lines.
+        assert!(
+            on.contains(&(os("CARGO_TERM_QUIET"), Some(os("false")))),
+            "{}",
+            step.id
+        );
+    }
+}
+
+const VERBOSE_COLD_STDERR: &str = "       Dirty gust-compute v0.1.0 (/work/crates/gust-compute): the file `src/lib.rs` has changed (1700000003s, 3s after last build at 1700000000s)\n   Compiling gust-compute v0.1.0 (/work/crates/gust-compute)\n     Running `rustc --crate-name gust_compute --edition=2024 src/lib.rs`\n       Fresh libc v0.2.150\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.21s\n     Running `target/dual/debug/vector-add`\n";
+const VERBOSE_WARM_STDERR: &str = "       Fresh libc v0.2.150\n       Fresh gust-compute v0.1.0 (/work/crates/gust-compute)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.31s\n     Running `target/dual/debug/vector-add`\n";
+
+#[test]
+fn run_status_lines_of_a_warm_verbose_stderr_keep_the_finished_line() {
+    // Fresh and Dirty lines are neither Compiling nor Finished lines: nothing changes meaning.
+    assert!(compile_lines(VERBOSE_WARM_STDERR).is_empty());
+    assert_eq!(
+        run_status_lines(VERBOSE_WARM_STDERR),
+        ["Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.31s"]
+    );
+    assert!(missing_finished_problem("run-x", &run_status_lines(VERBOSE_WARM_STDERR)).is_none());
+}
+
+#[test]
+fn run_status_lines_of_a_verbose_compile_lose_the_finished_line_so_runs_steps_stay_quiet() {
+    // A verbose cargo prints a `Running` line for every rustc call before its `Finished` line, and the extraction stops
+    // at the first `Running` line (the example's own output follows the last): the `Finished` line is lost and the
+    // step is refused. That is why `Runs` steps never get CARGO_TERM_VERBOSE=true (the test above).
+    assert_eq!(
+        run_status_lines(VERBOSE_COLD_STDERR),
+        ["Compiling gust-compute v0.1.0 (/work/crates/gust-compute)"]
+    );
+    assert!(finished_lines(VERBOSE_COLD_STDERR).is_empty());
+    assert!(missing_finished_problem("run-x", &run_status_lines(VERBOSE_COLD_STDERR)).is_some());
+}
+
+#[test]
+fn dirty_lines_are_found_among_running_fresh_and_compiling_lines_through_colors() {
+    assert_eq!(
+        dirty_lines(VERBOSE_COLD_STDERR),
+        [
+            "Dirty gust-compute v0.1.0 (/work/crates/gust-compute): the file `src/lib.rs` has changed (1700000003s, 3s after last build at 1700000000s)"
+        ]
+    );
+    assert!(dirty_lines(VERBOSE_WARM_STDERR).is_empty());
+    assert!(dirty_lines("").is_empty());
+    let coloured = "\u{1b}[1m\u{1b}[33m       Dirty\u{1b}[0m a v0.1.0: the dependency b was rebuilt\n    Fresh b v0.1.0\n";
+    assert_eq!(
+        dirty_lines(coloured),
+        ["Dirty a v0.1.0: the dependency b was rebuilt"]
+    );
+    assert!(dirty_lines("warning: Dirty laundry\n").is_empty());
+}
+
+#[test]
+fn only_the_capturing_steps_print_dirty_lines_and_only_under_the_switch() {
+    let mut all = steps();
+    all.extend(precompiled_dual_steps("TARGET"));
+    let capturing =
+        |step: &DualStep| matches!(step.kind, DualKind::Fails { .. } | DualKind::Routed { .. });
+    assert!(all.iter().any(capturing));
+    assert!(all.iter().any(|step| !capturing(step)));
+    for step in &all {
+        // Off: nothing, whatever cargo printed.
+        assert!(
+            dirty_report(step, false, VERBOSE_COLD_STDERR.as_bytes()).is_empty(),
+            "{}",
+            step.id
+        );
+        let on = dirty_report(step, true, VERBOSE_COLD_STDERR.as_bytes());
+        if capturing(step) {
+            assert_eq!(
+                on,
+                [format!(
+                    "  check-dual {}: Dirty gust-compute v0.1.0 (/work/crates/gust-compute): the file `src/lib.rs` has changed (1700000003s, 3s after last build at 1700000000s)",
+                    step.id
+                )],
+                "{}",
+                step.id
+            );
+            // Nothing to report from a warm run.
+            assert!(dirty_report(step, true, VERBOSE_WARM_STDERR.as_bytes()).is_empty());
+        } else {
+            // The others show their stderr whole (or stay quiet), so nothing is printed twice.
+            assert!(on.is_empty(), "{}", step.id);
+        }
+    }
 }

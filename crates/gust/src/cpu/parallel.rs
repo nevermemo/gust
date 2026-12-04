@@ -1,6 +1,6 @@
 //! Parallel CPU execution of the generated map kernels (M7, D119, slice m7.c). Macro support.
 //!
-//! Under `GUST_PROFILE=cpu` the map generator (`#[gpu]` on a free function) emits a CPU-only chunk body,
+//! Under `GUST_PROFILE=cpu` the map generator (`#[gpu_fn]` on a free function) emits a CPU-only chunk body,
 //! `__gust_map_cpu_chunk`: the function over the element indexes `lo..hi`, reading every input as a whole-length slice
 //! at the global index and writing only `chunk[i - lo]`, the invocation's own element. [`run_map_chunked`] runs that
 //! body over disjoint pieces of the output (`chunks_mut` under `std::thread::scope`), so the result is the one a
@@ -240,6 +240,20 @@ where
     read::<T>(binding, parameter)
 }
 
+/// The all-zero element of a buffer type, the one `MapHost::zeroed` fills a buffer with. The generated map of a tuple
+/// result builds its one run of tuples from one of each (the parts of a tuple are not a buffer together). It uses the
+/// device the call already has, so no device id is taken.
+///
+/// # Panics
+///
+/// Never in practice: it asks the CPU device for a buffer of one element.
+#[must_use]
+pub fn zero<T: GpuPod>(device: &CpuDevice) -> T {
+    let buffer = <CpuDevice as crate::map::MapHost>::zeroed::<T>(device, 1)
+        .expect("a one-element buffer on the CPU device");
+    buffer.read()[0]
+}
+
 /// Compile-time proof that the kernel `K` carries the generator's own-index stamp (`gust::map::OwnIndex`): the
 /// chunked execution is defined for stamped kernels only, and the generated map names its kernel here.
 pub fn require_own_index<K: crate::map::OwnIndex>() {}
@@ -298,5 +312,25 @@ mod tests {
         let mut out = vec![0u32; 1000];
         run_map_chunked_gated(&mut out, 4, fill, &|_| Ok(())).unwrap();
         assert!(out.iter().enumerate().all(|(i, v)| *v == i as u32 + 1));
+    }
+
+    /// A run of tuples of zero elements is a valid output for the chunked runner, and the pieces write whole tuples.
+    #[test]
+    fn a_run_of_tuples_is_filled_piece_by_piece() {
+        let device = CpuDevice::new();
+        let mut out: Vec<(u32, f32)> = vec![(zero::<u32>(&device), zero::<f32>(&device)); 1000];
+        assert!(out.iter().all(|(a, b)| *a == 0 && b.to_bits() == 0));
+        run_map_chunked(&mut out, 4, |lo, hi, piece, current| {
+            for i in lo..hi {
+                current.set(i);
+                piece[(i - lo) as usize] = (i, i as f32);
+            }
+        })
+        .unwrap();
+        assert!(
+            out.iter()
+                .enumerate()
+                .all(|(i, (a, b))| *a == i as u32 && *b == i as f32)
+        );
     }
 }

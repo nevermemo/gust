@@ -6,10 +6,16 @@ members = [
     "crates/cargo-gust",
     "crates/gust-algo",
     "examples/atomic-counter",
+    "examples/cell-bins",
+    "examples/buffer-handoff",
     "examples/component-pool",
+    "examples/field-relax",
+    "examples/hash-rng",
     "examples/map-chain",
+    "examples/mc-histogram",
     "examples/polynomial",
     "examples/particle-step",
+    "examples/polar-transform",
     "examples/shape-bench",
     "examples/signal-pipeline",
     "examples/staged-graph",
@@ -17,7 +23,14 @@ members = [
     "examples/texture-threshold",
     "examples/typed-pipeline",
     "examples/vector-add",
+    "examples/walker-steer",
+    "examples/walker-transport",
+    "examples/walker-life",
+    "examples/event-drain",
+    "examples/task-basics",
+    "examples/batch-basics",
     "examples/web-vector-add",
+    "examples/web-batch-frames",
     "xtask",
 ]
 default-members = ["examples/vector-add"]
@@ -53,3 +66,18 @@ wgpu = { version = "30.0.1", default-features = false, features = ["std", "vulka
 # it, as `gust` may in its own sources, never warns.
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(gust_dual)', 'cfg(gust_profile, values("dev", "native", "web", "cpu"))'] }
+
+# m13.profile: line tables only (file:line in backtraces stays, variable-level debug info goes) so debug builds link and
+# load faster. Measured with rust-lld below: the incremental macro-edit gate got 25-31 % faster.
+[profile.dev]
+debug = "line-tables-only"
+
+# m14.optlvl: the host-side work of the gust-algo tests (reference sums and fills over 2^24-2^26 elements) runs as
+# debug Rust, which dominates their run time. Optimising only this package roughly halves that run, and every rebuild
+# of its test targets costs only a few seconds more. `gust-compute-wgpu` is left out on purpose: its test targets are
+# many, and rebuilding them optimised costs more than the run time saved. Cargo's dev profile sets `overflow-checks =
+# true` and `debug-assertions = true` as their own settings, and a package override that sets only `opt-level` leaves
+# both on, so `debug_assert!` and integer-overflow panics stay on. (Cargo still prints `unoptimized` in its `Finished`
+# line; it describes the root profile.)
+[profile.dev.package.gust-algo]
+opt-level = 3

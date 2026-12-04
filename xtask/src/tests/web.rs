@@ -706,14 +706,51 @@ fn all_five_committed_copies_of_the_precompiled_artifact_are_byte_copies_of_the_
         .filter(|name| name != "manifest.json")
         .collect();
     artifact_files.sort();
+    // The split's key is the `key` of the manifest entry that carries `split_of`; the body's is what `split_of` names.
+    let manifest = fs::read_to_string(source.join("manifest.json")).unwrap();
+    let mut last_key = None;
+    let mut split_key = None;
+    let mut body_key = None;
+    for line in manifest.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix("\"key\": \"") {
+            last_key = rest.split('"').next().map(str::to_owned);
+        } else if let Some(rest) = line.strip_prefix("\"split_of\": \"") {
+            body_key = rest.split('"').next().map(str::to_owned);
+            split_key = last_key.clone();
+        }
+    }
+    let (split_key, body_key) = (
+        split_key.expect("the kernels fixture manifest has a split entry"),
+        body_key.expect("the kernels fixture manifest has a split_of"),
+    );
+    // The body's pair and its split's pair (D209); every file of both is copied byte for byte below.
     assert_eq!(
         artifact_files.len(),
-        2,
-        "the kernels fixture holds one WGSL and one reflection file: {artifact_files:?}"
+        4,
+        "the kernels fixture holds a WGSL and a reflection file for the body and for its split: {artifact_files:?}"
     );
     for copy in ARTIFACT_COPIES {
         for name in &artifact_files {
             let path = root.join(copy).join(name);
+            // The split's pair (D209) is blessed with the sets `cargo gust build` writes; the three fixtures below
+            // predate it and hold the body's pair only. Every other copy holds both pairs, byte for byte.
+            let body_only = [
+                "tests/ui/profile-native-no-manifest/gust-artifacts",
+                "crates/gust/tests/fixtures/precompiled",
+                "crates/gust-wgpu/tests/fixtures/precompiled",
+            ]
+            .contains(&copy);
+            if body_only && !name.starts_with(&body_key) {
+                assert!(
+                    name.starts_with(&split_key),
+                    "{name} is neither the body's ({body_key}) nor the split's ({split_key}) file"
+                );
+                assert!(
+                    !path.exists(),
+                    "{copy}/{name}: a body-only fixture holds a split file"
+                );
+                continue;
+            }
             let bytes = fs::read(&path).unwrap_or_else(|error| panic!("{copy}/{name}: {error}"));
             assert!(
                 bytes == fs::read(source.join(name)).unwrap(),
@@ -740,7 +777,7 @@ fn the_web_example_artifacts_are_a_byte_copy_of_the_precompiled_fixtures() {
     };
     let expected = names(&source);
     assert!(!expected.is_empty(), "no artifacts in {}", source.display());
-    // The example may hold more kernels than the fixture (its own `#[gpu] fn`, whose pair `cargo gust build` writes
+    // The example may hold more kernels than the fixture (its own `#[gpu_fn] fn`, whose pair `cargo gust build` writes
     // beside the fixture's): every file of the fixture is there, byte for byte, and the manifest lists at least the
     // fixture's kernel entries, each verbatim in its schema 2 form (manifest.json itself differs by the extra entries,
     // and by the schema: once the example holds a pixel kernel (mx.w) its manifest is schema 2, where every entry
@@ -779,7 +816,13 @@ fn the_web_example_artifacts_are_a_byte_copy_of_the_precompiled_fixtures() {
     // The fixture is schema 1 (no shape keys), the example schema 2 (every entry ends in its "shape"). The fixture's
     // entry in its schema 2 form is the same text plus a grid shape, and it must be there exactly.
     for entry in entries(&source) {
-        let schema_2 = format!("{entry},\n      \"shape\": \"grid\"");
+        // Keys are sorted, so `shape` comes before the `split_of` of a split's entry.
+        let schema_2 = match entry.split_once(",\n      \"split_of\"") {
+            Some((head, tail)) => {
+                format!("{head},\n      \"shape\": \"grid\",\n      \"split_of\"{tail}")
+            }
+            None => format!("{entry},\n      \"shape\": \"grid\""),
+        };
         assert!(
             held.contains(&schema_2),
             "the manifest of the example lacks this kernel entry of the fixture, with \"shape\": \"grid\": {schema_2}"
@@ -801,6 +844,9 @@ fn the_web_example_artifacts_are_a_byte_copy_of_the_precompiled_fixtures() {
         pixel[0]
     );
     for entry in &held {
+        let entry = entry
+            .split_once(",\n      \"split_of\"")
+            .map_or(entry.as_str(), |split| split.0);
         assert!(
             entry.ends_with(",\n      \"shape\": \"grid\"")
                 || entry.ends_with(",\n      \"shape\": \"pixel\""),
@@ -817,15 +863,16 @@ fn the_web_example_artifacts_are_a_byte_copy_of_the_precompiled_fixtures() {
             .1
             .to_owned()
     };
-    let schema_1 = after_kernels(&source);
+    // Both manifests are schema 4 since D209 (an entry has `split_of`), which already covers the shape keys.
+    let fixture_tail = after_kernels(&source);
     assert!(
-        schema_1.contains("\"schema\": 1,"),
-        "the fixture is schema 1: {schema_1}"
+        fixture_tail.contains("\"schema\": 4,"),
+        "the fixture is schema 4: {fixture_tail}"
     );
     assert_eq!(
         after_kernels(&copy),
-        schema_1.replace("\"schema\": 1,", "\"schema\": 2,"),
-        "the schema (2, because an entry is a pixel kernel) and slang fields of the example's manifest differ from the fixture's"
+        fixture_tail,
+        "the schema and slang fields of the example's manifest differ from the fixture's"
     );
 }
 
@@ -853,13 +900,13 @@ fn example_manifest() -> String {
         .replace("\r\n", "\n")
 }
 
-const PAGE_LABEL: &str = "nvidia blackwell | selected vector_add.add_pixel=05f35ef1abaf4118:-:0 vector_add.add=52e85c5f03f72272:-:0 double_add.map_kernel=5f5fc9afb786701a:-:0 | subgroups MissingCapability";
+const PAGE_LABEL: &str = "nvidia blackwell | selected vector_add.add_pixel=05f35ef1abaf4118:-:0 vector_add.add=52e85c5f03f72272:-:0 double_add.map_kernel=5f5fc9afb786701a:-:0 quotient_remainder.map_kernel=9c9d79ee63805fb5:-:0 | split ran | split fallback DeviceLimit | subgroups MissingCapability";
 
 #[test]
 fn the_page_label_is_split_into_the_adapter_and_the_selected_kernels() {
     let (adapter, selected) = split_page_label(PAGE_LABEL).unwrap();
     assert_eq!(adapter, "nvidia blackwell");
-    assert_eq!(selected.len(), 3);
+    assert_eq!(selected.len(), 4);
     assert_eq!(
         (
             selected[1].module.as_str(),
@@ -872,7 +919,7 @@ fn the_page_label_is_split_into_the_adapter_and_the_selected_kernels() {
     );
     // A named variant keeps its name.
     let (_, named) = split_page_label(
-        "a b | selected m.k=0123456789abcdef:fast:1 | subgroups MissingCapability",
+        "a b | selected m.k=0123456789abcdef:fast:1 | split ran | split fallback DeviceLimit | subgroups MissingCapability",
     )
     .unwrap();
     assert_eq!((named[0].variant.as_str(), named[0].requires), ("fast", 1));
@@ -881,33 +928,52 @@ fn the_page_label_is_split_into_the_adapter_and_the_selected_kernels() {
 #[test]
 fn a_page_label_that_proves_less_is_refused() {
     for (label, needle) in [
-        ("nvidia blackwell", "expected 3"),
+        ("nvidia blackwell", "expected 5"),
         (
             "nvidia blackwell | subgroups MissingCapability",
-            "expected 3",
+            "expected 5",
+        ),
+        // The label of the page before m11.web has no split parts.
+        (
+            "nvidia blackwell | selected m.k=0123456789abcdef:-:0 | subgroups MissingCapability",
+            "expected 5",
+        ),
+        // Only one of the two split parts.
+        (
+            "nvidia blackwell | selected m.k=0123456789abcdef:-:0 | split ran | subgroups MissingCapability",
+            "expected 5",
+        ),
+        // Both split parts, but the fallback part says something else or comes first.
+        (
+            "nvidia blackwell | selected m.k=0123456789abcdef:-:0 | split ran | split fallback ran | subgroups MissingCapability",
+            "does not say `split fallback DeviceLimit`",
         ),
         (
-            "nvidia blackwell | selected m.k=0123456789abcdef:-:0 | subgroups fine",
+            "nvidia blackwell | selected m.k=0123456789abcdef:-:0 | split fallback DeviceLimit | split ran | subgroups MissingCapability",
+            "does not say `split ran`",
+        ),
+        (
+            "nvidia blackwell | selected m.k=0123456789abcdef:-:0 | split ran | split fallback DeviceLimit | subgroups fine",
             "does not say",
         ),
         (
-            "nvidia blackwell | chosen m.k=0123456789abcdef:-:0 | subgroups MissingCapability",
+            "nvidia blackwell | chosen m.k=0123456789abcdef:-:0 | split ran | split fallback DeviceLimit | subgroups MissingCapability",
             "no `selected` part",
         ),
         (
-            "nvidia blackwell | selected | subgroups MissingCapability",
+            "nvidia blackwell | selected | split ran | split fallback DeviceLimit | subgroups MissingCapability",
             "selects no kernel",
         ),
         (
-            "nvidia blackwell | selected m.k=0123456789abcdef:0 | subgroups MissingCapability",
+            "nvidia blackwell | selected m.k=0123456789abcdef:0 | split ran | split fallback DeviceLimit | subgroups MissingCapability",
             "is not `<module>.<kernel>",
         ),
         (
-            "nvidia blackwell | selected m.k=0123456789abcdef:-:many | subgroups MissingCapability",
+            "nvidia blackwell | selected m.k=0123456789abcdef:-:many | split ran | split fallback DeviceLimit | subgroups MissingCapability",
             "is not `<module>.<kernel>",
         ),
         (
-            "nvidia blackwell | selected mk=0123456789abcdef:-:0 | subgroups MissingCapability",
+            "nvidia blackwell | selected mk=0123456789abcdef:-:0 | split ran | split fallback DeviceLimit | subgroups MissingCapability",
             "is not `<module>.<kernel>",
         ),
     ] {
@@ -993,7 +1059,7 @@ fn a_variant_key_is_judged_by_the_capabilities_the_manifest_lists_for_it() {
         {"key":"bbbbbbbbbbbbbbbb","module":"m","name":"k"}]}"#;
     let selected = |key: &str, variant: &str, requires: usize| {
         split_page_label(&format!(
-            "a b | selected m.k={key}:{variant}:{requires} | subgroups MissingCapability"
+            "a b | selected m.k={key}:{variant}:{requires} | split ran | split fallback DeviceLimit | subgroups MissingCapability"
         ))
         .unwrap()
         .1
@@ -1008,6 +1074,41 @@ fn a_variant_key_is_judged_by_the_capabilities_the_manifest_lists_for_it() {
         "{problems:?}"
     );
     assert!(!selected_key_problems(&selected("aaaaaaaaaaaaaaaa", "-", 0), "{").is_empty());
+}
+
+/// A kernel's split (schema 4, an entry with `split_of`) is a key the manifest knows but not a body a page may select:
+/// a report that names it is refused, whether or not the kernel has a `variants` list.
+#[test]
+fn a_page_that_selects_the_split_key_of_a_kernel_is_refused() {
+    let selected = |key: &str| {
+        split_page_label(&format!(
+            "a b | selected m.k={key}:-:0 | split ran | split fallback DeviceLimit | subgroups MissingCapability"
+        ))
+        .unwrap()
+        .1
+    };
+    let plain = r#"{"kernels":[
+        {"key":"aaaaaaaaaaaaaaaa","module":"m","name":"k"},
+        {"key":"cccccccccccccccc","module":"m","name":"k","split_of":"aaaaaaaaaaaaaaaa"}]}"#;
+    assert!(selected_key_problems(&selected("aaaaaaaaaaaaaaaa"), plain).is_empty());
+    let problems = selected_key_problems(&selected("cccccccccccccccc"), plain);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("is the kernel's split, not a body"),
+        "{problems:?}"
+    );
+    let with_variants = r#"{"kernels":[
+        {"key":"aaaaaaaaaaaaaaaa","module":"m","name":"k","variants":[
+            {"key":"aaaaaaaaaaaaaaaa","requires":[],"variant":""}]},
+        {"key":"cccccccccccccccc","module":"m","name":"k","split_of":"aaaaaaaaaaaaaaaa"}]}"#;
+    assert!(selected_key_problems(&selected("aaaaaaaaaaaaaaaa"), with_variants).is_empty());
+    let problems = selected_key_problems(&selected("cccccccccccccccc"), with_variants);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("is the kernel's split, not a body")),
+        "{problems:?}"
+    );
 }
 
 // ---- a second page through the same runner (m10.g9) ----
@@ -1048,9 +1149,19 @@ fn a_page_with_its_own_closing_part_is_split_and_any_other_closing_part_is_refus
     assert!(
         super::split_page_label(HELLO_LABEL)
             .unwrap_err()
-            .contains("does not say `subgroups MissingCapability`")
+            .contains("expected 5")
     );
     assert!(super::split_label(HELLO_LABEL, "something else").is_err());
+    // A gallery label does not take the split parts of check-web's page either.
+    let with_split = HELLO_LABEL.replace(
+        " | map_async",
+        " | split ran | split fallback DeviceLimit | map_async",
+    );
+    assert!(
+        super::split_label(&with_split, closing)
+            .unwrap_err()
+            .contains("expected 3")
+    );
     // Two parts only (no closing part) is refused too.
     let short = "nvidia blackwell | selected add.map_kernel=193e4e282d7e14bd:-:0";
     assert!(
@@ -1125,4 +1236,153 @@ fn the_two_pages_name_their_own_files_and_check_web_keeps_its_constants() {
         page.contains(&format!("from \"./{}.js\"", hello.out_name)),
         "{page}"
     );
+}
+
+#[test]
+fn the_batch_page_names_its_own_files_and_closing_part_and_reports_no_selected_kernels() {
+    let batch = &super::WEB_BATCH_FRAMES;
+    assert_eq!(
+        (
+            batch.dir,
+            batch.workspace,
+            batch.package,
+            batch.out_name,
+            batch.manifest,
+            batch.closing,
+            batch.cleared_env.len()
+        ),
+        (
+            "examples/web-batch-frames",
+            "",
+            "web-batch-frames",
+            "web_batch_frames",
+            "",
+            "two frames in flight exact, wide stage refused on 8 and exact on 16",
+            0
+        )
+    );
+    assert_eq!(batch.package.replace('-', "_"), batch.out_name);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let page = fs::read_to_string(root.join(batch.dir).join("index.html")).unwrap();
+    assert!(
+        page.contains(&format!("from \"./{}.js\"", batch.out_name)),
+        "{page}"
+    );
+    // The page's Rust code logs the closing part the runner requires.
+    let source = fs::read_to_string(root.join(batch.dir).join("src/page.rs")).unwrap();
+    assert!(
+        source.contains(&format!("const CLOSING: &str = \"{}\";", batch.closing)),
+        "src/page.rs does not define the closing part `{}`",
+        batch.closing
+    );
+    // The strict `web` build embeds the committed artifacts of the stages: there are some, with their manifest.
+    let artifacts = root.join(batch.dir).join("gust-artifacts");
+    assert!(artifacts.join("manifest.json").is_file());
+    let wgsl = fs::read_dir(&artifacts)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".wgsl")
+        })
+        .count();
+    assert_eq!(
+        wgsl, 22,
+        "a body and a split artifact for each of the eleven kernels (two stages, the counted stage and its args kernel, the struct field read and the struct result, the wide stage of m14.lim-b, and the index stage and the counted struct gather of m14.s2s2 with its args kernel, and the scatter stage of m14.s2sc)"
+    );
+}
+
+#[test]
+fn an_unlisted_page_label_without_infos_is_the_adapter_words_and_the_closing_part_only() {
+    let closing = super::FRAMES_EXACT;
+    assert_eq!(
+        super::split_unlisted_label(
+            "nvidia blackwell | two frames in flight exact, wide stage refused on 8 and exact on 16",
+            &[],
+            closing
+        ),
+        Ok(("nvidia blackwell".to_owned(), String::new()))
+    );
+    for (label, wanted) in [
+        ("nvidia blackwell", "has 1 part(s)"),
+        ("nvidia blackwell | selected a.b=c:-:0 | x", "has 3 part(s)"),
+        (
+            "nvidia blackwell | one frame in flight exact",
+            "does not say",
+        ),
+        (
+            " | two frames in flight exact, wide stage refused on 8 and exact on 16",
+            "names no adapter",
+        ),
+    ] {
+        let error = super::split_unlisted_label(label, &[], closing).unwrap_err();
+        assert!(error.contains(wanted), "{label}: {error}");
+    }
+}
+
+#[test]
+fn an_unlisted_page_label_with_infos_has_a_middle_part_that_is_one_of_them() {
+    let closing = super::FRAMES_EXACT;
+    let infos = super::FRAME_TIME_PARTS;
+    for info in ["frame time read", "frame time absent"] {
+        assert_eq!(
+            super::split_unlisted_label(
+                &format!("amd rdna-3 | {info} | {closing}"),
+                infos,
+                closing
+            ),
+            Ok(("amd rdna-3".to_owned(), info.to_owned())),
+            "{info}"
+        );
+    }
+    for (label, wanted) in [
+        // The part is missing: the two-part label that a page without infos logs.
+        (format!("amd rdna-3 | {closing}"), "has 2 part(s)"),
+        (
+            format!("amd rdna-3 | selected a.b=c:-:0 | {closing}"),
+            "is not one of",
+        ),
+        (format!("amd rdna-3 |  | {closing}"), "is not one of"),
+        (
+            format!("amd rdna-3 | frame time read | frame time read | {closing}"),
+            "has 4 part(s)",
+        ),
+        (
+            "amd rdna-3 | frame time read | one frame in flight exact".to_owned(),
+            "does not say",
+        ),
+        (
+            format!("amd rdna-3 | frame time skipped | {closing}"),
+            "is not one of",
+        ),
+        (
+            format!(" | frame time read | {closing}"),
+            "names no adapter",
+        ),
+    ] {
+        let error = super::split_unlisted_label(&label, infos, closing).unwrap_err();
+        assert!(error.contains(wanted), "{label}: {error}");
+    }
+}
+
+#[test]
+fn only_the_batch_page_names_infos_and_its_source_logs_both_branches() {
+    assert_eq!(
+        super::WEB_BATCH_FRAMES.infos,
+        ["frame time read", "frame time absent"]
+    );
+    assert!(super::WEB_VECTOR_ADD.infos.is_empty());
+    assert!(crate::gallery::WEB_HELLO.infos.is_empty());
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let source =
+        fs::read_to_string(root.join(super::WEB_BATCH_FRAMES.dir).join("src/page.rs")).unwrap();
+    for line in [
+        "const TIME_READ: &str = \"frame time read\";",
+        "const TIME_ABSENT: &str = \"frame time absent\";",
+    ] {
+        assert!(source.contains(line), "src/page.rs lacks `{line}`");
+    }
 }

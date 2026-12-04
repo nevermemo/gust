@@ -3,13 +3,14 @@ use std::fs;
 use super::{
     Expectation, Expected, REEXPORT_DIR, UI_DIR, cargo_args, case_command, discover_cases, judge,
     parse_diagnostics, parse_env, parse_expectation, parse_expected, reexport_args,
-    reexport_command, reexport_problems, reexport_target_dir,
+    reexport_command, reexport_problems, ui_target_dir,
 };
+use crate::ui::{group_command, shared_command};
 use crate::workspace::workspace_root;
 
 const MESSAGE: &str = "`Outside` is not a GUST GPU POD type";
 const NOTE: &str = "an `unsafe impl` written by hand must uphold the layout contract in the safety section of `GpuPod`";
-const LABEL: &str = "declare a plain struct inside the same `#[gpu]` module so that the macro implements `GpuPod` for it; `u32`, `i32` and `f32` already implement it";
+const LABEL: &str = "declare a plain struct inside the same `#[gpu_module]` module so that the macro implements `GpuPod` for it; `u32`, `i32` and `f32` already implement it";
 
 /// The `compiler-message` line of `cargo check --message-format json -p gpupod-missing` on
 /// Windows (probe/d0-json-gpupod-missing.log), trimmed from a real run; the fields the matcher
@@ -19,7 +20,7 @@ const LABEL: &str = "declare a plain struct inside the same `#[gpu]` module so t
 /// is relative to the fixture workspace and uses backslashes, the label sits on the span (not on
 /// a child), the `GpuPod` help and the attribute's note are child messages, and the child spans
 /// name other files and lines.
-const GPUPOD_MISSING_LINE: &str = r#"{"reason":"compiler-message","target":{"kind":["bin"],"crate_types":["bin"],"name":"gpupod-missing"},"message":{"rendered":"error[E0277]: `Outside` is not a GUST GPU POD type\n   --> gpupod-missing\\src\\main.rs:13:65\n","$message_type":"diagnostic","children":[{"children":[],"code":null,"level":"help","message":"the trait `GpuPod` is not implemented for `Outside`","rendered":null,"spans":[{"byte_end":120,"byte_start":106,"column_end":15,"column_start":1,"expansion":null,"file_name":"gpupod-missing\\src\\main.rs","is_primary":true,"label":null,"line_end":6,"line_start":6,"suggested_replacement":null,"suggestion_applicability":null,"text":[]}]},{"children":[],"code":null,"level":"note","message":"an `unsafe impl` written by hand must uphold the layout contract in the safety section of `GpuPod`","rendered":null,"spans":[]},{"children":[],"code":null,"level":"help","message":"the following other types implement trait `GpuPod`","rendered":null,"spans":[{"byte_end":4000,"byte_start":3974,"column_end":27,"column_start":1,"expansion":null,"file_name":"crates\\gust\\src\\abi.rs","is_primary":true,"label":"`f32`","line_end":141,"line_start":141,"suggested_replacement":null,"suggestion_applicability":null,"text":[]}]}],"code":{"code":"E0277","explanation":null},"level":"error","message":"`Outside` is not a GUST GPU POD type","spans":[{"byte_end":459,"byte_start":445,"column_end":79,"column_start":65,"expansion":null,"file_name":"gpupod-missing\\src\\main.rs","is_primary":true,"label":"declare a plain struct inside the same `#[gpu]` module so that the macro implements `GpuPod` for it; `u32`, `i32` and `f32` already implement it","line_end":13,"line_start":13,"suggested_replacement":null,"suggestion_applicability":null,"text":[]}]}}"#;
+const GPUPOD_MISSING_LINE: &str = r#"{"reason":"compiler-message","target":{"kind":["bin"],"crate_types":["bin"],"name":"gpupod-missing"},"message":{"rendered":"error[E0277]: `Outside` is not a GUST GPU POD type\n   --> gpupod-missing\\src\\main.rs:13:65\n","$message_type":"diagnostic","children":[{"children":[],"code":null,"level":"help","message":"the trait `GpuPod` is not implemented for `Outside`","rendered":null,"spans":[{"byte_end":120,"byte_start":106,"column_end":15,"column_start":1,"expansion":null,"file_name":"gpupod-missing\\src\\main.rs","is_primary":true,"label":null,"line_end":6,"line_start":6,"suggested_replacement":null,"suggestion_applicability":null,"text":[]}]},{"children":[],"code":null,"level":"note","message":"an `unsafe impl` written by hand must uphold the layout contract in the safety section of `GpuPod`","rendered":null,"spans":[]},{"children":[],"code":null,"level":"help","message":"the following other types implement trait `GpuPod`","rendered":null,"spans":[{"byte_end":4000,"byte_start":3974,"column_end":27,"column_start":1,"expansion":null,"file_name":"crates\\gust\\src\\abi.rs","is_primary":true,"label":"`f32`","line_end":141,"line_start":141,"suggested_replacement":null,"suggestion_applicability":null,"text":[]}]}],"code":{"code":"E0277","explanation":null},"level":"error","message":"`Outside` is not a GUST GPU POD type","spans":[{"byte_end":459,"byte_start":445,"column_end":79,"column_start":65,"expansion":null,"file_name":"gpupod-missing\\src\\main.rs","is_primary":true,"label":"declare a plain struct inside the same `#[gpu_module]` module so that the macro implements `GpuPod` for it; `u32`, `i32` and `f32` already implement it","line_end":13,"line_start":13,"suggested_replacement":null,"suggestion_applicability":null,"text":[]}]}}"#;
 
 /// A second error of the same crate, trimmed the same way from a run of `gpupod-missing` with
 /// `let _ = undefined_name;` added to `main` (probe/d0-json-second-error.log). rustc printed it
@@ -91,6 +92,7 @@ fn expected(code: &str, file: &str, line: u64, messages: &[&str], labels: &[&str
         line,
         messages: messages.iter().map(|text| (*text).to_owned()).collect(),
         labels: labels.iter().map(|text| (*text).to_owned()).collect(),
+        errors: 1,
     }
 }
 
@@ -799,11 +801,13 @@ fn the_repository_fixtures_are_a_workspace_of_their_own_and_every_crate_is_liste
             "kernel-missing/src/main.rs",
             10,
             &["`u32` is not a GUST kernel handle"],
-            &["pass the zero-sized handle that `#[gpu]` generates for a `#[kernel]` function"],
+            &[
+                "pass the zero-sized handle that `#[gpu_module]` generates for a `#[kernel]` function"
+            ],
         ))
     );
     assert_eq!(find("gpupod-present").expectation, Expectation::Compiles);
-    // The two const layout fixtures: one E0080 reported at the `#[gust::gpu]` line (line 17), pinned by message.
+    // The two const layout fixtures: one E0080 reported at the `#[gust::gpu_module]` line (line 17), pinned by message.
     assert_eq!(
         find("layout-outside-field").expectation,
         fails(expected(
@@ -835,7 +839,7 @@ fn the_repository_fixtures_are_a_workspace_of_their_own_and_every_crate_is_liste
 /// The `compiler-message` line of `cargo check --message-format json -p layout-outside-field`
 /// (probe/d2-fixture.log), trimmed from a real run on Windows. A `const` panic that a macro generated
 /// is reported at core's `panic.rs`, not in the user's file: the primary span is there and the user's
-/// `#[gust::gpu]` line is only the call site of its expansion chain. Cut: `package_id`,
+/// `#[gust::gpu_module]` line is only the call site of its expansion chain. Cut: `package_id`,
 /// `manifest_path`, `explanation`, `def_site_span`s, byte offsets, columns and `text`. Changed: the
 /// machine path of `panic.rs` is replaced by the `/rustc/<hash>` form that rustc prints with
 /// remapped paths. Kept: `file_name` of the call sites is relative to the fixture workspace with
@@ -1566,7 +1570,7 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
             "gust: unknown capability `gpu` in GUST_PROFILE `native+gpu`; use subgroups"
         ])
     );
-    // A malformed `[package.metadata.gust]` is GUST-E0753 at the `#[gpu]` module; the fixture sets no variable.
+    // A malformed `[package.metadata.gust]` is GUST-E0753 at the `#[gpu_module]` module; the fixture sets no variable.
     let malformed = find("profile-manifest-malformed");
     assert!(malformed.env.is_empty(), "{:?}", malformed.env);
     assert!(
@@ -1654,6 +1658,14 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
         (
             "limits-invocations",
             "max_compute_invocations_per_workgroup",
+        ),
+        (
+            "limits-map-storage-buffers",
+            "max_storage_buffers_per_shader_stage",
+        ),
+        (
+            "limits-par-for-storage-buffers",
+            "max_storage_buffers_per_shader_stage",
         ),
         ("limits-samplers", "max_samplers_per_shader_stage"),
         (
@@ -1783,13 +1795,79 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
     assert_eq!(
         with_env,
         [
+            "batch-atomic-compound",
+            "batch-atomic-element",
+            "batch-atomic-exchange",
+            "batch-atomic-ok",
+            "batch-atomic-on-deferred",
+            "batch-atomic-outside",
+            "batch-atomic-read",
+            "batch-atomic-store",
+            "batch-atomic-two-d",
+            "batch-atomic-unused",
+            "batch-atomic-with-scatter",
+            "batch-body",
+            "batch-bool",
+            "batch-count-2d",
+            "batch-count-foreign",
+            "batch-count-handle",
+            "batch-count-outside",
+            "batch-defer-form",
+            "batch-defer-ok",
+            "batch-defer-store-twice",
+            "batch-defer-use",
+            "batch-enum-copy-mismatch",
+            "batch-enum-element-ok",
+            "batch-enum-in-place",
+            "batch-enum-missing-derive",
+            "batch-enum-no-zero",
+            "batch-enum-ok",
+            "batch-enum-op-operand",
+            "batch-enum-renamed",
+            "batch-enum-same-name",
+            "batch-form",
+            "batch-no-enum-ok",
+            "batch-op-crate",
+            "batch-op-form",
+            "batch-scatter-atomic",
+            "batch-scatter-field",
+            "batch-scatter-loop",
+            "batch-scatter-module",
+            "batch-scatter-ok",
+            "batch-scatter-on-deferred",
+            "batch-scatter-outside",
+            "batch-scatter-read",
+            "batch-scatter-two-d",
+            "batch-scatter-two-stores",
+            "batch-scatter-unstored",
+            "batch-scope",
+            "batch-struct-atomic-field",
+            "batch-struct-columns-limit",
+            "batch-struct-compact-operand",
+            "batch-struct-copy-mismatch",
+            "batch-struct-count",
+            "batch-struct-missing-derive",
+            "batch-struct-module",
+            "batch-struct-ok",
+            "batch-struct-op-operand",
+            "batch-struct-other-crate",
+            "debug-without-assertions",
+            "gpu-assert-batch",
+            "gpu-assert-budget",
+            "gpu-assert-ok",
+            "gpu-assert-par-for",
+            "gpu-assert-task",
             "map-bool-for-u32",
             "map-ok",
+            "map-struct-bool-field",
+            "map-struct-ok",
+            "map-tuple-ok",
             "map-u32-for-bool",
             "missing-docs-fn-ok",
             "par-for-binding",
             "par-for-body-error",
             "par-for-bool-buffer",
+            "par-for-enum-binding",
             "par-for-form",
             "par-for-ok",
             "par-for-reserved-name",
@@ -1807,6 +1885,11 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
             "profile-unknown",
             "profile-unknown-capability",
             "subgroup-ok",
+            "task-capture",
+            "task-form",
+            "task-in-place-read",
+            "task-index-rank",
+            "task-write",
             "typed-call-cpu-target",
             "typed-call-routed-cpu",
             "typed-call-routed-cpu-profile-gpu",
@@ -1820,7 +1903,7 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
 /// The fixture crates under tests/ui, by name. `discover_cases` takes whatever directories exist, so
 /// deleting a fixture (with its `members` entry) would leave `check-ui` green; this list is the pin.
 /// Adding or removing a fixture changes it deliberately, in the same change as the fixture.
-const PINNED_FIXTURES: [&str; 249] = [
+const PINNED_FIXTURES: [&str; 368] = [
     "array-barrier",
     "array-buffer-len",
     "array-const-len",
@@ -1843,12 +1926,71 @@ const PINNED_FIXTURES: [&str; 249] = [
     "array-usize-param",
     "array-vec3-field",
     "array-zero-len",
+    "atomic-exchange-ok",
+    "atomic-fetch-ok",
+    "atomic-value-refused",
     "barrier-in-helper",
     "barrier-in-if",
     "barrier-in-nested-for",
     "barrier-in-while",
     "barrier-kernel-no-cpu-strategy",
     "barrier-ok",
+    "batch-atomic-compound",
+    "batch-atomic-element",
+    "batch-atomic-exchange",
+    "batch-atomic-ok",
+    "batch-atomic-on-deferred",
+    "batch-atomic-outside",
+    "batch-atomic-read",
+    "batch-atomic-store",
+    "batch-atomic-two-d",
+    "batch-atomic-unused",
+    "batch-atomic-with-scatter",
+    "batch-body",
+    "batch-bool",
+    "batch-count-2d",
+    "batch-count-foreign",
+    "batch-count-handle",
+    "batch-count-outside",
+    "batch-defer-form",
+    "batch-defer-ok",
+    "batch-defer-store-twice",
+    "batch-defer-use",
+    "batch-enum-copy-mismatch",
+    "batch-enum-element-ok",
+    "batch-enum-in-place",
+    "batch-enum-missing-derive",
+    "batch-enum-no-zero",
+    "batch-enum-ok",
+    "batch-enum-op-operand",
+    "batch-enum-renamed",
+    "batch-enum-same-name",
+    "batch-form",
+    "batch-no-enum-ok",
+    "batch-op-crate",
+    "batch-op-form",
+    "batch-scatter-atomic",
+    "batch-scatter-field",
+    "batch-scatter-loop",
+    "batch-scatter-module",
+    "batch-scatter-ok",
+    "batch-scatter-on-deferred",
+    "batch-scatter-outside",
+    "batch-scatter-read",
+    "batch-scatter-two-d",
+    "batch-scatter-two-stores",
+    "batch-scatter-unstored",
+    "batch-scope",
+    "batch-struct-atomic-field",
+    "batch-struct-columns-limit",
+    "batch-struct-compact-operand",
+    "batch-struct-copy-mismatch",
+    "batch-struct-count",
+    "batch-struct-missing-derive",
+    "batch-struct-module",
+    "batch-struct-ok",
+    "batch-struct-op-operand",
+    "batch-struct-other-crate",
     "break-in-barrier-loop",
     "closure-barrier",
     "closure-move",
@@ -1856,12 +1998,16 @@ const PINNED_FIXTURES: [&str; 249] = [
     "closure-reserved-name",
     "closure-untyped",
     "closure-value",
+    "column-group-ok",
+    "column-group-refused",
     "continue-in-barrier-loop",
+    "debug-without-assertions",
     "enum-cast-type",
     "enum-data-variant",
     "enum-discriminant",
     "enum-in-buffer",
     "enum-in-field",
+    "enum-in-uniform",
     "enum-no-partialeq",
     "enum-ok",
     "for-bound-closure",
@@ -1869,6 +2015,9 @@ const PINNED_FIXTURES: [&str; 249] = [
     "generic-arith",
     "generic-barrier",
     "generic-kernel",
+    "generic-kernel-bound",
+    "generic-kernel-instance-naming",
+    "generic-kernel-instances",
     "generic-ok",
     "generic-recursion",
     "generic-std-bound",
@@ -1876,9 +2025,35 @@ const PINNED_FIXTURES: [&str; 249] = [
     "generic-trait-method",
     "generic-turbofish",
     "generic-unbounded",
+    "gpu-assert-batch",
+    "gpu-assert-budget",
+    "gpu-assert-form",
+    "gpu-assert-in-helper",
+    "gpu-assert-ok",
+    "gpu-assert-par-for",
+    "gpu-assert-task",
+    "gpu-enum-data-variant",
+    "gpu-enum-discriminant",
+    "gpu-enum-generic",
+    "gpu-enum-ok",
+    "gpu-enum-repr-missing",
+    "gpu-enum-repr-other",
+    "gpu-struct-alias",
+    "gpu-struct-array-field",
+    "gpu-struct-enum-field",
+    "gpu-struct-forbid-unsafe",
+    "gpu-struct-generic",
+    "gpu-struct-nested",
+    "gpu-struct-ok",
+    "gpu-struct-padding",
+    "gpu-struct-repr-missing",
+    "gpu-struct-tuple-field",
+    "gpu-struct-vec3",
     "gpupod-missing",
     "gpupod-present",
     "headless-cpu-kernel",
+    "item-gpu-fn-on-mod",
+    "item-gpu-module-on-fn",
     "kernel-cpu-bad-value",
     "kernel-cpu-duplicate",
     "kernel-cpu-lockstep",
@@ -1888,7 +2063,9 @@ const PINNED_FIXTURES: [&str; 249] = [
     "layout-outside-field",
     "limits-at-floor",
     "limits-invocations",
+    "limits-map-storage-buffers",
     "limits-not-portable",
+    "limits-par-for-storage-buffers",
     "limits-sampled-textures",
     "limits-samplers",
     "limits-storage-buffers",
@@ -1905,7 +2082,12 @@ const PINNED_FIXTURES: [&str; 249] = [
     "map-nested",
     "map-ok",
     "map-signature",
+    "map-struct-bool-field",
+    "map-struct-ok",
+    "map-struct-outside",
     "map-three-wide",
+    "map-tuple-ok",
+    "map-tuple-refused",
     "map-u32-for-bool",
     "match-break-in-arm",
     "match-guard",
@@ -1918,6 +2100,8 @@ const PINNED_FIXTURES: [&str; 249] = [
     "match-value-position",
     "match-value-tail",
     "match-value-untyped",
+    "math-ok",
+    "math-refused",
     "method-impl-foreign",
     "method-mut-ok",
     "method-mut-on-rvalue",
@@ -1933,9 +2117,18 @@ const PINNED_FIXTURES: [&str; 249] = [
     "missing-docs-fn-dev-ok",
     "missing-docs-fn-ok",
     "missing-docs-mod-ok",
+    "pad-args",
+    "pad-new-clash",
+    "pad-non-struct",
+    "pad-ok",
+    "pad-storage-only",
+    "pad-tuple-struct",
+    "pad-unmarked",
+    "pad-unreached",
     "par-for-binding",
     "par-for-body-error",
     "par-for-bool-buffer",
+    "par-for-enum-binding",
     "par-for-form",
     "par-for-ok",
     "par-for-reserved-name",
@@ -1955,6 +2148,10 @@ const PINNED_FIXTURES: [&str; 249] = [
     "profile-unknown",
     "profile-unknown-capability",
     "question-mark-in-barrier-kernel",
+    "refused-keeps-data-enum",
+    "refused-keeps-element",
+    "refused-keeps-own-impl",
+    "refused-keeps-uniform",
     "reserved-gust-prefix",
     "return-in-barrier-kernel",
     "shape-cpu-pin",
@@ -1992,6 +2189,11 @@ const PINNED_FIXTURES: [&str; 249] = [
     "subgroup-under-and",
     "subgroup-workgroup-size",
     "subgroup-workgroup-size-overflow",
+    "task-capture",
+    "task-form",
+    "task-in-place-read",
+    "task-index-rank",
+    "task-write",
     "texture-as-value",
     "texture-bad-format",
     "texture-method",
@@ -2155,25 +2357,40 @@ fn the_reexport_fixture_has_no_direct_dependency_on_gust() {
 }
 
 #[test]
-fn the_reexport_check_shares_the_cases_target_directory_unless_cargo_is_told_one() {
-    // Without it a run in a clean checkout would leave an untracked `tests/reexport/target` (the Unit job of CI sets
-    // no `CARGO_TARGET_DIR`).
+fn every_check_ui_child_builds_in_the_ui_directory_of_the_target_directory() {
+    // The fixtures build `crates/gust` under other `GUST_PROFILE` values; in the main target that flips the
+    // fingerprint of its build script for the next dev build.
+    let root = std::path::Path::new("ROOT");
     assert_eq!(
-        reexport_target_dir(None).as_deref(),
-        Some("tests/ui/target")
+        ui_target_dir(root, None),
+        std::path::Path::new("ROOT").join("target").join("ui")
     );
     assert_eq!(
-        reexport_target_dir(Some(std::ffi::OsStr::new(""))).as_deref(),
-        Some("tests/ui/target")
+        ui_target_dir(root, Some(std::ffi::OsStr::new(""))),
+        std::path::Path::new("ROOT").join("target").join("ui")
     );
-    assert_eq!(reexport_target_dir(Some(std::ffi::OsStr::new("/t"))), None);
-    let command = reexport_command(std::path::Path::new("ROOT"));
-    let args: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
-    let has_directory = args.iter().any(|arg| arg == "--target-dir");
     assert_eq!(
-        has_directory,
-        std::env::var_os("CARGO_TARGET_DIR").is_none_or(|value| value.is_empty())
+        ui_target_dir(root, Some(std::ffi::OsStr::new("/t"))),
+        std::path::Path::new("/t").join("ui")
     );
+    let wanted = ui_target_dir(root, std::env::var_os("CARGO_TARGET_DIR").as_deref());
+    let target_of = |command: &std::process::Command| {
+        let values: Vec<_> = command
+            .get_envs()
+            .filter(|(name, _)| *name == "CARGO_TARGET_DIR")
+            .map(|(_, value)| value.map(std::path::PathBuf::from))
+            .collect();
+        assert_eq!(values.len(), 1, "{values:?}");
+        values[0].clone()
+    };
+    for command in [
+        reexport_command(root),
+        case_command(root, "gpupod-missing", &[]),
+        group_command(root, &["a", "b"], &[]),
+        shared_command(root, &["a"]),
+    ] {
+        assert_eq!(target_of(&command), Some(wanted.clone()));
+    }
     let ignore = fs::read_to_string(
         workspace_root()
             .unwrap()
@@ -2182,4 +2399,64 @@ fn the_reexport_check_shares_the_cases_target_directory_unless_cargo_is_told_one
     )
     .unwrap();
     assert!(ignore.lines().any(|line| line == "/target/"), "{ignore}");
+}
+
+#[test]
+fn an_errors_count_lets_the_keys_hold_for_one_of_several_errors() {
+    let mut wanted = macro_expected();
+    wanted.errors = 2;
+    let other = MACRO_ERROR_LINE
+        .replace("\"line_start\":7", "\"line_start\":9")
+        .replace("\"line_end\":7", "\"line_end\":9");
+    // One of the two satisfies the keys, whichever comes first.
+    assert_eq!(
+        run_macro_all(&wanted, &[&other, MACRO_ERROR_LINE]),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        run_macro_all(&wanted, &[MACRO_ERROR_LINE, &other]),
+        Vec::<String>::new()
+    );
+    // None does, or the count is not the one the file names.
+    assert!(run_macro_all(&wanted, &[&other, &other])[0].contains("does not satisfy"));
+    assert!(
+        run_macro_all(&wanted, &[MACRO_ERROR_LINE])[0]
+            .contains("describes 2 errors, but rustc reported 1 errors")
+    );
+    // Without the key, a second error is still refused.
+    assert!(
+        run_macro_all(&macro_expected(), &[MACRO_ERROR_LINE, &other])[0]
+            .contains("describes one error, but rustc reported 2 errors")
+    );
+}
+
+fn run_macro_all(wanted: &Expected, lines: &[&str]) -> Vec<String> {
+    judge(
+        "kernel-cpu-bad-value",
+        "kernel-cpu-bad-value",
+        &fails(wanted.clone()),
+        false,
+        &cargo_stdout(lines),
+        "",
+    )
+}
+
+#[test]
+fn the_errors_key_is_a_number_above_one_and_appears_once() {
+    let base = "code: E0277\nfile: a/src/main.rs\nline: 3\n";
+    assert_eq!(
+        parse_expected(&format!("{base}errors: 2\n"))
+            .unwrap()
+            .errors,
+        2
+    );
+    assert_eq!(parse_expected(base).unwrap().errors, 1);
+    for bad in [
+        "errors: 1",
+        "errors: 0",
+        "errors: two",
+        "errors: 2\nerrors: 3",
+    ] {
+        assert!(parse_expected(&format!("{base}{bad}\n")).is_err(), "{bad}");
+    }
 }

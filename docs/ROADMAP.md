@@ -15,8 +15,8 @@ detail lives in [NEXT_TASKS](development/NEXT_TASKS.md) and task contracts in
   (see [VALIDATION](development/VALIDATION.md)).
 - Change the order or content of milestones only with an owner decision recorded in
   DECISIONS.
-- No kill rules are attached for now (owner, 2026-10-23); scope is reviewed at
-  milestone boundaries instead.
+- Milestones carry no kill rules (owner, 2026-10-23); scope is reviewed at milestone
+  boundaries instead. Spikes do carry kill rules since D227 (owner, 2026-11-22).
 
 ## Direction
 
@@ -32,6 +32,57 @@ framework, and Hurricane, the game engine (destination in
 [ENGINE_HURRICANE](ENGINE_HURRICANE.md)). Their scope is defined when GUST is ready.
 
 ## Now and next
+
+Updated 2026-12-04 (D337, D338). This section is the current state; the paragraphs under "Milestone notes" below
+it are history, kept as they were written.
+
+**Where GUST is.** M14's API surface, group (2) of D242, has landed: the D237 rename, `gpu_task!` and `gpu_batch!`
+with frames and tickets (D243, D244), device sharing for a renderer (D247) and `encode_batch` (D251), `#[pad]`
+(D239), the runtime fixes of D223, `map` over structs and with multiple outputs (D221), and D240's debugging minimum
+up to `gpu_assert!` (D313; an asserting kernel must be the one dispatch of its submission, so neither a batch nor a
+frame of several dispatches in one `encode_batch` can use it). Later rulings, most of them by the owner's proxy from
+D258 on, added more: generic kernels (D312), column groups (D314), deferred writes (D298), the `fuse` options (D299,
+D305, D316, D332) and the unchecked route (D339).
+
+Landed is not stable. Breeze uses part of the surface, on the raw tier: `#[gpu_module]` kernels, `dispatch_batch` and
+`encode_batch`, device adoption, generic kernels and column groups. The batch tier and the additions after group (2)
+have no Breeze call site, and Breeze's spikes pin GUST commits from before them. The outside sanity check of
+2026-12-04 read "proceed with fixes" (D338): the surface part of M14 closes as landed, not stable, once its fixes are
+done.
+
+**Hardware.** The Radeon 890M is away. Merge gates run on the RTX 5090 and lavapipe. M13 and M14 close on the RTX
+5090 plus lavapipe without waiting for the 890M (D341); everything that still owes an 890M run is on one standing list
+in STATUS, run when the 890M is back. The `GpuRoute` suite runs nightly and at milestone closes, not in merge gates
+(D342).
+
+**Owner's answers of 2026-12-04.** GUST does not build the D230 prototype; refining the API for its users belongs to
+the Breeze session and the owner (D343). Building goes on while the review of proxy-added API waits for Breeze: every
+public item the proxy added is listed as provisional in STATUS, and new things are added rather than existing
+signatures changed (D344). Gradients have no CPU twin; they are checked against finite differences on the host
+(D346). M11 is retired; no release without the owner's word stays as a plain rule (D347). Work lands on `main` from
+2026-12-04: `dev` is merged into `main` once, and lanes merge into `main` through the same gates afterwards (D348).
+
+**Performance track (D273).** Done: bind groups reused across a batch (D325), timestamp objects made lazily, one
+compute pass per batch, sibling fusion as an opt-in with `fuse(auto);` as a written option (D299 to D310),
+producer-consumer chains with the store kept (D316) and elided (D332), the unchecked route for trusted kernels, and
+the cost of CPU-equivalent float semantics (D326). The default stays unfused; details are in the milestone notes.
+
+**Next, in order.**
+
+1. The sanity check's fixes (D338): the owner confirms or reverses each row of a digest of the rulings on public
+   surface since D258; one docs slice gives the batch tier its own place in the guide, the `gpu_batch!` rustdoc and
+   the README.
+2. The owner's group (3), in this order (D345): the winning binning operation of the sort spike in `gust-algo`
+   (D235); the option that lets GUST buffers serve directly as vertex, index and indirect-draw buffers (D229); a pair
+   of buffers that swap each frame (D232); 16-bit texture formats such as R16Float and Rgba16Float (D232, Breeze gap
+   G4); the compiler support autodiff needs, the loop limit and division marks (D245, D246).
+3. Breeze's open gaps unblocked by D344: indirect dispatch into a caller's encoder on the raw tier, and `gpu_assert!`
+   in a frame of several dispatches; host overhead per batch stays open.
+4. M13's close (D249) with `check-full` on the RTX 5090 plus lavapipe (D341).
+
+DX20 ownership splits stopped on 2026-12-04 (D337). Merges that change no behaviour are gated together.
+
+## Milestone notes
 
 **Done: M7, GPU concepts in Rust** (closed 2026-11-04, D126; plan adopted 2026-11-02, owner-delegated).
 Its runtime prerequisites are done (m7.a0, merge `bcb4da4`: device options, adapter limits, fallible buffers,
@@ -69,10 +120,89 @@ merge `2f96e69`) answer the two sanity checks: `cargo gust` exports the profile 
 kernel refuses a build whose profile differs, `check-full` runs the subgroup Gpu suite, and the two subgroup forms
 that had run nowhere ran on the RTX 5090 and lavapipe. M8 is closed (D153).
 
-**Now: M11, realignment** (from 2026-11-17, D198). The owner's joint review of the whole project: the review pack
+**M13, tidy, then M14, the API surface** (the plan of D242, 2026-11-22; where it stands is in Now and next), inside M11's design phase. M13 finishes the build and test speed work and the cleanup: the difftest cache, a quiet-machine rerun of the merged test binary, the Slang 2026.22.1 pin if its spike says GO, the remaining duplication and split candidates, and a close with `check-full` on both adapters after the M13 sanity check. M14 then settles the surface that Breeze and Hurricane code will use: `#[pad]` (D239), the runtime fixes of D223, `map` with structs and multiple outputs (D221), D240's debugging minimum; D243 puts the D237 rename first and the stage and batch surface (`gpu_task!`, `gpu_batch!`) second. Everything else in the old M14 list waits. Done in M13 so far: the rulings records, every example's GPU tests gated per adapter, SEMANTICS and DIAGNOSTICS consolidated (D241 keeps their size), shared helpers in the proc macro and the runtime tests, the Slang emitter split, `check-cfg`, `check-ui` from one shared cargo call, budget-kit in `bench/`, faster dev builds (line tables, `rust-lld` on Windows MSVC), and the trail-step record.
+
+**M14 performance track** (owner request, 2026-11-26, D273), from the comparison of GUST with hand-written kernels
+([BENCHMARKS](BENCHMARKS.md), outcome D, D188). Speed work comes first in the lane order, so these items take lanes
+ahead of the rest of M14, in this order:
+
+1. **Bind groups reused across the passes of a batch (pf.bg): closed (D325).** Built as m14.pfbg2: consecutive
+   dispatches of a batch that run the same kernel over the same resources share one bind group, inside
+   `dispatch_batch`, which stays (D244); the batch frame path prepares each stage's bind group once at build. No
+   GPU-time gain on W1 1M on the RTX 5090 (three seeds; host medians 5 to 11 % lower, a side reading); not
+   measured on the Radeon 890M. A frame-path row for outcome D's cells and further reuse ideas are parked (D325).
+2. **How GUST opens the device (pf.dev): done.** The spike pf.dev2 (quiet window qw2, RTX 5090, W1 1M) found
+   the gain in the timed path only: creating the timestamp objects after the data buffers (D282). m14.lazyts
+   makes them at the first timed batch instead of at open (merged); its follow-up reading did not hold its floor,
+   so nothing more is concluded and no further runs are ordered.
+3. **One compute pass per batch (pf.onepass), then fusion of batch stages (pf.fuse).** Quiet window qw2 showed that
+   recording a batch's dispatches in one compute pass recovers most of what fused kernels gain at small sizes, so
+   pf.onepass comes first, and fusion is measured against one pass, not against a pass per dispatch. Fusion's own value
+   is at the sizes where memory traffic dominates. It comes in two kinds, each with its own pre-registered kill rule on
+   both adapters at small and large sizes:
+   - *Producer-consumer chains:* a stage fused with the stage that reads its output, so the consumer takes the value
+     from a register instead of reloading it. The output is still stored while the caller or another stage can read it.
+   - *Sibling fusion with shared reads:* stages that do not depend on each other run as one kernel. The gain at large
+     sizes comes from inputs they share, read once instead of once per stage, as in an ECS frame whose systems read the
+     same component columns. Siblings with disjoint inputs move the same bytes either way, so a hand-written spike
+     measures a shared-input and a disjoint-input case apart before any sibling code generation.
+   Both are legal only when every read of a buffer written inside the group is at the reader's own index; neighbour
+   reads, reductions, gathers and scans end a group. Staged: legality diagnostics for both kinds, then two-stage fusion
+   (one kind at a time), then full groups with reordering. It also needs the CPU twin's equivalence, the content hash
+   and D251's one submission per frame. Macro-time fusion comes first; its legality diagnostics are also the metadata
+   that runtime fusion (After the first release) needs.
+   State: the legality facts are merged, and sibling fusion, first step, is merged as an opt-in (`fuse(on)`, D299).
+   Measured gain 25 to 32 % of GPU time for light shared-input pairs at 2^22 rows and above (on the RTX 5090 from
+   2^24; 2^22 there reads between 0.89 and 1.01 across windows), nothing at 1000 rows, and named losses for heavy
+   pairs at 1024 rows and for one row pair at 2^20 rows on the RTX 5090. The "pf.sib default"
+   spike read "scaling" (D300): a heavy pair at small sizes loses more the heavier its bodies are, so the default
+   stays off until a size guard at build is designed (L). The guard is built as the written option `fuse(auto);`
+   (D305, D306). Its closing series, RTX 5090 half, read FAIL on host time at 2^20 rows with every GPU claim held
+   (D307): `fuse(auto);` stays opt-in and the default (G3) is closed. Owed: the Radeon 890M half under its own
+   registration. m14.pfg2h, the bench-only host reading at 2^20 rows on the RTX 5090, read no cost (D310).
+   Reopening the default needs the 890M half, or the owner's word. Reordering, in-place members, rank 2 and
+   groups of three stay in L.
+   pf.onepass is merged (m14.onepass). Producer-consumer chains: the pair with the store kept is built under
+   `fuse(on);` (D316), and the elided store is built and reads ELIDED PAYS on the RTX 5090 (D332).
+4. **An unchecked route for trusted kernels (pf.trust): built.** m14.pftrust1: the unsafe opt-in
+   `DeviceOptions::unchecked_kernels` builds the WGSL route's shader modules without wgpu's runtime checks, with its
+   safety contract; the default stays checked. Closing series: unchecked/checked 0.80 to 0.81 on loop-heavy kernels
+   on the RTX 5090, no gain and no loss on the Radeon 890M.
+5. **The cost of CPU-equivalent float semantics (pf.fma): measured, contract unchanged (D326).** GUST does not
+   forbid contraction, and both measured adapters fuse `a * b + c` on both routes today, so nothing is paid for it;
+   the difference from the CPU twin is a documented limitation (SEMANTICS section 4). Forbidding it (possible on the
+   SPIR-V route only) cost about 33 % on the RTX 5090 and about 87 % on the Radeon 890M in a loop of only
+   multiply-adds, about 1 % in the Horner kernel and nothing measurable in saxpy (a scratch spike outside the
+   repository, three seeds per adapter, one driver each). A strict mode stays the owner's decision (D21, D22); none
+   is planned.
+
+**M11, realignment** (from 2026-11-17, D198; open while the joint review and the release hold last). The owner's joint review of the whole project: the review pack
 (decisions, misalignments with the owner's vision, drift between docs and code) is refreshed for the M10 close, the
 owner holds the session, and the rulings are recorded as decision rows and folded into this roadmap. The release hold
 (D189) stays until the owner lifts it. The milestones after M11 follow its rulings.
+Rulings so far (2026-11-20 and 2026-11-21): no release until GUST is mature, and the current phase is design (D199;
+M11 and the design phase name the same work, D206). A game that uses GPU resources and ECS well drives the design
+(D200), under drift guards: the plain `#[gpu_fn]` and `map` path stays the front door, every new concept reaches a GPU
+run in its first slice, and gate examples carry no game wording (D201). Work landed on the `dev` branch (D202) until 2026-12-04 and lands on `main` since (D348); the GPU
+for a run is the owner's call per night (D202, D207, D212). Kernel-language additions so far: float math, a
+deterministic hash generator shared by CPU and GPU, the old value of `atomic_add` (D203), module-level `const` items
+(D205; constant expressions, D210), `rem_euclid` and `mul_add`, and launches past the per-dimension workgroup
+limit split by the host (D208; precompiled-only builds run them from a precompiled split artifact, D214, and
+browser builds get them before the design phase is called done, D209). `gust-algo` drops the workgroup half of
+its launch pre-check (D211). The budget-kit benchmark (`bench/budget-kit`) measures game-shaped workloads on both development GPUs.
+Done on 2026-11-21 and 22: the round-5 and round-6 sanity fixes, D210, D211, D209 for precompiled-only
+builds (D214), and neutral examples for the engine pieces a large agent simulation needs: grid fields with
+diffusion and decay (`field-relax`), binning by cell (`cell-bins`) and per-agent update steps (`walker-steer`).
+A composite of them runs too (`walker-transport`), and so do walkers that retire and spawn, kept dense by a scan
+(`walker-life`); a refused construct no longer adds a misleading error (m11.diag). The RTX 5090 is back (D215):
+the full Gpu suite and the GPU tests of those five examples passed there on 2026-11-22. Done since: the browser
+half of D209 (m11.web), `if`/`else` as a `let` value (D216), array constants (D219), the event-drain example
+(D217), difftest format 14, the m12 sanity fixes (m12.sfix), the untyped value `match` (D220) and the runtime
+split into modules (m13.split-rt).
+
+**Owner rulings of 2026-11-22 (D221 to D238)** set the path: GUST matures, then a game prototype test, then the
+GUST/Breeze boundary, then the changes that make GUST a standalone crate (D230). Everything is prerelease and the
+0.1 and 0.2 plans are abandoned (D226). M13 and M14 carry this path in the order of D242 (see Now); the debugging design was accepted as D240 and the padding form is `#[pad]` (D239). No hardware class is targeted (D236).
 
 **Done: M10, publication** (closed 2026-11-17, D185, under the release hold: nothing published; plan adopted 2026-11-14,
 D177 to D183; the owner chose the release sequence of D177: 0.2.0 first, 0.1.0 never published). Three lanes: releases
@@ -98,8 +228,8 @@ fixes are slices m9.z (merge `9c38524`) and m9.x3 (merge `ef2a73b`), and `check-
 lands as 0.2.0-dev on main (D155); the 0.2.0 publish stays the owner's act (D148).
 
 **Deferred: MR, the first public release** (plan adopted, D106 to D115). Every slice is merged, the last mr.f
-(D135). The publish is the owner's act and is deferred (D148); `release/0.1` keeps 0.1.0 publishable (RELEASE.md,
-"Release lines").
+(D135). The publish is the owner's act and is deferred (D148); D226 (2026-11-22) abandoned the 0.1 and 0.2 release
+plans, so no release line is maintained and the first release waits for maturity (RELEASE.md).
 
 **Done: MX, execution shapes and textures** (closed 2026-11-05, D129; plan adopted 2026-11-03, D88 to D95). Every slice
 merged (the last, mx.x, at `e769077`); `check-full` at `27a461a`; the sanity check by Fable and Opus in the Codex slot
@@ -260,15 +390,30 @@ coordinator's plan file, and each landed slice is recorded in STATUS.
 | M6 Language breadth I | Vectors and matrices (vec3 and mat3 rejected in buffers at first; `m * v` lowers to `mul`); collision-only identifier renaming; uniforms (`ConstantBuffer<T>`). Note: uniform typed calls were decided in M3 (D40): such kernels have no typed call and no CPU twin until this milestone | done (D86; closed 2026-11-02) |
 | M7 GPU concepts in Rust | First, m7.a: element-wise calls from a plain scalar `#[gpu] fn` (`name::map` over slices, GPU-resident `GpuVec` values, `map_async` for the browser), owner direction 2026-11-01, D60, spikes m7.s1 and m7.s2 first; `par_for!` reuses its kernel generator. Then `par_for!` SIMT dispatch on both pipelines; workgroup shared memory and barriers, including a CPU strategy; reduce, scan and compaction primitives (T13 lands here). Multi-dimensional dispatch lifts the `max_compute_workgroups_per_dimension` ceiling (D36). Note: `#[kernel(cpu = "unsupported")]` is the opt-out for barrier kernels until a CPU strategy exists; a validator rule rejects a construct with cross-invocation meaning unless the kernel carries `cpu = "unsupported"` or a declared twin strategy (D42) | done (2026-11-04); plan adopted 2026-11-02 (owner-delegated): Codex review (rework), Revision 1, an Opus re-review in the Codex slot (adopt with changes), R1.1; spikes m7.s1, m7.s2 and m7.s3 (CUDA comparison, owner request) done; m7.a0 merged (`bcb4da4`). S7.4 ended C (D118): barrier kernels keep `cpu = "unsupported"`, m7.g2 is dropped. `map_async` reached the browser without `Job` (the page awaits it directly); the wasm32 `Job` contract (D69) stayed open and landed in MR (mr.b4, D131). The close: `check-full` on `dd74689`, the records filled in `db837b9`, the sanity fixes in m7.z2; D126. Amendments recorded in M7: D21 (by D60, D65), D36 (by D84, D102, D123), D42 (implemented by D101, lockstep dropped by D118) and D60 (by D99, D122). |
 | MX Execution shapes and textures | After M7, before MR (D75). Shapes beyond `grid` (D61 to D63) and textures (D64), in the order of the planning notes: P0, the compute path behind the stage-profile interface of D63 (gate: byte-identical Slang for every fixture); textures as a GUST resource (storage textures for `grid`, render-target outputs for `pixel`, sampled textures with samplers; reflection, D17 and the twin's texture carrier); P1, the `pixel` shape (the same kernel as `grid` and `pixel`, bit-identical on the exact formats of D62, a cross-shape difftest, a per-shape performance test and the attachment bound in the validator; kill rule: `pixel` forces special cases into the emitter core beyond the profile hooks); the shape classifier and the shape pin of D63. Spike X-S1 (outcome A) measured the premise on the RTX 5090 and the 890M. Not in MX: `vertex` and `raster_fragment` (P2, with Breeze's first milestone) and shape inference with routing (P3, with M8's routing) | done (2026-11-05, D129); plan adopted 2026-11-03 (owner-delegated; Fable R1 and R1.1 after a Codex rework and an Opus re-review, adopt with changes; decisions D88 to D95; a Codex confirming pass when its quota returns). Spikes X-S2 and X-S3 and slice mx.t0a may run beside M7. Done beside M7: X-S2 (outcome A), mx.t0a (helper schema 3, merge `754e439`) mx.n (the naga layout gate, D98, merge `4d4dafe`) mx.p0 (P0, the stage-profile trait, merge `7ed260f`) and mx.k (the shape in the descriptor and records, merge `289d958`), mx.t1 (texture and sampler types, the twin's texture carrier, merge `00b72c7`), mx.t0b (helper schema 3 on the Rust side: texture and sampler reflection, the D17 cross-check, `texture_v1`, merge `3bea3a3`), mx.c (the shape classifier, the `shape` pin and `compatible_shapes`, merge `c349a68`), mx.t2 (textures in gust-wgpu, `DeviceOptions.features`, merge `db28395`), mx.t3 (textures in the macro, E0731 to E0736, merge `c234b67`), mx.t4 (texture evidence, `texture-threshold`, KM-12 to KM-14, merge `fbe52e5`), mx.p1a (the `pixel` profile in the macro, Option S (D127), merge `6bb4dff`), mx.p1b (the `pixel` runtime, merge `61c31f6`), mx.w (the `pixel` form in Chrome, X-S4 outcome A, merge `7dc0dc1`), mx.p1c (the cross-shape difftest and the shape benchmark, D128, merge `eb009af`) and mx.x (the MX docs, merge `e769077`); the close records are in STATUS; changed by decision: render-target outputs became storage writes (D120) and the attachment bound the fragment-stage storage limit (D129), `f32` pixel-against-grid is an observation (D128); the close: `check-full` on `27a461a`, the sanity fixes in mx.z and mr.b3 |
-| MR First public release | After MX (D75), so publishing does not wait for M8 to M10. SPIR-V execution of the goldens deferred to 0.1.x (mr.v; D95, Q5, D132); crate names per D48, renamed in mr.n with D130 (`gust-compute`, `gust-compute-macros`, `gust-compute-wgpu`, `cargo-gust`; the library names stay `gust`, `gust_macros` and `gust_wgpu`, so the generated `::gust::` paths resolve unchanged, D106); the published surface and its pre-1.0 stability promise; README, crate docs and a getting-started path that work from crates.io (the Slang pin and the reflection helper through `cargo-gust`); licence metadata; `cargo publish --dry-run` and a docs.rs-style build for every crate in dependency order, and a consumer built from the packaged crates. The coordinator prepares the release; the owner publishes to crates.io | plan adopted 2026-11-03 (D106 to D115); preparation runs in parallel with M7 and MX (D105); the rename landed in mr.n (D130); the sanity check (Fable and Codex, publish after fixes) and its fixes in mr.f (D135); the publish is the owner's (RELEASE.md) and is deferred (2026-11-07, D148; `release/0.1`) |
+| MR First public release | After MX (D75), so publishing does not wait for M8 to M10. SPIR-V execution of the goldens deferred to 0.1.x (mr.v; D95, Q5, D132); crate names per D48, renamed in mr.n with D130 (`gust-compute`, `gust-compute-macros`, `gust-compute-wgpu`, `cargo-gust`; the library names stay `gust`, `gust_macros` and `gust_wgpu`, so the generated `::gust::` paths resolve unchanged, D106); the published surface and its pre-1.0 stability promise; README, crate docs and a getting-started path that work from crates.io (the Slang pin and the reflection helper through `cargo-gust`); licence metadata; `cargo publish --dry-run` and a docs.rs-style build for every crate in dependency order, and a consumer built from the packaged crates. The coordinator prepares the release; the owner publishes to crates.io | plan adopted 2026-11-03 (D106 to D115); preparation runs in parallel with M7 and MX (D105); the rename landed in mr.n (D130); the sanity check (Fable and Codex, publish after fixes) and its fixes in mr.f (D135); the publish is the owner's (RELEASE.md) and is deferred (2026-11-07, D148; `release/0.1`); plans abandoned, D226 |
 | M8 Capability variants | Capability-keyed variants with platform aliases; exhaustiveness checked against the crate's declared target list, with CPU as a target; one rustc-checked signature; subgroup operations first (D23). Compile-time portable floor for workgroup size and storage counts; `with_limits` is the runtime half (D36). Build-time routing per function tag (D65 to D67) lands alongside, after m7.a. Precondition (M5 sanity check): decide how D65's CPU bodies in `dev`, `native` and `web` production builds meet D26 (the `typed-call-no-cpu-twin` fixture, check-dual E1 and E3) and the macro's one process-wide profile read | done (2026-11-09, D153); plan adopted 2026-11-06 (D136 to D147; owner-delegated): Fable plan, Codex rework, Opus adopt with changes, revisions 1 and 1.1; ships as 0.2.0; spikes M8-S0, S1 and S3 done; slices: m8.d, m8.a, m8.w1, m8.b1, m8.w2, m8.f, m8.b2, m8.s and m8.v merged (`e11a3f0`, D148), the Slang 2026.21 pin m8.p (`b6d7c61`, D150), routing at expansion m8.r1 (`b859af7`), subgroup evidence m8.e (`e9150ad`), the routing driver m8.r2 (`5238deb`, D151), the tidy pass's code half m8.x1 (`c245266`), the prose half m8.x2 (`4219bb5`, D152), the close fixes m8.z (`2f96e69`) |
 | M9 Language breadth II | Methods in `impl` blocks; user enums with `match`; tuples; fixed-size arrays; non-capturing closures; then traits mapped to Slang interfaces and generics | done (2026-11-14, D176); plan adopted 2026-11-09 (D154 to D164; owner-delegated); slices: m9.0 (`65e6bac`), m9.s0 (probes), m9.r2h (`80a0cf9`), m9.a1 (`cd44fa5`), m9.h1 (`b4ddc53`, D165), m9.a2 (`4f477ad`), m9.r1m (measurement), m9.r2b (`ea13399`), m9.e1 (`0f9bc16`), m9.d1a (`cce661d`), m9.e2 (`f6b6156`), m9.f1 (`b2d6826`), m9.t (`8a69d82`), m9.d1b (`ccc829e`), m9.r1 (`6d8ec45`), m9.d1c (`c0d5d27`), m9.r2a (`f8fef97`), m9.d1d (`c4a35ba`), m9.c (`ab19167`), m9.d1e (`13d2651`), m9.k (checkpoint), m9.shift (`bedb1de`), m9.sen (`92e8312`), m9.pa (`28eaf73`), m9.g1 (`6c875d6`), m9.p (`48b3bf3`), m9.g2 (`4090483`), m9.rt2 (`0e05776`), m9.d2 (`6e6d79c`), m9.x2 (`cfc5241`), m9.x1 (`ce0cf5c`), m9.z (`9c38524`), m9.x3 (`ef2a73b`) |
 | M10 Publication | Benchmarks against rayon, hand-written WGSL with wgpu, CubeCL and rust-gpu; a "Rust program to GPU" example gallery; docs and a book; the API stability pass toward 1.0; the crates.io releases after MR's first | done: closed 2026-11-17 (D185); plan adopted 2026-11-14 (D177 to D183) |
-| M11 Realignment | The owner's joint review of the whole project (D189, D198): its decisions, misalignments with the owner's vision, and drift between docs and code; the rulings recorded as decision rows and folded into the roadmap; the release hold lifted or kept by the owner. The milestones after M11 follow its rulings | active: from 2026-11-17 (D198) |
+| M11 Realignment | The owner's joint review of the whole project (D189, D198): its decisions, misalignments with the owner's vision, and drift between docs and code; the rulings recorded as decision rows and folded into the roadmap; the release hold lifted or kept by the owner. The milestones after M11 follow its rulings | retired 2026-12-04 (D347): the joint review never ran; no release without the owner's word stays as a plain rule (D189) |
+| M13 Tidy | Build and test speed, duplication and file splits, gates for the runtime feature sets and wasm32, documentation consolidation, the Slang pin, closed with `check-full` on both adapters (D221 to D241, D242) | active: from 2026-11-22; the close (D249) is `check-full` on the RTX 5090 plus lavapipe by the owner's 890M waiver (D341), the 890M runs on the standing list; DX20 splits stopped 2026-12-04 (D337) |
+| M14 API surface | The D237 rename, the stage and batch surface, `#[pad]`, the runtime fixes of D223, `map` with structs and multiple outputs, the debugging minimum of D240; the rest of the maturity list after it (D242, D243); the stage and batch design is D244; device sharing for a renderer (D247); the performance track of D273 | in progress (all lanes since 2026-11-23): the API surface of D242 group (2) has landed (D337); its outside sanity check read proceed with fixes (D338): it closes as landed, not stable, after them; group (3) is built in the owner's order (D345); the close is on the RTX 5090 plus lavapipe (D341) |
 
 Order after M5 (owner, 2026-11-02, D75): M6, M7, MX (execution shapes and textures), MR (the first public
 crates.io release), then M8, M9 and M10. MX and MR keep letters so that the decisions naming M8 to M10 stay
 valid. M11, Realignment, follows M10: the owner's joint review (D198), before any release or new milestone.
+
+## After the first release
+
+1. **Runtime fusion of batch stages.** GUST builds every WGSL module from a string at run time, so a batch can also
+   be fused when it is built, by splicing its stages' artifact shaders: each piece's names prefixed, bindings
+   renumbered from the reflection files within the device's limits, each entry point turned into a function called in
+   order by a small generated entry point, the piece bodies untouched. Legality comes from per-buffer facts the macro
+   writes into the artifact metadata (the same facts as macro-time fusion's diagnostics), never from parsing shader
+   text. Unlike macro-time fusion it can use runtime facts: which outputs are read this frame, real sizes, device
+   limits and measured costs, so an intermediate that nothing else reads can stay in a register. The CPU twin still
+   runs stage by stage as the independent check. Open: whether a runtime generator beside slangc fits Slang as the
+   compiler of record (the owner's decision), whether slangc can emit plain functions to WGSL, and the compile cost per
+   fused variant. A pre-registered spike that splices two artifact shaders by hand gates any slice.
 
 ## Parking lot
 

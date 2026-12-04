@@ -38,13 +38,13 @@ and a value above 4096 is refused beside W9). On these backends:
 | `gust-gpu` | the GUST kernel through `gust-wgpu`'s public API only (typed call, `dispatch_batch`, `dispatch_batch_timed`), WGSL route |
 | `gust-gpu-spirv` | the same, in the `spirv-route` build (the SPIR-V route; judged in the `spirv` group, see Groups and builds) |
 | `wgsl-prebuilt` | hand-written WGSL on plain wgpu, host side built the careful way: bind group and read-back staging buffer built once, one submission per end-to-end sample |
-| `wgsl-percall` | the same WGSL, host side shaped like `gust-wgpu` does it: a bind group per dispatch, a fresh staging buffer and `Vec` per read-back, two submissions with a wait after each |
+| `wgsl-percall` | the same WGSL, host side shaped like `gust-wgpu` does it for a single call: a bind group per dispatch (inside a batch GUST now shares one group between consecutive identical passes, which `wgsl-percall` does not), a fresh staging buffer and `Vec` per read-back, two submissions with a wait after each |
 | `wgsl-prebuilt-unchecked`, `wgsl-percall-unchecked` | the `spirv` group's hand rows (D193, m10.b3d): `wgsl-prebuilt` and `wgsl-percall` with the shader module compiled without wgpu's runtime checks (bounds checks, loop bounding), as the SPIR-V route's shaders are; the first is the group's reference, the second its control. They are no `+` ids: they are table rows of their group, not probes |
 | `rustgpu-wgpu` | the `rust-gpu` build only: the same four kernels (W1 to W4) written in Rust with rust-gpu 0.11.0, built on a pinned nightly to a committed SPIR-V module and loaded through wgpu's passthrough route, on the host side of `wgsl-prebuilt` (the rust-gpu comparator, below) |
 | `cubecl-wgpu`, `cubecl-wgpu-tuned` | the `cubecl` build only: W1 to W4, W7 and W9 written as CubeCL 0.11.4 kernels in Rust, run through CubeCL's wgpu runtime on the run's adapter; same algorithm (checked launch, line size 1; not a like-for-like row, see the CubeCL comparator below) and tuned (unchecked launch, line size 4 where the length allows) (the CubeCL comparator, below) |
 | `gust-twin` | the GUST CPU twin (`--cfg gust_dual`), single thread, a semantic reference with per-call validation (not the production CPU target) |
 | `gust-cpu` | the production CPU target (`GUST_PROFILE=cpu` build, no GPU runtime): the kernel's Rust body through `CpuDevice`, single thread, typed dispatch |
-| `gust-cpu-par` | the same build's generated element-wise map (`#[gpu] fn`, chunked over scoped threads), W1 and W2 only (a map takes scalars, W3 needs a runtime coefficient array, W4 is a scatter) |
+| `gust-cpu-par` | the same build's generated element-wise map (`#[gpu_fn] fn`, chunked over scoped threads), W1 and W2 only (a map takes scalars, W3 needs a runtime coefficient array, W4 is a scatter) |
 | `rayon-1`, `rayon-N` | `par_iter` over host slices in a pool of 1 thread and of all logical cores |
 | `serial` | a plain loop (sanity baseline, not in the spike's brief) |
 
@@ -87,6 +87,15 @@ rather than writing an empty directory.
 `gust-bench dump-kernels --out DIR` (a `slang-runtime` build) writes each kernel's Slang source, the WGSL and the SPIR-V
 that slangc makes of it, for diffing the two routes; the Slang source of a `spirv-route` build is the one that route emits.
 
+`gust-bench chain` (a `slang-runtime` build) times a producer-consumer chain of two free stages, where the second reads
+the first's result at its own index, in arms that differ only in how the pair is written: the stages as written, the
+same text under `fuse(on);` (the built kept-store kernel), a hand-written kernel and a control copy. Subcommands:
+`run --out FILE --seed 11|22|33|44 (--group G | --cells ID,ID)`, `form-probe`, `control` and `cells` (lists the cell ids,
+no GPU); the usage text of `gust-bench chain` has every flag. It records GPU time and host frame time on the adapter
+it is given (`--adapter NAME`); its timed cells use `u32` columns. The bench is the instrument; the readings are taken from its JSON output by a
+separate judge script. The reading as built, on the RTX 5090 only, is in `docs/SEMANTICS.md` (the chain paragraph of
+the fused pair).
+
 ## Groups and builds
 
 A run is one **group**, chosen by `--group publishable|spirv|ablation` (default `publishable` in the WGSL build, `spirv` in the `spirv-route` build) and written into the run file
@@ -105,7 +114,8 @@ A run is one **group**, chosen by `--group publishable|spirv|ablation` (default 
   hand rows and the switches (no GUST row, and no `--with` probes), while the run file still says `route: spirv`.
 
 The route and the profile are properties of the build, not of a flag, so each build is its own result file, and a run
-names its build in the JSON: `route` (`wgsl`, `spirv` or `cpu`), `build.features`, `build.gust_profile`,
+names its build in the JSON: `route` (`wgsl`, `spirv` or `cpu`), `build.features`, `build.gust_profile`, `build.profile`
+(the cargo profile the binary was built with),
 `build.cfgs` and `config.shader_source`.
 
 | build | command (from `bench/`) | route | GUST backend ids |
@@ -132,7 +142,7 @@ GUST/hand pairing (`Workload::same_kernel`, W7) is judged on its GPU-time ratios
 `StagedGraph` GPU timestamps, so the D190 and D191 exclusions are gone and the rule has no `excluded` list); those ratios are
 labelled "public `gust-algo` sum against the hand tree: an algorithm comparison, not a GUST overhead". It judges only a complete run: every other GUST cell and quantity needs a ratio, and any
 cell without one (a failed or dropped backend, a size with no GUST cell) counts in `kill_rule.unpaired`; `kill_rule.judged` is true only when `checked > 0` and `unpaired == 0`, and otherwise `c_reopened` is `null`, never `false`. `kill_rule.control` carries the same ratio for the group's control (`wgsl-percall`, or `wgsl-percall-unchecked`; same kernel text as the reference, so its distance from 1.0 is the noise floor of the method); it is a record beside the rule, not an input, and the rule's threshold and quantities are unchanged. The control is a noise floor for `gpu_single` only. For `gpu_batch_per_dispatch` it also differs from
-`wgsl-prebuilt` in the per-pass bind groups (percall builds a fresh one each pass, as GUST does; prebuilt reuses one), so its
+`wgsl-prebuilt` in the per-pass bind groups (percall builds a fresh one each pass; prebuilt reuses one; since the bind group reuse of `dispatch_batch` (m14.pfbg2) GUST's batch of identical dispatches reuses one too, so percall is no longer stream-identical to GUST for this quantity, and its excess over prebuilt measures what a per-pass group costs on the hand side; before that change GUST built a fresh one each pass, as percall does), so its
 batch excess (1.08-1.13 on W1 1M in the m10.b1c run, a run the harness marks not publishable, held for the review)
 may be a real effect of that and not noise. A control that is stream-identical for
 the batch quantity would be a second `wgsl-prebuilt` instance, or `bind_group_reuse` on; until then "control out of tolerance" voids a
@@ -192,7 +202,10 @@ The shared warm-up uses real load (end-to-end samples alternating with 1024-pass
 P0 with the memory clock within 90 % and the SM clock within 50 % of their maxima, capped at 1 s (`--warmup-secs S`
 changes the cap; the deadline is checked before every iteration, so it is overrun by at most one, and `warmup.actual_s`
 records the real time). P0 is a record, not a goal: a group that hits the cap is kept and marked `p0_not_reached`; the
-pairing, not P0, is what makes the backends comparable. The clocks at the end of the warm-up (`warmup.clocks`) and right
+pairing, not P0, is what makes the backends comparable. `nvidia-smi` describes only an NVIDIA adapter: on any other
+adapter the harness makes no `nvidia-smi` query (it prints one line saying so), the clock and snapshot fields and the
+driver are null, the warm-up runs to its cap without polling, and `p0_reached` is null (unknown). A functional run
+(`check-bench --functional`) passes `--warmup-secs 0` and skips the warm-up, because it judges correctness only. The clocks at the end of the warm-up (`warmup.clocks`) and right
 after the timed samples (`clocks_after_timing`), the PCIe link and the P0 counts are in the aggregate; every end-to-end
 table carries the PCIe link. `--cold-only` skips the four timings and measures only the cold start (`--cold-repeats
 N`). The precompiled package must pass `cargo gust check -p gust-bench-pre` (measure.sh --build-only runs it): a stale
@@ -207,7 +220,7 @@ pipeline was already created once on the same device by `prepare`).
 
 **Precompiled cold start.**
 
-The `#[gpu]` macro embeds artifacts found in `gust-artifacts/` beside the Cargo.toml of the package that compiles it.
+The `#[gpu_module]` macro embeds artifacts found in `gust-artifacts/` beside the Cargo.toml of the package that compiles it.
 `gust-bench` has none, so it compiles Slang at run time. `gust-bench-pre` is the same harness sources (its binary
 `gust-bench-pre` has `path = "../gust-bench/src/main.rs"`) in a package of its own, with the committed artifacts in
 `gust-bench-pre/gust-artifacts/` (every kernel the build has: add, saxpy, horner, histogram, matmul and step, and the six W6 stage kernels: center, amplify, shift, rescale, energy and combine); a build of it embeds them and its
@@ -341,8 +354,10 @@ build line of `docs/BENCHMARKS.md`, without it (add `RUSTFLAGS="--cfg gust_dual"
 `gust-compute` refuses a release build that enables `slang-runtime` unless `GUST_PROFILE=dev` is set (the bench
 compiles its kernels at run time), so every cargo command here runs with `GUST_PROFILE=dev`.
 
-Build from a clean tree at the commit you will run, and write the outputs outside the work tree (`OUT` below): a file
-written inside it makes the tree dirty and the run is then not publishable.
+Build from a clean tree at a commit whose covered source equals what you built (the covered paths are listed in the header
+of `bench/gust-bench/build.rs`: `crates`, `bench`, the root `Cargo.toml`, `rust-toolchain.toml`, `.cargo` and
+`tests/fixtures`; a commit that changes only other files, such as the docs, does not matter), and write the outputs outside
+the work tree (`OUT` below): a file written inside it makes the tree dirty and the run is then not publishable.
 
 ```sh
 cd bench
@@ -363,11 +378,21 @@ path comes from an argument. `aggregate` also refuses to mix runs with and witho
 of the Groups and builds section (spirv-route, precompiled, cpu) take the same options; the `cpu` build runs the CPU
 backends only; its sampler has no adapter to map, so every adapter's activity counts (the stricter fallback).
 
-The build script of `gust-bench` (shared by `gust-bench-pre`) embeds the git HEAD at compile time, so build from the
-commit you will run; the binary is `bench/target/release/gust-bench` (`bench/target/` is gitignored).
+The build script of `gust-bench` (shared by `gust-bench-pre`) embeds the git tree id of each covered path at compile
+time (`git rev-parse HEAD:<path>`; the run file records them as `build_source_trees`), so build at a commit whose covered
+source is the one you will run; a docs-only commit after the build neither rebuilds the binary nor blocks a run. The
+binary is `bench/target/release/gust-bench` (`bench/target/` is gitignored). `gust-bench list` prints the embedded ids,
+the ids at HEAD and the provenance blockers that follow, without an adapter.
 
 `--functional` is the CI-safe correctness run: quick sizes, no sampler, a software adapter (lavapipe) allowed, the
 file marked `"functional": true` and never publishable. `cargo xtask check-bench --functional --quick` runs it.
+It builds in the `functional` profile of `bench/Cargo.toml` (release settings without cross-crate LTO, parallel
+codegen; its binary is `bench/target/functional/gust-bench`), which only that command uses. A publishable run must be
+built with `release`: the harness records the cargo profile it was built with (`build.profile`, read from the build
+directory by `build.rs`, `unknown` when that fails) and the publishable judgement refuses any value other than
+`release`, as well as a build with debug assertions on. The judgement checks the profile's name (its target directory),
+not its settings, so overrides of `release` (`CARGO_PROFILE_RELEASE_*`, `--config profile.release.*`, `RUSTFLAGS`) are
+not detected and such runs must not be published.
 
 ## The quiet-window sampler and the publishable judgement
 
@@ -384,8 +409,9 @@ times and every attempt is in the sidecar. `T_cpu` is not set (no `vmmem` data),
 the walk makes a window not quiet; a window recorded with the WSL service up (no running distribution confirmed) listed
 neither, so whether the walk lists WSL's VM process by name is not established. The judge fails closed on a row it cannot read, an unparsed counter instance and an `invalid` sample
 of a counter that matters. A run that changes the settle (`--settle-secs`), the window (`--window-secs`), the sample
-cap (`--cap-secs`) or the warm-up (`--warmup-secs`), asks for fewer than 30 samples, or whose compiled-in git HEAD
-differs from the run-time HEAD (or either is unknown), or whose build had uncommitted changes to tracked files (or
+cap (`--cap-secs`) or the warm-up (`--warmup-secs`), asks for fewer than 30 samples, or whose compiled-in source-tree
+ids (the covered paths) differ from those of the run-time HEAD (or either is unknown; the run file's commit is the
+run-time one, so a commit that changes no covered path does not matter), or whose build had uncommitted changes in the covered paths, untracked files included (or
 whose build state is unknown), gets a named blocker and is never publishable; a quantity with
 fewer than 5 collected samples blocks its cell. Every cell carries `publishable` with a reason; the run file carries the run-level `publishable`, the
 banner when it is false, its start and end times and the git state at both ends. `aggregate` judges the set (three
@@ -458,7 +484,8 @@ workgroups and is rejected). Three f32 streams of the last size are 192 MiB, bey
   their checks, and the message is the only symptom. Re-run the layer after a wgpu bump (`docs/SEMANTICS.md`, section 7,
   "Known validation-layer message"). The check is not a gate of this harness.
 - Results from a shared machine are labelled "shared machine, not publishable"; other lanes run cargo and GPU tests.
-  The JSON carries an `nvidia-smi` snapshot before and after every cell and process counts before and after a run.
+  On an NVIDIA adapter the JSON carries an `nvidia-smi` snapshot before and after every cell; on any other adapter no
+  `nvidia-smi` query is made and those snapshots are null. Process counts before and after a run are always recorded.
 - The harness never pins clocks and never stops other services.
 - Results and the metadata record adapter, driver, OS, CPU and versions, and no paths or user names. Results go
   where the caller points `--out`, never into the repository; point it outside the work tree, because a run that
@@ -472,3 +499,29 @@ workgroups and is rejected). Three f32 streams of the last size are 192 MiB, bey
 - W4's histogram accumulates across dispatches (a batch of passes keeps counting); the harness counts the passes since
   the bins were cleared and divides the counts by that number, and a count that is not a multiple of it fails the check.
   The bytes per element of W4 (4) count the key stream only, so its GB/s is the compulsory traffic, not the atomics'.
+
+## Record: the walker step of a game prototype test (m13.trail2rec, D4)
+
+A local spike (its code is not in this repository) ran a walker step for a game prototype test: walkers on a
+1024 x 1024 grid sense one or two signal fields, turn, move, deposit into a field, and the fields diffuse and decay,
+one batch per step, deterministic (GPU equal to the CPU twin and to a host reference at a small size; two GPU runs
+bit-equal at 2^18 walkers). Wall clock per step after 60 warm-up steps, 600 counted steps, in ms (median / p95):
+
+| Signals | Walkers | Radeon 890M | RTX 5090 |
+| --- | --- | --- | --- |
+| 2 | 2^18 | 2.85 / 3.24 | not run |
+| 2 | 2^19 | 4.90 / 5.53 | not run |
+| 2 | 2^20 | 8.06 / 9.00 | 0.39 / 0.66 |
+| 2 | 2^21 | 11.99 / 17.47 | 0.49 / 0.68 |
+| 1 | 2^20 | 1.67 / 4.13 | 0.36 / 0.53 |
+
+The pre-registered rule (two signals at 2^20 on the Radeon 890M: median at most 4.0 ms, p95 at most 8.0 ms) failed;
+2^18 fits. The rule is not moved after the miss, and the movement kernel is not tuned toward one adapter. The scale
+knobs are the walker count, the number of signals and the grid size; on the 890M the two-signal sense-and-move kernel
+takes about two thirds of the kernel time at 2^20. Shared machine, not publishable. The run did not control which
+variant was created first; on the Radeon 890M the first-created of several variants in one process can run several
+times slower, so the 890M rows may not compare directly (D267). A later measurement outside this repository found a
+step on the Radeon 890M: a frame that touches more than about 1.5 to 4 million u32 elements costs about 6 ns more per
+element, whatever its arithmetic or dispatch count, and splitting the frame into smaller dispatches does not avoid it.
+The gap between two signals and one signal at 2^20 (6.4 ms) is about that step's size, so it may come from the bytes
+the frame touches rather than from the second signal's work; this was not measured.

@@ -1,7 +1,7 @@
 ```
 
 `atomic_add`, `atomic_exchange` and `atomic_compare_exchange`, and the unsigned-only `atomic_min` and `atomic_max`, are
-statement-only calls on an element of an `RWStructuredBuffer<u32>` (or `<i32>`, which has no min or max); the receiver
+statement calls on an element of an `RWStructuredBuffer<u32>` (or `<i32>`, which has no min or max); only the old value of `atomic_add` or `atomic_exchange` may be bound, as the whole initializer of a `let` (`let slot = atomic_add(&mut counts[cell], 1u32);`), and which invocation gets which old value is not specified, so compare sets, never per-invocation values; the receiver
 is written `&mut buffer[index]`, the one reference the dialect admits. The sum of `atomic_add` does not depend on the
 order in which invocations arrive, so the GPU result equals the host's count exactly, and the gallery program asserts
 that. An atomic whose result does depend on the order (a contended `atomic_exchange` or `atomic_compare_exchange`) has a
@@ -11,6 +11,9 @@ edge-case differences between the CPU and the GPU): see section 6 of
 [SEMANTICS](https://github.com/nevermemo/gust/blob/main/docs/SEMANTICS.md) and its known-mismatch ledger.
 Atomics order only atomic operations on the same location; do not use one to publish ordinary data to another
 invocation. [Chapter 7][`crate::guide::semantics_and_the_twin`] returns to the contract.
+In a `gpu_batch!` the same atomics accumulate at a computed index through an `atomic(&mut counts)` stage, with the
+commuting operations only (`atomic_add`, `atomic_min`, `atomic_max`); [chapter 5][`crate::guide::gpu_concepts`] has the
+stage and what the twin promises for it.
 
 ## The accepted subset
 
@@ -64,8 +67,8 @@ doctest expects it not to compile (the compile failure is the point; the doctest
 code it reports):
 
 ```rust,compile_fail
-# use gust::gpu;
-#[gpu]
+# use gust::gpu_module;
+#[gpu_module]
 mod rejected {
     #[kernel(workgroup_size(64, 1, 1))]
     pub fn spin(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<uint>) {
@@ -85,8 +88,8 @@ has the `loop`. It is compiled by the doctest (`no_run`: nothing runs), so the p
 macro refuses:
 
 ```rust,no_run
-# use gust::gpu;
-#[gpu]
+# use gust::gpu_module;
+#[gpu_module]
 mod accepted {
     #[kernel(workgroup_size(64, 1, 1))]
     pub fn once(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<uint>) {

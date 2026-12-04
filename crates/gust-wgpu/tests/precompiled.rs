@@ -14,10 +14,14 @@
 //!
 //! Every test runs on the GPU and fails without an adapter, like the rest of the Gpu suite.
 
-use gust::{Artifact, Format, KernelDescriptor, gpu, reflect::Error as ReflectionError};
+mod common;
+
+use common::device;
+
+use gust::{Artifact, Format, KernelDescriptor, gpu_module, reflect::Error as ReflectionError};
 use gust_wgpu::{BufferBinding, Error, GpuBufferAccess, HeadlessDevice};
 
-#[gpu]
+#[gpu_module]
 mod vector_add {
     #[kernel(workgroup_size(64, 1, 1))]
     pub fn add(
@@ -43,10 +47,6 @@ const ARTIFACT: Artifact = Artifact::new(Format::Wgsl, KEY, WGSL, REFLECTION);
 const PRE: KernelDescriptor = vector_add::add::DESCRIPTOR.with_artifacts(&[ARTIFACT]);
 
 const COUNT: usize = 1000;
-
-fn device() -> HeadlessDevice {
-    HeadlessDevice::new().expect("Vulkan adapter required; this test must not silently skip")
-}
 
 /// A descriptor equal to [`PRE`] in every field but the artifact.
 fn with_artifact(artifact: Artifact) -> KernelDescriptor {
@@ -229,7 +229,7 @@ fn the_gpu_runs_the_bytes_of_the_artifact_not_a_recompile_of_the_slang() {
 }
 
 #[test]
-fn descriptors_with_the_same_fields_and_different_artifacts_get_their_own_verified_pipelines() {
+fn descriptors_with_the_same_content_at_other_addresses_share_one_verified_pipeline() {
     let device = device();
     let expected = inputs().expected;
     let same_bytes_elsewhere = with_artifact(ARTIFACT.with_bytes(leaked_bytes(WGSL.to_vec())));
@@ -250,13 +250,15 @@ fn descriptors_with_the_same_fields_and_different_artifacts_get_their_own_verifi
         same_reflection_elsewhere.artifacts[0].reflection.as_ptr(),
         PRE.artifacts[0].reflection.as_ptr()
     );
-    // Three artifacts, three verifications, three pipelines, no hit.
-    assert_eq!(stats(&device), (3, 3, 0));
-    // Each one hits its own entry afterwards.
+    // One kernel by content (m14.bzpre): the first run compiled it from the verified artifact, the two copies at other
+    // addresses found it by content (the artifact is in the content key, in full, so a different artifact never does,
+    // see the next test).
+    assert_eq!(stats(&device), (1, 1, 2));
+    // Each address is an alias of it afterwards.
     for kernel in [&PRE, &same_bytes_elsewhere, &same_reflection_elsewhere] {
         assert_eq!(run(&device, kernel).unwrap(), expected);
     }
-    assert_eq!(stats(&device), (3, 3, 3));
+    assert_eq!(stats(&device), (1, 1, 5));
 }
 
 #[test]
@@ -305,7 +307,7 @@ fn the_generated_host_snippet_prefers_the_embedded_artifact() {
 // A buffer element that is, or holds, a fixed-size array. The artifacts are `cargo gust build` of this module on a
 // scratch copy, as for `vector_add`. Before m9.pa the build refused them ("unsupported element type `array`").
 
-#[gpu]
+#[gpu_module]
 mod pre_arrays {
     pub struct Bag {
         pub items: [u32; 4],

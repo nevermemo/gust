@@ -16,6 +16,12 @@
 //! binding and the complete element layout tree, and the source file with its line table. They never hold CPU twin
 //! text (D45): [`write_records`] refuses a record that does.
 //!
+//! A `grid` body built for the GPU also has a split variant (m11.g4a): the same Slang plus one hidden uniform. It has a
+//! key of its own, from its own text ([`content_key`] of the body's entry point and the variant's text), and its
+//! artifact pair is looked up under that key like any other and embedded in the variant's descriptor when it is there
+//! (m11.psplit-a, D209); a missing pair is not an error, and the launch keeps its refusal. Export mode writes the
+//! variant's text and its record, schema 5 (`split_of` is the key of the body), for every such body, selected or not.
+//!
 //! Everything here reads the environment through [`Environment`], so tests pass their own directories instead of
 //! changing the process environment.
 
@@ -31,6 +37,7 @@ use syn::ext::IdentExt as _;
 
 use crate::{
     diagnostics::{self, Code},
+    fusion::{Access, REPORT_DIRECTORY_SUFFIX},
     slang::LineRecord,
 };
 
@@ -40,7 +47,8 @@ const DIRECTORY: &str = "gust-artifacts";
 /// The manifest of that directory.
 const MANIFEST: &str = "manifest.json";
 
-/// The version of the `kernel.json` layout of a `#[gpu]` module or function: it carries the kernel's `source`.
+/// The version of the `kernel.json` layout of a `#[gpu_module]` module or `#[gpu_fn]` function: it carries the kernel's
+/// `source`.
 const SCHEMA: u64 = 1;
 
 /// The version of the `kernel.json` layout of a `par_for!` call (R1.1 M5): the same record without `source`, so equal
@@ -48,15 +56,26 @@ const SCHEMA: u64 = 1;
 const SITE_SCHEMA: u64 = 2;
 
 /// The version of the `kernel.json` layout of a kernel whose shape is not `grid` (mx.k, D89): schema 2's grammar
-/// (`source` optional: present for a `#[gpu]` module or function, absent for a `par_for!` call) plus `shape`. The
-/// number moves so that a reader of schema 1 and 2 refuses the record instead of reading a pixel kernel as `grid`. A
-/// `grid` kernel keeps schema 1 or 2 and has no `shape` key, byte for byte.
+/// (`source` optional: present for a `#[gpu_module]` module or `#[gpu_fn]` function, absent for a `par_for!` call) plus
+/// `shape`. The number moves so that a reader of schema 1 and 2 refuses the record instead of reading a pixel kernel as
+/// `grid`. A `grid` kernel keeps schema 1 or 2 and has no `shape` key, byte for byte.
 const SHAPE_SCHEMA: u64 = 3;
 
 /// The version of the `kernel.json` layout of a body that needs a capability or is a variant (M8, D139): schema 3's
 /// grammar (`shape` present when the shape is not `grid`) plus `requires` and `variant`. A reader of schema 1 to 3
 /// refuses it instead of reading a subgroup body as portable. A body with neither keeps the schema of its kind.
 const VARIANT_SCHEMA: u64 = 4;
+
+/// The version of the `kernel.json` layout of a split variant (m11.psplit-a, D209): schema 4's grammar plus a required
+/// `split_of`, the key of the body the record is the split of. A reader of schema 1 to 4 refuses it instead of reading
+/// the split as a kernel of its own. Written only for the split of a `grid` body; every other record keeps its bytes.
+const SPLIT_SCHEMA: u64 = 5;
+
+/// The version of the `kernel.json` layout of the kernel of a `gpu_batch!` stage (m14.pfsibS): schema 5's grammar (with
+/// `split_of` only for the stage's split) plus a `reach` on each storage parameter, what the stage does to that buffer.
+/// A reader of schema 1 to 5 refuses it instead of reading a stage's kernel as a plain one. Written only for a kernel
+/// whose parameters carry a `reach`, so every other record keeps its bytes.
+const REACH_SCHEMA: u64 = 6;
 
 /// What the expansion reads from the process environment.
 #[derive(Clone, Debug, Default)]
@@ -103,6 +122,52 @@ impl Environment {
                 "gust: GUST_EXPORT_DIR is set but CARGO_PKG_NAME is missing or is not a plain package name, so the record directory cannot be named"
                     .to_owned(),
             ),
+        }
+    }
+
+    /// Writes the report file of one `gpu_batch!` block (`cargo gust fusion` reads it) into `<export>/<package>.fusion/`,
+    /// a sibling of the record directory, so that the readers of the records never see it. Nothing happens outside
+    /// export mode and for a package name that cannot be one (every kernel of the package reports that). The file is
+    /// named by the batch, the line of the call and the report itself: the same block expanded again (a library and a
+    /// test target) writes the same file, and a block that differs writes another.
+    pub(crate) fn write_report(
+        &self,
+        batch: &str,
+        call_line: u32,
+        json: &str,
+    ) -> Result<(), String> {
+        let Ok(Some(records)) = self.record_directory() else {
+            return Ok(());
+        };
+        let mut name = records.file_name().unwrap_or_default().to_os_string();
+        name.push(REPORT_DIRECTORY_SUFFIX);
+        let directory = records.with_file_name(name);
+        fs::create_dir_all(&directory).map_err(|error| {
+            format!(
+                "gust: export mode could not create `{}`: {error}",
+                directory.display()
+            )
+        })?;
+        let path = directory.join(format!(
+            "{}.json",
+            content_key(
+                &format!(
+                    "{batch}:{}:{call_line}",
+                    self.reported_file.as_deref().unwrap_or_default()
+                ),
+                json
+            )
+        ));
+        match write_once(&path, json.as_bytes()) {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(format!(
+                "gust: two reports of one batch share the file `{}` (a hash collision); this is a bug in gust-macros",
+                path.display()
+            )),
+            Err(error) => Err(format!(
+                "gust: export mode could not write `{}`: {error}",
+                path.display()
+            )),
         }
     }
 }
@@ -647,6 +712,45 @@ pub(super) struct ParameterRecord {
     pub layout: Option<ResourceLayout>,
 }
 
+/// The record of the hidden uniform of a split variant at `binding` of group 0, as
+/// `gust::KernelDescriptor::__gust_launch_base_parameter` describes it: `__gust_launch_base`, a `__GustLaunchBase`
+/// uniform, read only, `std140_v1` rules, a struct of four `u32` (`x`, `y`, `z`, `pad`) of 16 bytes.
+pub(super) fn launch_base_parameter(binding: u32) -> ParameterRecord {
+    let word = || Layout {
+        name: "u32".to_owned(),
+        size: 4,
+        alignment: 4,
+        kind: LayoutKind::Scalar("u32"),
+    };
+    let field = |name: &str, offset| LayoutField {
+        name: name.to_owned(),
+        offset,
+        layout: word(),
+    };
+    ParameterRecord {
+        name: "__gust_launch_base".to_owned(),
+        rust_type: "__GustLaunchBase".to_owned(),
+        kind: "uniform",
+        access: "read_only",
+        binding: Some(binding),
+        layout: Some(ResourceLayout {
+            rules: Rules::Std140V1,
+            element: Layout {
+                name: "__GustLaunchBase".to_owned(),
+                size: 16,
+                alignment: 16,
+                kind: LayoutKind::Struct(vec![
+                    field("x", 0),
+                    field("y", 4),
+                    field("z", 8),
+                    field("pad", 12),
+                ]),
+            },
+            texture: None,
+        }),
+    }
+}
+
 /// What `<key>.kernel.json` (schema 1) says about one kernel.
 pub(super) struct KernelRecord<'a> {
     pub key: &'a str,
@@ -664,6 +768,12 @@ pub(super) struct KernelRecord<'a> {
     /// What a variant or a capability-bound body adds (M8, D139); `None` for every body with an empty `requires`
     /// that is not a variant, whose record keeps the schema of its kind, byte for byte.
     pub variant: Option<VariantRecord<'a>>,
+    /// The key of the body this record is the split variant of (m11.psplit-a, D209); `None` for every body. A record
+    /// with one is schema 5; its `requires` and `variant` are the body's own.
+    pub split_of: Option<&'a str>,
+    /// What the kernel of a stage of a `gpu_batch!` does to each of its buffers, by the parameter's name (m14.pfsibS);
+    /// `None` for every other kernel. A record with one is schema 6 and has a `reach` on each storage parameter.
+    pub reach: Option<&'a [(String, Access)]>,
 }
 
 /// The two keys of a schema 4 record (M8, D139).
@@ -703,7 +813,12 @@ impl KernelRecord<'_> {
     }
 
     fn write_json(&self, schema: u64, with_source: bool) -> String {
-        let schema = if self.variant.is_some() {
+        let reaches = self.reach.is_some();
+        let schema = if reaches {
+            REACH_SCHEMA
+        } else if self.split_of.is_some() {
+            SPLIT_SCHEMA
+        } else if self.variant.is_some() {
             VARIANT_SCHEMA
         } else if self.shape.is_some() {
             SHAPE_SCHEMA
@@ -739,14 +854,35 @@ impl KernelRecord<'_> {
                         ("binding", Json::Number(binding.into())),
                     ])
                 });
-                Json::object(vec![
+                let mut members = vec![
                     ("name", Json::string(&parameter.name)),
                     ("rust_type", Json::string(&parameter.rust_type)),
                     ("kind", Json::string(parameter.kind)),
                     ("access", Json::string(parameter.access)),
                     ("binding", binding),
                     ("layout", layout),
-                ])
+                ];
+                // Every storage parameter of a stage's kernel has a `reach`; a buffer the stage's facts do not name is
+                // one it does not touch.
+                let reach = self
+                    .reach
+                    .filter(|_| parameter.kind == "storage")
+                    .map(|facts| {
+                        facts
+                            .iter()
+                            .find(|(name, _)| *name == parameter.name)
+                            .map_or_else(Access::default, |(_, access)| *access)
+                    });
+                if let Some(reach) = reach {
+                    members.push((
+                        "reach",
+                        Json::object(vec![
+                            ("read", Json::string(reach.read.name())),
+                            ("write", Json::string(reach.write.name())),
+                        ]),
+                    ));
+                }
+                Json::object(members)
             })
             .collect();
         let [x, y, z] = self.workgroup_size;
@@ -781,6 +917,13 @@ impl KernelRecord<'_> {
                 ),
             ));
             members.push(("variant", Json::string(variant.variant)));
+        } else if reaches {
+            // Schema 6 has both keys, empty for a plain body (as schema 5 does for a split).
+            members.push(("requires", Json::Array(Vec::new())));
+            members.push(("variant", Json::string("")));
+        }
+        if let Some(owner) = self.split_of {
+            members.push(("split_of", Json::string(owner)));
         }
         if with_source {
             members.push((
@@ -953,6 +1096,7 @@ fn write_files(
         (format!("{key}.slang"), slang),
         (format!("{key}.kernel.json"), json),
     ] {
+        let is_record = name.ends_with(".kernel.json");
         let path = directory.join(name);
         let existing = write_once(&path, text.as_bytes()).map_err(|error| {
             format!(
@@ -961,6 +1105,12 @@ fn write_files(
             )
         })?;
         if existing.is_some() {
+            // Two stages of one key whose records differ only in what they do to a buffer (`reach`) are one record
+            // with the more conservative fact (m14.pfsibS, ruling 3): never refused. The first record stays as written;
+            // a stage with a larger reach adds its own file beside it, and `cargo gust` joins them when it reads.
+            if is_record && add_reach(directory, key, &path, text)? {
+                continue;
+            }
             let old = fs::read_to_string(directory.join(format!("{key}.kernel.json"))).ok();
             return Err(collision_message(
                 key,
@@ -986,6 +1136,131 @@ fn write_files(
         }
     }
     Ok(())
+}
+
+/// The start of each `reach` block of a record, up to the read word.
+const REACH_BLOCK: &str = "\"reach\": {\n        \"read\": \"";
+/// What stands between the read word and the write word.
+const REACH_BETWEEN: &str = "\",\n        \"write\": \"";
+
+/// Walks the `reach` blocks of a record's text: the text with each block's words replaced by `replace(index, read,
+/// write)`, and the words found, in order.
+fn reach_blocks(
+    json: &str,
+    replace: &dyn Fn(usize, &str, &str) -> (String, String),
+) -> (String, Vec<(String, String)>) {
+    let mut text = String::new();
+    let mut found = Vec::new();
+    let mut rest = json;
+    while let Some(at) = rest.find(REACH_BLOCK) {
+        let start = at + REACH_BLOCK.len();
+        text.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let words = rest.find('"').and_then(|read_end| {
+            let after = rest[read_end..].strip_prefix(REACH_BETWEEN)?;
+            let write_end = after.find('"')?;
+            Some((read_end, write_end, after))
+        });
+        let Some((read_end, write_end, after)) = words else {
+            break;
+        };
+        let (read, write) = (&rest[..read_end], &after[..write_end]);
+        let (new_read, new_write) = replace(found.len(), read, write);
+        found.push((read.to_owned(), write.to_owned()));
+        text.push_str(&new_read);
+        text.push_str(REACH_BETWEEN);
+        text.push_str(&new_write);
+        rest = &after[write_end..];
+    }
+    text.push_str(rest);
+    (text, found)
+}
+
+/// The order of the reach words: `none` < `own` < `any`; a word that is none of them is read as `any`.
+fn reach_rank(word: &str) -> u8 {
+    match word {
+        "none" => 0,
+        "own" => 1,
+        _ => 2,
+    }
+}
+
+/// Whether every direction of `new` is no larger than the same direction of `old`.
+fn reach_within(new: &[(String, String)], old: &[(String, String)]) -> bool {
+    new.iter()
+        .zip(old)
+        .all(|((new_read, new_write), (read, write))| {
+            reach_rank(new_read) <= reach_rank(read) && reach_rank(new_write) <= reach_rank(write)
+        })
+}
+
+/// The name of the file that holds the reach of one more stage of the key: `<key>.<16 hex digits>.reach.json`, the
+/// digits a hash of the words of that reach.
+fn reach_file_name(key: &str, words: &[(String, String)]) -> String {
+    let text: Vec<String> = words
+        .iter()
+        .map(|(read, write)| format!("{read}/{write}"))
+        .collect();
+    format!("{key}.{}.reach.json", content_key("reach", &text.join(";")))
+}
+
+/// The record `path` already holds and `new` is the record of another stage of the same key. When the two differ only
+/// in their `reach`, `Ok(true)`: nothing is rewritten (a file that two processes rewrite can lose one update), the first
+/// record stays as it is, and a `new` that reaches further in some direction is written once to a file of its own,
+/// named by the hash of its reach, which `cargo gust` joins with the record when it reads the directory. When they
+/// differ in anything else `Ok(false)`. Only the join of the record and the files is the same whatever the order of the
+/// stages (the set of files depends on which stage linked the record first), and parallel expansions never write one
+/// name with two contents.
+fn add_reach(directory: &Path, key: &str, path: &Path, new: &str) -> Result<bool, String> {
+    let neutral = |_: usize, _: &str, _: &str| ("none".to_owned(), "none".to_owned());
+    let (neutral_new, new_words) = reach_blocks(new, &neutral);
+    if new_words.is_empty() {
+        return Ok(false);
+    }
+    let current = fs::read_to_string(path).map_err(|error| {
+        format!(
+            "gust: export mode could not read `{}`: {error}",
+            path.display()
+        )
+    })?;
+    let (neutral_current, words) = reach_blocks(&current, &neutral);
+    if neutral_current != neutral_new || words.len() != new_words.len() {
+        return Ok(false);
+    }
+    if reach_within(&new_words, &words) {
+        return Ok(true);
+    }
+    let extra = directory.join(reach_file_name(key, &new_words));
+    let existing = retrying(|| write_once(&extra, new.as_bytes())).map_err(|error| {
+        format!(
+            "gust: export mode could not write `{}`: {error}",
+            extra.display()
+        )
+    })?;
+    match existing {
+        None => Ok(true),
+        Some(_) => Err(format!(
+            "gust: `{}` holds another record than the stage that names it (the hash of its reach collided)",
+            extra.display()
+        )),
+    }
+}
+
+/// Runs `action` up to four times while it fails with an I/O error (a scanner or an indexer that holds the file for a
+/// moment makes a create or a rename fail on Windows), pausing a little between tries.
+fn retrying<T>(mut action: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match action() {
+            Ok(value) => return Ok(value),
+            Err(error) if tries < 3 => {
+                let _ = error;
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25 * tries));
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Creates `path` with `bytes` unless it exists. `Ok(None)` when the file was created or already holds exactly
@@ -1157,1424 +1432,5 @@ fn write_string(out: &mut String, text: &str) {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
-    use super::*;
-
-    /// A scratch directory under the system temp directory whose name contains a space (the case that broke path
-    /// handling before), removed on drop.
-    pub(in crate::expand) struct Scratch(pub PathBuf);
-
-    impl Scratch {
-        pub(in crate::expand) fn new(name: &str) -> Self {
-            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let path = std::env::temp_dir()
-                .join(format!("gust m4c {} {serial} {name}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    impl Scratch {
-        /// Writes `contents` to `gust-artifacts/<name>` of the scratch crate.
-        pub(in crate::expand) fn artifact(&self, name: &str, contents: &str) {
-            let directory = self.0.join(DIRECTORY);
-            fs::create_dir_all(&directory).unwrap();
-            fs::write(directory.join(name), contents).unwrap();
-        }
-    }
-
-    /// The same pairs, with the same expected strings, as `gust::artifact::tests`. The expected values were computed
-    /// independently of both implementations (a node script over the UTF-8 bytes), so they pin the definition: FNV-1a 64
-    /// over the entry point, one NUL byte and the text, with no line-ending normalisation.
-    pub(in crate::expand) const GOLDEN_KEYS: &[(&str, &str, &str)] = &[
-        ("foo", "bar", "8a5f40d8243888aa"),
-        ("", "", "af63bd4c8601b7df"),
-        (
-            "gpu_vector_add_add",
-            "// Generated by GUST from Rust syntax. Slang is the compiler backend.\n\n[shader(\"compute\")]\nvoid gpu_vector_add_add() {}\n",
-            "6cdc27171dd8a55e",
-        ),
-        // CRLF stays CRLF: rustc turns CRLF in a literal into LF before the macro sees it, so the key hashes what it
-        // is given.
-        ("gpu_demo_run", "uint a;\r\nuint b;\r\n", "0513779dad82ba6c"),
-        (
-            "gpu_\u{fc}n\u{ef}_\u{e9}",
-            "// \u{fc}n\u{ef} \u{65e5}\u{672c} \u{1f600}\n",
-            "f3edb671848d99cc",
-        ),
-        // One body under two shapes (mx.k, D89): the same entry point and body line, the stage attribute and the
-        // signature differ, and so do the keys. The formula has no shape in it.
-        (
-            "gpu_demo_run",
-            "[shader(\"compute\")]\n[numthreads(64, 1, 1)]\nvoid gpu_demo_run(uint3 id : SV_DispatchThreadID)\n{\n    uint i = id.x;\n}\n",
-            "4be1a569519007e0",
-        ),
-        (
-            "gpu_demo_run",
-            "[shader(\"fragment\")]\nOut gpu_demo_run(float4 pos : SV_Position)\n{\n    uint i = id.x;\n}\n",
-            "76d7388ee1e8f383",
-        ),
-    ];
-
-    #[test]
-    fn the_key_matches_the_golden_values() {
-        for (entry_point, text, expected) in GOLDEN_KEYS {
-            assert_eq!(&content_key(entry_point, text), expected, "{entry_point:?}");
-        }
-    }
-
-    #[test]
-    fn one_body_under_two_shapes_gives_two_keys() {
-        let [
-            ..,
-            (grid_entry, grid, grid_key),
-            (pixel_entry, pixel, pixel_key),
-        ] = GOLDEN_KEYS
-        else {
-            panic!("the two-shapes pair is the end of GOLDEN_KEYS");
-        };
-        assert_eq!(grid_entry, pixel_entry);
-        assert!(grid.contains("[shader(\"compute\")]") && pixel.contains("[shader(\"fragment\")]"));
-        assert_ne!(grid_key, pixel_key);
-        assert_ne!(
-            content_key(grid_entry, grid),
-            content_key(pixel_entry, pixel)
-        );
-    }
-
-    /// Arrays in the record (m9.pa): the numbers are those of `GpuPod for [T; N]` (`N` elements end to end, the
-    /// alignment of the element), and `StorageV2` follows a vector or matrix inside the array.
-    #[test]
-    fn arrays_have_a_layout_and_arrays_of_arrays_have_none() {
-        let pt: syn::ItemStruct = syn::parse_quote! { struct Pt { x: u32, y: f32 } };
-        let bag: syn::ItemStruct =
-            syn::parse_quote! { struct Bag { items: [u32; 4], pts: [Pt; 2], n: u32, m: u32 } };
-        let structs: HashMap<String, &syn::ItemStruct> =
-            HashMap::from([("Pt".to_owned(), &pt), ("Bag".to_owned(), &bag)]);
-        let layout = |ty: syn::Type| element_layout(&ty, &structs);
-        let quad = layout(syn::parse_quote! { [u32; 4] }).unwrap();
-        assert_eq!((quad.size, quad.alignment), (16, 4));
-        assert!(!quad.holds_math_type());
-        let LayoutKind::Array { element, count } = &quad.kind else {
-            panic!("{quad:?}");
-        };
-        assert_eq!((element.size, *count), (4, 4));
-        // Sorted keys, two-space indentation: the array's own members, then its element nested under `element`.
-        let mut text = String::new();
-        quad.json().write(&mut text, 0);
-        let expected = "{\n  \"alignment\": 4,\n  \"count\": 4,\n  \"element\": {\n    \"alignment\": 4,\n    \"kind\": \
-                        \"scalar\",\n    \"name\": \"u32\",\n    \"scalar\": \"u32\",\n    \"size\": 4,\n    \"stride\": 4\n  },\n  \
-                        \"kind\": \"array\",\n  \"name\": \"array\",\n  \"size\": 16,\n  \"stride\": 16\n}";
-        assert_eq!(text, expected);
-
-        let pairs = layout(syn::parse_quote! { [Vec2; 2] }).unwrap();
-        assert_eq!((pairs.size, pairs.alignment), (16, 8));
-        assert!(pairs.holds_math_type());
-
-        // A struct with array fields: `pts` is 16 bytes at 16, `n` and `m` end the 40-byte struct.
-        let bag = layout(syn::parse_quote! { Bag }).unwrap();
-        assert_eq!((bag.size, bag.alignment), (40, 4));
-        let LayoutKind::Struct(fields) = &bag.kind else {
-            panic!("{bag:?}");
-        };
-        let seen: Vec<(&str, u32, u32)> = fields
-            .iter()
-            .map(|field| (field.name.as_str(), field.offset, field.layout.size))
-            .collect();
-        assert_eq!(
-            seen,
-            [
-                ("items", 0, 16),
-                ("pts", 16, 16),
-                ("n", 32, 4),
-                ("m", 36, 4)
-            ]
-        );
-
-        // An array of arrays, a non-literal length and an unknown element describe nothing: the record says null.
-        assert!(layout(syn::parse_quote! { [[u32; 2]; 2] }).is_none());
-        assert!(layout(syn::parse_quote! { [u32; N] }).is_none());
-        assert!(layout(syn::parse_quote! { [Unknown; 2] }).is_none());
-        // A uniform holds no array (D159): the std140 layout is still none.
-        assert!(std140_layout_at(&syn::parse_quote! { [u32; 4] }, &structs, 0).is_none());
-    }
-
-    /// Array fields after smaller fields and arrays of 8- and 16-aligned elements (m9.pa review S2). The expected
-    /// numbers are read from `#[repr(C)]` mirrors of the structs (`size_of`, `align_of`, `offset_of!`), whose
-    /// vector and matrix types carry the alignment `gust::math` documents (`Vec2` 8, `Vec4` 16, `Mat2` 8, `Mat4` 16).
-    #[test]
-    #[allow(dead_code)]
-    fn array_fields_sit_where_rust_puts_them() {
-        use std::mem::{align_of, offset_of, size_of};
-
-        #[repr(C, align(8))]
-        struct V2([u32; 2]);
-        #[repr(C, align(16))]
-        struct V4([u32; 4]);
-        #[repr(C, align(8))]
-        struct M2([f32; 4]);
-        #[repr(C, align(16))]
-        struct M4([f32; 16]);
-        #[repr(C)]
-        struct After {
-            n: u32,
-            items: [u32; 4],
-        }
-        #[repr(C)]
-        struct Wide {
-            a: u32,
-            b: u32,
-            c: u32,
-            d: u32,
-            m: [M4; 1],
-        }
-        #[repr(C)]
-        struct Vecs {
-            a: V2,
-            w: [V2; 3],
-            q: [V4; 2],
-        }
-        #[repr(C)]
-        struct Mats {
-            a: V2,
-            q: [M2; 2],
-        }
-        #[repr(C)]
-        struct Tail {
-            v: V4,
-            a: [u32; 3],
-        }
-        let _ = (V2([0; 2]).0, V4([0; 4]).0, M2([0.0; 4]).0, M4([0.0; 16]).0);
-
-        let source = "struct After { n: u32, items: [u32; 4] } \
-                      struct Wide { a: u32, b: u32, c: u32, d: u32, m: [Mat4; 1] } \
-                      struct Vecs { a: UVec2, w: [IVec2; 3], q: [Vec4; 2] } \
-                      struct Mats { a: Vec2, q: [Mat2; 2] } \
-                      struct Padded { a: u32, b: u32, q: [UVec4; 1] } \
-                      struct Tail { v: Vec4, a: [u32; 3] }";
-        let check = |name: &str, size: usize, alignment: usize, offsets: &[(&str, usize)]| {
-            let layout = layout_of(source, name).unwrap_or_else(|| panic!("{name} has no layout"));
-            assert_eq!(
-                (layout.size as usize, layout.alignment as usize),
-                (size, alignment),
-                "{name}"
-            );
-            let LayoutKind::Struct(fields) = &layout.kind else {
-                panic!("{name} is a struct");
-            };
-            let seen: Vec<(&str, usize)> = fields
-                .iter()
-                .map(|field| (field.name.as_str(), field.offset as usize))
-                .collect();
-            assert_eq!(seen, offsets, "{name}");
-        };
-        check(
-            "After",
-            size_of::<After>(),
-            align_of::<After>(),
-            &[
-                ("n", offset_of!(After, n)),
-                ("items", offset_of!(After, items)),
-            ],
-        );
-        assert_eq!(offset_of!(After, items), 4);
-        check(
-            "Wide",
-            size_of::<Wide>(),
-            align_of::<Wide>(),
-            &[
-                ("a", offset_of!(Wide, a)),
-                ("b", offset_of!(Wide, b)),
-                ("c", offset_of!(Wide, c)),
-                ("d", offset_of!(Wide, d)),
-                ("m", offset_of!(Wide, m)),
-            ],
-        );
-        assert_eq!((offset_of!(Wide, m), size_of::<Wide>()), (16, 80));
-        check(
-            "Vecs",
-            size_of::<Vecs>(),
-            align_of::<Vecs>(),
-            &[
-                ("a", offset_of!(Vecs, a)),
-                ("w", offset_of!(Vecs, w)),
-                ("q", offset_of!(Vecs, q)),
-            ],
-        );
-        check(
-            "Mats",
-            size_of::<Mats>(),
-            align_of::<Mats>(),
-            &[("a", offset_of!(Mats, a)), ("q", offset_of!(Mats, q))],
-        );
-        // The array itself, per element kind: `N` elements end to end at the element's alignment.
-        let arrays: [(syn::Type, u32, u32); 7] = [
-            (syn::parse_quote! { [Vec4; 3] }, 48, 16),
-            (syn::parse_quote! { [Mat2; 2] }, 32, 8),
-            (syn::parse_quote! { [Mat4; 2] }, 128, 16),
-            (syn::parse_quote! { [IVec2; 5] }, 40, 8),
-            (syn::parse_quote! { [IVec4; 2] }, 32, 16),
-            (syn::parse_quote! { [UVec2; 3] }, 24, 8),
-            (syn::parse_quote! { [UVec4; 4] }, 64, 16),
-        ];
-        for (ty, size, alignment) in arrays {
-            let layout = element_layout(&ty, &HashMap::new()).unwrap();
-            assert_eq!(
-                (layout.size, layout.alignment),
-                (size, alignment),
-                "{}",
-                quote::quote!(#ty)
-            );
-            assert!(layout.holds_math_type());
-        }
-        assert_eq!(
-            (
-                size_of::<[V4; 3]>(),
-                size_of::<[M2; 2]>(),
-                size_of::<[M4; 2]>()
-            ),
-            (48, 32, 128)
-        );
-        // A struct that would need padding before its array has no layout (the assertions refuse it at rustc time).
-        assert!(layout_of(source, "Padded").is_none());
-        // Tail padding after an array: Rust makes `Tail` 32 bytes (the alignment of `Vec4`), the fields sum to 28, so
-        // the described struct would not be padding free and has no layout either.
-        assert_eq!(size_of::<Tail>(), 32);
-        assert!(layout_of(source, "Tail").is_none());
-    }
-
-    #[test]
-    fn the_key_separates_the_entry_point_from_the_text_with_a_nul() {
-        assert_ne!(content_key("ab", "c"), content_key("a", "bc"));
-        assert_ne!(content_key("foo", "bar"), content_key("foobar", ""));
-    }
-
-    #[test]
-    fn lookup_distinguishes_absent_present_and_a_half_pair() {
-        let scratch = Scratch::new("lookup");
-        let key = "0123456789abcdef";
-        let dir = Some(scratch.0.as_path());
-        assert_eq!(lookup(dir, key), Lookup::Absent);
-        assert_eq!(lookup(None, key), Lookup::Absent);
-        scratch.artifact(&wgsl_name(key), "wgsl");
-        assert_eq!(
-            lookup(dir, key),
-            Lookup::Incomplete {
-                left: "gust-artifacts/0123456789abcdef.wgsl".to_owned(),
-                missing: "gust-artifacts/0123456789abcdef.wgsl.reflection.json".to_owned()
-            }
-        );
-        scratch.artifact(&reflection_name(key), "{}");
-        assert_eq!(lookup(dir, key), Lookup::Present);
-        // Another key is unaffected, and a directory of the right name is not a file.
-        assert_eq!(lookup(dir, "ffffffffffffffff"), Lookup::Absent);
-        fs::create_dir_all(scratch.0.join(DIRECTORY).join("aaaaaaaaaaaaaaaa.wgsl")).unwrap();
-        scratch.artifact("aaaaaaaaaaaaaaaa.wgsl.reflection.json", "{}");
-        assert_eq!(
-            lookup(dir, "aaaaaaaaaaaaaaaa"),
-            Lookup::Incomplete {
-                left: "gust-artifacts/aaaaaaaaaaaaaaaa.wgsl.reflection.json".to_owned(),
-                missing: "gust-artifacts/aaaaaaaaaaaaaaaa.wgsl".to_owned()
-            }
-        );
-        let other = Scratch::new("lookup-only-wgsl-half");
-        other.artifact(&reflection_name(key), "{}");
-        assert_eq!(
-            lookup(Some(other.0.as_path()), key),
-            Lookup::Incomplete {
-                left: "gust-artifacts/0123456789abcdef.wgsl.reflection.json".to_owned(),
-                missing: "gust-artifacts/0123456789abcdef.wgsl".to_owned()
-            }
-        );
-    }
-
-    #[test]
-    fn the_manifest_is_present_only_as_a_file() {
-        let scratch = Scratch::new("manifest");
-        assert!(!manifest_present(Some(scratch.0.as_path())));
-        assert!(!manifest_present(None));
-        fs::create_dir_all(scratch.0.join(DIRECTORY).join(MANIFEST)).unwrap();
-        assert!(!manifest_present(Some(scratch.0.as_path())));
-        fs::remove_dir_all(scratch.0.join(DIRECTORY).join(MANIFEST)).unwrap();
-        scratch.artifact(MANIFEST, "{}");
-        assert!(manifest_present(Some(scratch.0.as_path())));
-    }
-
-    #[test]
-    fn a_present_pair_embeds_with_crate_relative_paths() {
-        let tokens = artifact_tokens("52e85c5f03f72272", &Lookup::Present).to_string();
-        assert_eq!(
-            tokens,
-            ":: gust :: Artifact :: new (:: gust :: Format :: Wgsl , \"52e85c5f03f72272\" , :: core :: include_bytes ! (:: core :: concat ! (:: core :: env ! (\"CARGO_MANIFEST_DIR\") , \"/gust-artifacts/52e85c5f03f72272.wgsl\")) , :: core :: include_str ! (:: core :: concat ! (:: core :: env ! (\"CARGO_MANIFEST_DIR\") , \"/gust-artifacts/52e85c5f03f72272.wgsl.reflection.json\")) ,)]"
-                .replacen(":: gust :: Artifact", "& [:: gust :: Artifact", 1)
-        );
-    }
-
-    #[test]
-    fn absent_and_half_pairs_embed_nothing() {
-        for lookup in [
-            Lookup::Absent,
-            Lookup::Incomplete {
-                left: "gust-artifacts/y".to_owned(),
-                missing: "gust-artifacts/x".to_owned(),
-            },
-        ] {
-            assert_eq!(
-                artifact_tokens("52e85c5f03f72272", &lookup).to_string(),
-                "& []"
-            );
-        }
-    }
-
-    /// The emitted paths hold no directory of the build machine, so a `CARGO_MANIFEST_DIR` with backslashes and a
-    /// space is never escaped (or escaped twice) by the macro: rustc's own `env!` supplies it to `concat!`.
-    #[test]
-    fn the_emitted_paths_never_contain_the_manifest_directory() {
-        let scratch = Scratch::new("windows path");
-        let directory = scratch.0.display().to_string();
-        assert!(directory.contains(' '), "{directory}");
-        let key = "52e85c5f03f72272";
-        scratch.artifact(&wgsl_name(key), "wgsl");
-        scratch.artifact(&reflection_name(key), "{}");
-        scratch.artifact(MANIFEST, "{}");
-        assert_eq!(lookup(Some(scratch.0.as_path()), key), Lookup::Present);
-        let tokens = format!(
-            "{} {}",
-            artifact_tokens(key, &Lookup::Present),
-            manifest_tokens(manifest_present(Some(scratch.0.as_path())))
-        );
-        assert!(!tokens.contains(&directory), "{tokens}");
-        assert!(
-            !tokens.contains(&directory.replace('\\', "\\\\")),
-            "{tokens}"
-        );
-        assert!(!tokens.contains('\\'), "{tokens}");
-        // Every literal the paths are built from is a plain tail starting with `/`.
-        for tail in [
-            "\"/gust-artifacts/52e85c5f03f72272.wgsl\"",
-            "\"/gust-artifacts/52e85c5f03f72272.wgsl.reflection.json\"",
-            "\"/gust-artifacts/manifest.json\"",
-        ] {
-            assert_eq!(tokens.matches(tail).count(), 1, "{tail} in {tokens}");
-        }
-        assert_eq!(tokens.matches("env ! (\"CARGO_MANIFEST_DIR\")").count(), 3);
-    }
-
-    #[test]
-    fn the_manifest_include_exists_only_with_the_manifest() {
-        assert_eq!(manifest_tokens(false).to_string(), "");
-        assert_eq!(
-            manifest_tokens(true).to_string(),
-            "const _ : & [:: core :: primitive :: u8] = :: core :: include_bytes ! (:: core :: concat ! (:: core :: env ! (\"CARGO_MANIFEST_DIR\") , \"/gust-artifacts/manifest.json\")) ;"
-        );
-    }
-
-    #[test]
-    fn the_record_directory_is_named_by_the_package_and_only_in_export_mode() {
-        let environment = |export: Option<&str>, package: Option<&str>| Environment {
-            manifest_dir: None,
-            export_dir: export.map(PathBuf::from),
-            package: package.map(str::to_owned),
-            reported_file: None,
-        };
-        assert_eq!(environment(None, Some("demo")).record_directory(), Ok(None));
-        assert_eq!(
-            environment(Some("records"), Some("demo-kernels_2")).record_directory(),
-            Ok(Some(Path::new("records").join("demo-kernels_2")))
-        );
-        for bad in [
-            None,
-            Some(""),
-            Some(".."),
-            Some("a/b"),
-            Some("a\\b"),
-            Some("a b"),
-        ] {
-            assert!(
-                environment(Some("records"), bad)
-                    .record_directory()
-                    .is_err(),
-                "{bad:?}"
-            );
-        }
-    }
-
-    fn structs_of(source: &str) -> Vec<syn::ItemStruct> {
-        let file: syn::File = crate::diagnostics::testing::parse_str(source).unwrap();
-        file.items
-            .into_iter()
-            .filter_map(|item| match item {
-                syn::Item::Struct(item) => Some(item),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn layout_of(source: &str, element: &str) -> Option<Layout> {
-        let items = structs_of(source);
-        let structs: HashMap<String, &syn::ItemStruct> = items
-            .iter()
-            .map(|item| (item.ident.unraw().to_string(), item))
-            .collect();
-        let ty: syn::Type = crate::diagnostics::testing::parse_str(element).unwrap();
-        element_layout(&ty, &structs)
-    }
-
-    #[test]
-    fn scalars_and_their_aliases_have_the_canonical_layout() {
-        for (written, canonical) in [
-            ("f32", "f32"),
-            ("float", "f32"),
-            ("i32", "i32"),
-            ("int", "i32"),
-            ("u32", "u32"),
-            ("uint", "u32"),
-        ] {
-            let layout = layout_of("", written).unwrap();
-            assert_eq!(layout.name, canonical);
-            assert_eq!((layout.size, layout.alignment), (4, 4));
-            assert_eq!(layout.kind, LayoutKind::Scalar(canonical));
-        }
-    }
-
-    fn storage_of(source: &str, element: &str) -> Option<ResourceLayout> {
-        let items = structs_of(source);
-        let structs: HashMap<String, &syn::ItemStruct> = items
-            .iter()
-            .map(|item| (item.ident.unraw().to_string(), item))
-            .collect();
-        let ty: syn::Type = crate::diagnostics::testing::parse_str(element).unwrap();
-        storage_resource(&ty, &structs)
-    }
-
-    fn uniform_of(source: &str, element: &str) -> Option<ResourceLayout> {
-        let items = structs_of(source);
-        let structs: HashMap<String, &syn::ItemStruct> = items
-            .iter()
-            .map(|item| (item.ident.unraw().to_string(), item))
-            .collect();
-        let ty: syn::Type = crate::diagnostics::testing::parse_str(element).unwrap();
-        uniform_resource(&ty, &structs)
-    }
-
-    /// `(name, size, alignment, offset)` of the fields of a struct layout.
-    fn field_shape(layout: &Layout) -> Vec<(&str, u32, u32, u32)> {
-        let LayoutKind::Struct(fields) = &layout.kind else {
-            panic!("{layout:?}");
-        };
-        fields
-            .iter()
-            .map(|field| {
-                (
-                    field.name.as_str(),
-                    field.layout.size,
-                    field.layout.alignment,
-                    field.offset,
-                )
-            })
-            .collect()
-    }
-
-    #[test]
-    fn vectors_and_matrices_have_the_layout_of_gust_math() {
-        for (written, size, alignment, kind) in [
-            (
-                "Vec2",
-                8,
-                8,
-                LayoutKind::Vector {
-                    scalar: "f32",
-                    count: 2,
-                },
-            ),
-            (
-                "Vec4",
-                16,
-                16,
-                LayoutKind::Vector {
-                    scalar: "f32",
-                    count: 4,
-                },
-            ),
-            (
-                "IVec2",
-                8,
-                8,
-                LayoutKind::Vector {
-                    scalar: "i32",
-                    count: 2,
-                },
-            ),
-            (
-                "IVec4",
-                16,
-                16,
-                LayoutKind::Vector {
-                    scalar: "i32",
-                    count: 4,
-                },
-            ),
-            (
-                "UVec2",
-                8,
-                8,
-                LayoutKind::Vector {
-                    scalar: "u32",
-                    count: 2,
-                },
-            ),
-            (
-                "UVec4",
-                16,
-                16,
-                LayoutKind::Vector {
-                    scalar: "u32",
-                    count: 4,
-                },
-            ),
-            (
-                "Mat2",
-                16,
-                8,
-                LayoutKind::Matrix {
-                    scalar: "f32",
-                    rows: 2,
-                    cols: 2,
-                    column_stride: 8,
-                },
-            ),
-            (
-                "Mat4",
-                64,
-                16,
-                LayoutKind::Matrix {
-                    scalar: "f32",
-                    rows: 4,
-                    cols: 4,
-                    column_stride: 16,
-                },
-            ),
-        ] {
-            let layout = layout_of("", written).unwrap();
-            assert_eq!(layout.name, written);
-            assert_eq!(
-                (layout.size, layout.alignment),
-                (size, alignment),
-                "{written}"
-            );
-            assert_eq!(layout.kind, kind, "{written}");
-        }
-        // The 3-wide types are not buffer elements, and a vector spelled with arguments is not a layout.
-        for element in ["Vec3", "UVec3", "Mat3", "Vec4<f32>", "gust::Vec4", "bool"] {
-            assert_eq!(layout_of("", element), None, "{element}");
-        }
-    }
-
-    #[test]
-    fn a_storage_element_with_a_vector_has_running_offsets_the_largest_alignment_and_storage_v2_rules()
-     {
-        let source = "struct P { a: Vec4, b: f32, c: u32, d: Vec2 } struct Q { m: Mat4, p: P }";
-        let layout = layout_of(source, "P").unwrap();
-        assert_eq!((layout.size, layout.alignment), (32, 16));
-        assert_eq!(
-            field_shape(&layout),
-            [
-                ("a", 16, 16, 0),
-                ("b", 4, 4, 16),
-                ("c", 4, 4, 20),
-                ("d", 8, 8, 24)
-            ]
-        );
-        let nested = layout_of(source, "Q").unwrap();
-        assert_eq!((nested.size, nested.alignment), (96, 16));
-        assert_eq!(field_shape(&nested), [("m", 64, 16, 0), ("p", 32, 16, 64)]);
-        // The rules follow the shape: a vector anywhere in the element makes it StorageV2.
-        assert_eq!(storage_of(source, "P").unwrap().rules, Rules::StorageV2);
-        assert_eq!(storage_of(source, "Q").unwrap().rules, Rules::StorageV2);
-        assert_eq!(storage_of("", "Vec4").unwrap().rules, Rules::StorageV2);
-        assert_eq!(storage_of("", "Mat2").unwrap().rules, Rules::StorageV2);
-        assert_eq!(storage_of("", "f32").unwrap().rules, Rules::StorageV1);
-        assert_eq!(
-            storage_of("struct S { a: u32, b: f32 }", "S")
-                .unwrap()
-                .rules,
-            Rules::StorageV1
-        );
-    }
-
-    #[test]
-    fn a_storage_struct_that_would_need_padding_is_not_described() {
-        // The expansion's assertions reject all three at compile time; the record says nothing about them.
-        let source = "struct Gap { a: f32, v: Vec2 } struct Tail { v: Vec4, a: f32 } struct Inner { v: Vec2, a: f32 } \
-                      struct Outer { a: f32, i: Inner }";
-        for element in ["Gap", "Tail", "Inner", "Outer"] {
-            assert_eq!(layout_of(source, element), None, "{element}");
-        }
-    }
-
-    /// The `uniforms` fixture's structs (`tests/fixtures/uniforms.rs`), whose numbers the constant-buffer assertions of
-    /// the expansion check.
-    const UNIFORM_STRUCTS: &str = "struct Light { color: Vec4, intensity: f32, falloff: f32, pad0: f32, pad1: f32 } \
-         struct Frame { view: Mat4, tint: Vec4, light: Light, offset: Vec2, scale: f32, count: u32 } \
-         struct Gain { gain: f32, pad0: f32, pad1: f32, pad2: f32 }";
-
-    #[test]
-    fn a_uniform_has_the_std140_layout_of_the_macros_own_model() {
-        let resource = uniform_of(UNIFORM_STRUCTS, "Frame").unwrap();
-        assert_eq!(resource.rules, Rules::Std140V1);
-        let frame = &resource.element;
-        assert_eq!(
-            (frame.name.as_str(), frame.size, frame.alignment),
-            ("Frame", 128, 16)
-        );
-        assert_eq!(
-            field_shape(frame),
-            [
-                ("view", 64, 16, 0),
-                ("tint", 16, 16, 64),
-                ("light", 32, 16, 80),
-                ("offset", 8, 8, 112),
-                ("scale", 4, 4, 120),
-                ("count", 4, 4, 124),
-            ]
-        );
-        let LayoutKind::Struct(fields) = &frame.kind else {
-            panic!("{frame:?}");
-        };
-        assert_eq!(
-            field_shape(&fields[2].layout),
-            [
-                ("color", 16, 16, 0),
-                ("intensity", 4, 4, 16),
-                ("falloff", 4, 4, 20),
-                ("pad0", 4, 4, 24),
-                ("pad1", 4, 4, 28),
-            ]
-        );
-        let gain = uniform_of(UNIFORM_STRUCTS, "Gain").unwrap().element;
-        assert_eq!((gain.size, gain.alignment), (16, 16));
-        // The same numbers as the model the const assertions use, field by field.
-        let items = structs_of(UNIFORM_STRUCTS);
-        let by_name: HashMap<String, &syn::ItemStruct> = items
-            .iter()
-            .map(|item| (item.ident.unraw().to_string(), item))
-            .collect();
-        let model = crate::uniform::std140_struct(by_name["Frame"], &by_name, 0).unwrap();
-        assert_eq!((model.size, model.alignment), (frame.size, frame.alignment));
-        let offsets: Vec<u32> = field_shape(frame).iter().map(|field| field.3).collect();
-        assert_eq!(offsets, model.offsets);
-    }
-
-    #[test]
-    fn what_a_constant_buffer_cannot_hold_has_no_uniform_layout() {
-        let source = "struct M { m: Mat2, a: f32 } struct B { a: bool } struct E {} struct T(u32) ; \
-                      struct V3 { v: Vec3 } struct Fine { a: f32, b: f32, c: f32, d: f32 }";
-        for element in [
-            "M", "B", "E", "T", "V3", "Unknown", "f32", "Vec4", "Mat4", "Vec<u32>",
-        ] {
-            assert!(uniform_of(source, element).is_none(), "{element}");
-        }
-        assert!(uniform_of(source, "Fine").is_some());
-    }
-
-    /// The record's field names are the emitted ones (M6 plan 2.5), so they match what slangc reflects.
-    #[test]
-    fn layout_field_names_are_the_emitted_names() {
-        let source = "struct S { r#new: float, plain: float, r#match: uint }";
-        let layout = layout_of(source, "S").unwrap();
-        let LayoutKind::Struct(fields) = &layout.kind else {
-            panic!("{layout:?}");
-        };
-        let names: Vec<_> = fields.iter().map(|field| field.name.as_str()).collect();
-        assert_eq!(names, ["__gust_r_new", "plain", "match"]);
-    }
-
-    #[test]
-    fn structs_are_padding_free_with_running_offsets_and_nest() {
-        let source = "struct Pair { a: uint, b: float } struct Outer { p: Pair, w: int, q: Pair }";
-        let layout = layout_of(source, "Outer").unwrap();
-        assert_eq!((layout.name.as_str(), layout.size), ("Outer", 20));
-        let LayoutKind::Struct(fields) = &layout.kind else {
-            panic!("{layout:?}");
-        };
-        let shape: Vec<(&str, u32, u32)> = fields
-            .iter()
-            .map(|field| (field.name.as_str(), field.offset, field.layout.size))
-            .collect();
-        assert_eq!(shape, [("p", 0, 8), ("w", 8, 4), ("q", 12, 8)]);
-    }
-
-    #[test]
-    fn types_the_macro_cannot_describe_have_no_layout() {
-        let source = "struct Bad { a: uint, b: [[f32; 2]; 2] } struct Loop { a: Loop } struct Gen { a: Vec<u32> } struct Empty {} struct Tuple(u32);";
-        for element in [
-            "Bad",
-            "Loop",
-            "Gen",
-            "Empty",
-            "Tuple",
-            "Unknown",
-            "super::Outside",
-            "::Outside",
-            "Vec<u32>",
-            "bool",
-            "&u32",
-        ] {
-            assert_eq!(layout_of(source, element), None, "{element}");
-        }
-    }
-
-    fn sample_parameters() -> Vec<ParameterRecord> {
-        let pair = storage_of("struct Pair { a: uint, b: float }", "Pair").unwrap();
-        vec![
-            ParameterRecord {
-                name: "id".to_owned(),
-                rust_type: "SV_DispatchThreadID".to_owned(),
-                kind: "invocation",
-                access: "not_applicable",
-                binding: None,
-                layout: None,
-            },
-            ParameterRecord {
-                name: "pairs".to_owned(),
-                rust_type: "StructuredBuffer < Pair >".to_owned(),
-                kind: "storage",
-                access: "read_only",
-                binding: Some(0),
-                layout: Some(pair),
-            },
-            ParameterRecord {
-                name: "out".to_owned(),
-                rust_type: "RWStructuredBuffer < float >".to_owned(),
-                kind: "storage",
-                access: "read_write",
-                binding: Some(1),
-                layout: storage_of("", "float"),
-            },
-        ]
-    }
-
-    /// The parameters of the `uniforms` fixture's `run` (`tests/fixtures/uniforms.rs`): a `Uniform<Frame>` and two
-    /// `Vec4` buffers.
-    fn uniform_parameters() -> Vec<ParameterRecord> {
-        let parameter =
-            |name: &str, rust_type: &str, kind, access, binding, layout| ParameterRecord {
-                name: name.to_owned(),
-                rust_type: rust_type.to_owned(),
-                kind,
-                access,
-                binding,
-                layout,
-            };
-        vec![
-            parameter(
-                "id",
-                "SV_DispatchThreadID",
-                "invocation",
-                "not_applicable",
-                None,
-                None,
-            ),
-            parameter(
-                "frame",
-                "Uniform < Frame >",
-                "uniform",
-                "read_only",
-                Some(0),
-                uniform_of(UNIFORM_STRUCTS, "Frame"),
-            ),
-            parameter(
-                "points",
-                "StructuredBuffer < Vec4 >",
-                "storage",
-                "read_only",
-                Some(1),
-                storage_of("", "Vec4"),
-            ),
-            parameter(
-                "out",
-                "RWStructuredBuffer < Vec4 >",
-                "storage",
-                "read_write",
-                Some(2),
-                storage_of("", "Vec4"),
-            ),
-        ]
-    }
-
-    /// The uniform kernel's record as `write` prints it.
-    fn uniform_json() -> String {
-        let parameters = uniform_parameters();
-        KernelRecord {
-            key: "0123456789abcdef",
-            module: "uniforms",
-            name: "run",
-            entry_point: "gpu_uniforms_run",
-            workgroup_size: [64, 1, 1],
-            parameters: &parameters,
-            file: "src/lib.rs",
-            lines: &[LineRecord {
-                slang_start: 3,
-                slang_end: 9,
-                rust_line: 12,
-            }],
-            shape: None,
-            variant: None,
-        }
-        .json()
-    }
-
-    /// The parameters of a texture kernel: a sampled `Texture2D<Vec4>`, a `Sampler` and a write-only
-    /// `WriteTexture2D<Rgba32Float>` (the shapes `tests/fixtures/textures.rs` has, D91).
-    fn texture_parameters() -> Vec<ParameterRecord> {
-        let texel: syn::Type = crate::diagnostics::testing::parse_str("Vec4").unwrap();
-        let facts = |format, access, class| TextureRecord {
-            format,
-            access,
-            class,
-        };
-        let parameter =
-            |name: &str, rust_type: &str, kind, access, binding, layout| ParameterRecord {
-                name: name.to_owned(),
-                rust_type: rust_type.to_owned(),
-                kind,
-                access,
-                binding,
-                layout,
-            };
-        vec![
-            parameter(
-                "id",
-                "SV_DispatchThreadID",
-                "invocation",
-                "not_applicable",
-                None,
-                None,
-            ),
-            parameter(
-                "image",
-                "Texture2D < Vec4 >",
-                "texture",
-                "read_only",
-                Some(0),
-                texture_resource(&texel, facts(None, "sampled", "f32")),
-            ),
-            parameter(
-                "bilinear",
-                "Sampler",
-                "sampler",
-                "not_applicable",
-                Some(1),
-                None,
-            ),
-            parameter(
-                "out",
-                "WriteTexture2D < Rgba32Float >",
-                "texture",
-                "read_write",
-                Some(2),
-                texture_resource(&texel, facts(Some("rgba32float"), "write_only", "f32")),
-            ),
-        ]
-    }
-
-    /// The texture kernel's record as `write` prints it.
-    fn texture_json() -> String {
-        let parameters = texture_parameters();
-        KernelRecord {
-            key: "0123456789abcdef",
-            module: "textures",
-            name: "run",
-            entry_point: "gpu_textures_run",
-            workgroup_size: [8, 8, 1],
-            parameters: &parameters,
-            file: "src/lib.rs",
-            lines: &[LineRecord {
-                slang_start: 3,
-                slang_end: 9,
-                rust_line: 12,
-            }],
-            shape: None,
-            variant: None,
-        }
-        .json()
-    }
-
-    /// cargo-gust's reader parses this same file (`record_tests.rs`), with the key of its own Slang in place of this.
-    #[test]
-    fn the_texture_and_sampler_record_matches_the_golden() {
-        assert_golden(
-            &texture_json(),
-            "texture.kernel.json",
-            &include_str!("../../tests/golden/texture.kernel.json").replace("\r\n", "\n"),
-        );
-    }
-
-    #[test]
-    fn the_uniform_and_vector_record_matches_the_golden() {
-        assert_golden(
-            &uniform_json(),
-            "uniform.kernel.json",
-            &include_str!("../../tests/golden/uniform.kernel.json").replace("\r\n", "\n"),
-        );
-    }
-
-    /// The rules of each parameter as the JSON states them, so that a uniform written with storage rules (or the other
-    /// way round) cannot pass on the strength of a golden that was blessed with the mistake.
-    #[test]
-    fn the_rules_in_the_record_follow_the_parameter_kind_and_the_element() {
-        let json = uniform_json();
-        let rules: Vec<&str> = json
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("\"rules\": \""))
-            .map(|rest| rest.trim_end_matches(['"', ',']))
-            .collect();
-        // Parameters in order: the uniform, then the two `Vec4` buffers; JSON keys are sorted but parameters are not.
-        assert_eq!(rules, ["std140_v1", "storage_v2", "storage_v2"], "{json}");
-        let sample = sample_json();
-        assert_eq!(sample.matches("\"rules\": \"storage_v1\"").count(), 2);
-        assert!(!sample.contains("std140") && !sample.contains("storage_v2"));
-    }
-
-    pub(in crate::expand) fn sample_json() -> String {
-        sample_written_by(|record| record.json())
-    }
-
-    /// The sample kernel as `write` prints it.
-    fn sample_written_by(write: impl Fn(&KernelRecord<'_>) -> String) -> String {
-        let parameters = sample_parameters();
-        let record = KernelRecord {
-            key: "0123456789abcdef",
-            module: "demo",
-            name: "run",
-            entry_point: "gpu_demo_run",
-            workgroup_size: [64, 1, 1],
-            parameters: &parameters,
-            file: "src/lib.rs",
-            lines: &[
-                LineRecord {
-                    slang_start: 3,
-                    slang_end: 9,
-                    rust_line: 12,
-                },
-                LineRecord {
-                    slang_start: 5,
-                    slang_end: 5,
-                    rust_line: 14,
-                },
-            ],
-            shape: None,
-            variant: None,
-        };
-        write(&record)
-    }
-
-    /// The sample record with the shape `shape` given (the macro writes none today, so only a test makes one).
-    fn sample_with_shape(shape: &str, write: impl Fn(&KernelRecord<'_>) -> String) -> String {
-        sample_written_by(|record| {
-            write(&KernelRecord {
-                shape: Some(shape),
-                ..*record
-            })
-        })
-    }
-
-    #[test]
-    fn the_kernel_record_matches_the_golden() {
-        assert_golden(
-            &sample_json(),
-            "sample.kernel.json",
-            &include_str!("../../tests/golden/sample.kernel.json").replace("\r\n", "\n"),
-        );
-    }
-
-    #[test]
-    fn the_par_for_record_matches_the_golden() {
-        let actual = sample_written_by(|record| record.json_without_source());
-        assert_golden(
-            &actual,
-            "sample.par_for.kernel.json",
-            &include_str!("../../tests/golden/sample.par_for.kernel.json").replace("\r\n", "\n"),
-        );
-        // It is the schema 1 record without its `source`, with the schema raised: nothing else differs.
-        let schema_1 = sample_json();
-        let source_start = schema_1.find("  \"source\": {").expect("a source block");
-        let source_end = source_start
-            + schema_1[source_start..].find("  },\n").expect("its end")
-            + "  },\n".len();
-        let derived = format!("{}{}", &schema_1[..source_start], &schema_1[source_end..])
-            .replace("\"schema\": 1", "\"schema\": 2");
-        assert_eq!(actual, derived);
-    }
-
-    /// Schema 3 (mx.k, D89) is written only for a kernel whose shape is not `grid`: schema 1 or 2's grammar plus a
-    /// `shape` key, between `schema` and `source` in key order. No kernel the macro expands today has one, so the
-    /// record is made by hand here.
-    #[test]
-    fn a_record_with_a_shape_is_schema_3_and_a_grid_record_is_unchanged() {
-        let schema_1 = sample_json();
-        let schema_2 = sample_written_by(|record| record.json_without_source());
-        assert!(!schema_1.contains("shape") && !schema_2.contains("shape"));
-        // A `#[gpu]` kernel of another shape keeps its `source`.
-        let module = sample_with_shape("pixel", |record| record.json());
-        assert_eq!(
-            module,
-            schema_1.replace(
-                "  \"schema\": 1,\n",
-                "  \"schema\": 3,\n  \"shape\": \"pixel\",\n"
-            )
-        );
-        // A `par_for!` kernel of another shape has none, as in schema 2.
-        let site = sample_with_shape("pixel", |record| record.json_without_source());
-        assert_eq!(
-            site,
-            schema_2.replace(
-                "  \"schema\": 2,\n",
-                "  \"schema\": 3,\n  \"shape\": \"pixel\",\n"
-            )
-        );
-        assert!(!site.contains("\"source\""));
-    }
-
-    /// The sample record with the variant facts `requires` and `variant` and the shape `shape` given.
-    fn sample_with_variant(
-        requires: &[&str],
-        variant: &str,
-        shape: Option<&str>,
-        write: impl Fn(&KernelRecord<'_>) -> String,
-    ) -> String {
-        sample_written_by(|record| {
-            write(&KernelRecord {
-                shape,
-                variant: Some(VariantRecord { requires, variant }),
-                ..*record
-            })
-        })
-    }
-
-    /// Schema 4 (M8, D139) is written only for a body that needs a capability or is a variant: schema 1's grammar plus
-    /// `requires` (the names) and `variant` (the function's name, `""` for the kernel's own body), in key order. A
-    /// body with neither is the schema 1 record, byte for byte (the golden above).
-    #[test]
-    fn a_record_with_a_variant_is_schema_4_and_the_others_are_unchanged() {
-        let schema_1 = sample_json();
-        assert!(!schema_1.contains("requires") && !schema_1.contains("\"variant\""));
-        let variant = sample_with_variant(&["subgroups"], "sum_subgroups", None, |record| {
-            record.json()
-        });
-        assert_eq!(
-            variant,
-            schema_1
-                .replace(
-                    "  ],\n  \"schema\": 1,\n",
-                    "  ],\n  \"requires\": [\n    \"subgroups\"\n  ],\n  \"schema\": 4,\n"
-                )
-                .replace(
-                    "  },\n  \"workgroup_size\"",
-                    "  },\n  \"variant\": \"sum_subgroups\",\n  \"workgroup_size\""
-                )
-        );
-        // The kernel's own body with a `requires(..)` has the empty variant name.
-        let own = sample_with_variant(&["subgroups"], "", None, |record| record.json());
-        assert!(own.contains("\"variant\": \"\",\n"), "{own}");
-        // A portable body that is the variant of a kernel with its own `requires` has the empty set.
-        let portable = sample_with_variant(&[], "portable", None, |record| record.json());
-        assert!(portable.contains("\"requires\": [],\n"), "{portable}");
-        assert!(portable.contains("\"schema\": 4,\n"));
-        // The shape stays when the body has one; the schema is 4 and not 3.
-        let pixel = sample_with_variant(&["subgroups"], "v", Some("pixel"), |record| record.json());
-        assert!(pixel.contains("\"shape\": \"pixel\",\n") && pixel.contains("\"schema\": 4,\n"));
-        // A `par_for!` record has no variants; the writer still raises the schema when asked, and drops the source.
-        let site = sample_with_variant(&["subgroups"], "v", None, |record| {
-            record.json_without_source()
-        });
-        assert!(site.contains("\"schema\": 4,\n") && !site.contains("\"source\""));
-    }
-
-    #[test]
-    fn the_call_site_record_matches_the_golden() {
-        let lines = [
-            LineRecord {
-                slang_start: 3,
-                slang_end: 9,
-                rust_line: 12,
-            },
-            LineRecord {
-                slang_start: 5,
-                slang_end: 5,
-                rust_line: 14,
-            },
-        ];
-        let actual = SiteRecord {
-            key: "0123456789abcdef",
-            file: "src/lib.rs",
-            lines: &lines,
-        }
-        .json();
-        assert_golden(
-            &actual,
-            "sample.site.json",
-            &include_str!("../../tests/golden/sample.site.json").replace("\r\n", "\n"),
-        );
-    }
-
-    #[test]
-    fn the_site_names_in_the_readers_test_data_are_the_names_the_writer_makes() {
-        // `cargo-gust` reads these names from its own test data; if the hash or the name format changes here, the
-        // reader's data must change with it. The file is read as text because the crates share no code.
-        let reader = include_str!("../../../cargo-gust/src/testdata.rs");
-        for (file, line) in [("src/lib.rs", 12), ("tests/other.rs", 40)] {
-            let name = site_file_name("022c52d675787198", file, line);
-            assert!(
-                reader.contains(&format!("\"{name}\"")),
-                "{name} ({file}:{line}) is not in testdata.rs"
-            );
-        }
-        // FNV-1a 64 over the file, a zero byte and the decimal line, written out once by hand for a short input.
-        let by_hand = [b"a".as_slice(), &[0], b"1"]
-            .concat()
-            .iter()
-            .fold(0xcbf29ce484222325_u64, |hash, byte| {
-                (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
-            });
-        assert_eq!(site_hash("a", 1), format!("{by_hand:016x}"));
-        assert_ne!(site_hash("a", 1), site_hash("a", 2));
-        assert_ne!(site_hash("a", 1), site_hash("b", 1));
-    }
-
-    /// Set to `1` (as `cargo xtask bless` does for tests named `golden`) to rewrite a golden of
-    /// `crates/gust-macros/tests/golden` with the actual text. A bless still fails the test, so it cannot pass
-    /// silently; review the diff, then rerun without the variable.
-    const BLESS_VARIABLE: &str = "BLESS_GOLDEN";
-
-    /// Compares `actual` with the reviewed golden `tests/golden/<name>` (`expected`, already with `\n` ends).
-    pub(in crate::expand) fn assert_golden(actual: &str, name: &str, expected: &str) {
-        if actual == expected {
-            return;
-        }
-        if std::env::var_os(BLESS_VARIABLE).is_some_and(|value| value == "1") {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/golden")
-                .join(name);
-            // Keep the line endings the working tree already uses, so a bless diffs only real changes.
-            let crlf = fs::read_to_string(&path).is_ok_and(|old| old.contains("\r\n"));
-            let text = if crlf {
-                actual.replace('\n', "\r\n")
-            } else {
-                actual.to_owned()
-            };
-            fs::write(&path, text)
-                .unwrap_or_else(|error| panic!("could not write {name}: {error}"));
-            panic!("golden blessed; review the diff and rerun without BLESS_GOLDEN ({name})");
-        }
-        assert_eq!(actual, expected, "{name}");
-    }
-
-    #[test]
-    fn the_record_is_byte_identical_on_every_run_and_has_sorted_keys() {
-        let first = sample_json();
-        assert_eq!(first, sample_json());
-        assert!(first.ends_with("}\n"));
-        assert!(!first.contains('\r'));
-        // At every nesting level the keys of an object are in order: check the top-level ones by position.
-        let positions: Vec<usize> = [
-            "\"entry_point\"",
-            "\"key\"",
-            "\"module\"",
-            "\"name\": \"run\"",
-            "\"parameters\"",
-            "\"schema\"",
-            "\"source\"",
-            "\"workgroup_size\"",
-        ]
-        .iter()
-        .map(|key| {
-            first
-                .find(key)
-                .unwrap_or_else(|| panic!("{key} in {first}"))
-        })
-        .collect();
-        assert!(
-            positions.windows(2).all(|pair| pair[0] < pair[1]),
-            "{first}"
-        );
-    }
-
-    #[test]
-    fn json_strings_escape_quotes_backslashes_and_control_characters_only() {
-        let mut out = String::new();
-        write_string(&mut out, "a\"b\\c\nd\re\tf\u{1}g\u{fc}\u{1f600}");
-        assert_eq!(out, "\"a\\\"b\\\\c\\nd\\re\\tf\\u0001g\u{fc}\u{1f600}\"");
-    }
-
-    #[test]
-    fn records_are_written_with_the_clean_text_as_exact_bytes() {
-        let scratch = Scratch::new("write");
-        let directory = scratch.0.join("records").join("demo");
-        let slang = "uint a;\r\nuint b;\r\n\u{fc}";
-        write_records(&directory, "0123456789abcdef", slang, &sample_json()).unwrap();
-        assert_eq!(
-            fs::read(directory.join("0123456789abcdef.slang")).unwrap(),
-            slang.as_bytes()
-        );
-        assert_eq!(
-            fs::read_to_string(directory.join("0123456789abcdef.kernel.json")).unwrap(),
-            sample_json()
-        );
-        // A second run replaces the files with identical bytes.
-        write_records(&directory, "0123456789abcdef", slang, &sample_json()).unwrap();
-        assert_eq!(
-            fs::read_to_string(directory.join("0123456789abcdef.kernel.json")).unwrap(),
-            sample_json()
-        );
-    }
-
-    #[test]
-    fn an_existing_record_with_other_bytes_is_kept_and_refused_naming_both_kernels() {
-        let scratch = Scratch::new("collision");
-        let directory = scratch.0.join("records").join("demo");
-        let key = "0123456789abcdef";
-        let first = sample_json();
-        write_records(&directory, key, "uint a;\n", &first).unwrap();
-        // The same key with other Slang text: the keys collided.
-        let second = first.replace("\"name\": \"run\"", "\"name\": \"walk\"");
-        assert_ne!(first, second);
-        let error = write_records(&directory, key, "uint b;\n", &second).unwrap_err();
-        assert!(
-            error.contains("`demo::walk` and `demo::run`")
-                && error.contains(key)
-                && error.contains("different Slang text"),
-            "{error}"
-        );
-        // The same entry point and text under another name: they would share the files.
-        let error = write_records(&directory, key, "uint a;\n", &second).unwrap_err();
-        assert!(
-            error.contains("`demo::walk` and `demo::run`")
-                && error.contains("same entry point and Slang text"),
-            "{error}"
-        );
-        // The first kernel's files are untouched by both refusals, and no temporary file is left.
-        assert_eq!(
-            fs::read(directory.join(format!("{key}.slang"))).unwrap(),
-            b"uint a;\n"
-        );
-        assert_eq!(
-            fs::read_to_string(directory.join(format!("{key}.kernel.json"))).unwrap(),
-            first
-        );
-        let mut names: Vec<String> = fs::read_dir(&directory)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        assert_eq!(
-            names,
-            [format!("{key}.kernel.json"), format!("{key}.slang")]
-        );
-        // Writing the first kernel again is fine, and so is a record whose names cannot be read.
-        write_records(&directory, key, "uint a;\n", &first).unwrap();
-        let error = write_records(&directory, key, "uint c;\n", "{}").unwrap_err();
-        assert!(
-            error.contains("a kernel whose name could not be read")
-                && error.contains("`demo::run`"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn two_threads_writing_one_record_never_see_a_half_written_file() {
-        let scratch = Scratch::new("parallel");
-        let directory = scratch.0.join("records");
-        let text = "uint x;\n".repeat(20_000);
-        let json = sample_json();
-        std::thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(|| {
-                    for _ in 0..20 {
-                        write_records(&directory, "0123456789abcdef", &text, &json).unwrap();
-                    }
-                });
-            }
-        });
-    }
-
-    #[test]
-    fn a_write_failure_names_the_path() {
-        let scratch = Scratch::new("write-failure");
-        // A file where the directory should be.
-        let blocker = scratch.0.join("blocked");
-        fs::write(&blocker, "x").unwrap();
-        let error =
-            write_records(&blocker.join("demo"), "0123456789abcdef", "s", "{}").unwrap_err();
-        assert!(error.contains("blocked"), "{error}");
-        assert!(error.contains("could not create"), "{error}");
-        // A directory where a record file should be.
-        let directory = scratch.0.join("records");
-        fs::create_dir_all(directory.join("0123456789abcdef.slang")).unwrap();
-        let error = write_records(&directory, "0123456789abcdef", "s", "{}").unwrap_err();
-        assert!(error.contains("0123456789abcdef.slang"), "{error}");
-        assert!(error.contains("could not write"), "{error}");
-    }
-
-    #[test]
-    fn a_record_with_cpu_twin_text_is_refused_before_anything_is_written() {
-        let scratch = Scratch::new("twin");
-        let directory = scratch.0.join("records");
-        for poisoned in TWIN_TEXT {
-            let text = format!("// {poisoned}\n");
-            let error = write_records(&directory, "0123456789abcdef", &text, "{}").unwrap_err();
-            assert!(error.contains("CPU twin text"), "{error}");
-            let error = write_records(&directory, "0123456789abcdef", "ok", &text).unwrap_err();
-            assert!(error.contains("CPU twin text"), "{error}");
-        }
-        assert!(!directory.exists(), "nothing may be written");
-        // A kernel that merely has `cpu` in its name is not a twin.
-        write_records(
-            &directory,
-            "0123456789abcdef",
-            "// cpu_scan\n",
-            "{\"name\": \"cpu_scan\"}",
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn half_pair_messages_name_the_missing_file_and_the_one_to_delete() {
-        let message = incomplete_message(
-            "gust-artifacts/0123456789abcdef.wgsl.reflection.json",
-            "gust-artifacts/0123456789abcdef.wgsl",
-        );
-        assert!(message.contains("`gust-artifacts/0123456789abcdef.wgsl` is missing"));
-        assert!(message.contains("Delete the file that is left, `gust-artifacts/0123456789abcdef.wgsl.reflection.json`, then run `cargo gust build`"));
-    }
-
-    #[test]
-    fn user_identifiers_named_like_the_twin_are_not_twin_text() {
-        let scratch = Scratch::new("twin-names");
-        let directory = scratch.0.join("records");
-        // A local, a helper and a struct may be called `gust_dual` or `CpuDevice`; the generated forms still match.
-        write_records(
-            &directory,
-            "0123456789abcdef",
-            "struct CpuDevice { uint a; };\nuint gust_dual(uint x) { return x; }\n",
-            "{\"rust_type\": \"StructuredBuffer<CpuDevice>\", \"name\": \"gust_dual\"}",
-        )
-        .unwrap();
-        for generated in [
-            "#[cfg(any(test, gust_dual))]",
-            "# [cfg (any (test , gust_dual))]",
-            "impl Run for :: gust :: cpu :: CpuDevice",
-            "::gust::cpu::CpuDevice",
-        ] {
-            assert!(twin_text(generated).is_some(), "{generated}");
-        }
-    }
-}
+#[path = "artifact_tests.rs"]
+pub(super) mod tests;

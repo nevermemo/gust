@@ -2,7 +2,7 @@ use std::{path::PathBuf, time::Instant};
 
 #[cfg(gust_dual)]
 use gust::cpu::CpuDevice;
-use gust::{JobStatus, gpu};
+use gust::{JobStatus, gpu_module};
 use gust_wgpu::{
     BufferDispatch, GpuBufferAccess, HeadlessDevice, TransferTiming, render_wgpu_source,
 };
@@ -12,7 +12,7 @@ const DEBUG_COUNT: usize = 1 << 18;
 /// 32 768 workgroups of 128 invocations, within the 65 535 workgroups per dimension of the default limits.
 const RELEASE_COUNT: usize = 1 << 22;
 
-#[gpu]
+#[gpu_module]
 mod polynomial {
     #[kernel(workgroup_size(128, 1, 1))]
     pub fn evaluate(
@@ -553,7 +553,10 @@ mod tests {
         let source = render_wgpu_source(&descriptor).expect("render source");
         assert!(source.contains("pub struct PolynomialEvaluatePipeline"));
         assert!(source.contains("pub fn encode("));
-        assert!(source.contains("input.as_entire_binding()"));
-        assert!(source.contains("out.as_entire_binding()"));
+        assert!(source.contains("input: wgpu::BufferBinding<'_>,"));
+        assert!(source.contains("out: wgpu::BufferBinding<'_>,"));
+        assert!(source.contains("resource: wgpu::BindingResource::Buffer(input),"));
+        assert!(source.contains("resource: wgpu::BindingResource::Buffer(out),"));
+        assert!(!source.contains("as_entire_binding()"));
     }
 }

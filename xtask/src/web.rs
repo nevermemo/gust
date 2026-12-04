@@ -1,5 +1,6 @@
-//! `cargo xtask check-web`: the first browser WebGPU run (plan M4 section 2.6, D45). It builds `examples/web-vector-add`
-//! for `wasm32-unknown-unknown` under `GUST_PROFILE=web`, runs `wasm-bindgen --target web` on the result, serves the
+//! `cargo xtask check-web`: the browser WebGPU runs (plan M4 section 2.6, D45). It builds two pages in turn,
+//! `examples/web-vector-add` and `examples/web-batch-frames`, for `wasm32-unknown-unknown` under `GUST_PROFILE=web`,
+//! runs `wasm-bindgen --target web` on each result, serves the
 //! output from a loopback HTTP server, opens it in headless Chrome and requires the line `GUST_OK <vendor>
 //! <architecture>` that the page's Rust code logs to the console.
 //!
@@ -15,9 +16,20 @@
 //! `create_zeroed_buffer_async`, the `WgpuJob` contract, `map_async`, `map_gpu` and `to_vec_async`, and more).
 //! The page also reports, after the adapter words, the key each kernel selected (M8, slice m8.e); the check compares them
 //! with the committed manifest (`selected_key_problems`) and requires the page to say that a device opened with the
-//! `subgroups` capability was refused with `MissingCapability` (the browser backend offers no capability, D142).
+//! `subgroups` capability was refused with `MissingCapability` (the browser backend offers no capability, D142), and
+//! the two split parts (D208, D209; m11.web): a launch past a lowered workgroup limit ran as pieces of the split
+//! artifact and equalled the host reference, and the same launch without that artifact was refused with `DeviceLimit`.
 //! The label printed at the end is `Gpu (WebGPU, Chrome <version>, <vendor> <architecture>)`, or `Gpu (software ...)`
 //! when the adapter is a software one. Nothing here runs Slang: the shader is the committed WGSL artifact.
+//!
+//! The second page, `examples/web-batch-frames` (m14.s2c), is a `gpu_batch!` with `in_flight(2)`: it submits frame N+1 while
+//! frame N's ticket is pending, then requires both frames, and a third whose `begin` waited for the oldest, to equal the
+//! host computation exactly. Its stages' kernels are private to the batch, so it reports no selected kernels and its
+//! `Example` has an empty `manifest`; its label is
+//! `<vendor> <architecture> | frame time read | two frames in flight exact, wide stage refused on 8 and exact on 16`,
+//! where the middle part (one of the `Example`'s `infos`, and no other) is `frame time read` when the browser granted
+//! timestamp queries and the third frame's GPU time was read and checked, and `frame time absent` when it did not and
+//! the frame time was `None`.
 //!
 //! The server binds `127.0.0.1` on an ephemeral port only, answers `GET` for the plain files of the output directory
 //! only, and is stopped when the check ends.
@@ -44,7 +56,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use crate::workspace::{cargo_target_dir, workspace_root};
+use crate::{
+    process::{cargo_program, run_capture_in},
+    workspace::{cargo_target_dir, workspace_root},
+};
 
 /// The example, relative to the repository root.
 const EXAMPLE_DIR: &str = "examples/web-vector-add";
@@ -53,7 +68,7 @@ const EXAMPLE_DIR: &str = "examples/web-vector-add";
 const PACKAGE: &str = "web-vector-add";
 const OUT_NAME: &str = "web_vector_add";
 
-/// One page the runner builds and runs in Chrome: `check-web`'s own ([`WEB_VECTOR_ADD`]) and the gallery's `web-hello`
+/// One page the runner builds and runs in Chrome: `check-web`'s own ([`WEB_VECTOR_ADD`], [`WEB_BATCH_FRAMES`]) and the gallery's `web-hello`
 /// (`check-gallery`'s GPU part, m10.g9) go through the same functions, with their own constants.
 pub(crate) struct Example {
     /// The folder of the page's `index.html`, relative to the repository root.
@@ -64,10 +79,16 @@ pub(crate) struct Example {
     /// The cargo package, and the stem of its wasm output (`-` becomes `_`).
     pub(crate) package: &'static str,
     pub(crate) out_name: &'static str,
-    /// The committed manifest the page's selected kernels are compared with, relative to the repository root.
+    /// The committed manifest the page's selected kernels are compared with, relative to the repository root. Empty: the
+    /// page reports no selected kernels (its label is `<adapter> | <closing>`, read by [`split_unlisted_label`]) and no
+    /// manifest is compared.
     pub(crate) manifest: &'static str,
     /// The last part of the page's `GUST_OK` label (after the adapter words and the selected kernels).
     pub(crate) closing: &'static str,
+    /// For a page with an empty `manifest` only: the middle parts its label may have, between the adapter words and the
+    /// closing part (`<adapter> | <info> | <closing>`), which say which branch of the page ran; any other middle part
+    /// is refused. Empty: no such part, and the label is `<adapter> | <closing>`.
+    pub(crate) infos: &'static [&'static str],
     /// Environment variables the cargo build of the page does not inherit (empty for `check-web`'s own page).
     pub(crate) cleared_env: &'static [&'static str],
 }
@@ -80,10 +101,35 @@ pub(crate) const WEB_VECTOR_ADD: Example = Example {
     out_name: OUT_NAME,
     manifest: MANIFEST_PATH,
     closing: SUBGROUPS_REFUSED,
+    infos: &[],
     cleared_env: &[],
 };
 
-const WASM_TARGET: &str = "wasm32-unknown-unknown";
+/// The batch page of `cargo xtask check-web` (m14.s2c): a `gpu_batch!` with two frames in flight. Its kernels are
+/// `gpu_task!` stages, private to the batch, which exposes no descriptor, so the page reports no selected kernels and
+/// `manifest` is empty: [`split_unlisted_label`] reads its label and the manifest is not compared. The strict `web`
+/// build still fails to compile without the committed artifacts of the stages.
+pub(crate) const WEB_BATCH_FRAMES: Example = Example {
+    dir: "examples/web-batch-frames",
+    workspace: "",
+    package: "web-batch-frames",
+    out_name: "web_batch_frames",
+    manifest: "",
+    closing: FRAMES_EXACT,
+    infos: FRAME_TIME_PARTS,
+    cleared_env: &[],
+};
+
+/// The middle parts of the batch page's label: the page says `frame time read` when the browser granted timestamp
+/// queries and the timed frame's GPU time was read and checked, and `frame time absent` when it did not and the frame
+/// time resolved to `None`. Without it a pass on a machine with no grant would prove only the `None` branch.
+const FRAME_TIME_PARTS: &[&str] = &["frame time read", "frame time absent"];
+
+/// The last part of the batch page's `GUST_OK` line: frame N was pending when frame N+1 was submitted, and every
+/// frame's awaited ticket was exact.
+const FRAMES_EXACT: &str = "two frames in flight exact, wide stage refused on 8 and exact on 16";
+
+pub(crate) const WASM_TARGET: &str = "wasm32-unknown-unknown";
 
 /// The profile of the build: strict, so the committed artifact is embedded and Slang never runs (R4.2).
 const WEB_PROFILE: &str = "web";
@@ -220,7 +266,11 @@ fn find_tools(
 pub(crate) fn preflight_tools() -> Result<(), String> {
     let root = workspace_root()?;
     // The gallery's browser entry runs through the same runner in the same Full run, with its own lock.
-    for example in [&WEB_VECTOR_ADD, &crate::gallery::WEB_HELLO] {
+    for example in [
+        &WEB_VECTOR_ADD,
+        &WEB_BATCH_FRAMES,
+        &crate::gallery::WEB_HELLO,
+    ] {
         find_tools(&root, example, &Options::default(), env::var_os("PATH"))?;
     }
     Ok(())
@@ -246,12 +296,27 @@ pub(crate) fn check_web_report(args: &[String]) -> Result<String, String> {
         &cargo_target_dir(&root),
         started,
     )?;
+    let frames = run_example(
+        &root,
+        &WEB_BATCH_FRAMES,
+        &options,
+        &cargo_target_dir(&root),
+        started,
+    )?;
+    let batch_page = format!(
+        "check-web passed: the batch page logged `{OK_PREFIX}{}`: a gpu_batch! with in_flight(2) recorded and submitted frame N+1 while frame N's ticket was still pending (asserted, not timed: nothing returned to the event loop in between), a third begin was still waiting then, and the awaited tickets of both frames equalled the host computation exactly; the third frame's begin, awaited, learned that the oldest frame had completed and its ticket was exact too. The label's middle part says which branch of the frame timing ran: `{}`.\n  evidence: {}\n  {}",
+        frames.label,
+        frames.info,
+        evidence_label(frames.chrome_version.as_deref(), &frames.adapter),
+        frames.timings
+    );
     Ok(format!(
-        "check-web passed: the page logged `{OK_PREFIX}{}`: the real gust-wgpu vector-add (1000 and 8197 elements) ran in both forms, grid and pixel, on the browser GPU, and each equalled the host reference and the other bit for bit. The job contract of the browser held for each submission (status Pending right after the submit and Complete after the awaited readback; wait, wait_timeout and the generated dispatch return Error::WouldBlock), and map_gpu read back the host's result through to_vec_async. The key each of the {} kernels selected is one the committed manifest lists, none needs a capability, and a device opened with the subgroups capability was refused with Error::MissingCapability.\n  evidence: {}\n  {}",
+        "check-web passed: the page logged `{OK_PREFIX}{}`: the real gust-wgpu vector-add (1000 and 8197 elements) ran in both forms, grid and pixel, on the browser GPU, and each equalled the host reference and the other bit for bit. The job contract of the browser held for each submission (status Pending right after the submit and Complete after the awaited readback; wait, wait_timeout and the generated dispatch return Error::WouldBlock), and map_gpu read back the host's result through to_vec_async. HeadlessDevice::precompile created the grid and the pixel kernel (two misses, no time reported on wasm32), and the typed launches of both forms after it were cache hits (found by content), added no miss and equalled the host reference; that shows the objects were created ahead, not that the browser had finished compiling. A launch past a lowered per-dimension workgroup limit ran as pieces of the kernel's split artifact and equalled the host reference, and the same launch without the split's artifact was refused with Error::DeviceLimit. The key each of the {} kernels selected is one the committed manifest lists, none needs a capability, and a device opened with the subgroups capability was refused with Error::MissingCapability.\n  evidence: {}\n  {}\n{}",
         run.label,
         run.selected.len(),
         evidence_label(run.chrome_version.as_deref(), &run.adapter),
-        run.timings
+        run.timings,
+        batch_page
     ))
 }
 
@@ -261,7 +326,10 @@ pub(crate) struct ExampleRun {
     pub(crate) label: String,
     /// The adapter words (`<vendor> <architecture>`) the page named.
     pub(crate) adapter: String,
-    /// The kernels the page's build selected, already checked against the committed manifest.
+    /// The middle part of the label of a page whose `infos` is not empty (which branch ran); empty otherwise.
+    pub(crate) info: String,
+    /// The kernels the page's build selected, already checked against the committed manifest; empty for a page whose
+    /// `manifest` is empty.
     pub(crate) selected: Vec<SelectedKernel>,
     pub(crate) chrome_version: Option<String>,
     /// The `timings: ...` line.
@@ -270,7 +338,8 @@ pub(crate) struct ExampleRun {
 
 /// Builds `example` for `wasm32-unknown-unknown` under `GUST_PROFILE=web`, runs `wasm-bindgen`, serves the site from a
 /// loopback server (`127.0.0.1`, an ephemeral port), opens it in headless Chrome and requires the page's `GUST_OK` line,
-/// whose last part must be `example.closing` and whose selected kernels must match the committed manifest. Every
+/// whose last part must be `example.closing` and whose selected kernels must match the committed manifest (unless
+/// `example.manifest` is empty: then the label is the adapter words and the closing part only). Every
 /// failure, a missing Chrome or wasm-bindgen included, is an error: nothing is skipped. `target_dir` is the cargo
 /// target directory of the build (it also holds the scratch site and Chrome's profile); `started` is when the caller's
 /// check began, for the total in the timings.
@@ -320,22 +389,37 @@ pub(crate) fn run_example(
     );
     match outcome {
         Outcome::Result(PageResult::Ok { label }) => {
-            let (adapter, selected) = split_label(&label, example.closing).map_err(|error| {
-                format!("check-web: the page logged `{OK_PREFIX}{label}`: {error}\n  {timings}")
-            })?;
-            let manifest_path = root.join(example.manifest);
-            let manifest = fs::read_to_string(&manifest_path)
-                .map_err(|error| format!("check-web: {}: {error}", manifest_path.display()))?;
-            let problems = selected_key_problems(&selected, &manifest);
-            if !problems.is_empty() {
-                return Err(format!(
-                    "check-web: the page logged `{OK_PREFIX}{label}` but its selected kernels do not match the committed manifest:\n  {}\n  {timings}",
-                    problems.join("\n  ")
-                ));
-            }
+            let (adapter, selected, info) = if example.manifest.is_empty() {
+                let (adapter, info) = split_unlisted_label(&label, example.infos, example.closing)
+                    .map_err(|error| {
+                        format!(
+                            "check-web: the page logged `{OK_PREFIX}{label}`: {error}\n  {timings}"
+                        )
+                    })?;
+                (adapter, Vec::new(), info)
+            } else {
+                let (adapter, selected) =
+                    split_label(&label, example.closing).map_err(|error| {
+                        format!(
+                            "check-web: the page logged `{OK_PREFIX}{label}`: {error}\n  {timings}"
+                        )
+                    })?;
+                let manifest_path = root.join(example.manifest);
+                let manifest = fs::read_to_string(&manifest_path)
+                    .map_err(|error| format!("check-web: {}: {error}", manifest_path.display()))?;
+                let problems = selected_key_problems(&selected, &manifest);
+                if !problems.is_empty() {
+                    return Err(format!(
+                        "check-web: the page logged `{OK_PREFIX}{label}` but its selected kernels do not match the committed manifest:\n  {}\n  {timings}",
+                        problems.join("\n  ")
+                    ));
+                }
+                (adapter, selected, String::new())
+            };
             Ok(ExampleRun {
                 label,
                 adapter,
+                info,
                 selected,
                 chrome_version,
                 timings,
@@ -410,6 +494,13 @@ const MANIFEST_PATH: &str = "examples/web-vector-add/gust-artifacts/manifest.jso
 /// The last part of the page's `GUST_OK` line: a device opened with the `subgroups` capability was refused.
 const SUBGROUPS_REFUSED: &str = "subgroups MissingCapability";
 
+/// The two parts of `check-web`'s own page between the selected kernels and the closing part (D208, D209; m11.web): a
+/// `grid` launch past a lowered per-dimension workgroup limit ran as pieces of the split artifact and equalled the host
+/// reference, and the same launch without the split's artifact was refused with `DeviceLimit`. A page whose closing
+/// part is something else (the gallery's) has no such parts.
+const SPLIT_RAN: &str = "split ran";
+const SPLIT_REFUSED: &str = "split fallback DeviceLimit";
+
 /// One kernel as the wasm module reports it (`selected_kernels` of the example): the body its build selected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SelectedKernel {
@@ -423,25 +514,90 @@ pub(crate) struct SelectedKernel {
 }
 
 /// Splits the label of the page's `GUST_OK` line, `<vendor> <architecture> | selected <kernel=key:variant:n ...> |
-/// subgroups MissingCapability`, into the adapter words and the kernels the build selected. An OK line without the
-/// selected kernels, or without the refusal of the `subgroups` capability, is an error: the page did not prove them.
+/// split ran | split fallback DeviceLimit | subgroups MissingCapability`, into the adapter words and the kernels the build
+/// selected. An OK line without the selected kernels, without either split part or without the refusal of the
+/// `subgroups` capability is an error: the page did not prove them.
 #[cfg(test)]
 pub(crate) fn split_page_label(label: &str) -> Result<(String, Vec<SelectedKernel>), String> {
     split_label(label, SUBGROUPS_REFUSED)
 }
 
-/// [`split_page_label`] for a page whose last part is `closing` (`check-web`'s is [`SUBGROUPS_REFUSED`]).
+/// The adapter words, and the middle part, of the label of a page that reports no selected kernels (an [`Example`] with
+/// an empty `manifest`): `<vendor> <architecture> | <closing>` when `infos` is empty (the middle part returned is then
+/// empty), and `<vendor> <architecture> | <info> | <closing>` when it is not, where `<info>` is one of `infos`. Nothing
+/// else is accepted.
+pub(crate) fn split_unlisted_label(
+    label: &str,
+    infos: &[&str],
+    closing: &str,
+) -> Result<(String, String), String> {
+    let parts: Vec<&str> = label.split(" | ").collect();
+    let (adapter, info, last) = match (infos.is_empty(), parts.as_slice()) {
+        (true, [adapter, last]) => (*adapter, "", *last),
+        (false, [adapter, info, last]) => (*adapter, *info, *last),
+        (empty, _) => {
+            let (expected, named) = if empty {
+                (2, format!("the adapter words and `{closing}`"))
+            } else {
+                (
+                    3,
+                    format!("the adapter words, one of {infos:?} and `{closing}`"),
+                )
+            };
+            return Err(format!(
+                "the OK line has {} part(s) separated by ` | `, expected {expected}: {named}",
+                parts.len()
+            ));
+        }
+    };
+    if last != closing {
+        return Err(format!("the OK line does not say `{closing}`: {last:?}"));
+    }
+    if !infos.is_empty() && !infos.contains(&info) {
+        return Err(format!(
+            "the OK line's middle part is not one of {infos:?}: {info:?}"
+        ));
+    }
+    if adapter.is_empty() {
+        return Err("the OK line names no adapter".to_owned());
+    }
+    Ok((adapter.to_owned(), info.to_owned()))
+}
+
+/// The error for an OK line of the wrong number of parts.
+fn wrong_part_count(found: usize, expected: usize, proofs: &[&str], closing: &str) -> String {
+    let named: String = proofs.iter().map(|part| format!("`{part}`, ")).collect();
+    format!(
+        "the OK line has {found} part(s) separated by ` | `, expected {expected}: the adapter words, `selected ...`, {named}and `{closing}`"
+    )
+}
+
+/// [`split_page_label`] for a page whose last part is `closing` (`check-web`'s is [`SUBGROUPS_REFUSED`], and only its
+/// label has the two split parts, [`SPLIT_RAN`] and [`SPLIT_REFUSED`], before it).
 pub(crate) fn split_label(
     label: &str,
     closing: &str,
 ) -> Result<(String, Vec<SelectedKernel>), String> {
-    let parts: Vec<&str> = label.split(" | ").collect();
-    let [adapter, selected, refusal] = parts.as_slice() else {
-        return Err(format!(
-            "the OK line has {} part(s) separated by ` | `, expected 3: the adapter words, `selected ...` and `{closing}`",
-            parts.len()
-        ));
+    let proofs: &[&str] = if closing == SUBGROUPS_REFUSED {
+        &[SPLIT_RAN, SPLIT_REFUSED]
+    } else {
+        &[]
     };
+    let parts: Vec<&str> = label.split(" | ").collect();
+    let expected = 3 + proofs.len();
+    let [adapter, selected, middle @ .., refusal] = parts.as_slice() else {
+        return Err(wrong_part_count(parts.len(), expected, proofs, closing));
+    };
+    if middle.len() != proofs.len() {
+        return Err(wrong_part_count(parts.len(), expected, proofs, closing));
+    }
+    for (found, wanted) in middle.iter().zip(proofs) {
+        if found != wanted {
+            return Err(format!(
+                "the OK line does not say `{wanted}` where the page must prove it: {found:?}"
+            ));
+        }
+    }
     if *refusal != closing {
         return Err(if closing == SUBGROUPS_REFUSED {
             format!(
@@ -493,14 +649,16 @@ type ListedBody = (String, String, usize);
 /// A kernel's `(module, name)`.
 type KernelPath = (String, String);
 
-/// The bodies the manifest lists for one kernel.
-type ListedKernel = (KernelPath, Vec<ListedBody>);
+/// The bodies the manifest lists for one kernel, and the keys of its splits (schema 4: an entry with `split_of`). A
+/// split is a known key but no body a page may select.
+type ListedKernel = (KernelPath, Vec<ListedBody>, Vec<String>);
 
-/// A kernel, the keys of its own entries and the bodies a `variants` list gives.
-type ManifestEntry = (KernelPath, Vec<String>, Vec<ListedBody>);
+/// A kernel, the keys of its own entries, the bodies a `variants` list gives and the keys of its splits.
+type ManifestEntry = (KernelPath, Vec<String>, Vec<ListedBody>, Vec<String>);
 
 /// The bodies the manifest lists, grouped by `(module, name)`: the items of a `variants` list when the kernel has one
-/// (schema 3; each body also has an entry of its own), else the key of the entry, the portable body.
+/// (schema 3; each body also has an entry of its own), else the key of the entry, the portable body. An entry with
+/// `split_of` (schema 4, D214) is the kernel's split, not a body: its key is kept apart.
 fn listed_bodies(manifest: &str) -> Result<Vec<ListedKernel>, String> {
     let json = crate::json::parse(manifest)
         .map_err(|error| format!("the committed manifest does not parse: {error}"))?;
@@ -524,11 +682,15 @@ fn listed_bodies(manifest: &str) -> Result<Vec<ListedKernel>, String> {
         };
         let position = entries
             .iter()
-            .position(|(path, _, _)| *path == (module.clone(), name.clone()))
+            .position(|(path, _, _, _)| *path == (module.clone(), name.clone()))
             .unwrap_or_else(|| {
-                entries.push(((module, name), Vec::new(), Vec::new()));
+                entries.push(((module, name), Vec::new(), Vec::new(), Vec::new()));
                 entries.len() - 1
             });
+        if entry.get("split_of").is_some() {
+            entries[position].3.push(key);
+            continue;
+        }
         entries[position].1.push(key);
         for variant in entry
             .get("variants")
@@ -550,7 +712,7 @@ fn listed_bodies(manifest: &str) -> Result<Vec<ListedKernel>, String> {
                 .push((key.to_owned(), function.to_owned(), requires));
         }
     }
-    for (path, keys, bodies) in entries {
+    for (path, keys, bodies, splits) in entries {
         // With a `variants` list the list is the kernel's bodies (each has an entry of its own, whose key is not a
         // portable body); without one the entry's key is the portable body.
         let bodies = if bodies.is_empty() {
@@ -560,7 +722,7 @@ fn listed_bodies(manifest: &str) -> Result<Vec<ListedKernel>, String> {
         } else {
             bodies
         };
-        listed.push((path, bodies));
+        listed.push((path, bodies, splits));
     }
     Ok(listed)
 }
@@ -577,9 +739,9 @@ pub(crate) fn selected_key_problems(selected: &[SelectedKernel], manifest: &str)
     let mut problems = Vec::new();
     for kernel in selected {
         let path = format!("{}.{}", kernel.module, kernel.name);
-        let Some((_, bodies)) = listed
+        let Some((_, bodies, splits)) = listed
             .iter()
-            .find(|(path, _)| path.0 == kernel.module && path.1 == kernel.name)
+            .find(|(path, _, _)| path.0 == kernel.module && path.1 == kernel.name)
         else {
             problems.push(format!(
                 "the page selected {path}, which the committed manifest does not list"
@@ -592,6 +754,11 @@ pub(crate) fn selected_key_problems(selected: &[SelectedKernel], manifest: &str)
         if kernel.key == "none" {
             problems.push(format!(
                 "{path}: the build embedded no artifact, so it selected no key"
+            ));
+        } else if splits.contains(&kernel.key) {
+            problems.push(format!(
+                "{path}: the selected key {} is the kernel's split, not a body (the manifest lists it with `split_of`)",
+                kernel.key
             ));
         } else if let Some((_, _, listed_requires)) = body {
             if *listed_requires != kernel.requires {
@@ -626,7 +793,7 @@ pub(crate) fn selected_key_problems(selected: &[SelectedKernel], manifest: &str)
             problems.push(format!("{path} is selected {times} times in the OK line"));
         }
     }
-    for ((module, name), _) in &listed {
+    for ((module, name), _, _) in &listed {
         if !selected
             .iter()
             .any(|kernel| kernel.module == *module && kernel.name == *name)
@@ -678,7 +845,7 @@ pub(crate) fn feature_scope_problems(host_tree: &str, wasm_tree: &str) -> Vec<St
 
 /// `cargo tree --locked --workspace -e features -i wgpu`, for the host or for `target`.
 fn wgpu_feature_tree(root: &Path, target: Option<&str>) -> Result<String, String> {
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let cargo = cargo_program();
     let mut command = Command::new(cargo);
     command
         .args([
@@ -697,9 +864,7 @@ fn wgpu_feature_tree(root: &Path, target: Option<&str>) -> Result<String, String
     if let Some(target) = target {
         command.args(["--target", target]);
     }
-    let output = command
-        .output()
-        .map_err(|error| format!("check-web: could not launch cargo tree: {error}"))?;
+    let output = run_capture_in(&mut command, "check-web", "cargo tree")?;
     if !output.status.success() {
         return Err(format!(
             "check-web: cargo tree failed ({}): {}",
@@ -939,20 +1104,25 @@ fn chrome_version(chrome: &Path) -> Option<String> {
     parse_chrome_version(&String::from_utf8_lossy(&output.stdout))
 }
 
-fn require_wasm_target() -> Result<(), String> {
+/// Whether the `wasm32-unknown-unknown` standard library is installed for the active toolchain; `label` names the
+/// command in the error when `rustc` cannot be run.
+pub(crate) fn wasm_target_installed(label: &str) -> Result<bool, String> {
     let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let output = Command::new(&rustc)
         .args(["--print", "sysroot"])
         .stdin(Stdio::null())
         .output()
-        .map_err(|error| format!("check-web: could not run rustc: {error}"))?;
+        .map_err(|error| format!("{label}: could not run rustc: {error}"))?;
     let sysroot = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-    if sysroot
+    Ok(sysroot
         .join("lib")
         .join("rustlib")
         .join(WASM_TARGET)
-        .is_dir()
-    {
+        .is_dir())
+}
+
+fn require_wasm_target() -> Result<(), String> {
+    if wasm_target_installed("check-web")? {
         Ok(())
     } else {
         Err(format!(
@@ -966,7 +1136,7 @@ fn require_wasm_target() -> Result<(), String> {
 
 fn build_example(root: &Path, example: &Example, target_dir: &Path) -> Result<PathBuf, String> {
     let (package, out_name) = (example.package, example.out_name);
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let cargo = cargo_program();
     let mut build = Command::new(cargo);
     for name in example.cleared_env {
         build.env_remove(name);

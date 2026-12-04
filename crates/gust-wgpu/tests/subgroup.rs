@@ -20,6 +20,8 @@
 
 include!("../../../tests/fixtures/subgroup.rs");
 
+mod common;
+
 use gust::cpu::CpuDevice;
 use gust::{
     Access, Arg, Call, GpuPod, Kernel, KernelDescriptor, ParameterDescriptor, ParameterKind,
@@ -405,7 +407,7 @@ fn selected() -> bool {
 }
 
 fn headless() -> HeadlessDevice {
-    HeadlessDevice::new().expect("Vulkan adapter required; this test must not silently skip")
+    common::device()
 }
 
 /// Runs a fixture kernel over `input` (read-only) with an output of `words` per element, every word starting as
@@ -946,7 +948,7 @@ fn a_macro_kernel_with_a_ragged_workgroup_is_refused_before_it_compiles() {
 /// broadcast and shuffle operations; this module is a second one, here, because that fixture is also the golden of the
 /// macro's tests. Each kernel writes three words per element: the broadcast value, the subgroup size and the lane. The
 /// portable body writes zeros, as the fixture's do.
-#[gust::gpu]
+#[gust::gpu_module]
 mod subgroup_forms {
     #[kernel(workgroup_size(64, 1, 1))]
     pub fn broadcast_literal_i32(

@@ -2,7 +2,7 @@
 
 Use the existing test layout; GUST has no trybuild harness and does not need one.
 
-- Translation goldens and rejection tests live in `crates/gust-macros/src/tests/regression.rs`. A golden test translates a fixture from `tests/fixtures/` and compares the Slang text with the reviewed `.slang` file. A rejection test calls the same `translate` helper on a small `mod bad { ... }` source and asserts that the error message contains the intended text.
+- Translation goldens and rejection tests live in `crates/gust-macros/src/tests/regression.rs` and in the feature modules beside it. A golden test translates a fixture from `tests/fixtures/` and compares the Slang text with the reviewed `.slang` file. A rejection test calls the same `translate` helper on a small `mod bad { ... }` source and asserts that the error message contains the intended text.
 - Source that rustc must reject even though the macro accepts it is a `compile_fail` doctest in `crates/gust/src/lib.rs`.
 - GPU behavior tests are integration tests in `crates/gust-wgpu/tests/`, and ignored example tests run under `cargo xtask check-examples`.
 

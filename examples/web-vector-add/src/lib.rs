@@ -5,7 +5,8 @@
 //! under `GUST_PROFILE=web`, runs `wasm-bindgen --target web`, serves `index.html` with the result from a loopback
 //! server, opens it in headless Chrome and reads the one line that [`run`] logs to the console:
 //!
-//! - `GUST_OK <vendor> <architecture> | selected <module.kernel=key:variant:n ...> | subgroups MissingCapability`
+//! - `GUST_OK <vendor> <architecture> | selected <module.kernel=key:variant:n ...> | split ran | split fallback
+//!   DeviceLimit | subgroups MissingCapability`
 //!   when `create_zeroed_buffer_async` (wasm32 only, so no native test reaches it) returns an output buffer that
 //!   reads back as all `+0.0` bits, and when both forms of the kernel (the `grid` form, a compute pass, and the
 //!   `pixel` form, a render pass whose fragments write the output buffer, D120) equal the host reference and each
@@ -15,9 +16,17 @@
 //!   the same synchronous run, so deterministic) and `Complete` after the awaited readback, `wait` and `wait_timeout`
 //!   return `Error::WouldBlock`, and so does the generated `dispatch`; and when the element-wise `map_async` of a
 //!   function (which opens the default device itself) returns what the host computes, and its resident `map_gpu`
-//!   (which submits and does not wait there) reads back, through `to_vec_async`, the same; and when a device
+//!   (which submits and does not wait there) reads back, through `to_vec_async`, the same; and when the `map_async` of
+//!   a function with a tuple result (D319, `quotient_remainder`, a `u32` and an `f32` per element) returns a tuple of
+//!   two `Vec`s that equal a host reference, every element exactly ([`tuple_map`]); and when a device
 //!   opened with the `subgroups` capability is refused with `Error::MissingCapability` (wgpu's WebGPU backend maps no
-//!   subgroup feature, D142; M8, slice m8.e). The `selected` part names, for each kernel, the key of the artifact the build
+//!   subgroup feature, D142; M8, slice m8.e); and when a `grid` launch past a lowered per-dimension workgroup limit
+//!   (D208, D209; m11.web) runs as pieces of the kernel's split variant from the split's own precompiled artifact and
+//!   equals the host reference ([`split_launch`]), and the same launch of the kernel whose split variant has no
+//!   artifact is refused with `Error::DeviceLimit`, because a browser build has no run-time compiler; and when
+//!   `HeadlessDevice::precompile` creates the grid and the pixel kernel (two misses, `Compiled` each, no time on
+//!   wasm32) and the typed launches of both forms after it are hits, no miss, and equal the host reference
+//!   ([`precompile_then_typed`]). The `selected` part names, for each kernel, the key of the artifact the build
 //!   embedded, the variant it selected (`-` for the portable body) and how many capabilities that body requires
 //!   ([`selected_kernels`]); `check-web` compares it with the committed manifest;
 //! - `GUST_FAIL <reason>` on any error or panic.
@@ -25,10 +34,13 @@
 //! The whole crate is `cfg(target_arch = "wasm32")`: on the host it is empty.
 #![cfg(target_arch = "wasm32")]
 
-use gust::JobStatus;
 use gust::capability::Capability;
-use gust::gpu;
-use gust_wgpu::{DeviceOptions, Error, GpuBufferAccess, HeadlessDevice, WgpuJob};
+use gust::{Access, Extent, JobStatus, KernelDescriptor, LengthRule, Resource};
+use gust::{gpu_fn, gpu_module};
+use gust_wgpu::{
+    BufferDispatch, DeviceOptions, Error, GpuBufferAccess, HeadlessDevice, PrecompileOutcome,
+    WgpuJob,
+};
 use js_sys::{Function, Object, Promise, Reflect};
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
@@ -45,15 +57,36 @@ const TWO_DRAWS: usize = 8197;
 /// wrote cannot pass.
 const UNWRITTEN: f32 = -1.0e9;
 
+/// The split variant of the vector add without its precompiled artifact, and the kernel with that split: the launch past
+/// a lowered limit then has no shader for its pieces (a browser build has no run-time compiler) and is refused.
+const SPLIT_WITHOUT_ARTIFACT: KernelDescriptor = match vector_add::add::DESCRIPTOR.split {
+    Some(split) => split.with_artifacts(&[]),
+    None => panic!("the kernel has no split variant"),
+};
+const WITHOUT_SPLIT_ARTIFACT: KernelDescriptor =
+    vector_add::add::DESCRIPTOR.with_split(Some(&SPLIT_WITHOUT_ARTIFACT));
+
+/// The per-dimension workgroup limit the split launch runs under (set with `with_limits`): [`LENGTH`] is 16 workgroups
+/// of 64, so four pieces.
+const LOWERED_LIMIT: u32 = 4;
+
 /// The element-wise map of the same job (D60), run by [`double_add::map_async`] after the vector add: it opens the
 /// default device itself (in the browser through `gust_wgpu::default_device_async`) and awaits the result. Small
 /// integers and halves, so its result is exact too.
-#[gpu]
+#[gpu_fn]
 pub fn double_add(a: f32, b: f32) -> f32 {
     a * 2.0 + b
 }
 
-#[gpu]
+/// A function with a tuple result (D319), run by [`quotient_remainder::map_async`] after the map path: one kernel, one
+/// output buffer per tuple element, a `u32` and an `f32` (two types), from two `u32` inputs. Four storage buffers, well
+/// within the default grant of eight. The remainder is a small integer, so the `f32` is exact.
+#[gpu_fn]
+pub fn quotient_remainder(a: u32, b: u32) -> (u32, f32) {
+    (a / b, (a % b) as f32)
+}
+
+#[gpu_module]
 mod vector_add {
     #[kernel(workgroup_size(64, 1, 1))]
     pub fn add(
@@ -153,7 +186,7 @@ async fn vector_add_on_the_browser_gpu() -> Result<String, String> {
     let device = HeadlessDevice::new_async(wgpu::Backends::BROWSER_WEBGPU)
         .await
         .map_err(|error| format!("no WebGPU device: {error}"))?;
-    both_forms(&device, LENGTH).await?;
+    precompile_then_typed(&device).await?;
     both_forms(&device, TWO_DRAWS).await?;
 
     // The map path: `map_async` opens the default device (a second device, through `default_device_async`), uploads
@@ -197,12 +230,126 @@ async fn vector_add_on_the_browser_gpu() -> Result<String, String> {
             doubled.len()
         ));
     }
+    tuple_map().await?;
+    split_launch(device).await?;
     subgroups_are_refused().await?;
     Ok(format!(
-        "{} | selected {} | subgroups MissingCapability",
+        "{} | selected {} | split ran | split fallback DeviceLimit | subgroups MissingCapability",
         browser_adapter_label().await,
         selected_kernels()
     ))
+}
+
+/// The element-wise `map_async` of a function with a tuple result (D319): [`quotient_remainder`] returns a `u32` and an
+/// `f32` per element, and the call returns a tuple of two `Vec`s, which must equal a host reference computed here, every
+/// element exactly (the `f32` by its bits). The dividends are scattered values below 2^20 (a hash of the index) and
+/// the divisors cycle through 1 to 7, never zero; the length is [`LENGTH`], more than one workgroup and not a multiple of it.
+async fn tuple_map() -> Result<(), String> {
+    let a: Vec<u32> = (0..LENGTH as u32)
+        .map(|i| i.wrapping_mul(2_654_435_761) >> 12)
+        .collect();
+    let b: Vec<u32> = (0..LENGTH as u32).map(|i| i % 7 + 1).collect();
+    let quotients: Vec<u32> = a.iter().zip(&b).map(|(a, b)| a / b).collect();
+    let remainders: Vec<f32> = a.iter().zip(&b).map(|(a, b)| (a % b) as f32).collect();
+    let (got_quotients, got_remainders) = quotient_remainder::map_async(&a, &b)
+        .await
+        .map_err(|error| format!("tuple map_async failed: {error}"))?;
+    if got_quotients.len() != LENGTH || got_remainders.len() != LENGTH {
+        return Err(format!(
+            "tuple map_async returned {} and {} values for {LENGTH} elements",
+            got_quotients.len(),
+            got_remainders.len()
+        ));
+    }
+    if let Some(first) = got_quotients
+        .iter()
+        .zip(&quotients)
+        .position(|(got, want)| got != want)
+    {
+        return Err(format!(
+            "tuple map_async: the u32 output differs from the host reference, first at index {first}"
+        ));
+    }
+    if let Some(first) = first_difference(&got_remainders, &remainders) {
+        return Err(format!(
+            "tuple map_async: the f32 output differs from the host reference, first at index {first}"
+        ));
+    }
+    Ok(())
+}
+
+/// A `grid` launch past a lowered per-dimension workgroup limit (D208, D209), as `tests/precompiled/app` runs it
+/// natively: the host cuts it into pieces of the kernel's split variant, which can only run from the split's own
+/// committed artifact here (the browser build has no run-time compiler). The result must equal the host reference
+/// word for word, and the output starts as [`UNWRITTEN`], so a piece that did not run cannot pass. Then the same launch
+/// of the kernel whose split variant has no artifact must be refused with `Error::DeviceLimit`, before any submission.
+async fn split_launch(device: HeadlessDevice) -> Result<(), String> {
+    let split = vector_add::add::DESCRIPTOR
+        .split
+        .ok_or_else(|| "the kernel has no split variant".to_owned())?;
+    if split.artifacts.is_empty() {
+        return Err("the split variant carries no precompiled artifact".to_owned());
+    }
+    let a: Vec<f32> = (0..LENGTH).map(|i| i as f32).collect();
+    let b: Vec<f32> = (0..LENGTH).map(|i| 2.0 * i as f32 + 0.5).collect();
+    let expected: Vec<f32> = a.iter().zip(&b).map(|(left, right)| left + right).collect();
+
+    let mut limits = device.limits().clone();
+    limits.max_compute_workgroups_per_dimension = LOWERED_LIMIT;
+    let device = device
+        .with_limits(limits)
+        .map_err(|error| format!("could not lower the workgroup limit: {error}"))?;
+    let a = device.create_typed_buffer("split a", &a, GpuBufferAccess::ReadOnly);
+    let b = device.create_typed_buffer("split b", &b, GpuBufferAccess::ReadOnly);
+    let out = device.create_typed_buffer(
+        "split out",
+        &vec![UNWRITTEN; LENGTH],
+        GpuBufferAccess::ReadWrite,
+    );
+    let job = vector_add::add::submit(&device, LENGTH as u32, &a, &b, &out)
+        .map_err(|error| format!("the split launch failed: {error}"))?;
+    let before = job.status();
+    let result = device
+        .read_typed_buffer_async(&out)
+        .await
+        .map_err(|error| format!("the split launch read-back failed: {error}"))?;
+    check_job_contract("the split launch", &job, before)?;
+    if let Some(first) = first_difference(&result, &expected) {
+        let differing = result
+            .iter()
+            .zip(&expected)
+            .filter(|(got, want)| got.to_bits() != want.to_bits())
+            .count();
+        return Err(format!(
+            "the split launch differs from the host reference: {differing} of {} values differ (read back {}), first at index {first}",
+            expected.len(),
+            result.len()
+        ));
+    }
+
+    let bindings = [
+        a.bind(Access::ReadOnly, LengthRule::Shared),
+        b.bind(Access::ReadOnly, LengthRule::Shared),
+        out.bind(Access::ReadWrite, LengthRule::Shared),
+    ];
+    let launch = BufferDispatch::new_extent(
+        &WITHOUT_SPLIT_ARTIFACT,
+        Extent::linear(LENGTH as u32),
+        &bindings,
+    );
+    match device.submit_batch(&[launch]) {
+        Err(Error::DeviceLimit { limit, .. })
+            if limit.starts_with("max_compute_workgroups_per_dimension") =>
+        {
+            Ok(())
+        }
+        Err(other) => Err(format!(
+            "a split launch without a split artifact must be refused with DeviceLimit on max_compute_workgroups_per_dimension, got {other}"
+        )),
+        Ok(_) => Err(
+            "a split launch without a split artifact or a compiler ran: the pieces came from nowhere".to_owned(),
+        ),
+    }
 }
 
 /// The body this build selected for each kernel, as `check-web` reads it: `<module>.<kernel>=<key>:<variant>:<n>` with the
@@ -211,7 +358,11 @@ async fn vector_add_on_the_browser_gpu() -> Result<String, String> {
 /// manifest (M8, slice m8.e): the key must be one the manifest lists for that kernel, and a build for the browser may
 /// select no body that needs a capability.
 fn selected_kernels() -> String {
-    let modules = [vector_add::MODULE_DESCRIPTOR, double_add::MODULE_DESCRIPTOR];
+    let modules = [
+        vector_add::MODULE_DESCRIPTOR,
+        double_add::MODULE_DESCRIPTOR,
+        quotient_remainder::MODULE_DESCRIPTOR,
+    ];
     modules
         .iter()
         .flat_map(|module| module.kernels.iter())
@@ -289,6 +440,43 @@ fn check_job_contract(
     ) {
         return Err(format!(
             "{what}: WgpuJob::wait_timeout must return Error::WouldBlock in the browser"
+        ));
+    }
+    Ok(())
+}
+
+/// `HeadlessDevice::precompile` on the browser GPU, then both typed forms of [`both_forms`] on the same, still empty,
+/// pipeline cache: the call creates the grid and the pixel kernel (two entries, two misses, no hit, `Compiled` each,
+/// and no time on wasm32, which has no clock in the crate), and the typed launches afterwards (which read the
+/// descriptor through `Kernel`, at other addresses than the references here) find them by content: two entries and two
+/// misses still, hits added, and the results equal the host reference. This shows "created ahead, found later" on the
+/// browser GPU, not that the browser has finished compiling.
+async fn precompile_then_typed(device: &HeadlessDevice) -> Result<(), String> {
+    let grid: &'static KernelDescriptor = &vector_add::add::DESCRIPTOR;
+    let pixel: &'static KernelDescriptor = &vector_add::add_pixel::DESCRIPTOR;
+    let report = device
+        .precompile(&[grid, pixel])
+        .map_err(|error| format!("precompile failed: {error}"))?;
+    if report.len() != 2
+        || report
+            .iter()
+            .any(|entry| entry.outcome != PrecompileOutcome::Compiled || entry.elapsed.is_some())
+    {
+        return Err(format!(
+            "precompile must report two kernels, each Compiled and with no time on wasm32, got {report:?}"
+        ));
+    }
+    let created = device.pipeline_cache_stats();
+    if (created.entries, created.misses, created.hits) != (2, 2, 0) {
+        return Err(format!(
+            "precompile must leave two entries, two misses and no hit, got {created:?}"
+        ));
+    }
+    both_forms(device, LENGTH).await?;
+    let used = device.pipeline_cache_stats();
+    if used.entries != 2 || used.misses != 2 || used.hits < 2 {
+        return Err(format!(
+            "the typed launches of the precompiled kernels must be hits and no miss (two entries, two misses, at least two hits), got {used:?}"
         ));
     }
     Ok(())

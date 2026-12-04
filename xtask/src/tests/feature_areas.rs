@@ -270,9 +270,9 @@ fn every_golden_of_m7_is_in_a_set_and_the_file_names_are_unique() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), count, "two sets expect the same file name");
-    // 2 (vectors, products) + 1 + 5 + 3 + 2 + 10 + 30 + 11 + 5 + 8 (textures) + 3 (pixel) + 2 (variant) + 12 (subgroup) + 1 (methods) + 1 (methods_mut) + 1 (enums) + 1 (match_value) + 1 (tuples) + 1 (arrays) + 4 (arrays_storage) + 1 (closures) + 1 (traits) + 1 (generics): one file per compute or fragment entry of the
+    // 2 (vectors, products) + 1 + 5 + 3 + 2 + 10 + 30 + 11 + 5 + 8 (textures) + 3 (pixel) + 2 (variant) + 12 (subgroup) + 1 (methods) + 1 (methods_mut) + 1 (enums) + 1 (match_value) + 1 (tuples) + 1 (arrays) + 4 (arrays_storage) + 1 (closures) + 1 (traits) + 1 (generics) + 2 (map, records) + 2 (map, wide): one file per compute or fragment entry of the
     // goldens.
-    assert_eq!(count, 107);
+    assert_eq!(count, 111);
 }
 
 // ---- `check-feature dispatch` and the parallel-map additions to `map` (m7.x1) ----
@@ -348,10 +348,10 @@ fn the_dispatch_tests_exist_where_the_area_looks_for_them() {
         assert!(path.is_file(), "{}", path.display());
     }
     // The gust tests of the filters: the dispatch module has tests of its own, and the two named CPU tests exist
-    // under the names the filters give.
+    // under the names the filters give (the module `cpu::tests` is the file `crates/gust/src/cpu/tests.rs`).
     let dispatch = std::fs::read_to_string(root.join("crates/gust/src/dispatch.rs")).unwrap();
     assert!(dispatch.contains("mod tests"));
-    let cpu = std::fs::read_to_string(root.join("crates/gust/src/cpu.rs")).unwrap();
+    let cpu = std::fs::read_to_string(root.join("crates/gust/src/cpu/tests.rs")).unwrap();
     for filter in &DISPATCH_CORE_FILTERS[1..] {
         let name = filter.strip_prefix("cpu::tests::").unwrap();
         assert!(cpu.contains(&format!("fn {name}(")), "{name}");

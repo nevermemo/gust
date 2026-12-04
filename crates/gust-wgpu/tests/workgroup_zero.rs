@@ -6,13 +6,12 @@
 //! are in the emitted Slang, and the probes also assert that the kernels took the SPIR-V route (a software adapter
 //! may take either, as long as the record says why, unless `GUST_REQUIRE_SPIRV_ROUTE=1` is set).
 
+mod common;
+
 use gust_wgpu::{BufferBinding, GpuBufferAccess, HeadlessDevice};
 
 fn device() -> HeadlessDevice {
-    let device =
-        HeadlessDevice::new().expect("Vulkan adapter required; this test must not silently skip");
-    eprintln!("workgroup_zero adapter: {}", device.adapter_info().name);
-    device
+    common::device_logged("workgroup_zero")
 }
 
 /// With the feature on, the kernel `qualified` took the SPIR-V route on a hardware adapter. Without it, nothing: the
@@ -54,7 +53,7 @@ fn assert_spirv(device: &HeadlessDevice, qualified: &str) {
 #[cfg(not(feature = "spirv-route"))]
 fn assert_spirv(_device: &HeadlessDevice, _qualified: &str) {}
 
-#[gust::gpu]
+#[gust::gpu_module]
 mod probes {
     // Workgroup memory read before any write (D174a). `wg_dirty` fills the group with a pattern first; `wg_read_first`
     // reads before writing, in a dispatch that may reuse the same shared memory.
@@ -95,6 +94,22 @@ mod probes {
         }
         workgroup_barrier();
         out[id.x] = 1u32;
+    }
+
+    // A workgroup array parameter the emitter renames (`max` is emitted as `__gust_r_max`), read at an index past its
+    // length: the guards clamp it to the last element on the SPIR-V route (m14.wgname).
+    #[kernel(workgroup_size(64, 1, 1), cpu = "unsupported")]
+    pub fn wg_renamed_clamp(
+        id: SV_DispatchThreadID,
+        lid: LocalId,
+        mut out: RWStructuredBuffer<u32>,
+        mut max: Workgroup<[u32; 8]>,
+    ) {
+        if lid.x < 8u32 {
+            max[lid.x] = 100u32 + lid.x;
+        }
+        workgroup_barrier();
+        out[id.x] = max[lid.x];
     }
 
     #[kernel(workgroup_size(64, 1, 1), cpu = "unsupported")]
@@ -183,4 +198,29 @@ fn workgroup_zeroing_covers_arrays_that_are_not_a_multiple_of_the_group() {
         );
     }
     assert_spirv(&device, "probes::wg_odd_read_first");
+}
+
+/// The dynamic index of a renamed `Workgroup<[T; N]>` parameter is clamped like any other (m14.wgname): lanes 8 to 63
+/// read the last element, and the host's `min(lane, 7)` gives the expected value. On the WGSL route naga clamps; on the
+/// SPIR-V route the macro's guards do. The test asserts the SPIR-V route when the `spirv-route` feature is on (it is
+/// the guarded route's evidence only then, and a no-op check without the feature).
+#[test]
+fn a_renamed_workgroup_parameter_is_clamped_on_the_route() {
+    let device = device();
+    let groups = 4usize;
+    let n = groups * 64;
+    let out = device.create_typed_buffer("r", &vec![0u32; n], GpuBufferAccess::ReadWrite);
+    device
+        .dispatch_buffers(
+            &probes::wg_renamed_clamp::DESCRIPTOR,
+            n as u32,
+            &[BufferBinding::read_write(&out)],
+        )
+        .unwrap();
+    let got = device.read_typed_buffer(&out).unwrap();
+    let expected: Vec<u32> = (0..n)
+        .map(|index| 100 + ((index % 64) as u32).min(7))
+        .collect();
+    assert_eq!(got, expected);
+    assert_spirv(&device, "probes::wg_renamed_clamp");
 }

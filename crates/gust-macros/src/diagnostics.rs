@@ -1,4 +1,4 @@
-//! Stable diagnostic codes for every rejection `#[gpu]` reports.
+//! Stable diagnostic codes for every rejection `#[gpu_module]` and `#[gpu_fn]` report.
 //!
 //! `syn::Error` carries only a message, so the code is part of the message text:
 //! `[GUST-E0401] <message>`. rustc shows it as `error: [GUST-E0401] <message>`, which
@@ -19,6 +19,7 @@
 //! | E07xx | macro entry and `#[kernel]` options |
 //! | E08xx | emitter-only rejections |
 //! | E09xx | reserved names and shadowing |
+//! | E10xx | stages and batches (`gpu_task!`, `gpu_batch!`, `#[derive(GpuEnum)]`) |
 //!
 //! Every error the crate creates goes through [`error`] (or [`wrap`] for a `syn` parse
 //! error), and every `syn` parse goes through [`parse2`], [`parse_args_with`] or
@@ -64,7 +65,7 @@ macro_rules! codes {
 
 codes! {
     // E01xx: module and item shape.
-    /// `#[gpu]` on a module without inline content.
+    /// `#[gpu_module]` on a module without inline content.
     InlineModuleRequired = 101 => "GUST-E0101";
     /// An item other than a function or a plain struct inside the module.
     UnsupportedModuleItem = 102 => "GUST-E0102";
@@ -121,6 +122,22 @@ codes! {
     StdTraitBound = 125 => "GUST-E0125";
     /// A trait path call (`Trait::m(x, ..)`, `<S as Trait>::m(x, ..)`) whose first argument is not a place.
     TraitPathReceiver = 126 => "GUST-E0126";
+    /// A module-level `const` outside the accepted form (`const NAME: u32 = 4096;`: one of `u32`, `i32`, `f32` or
+    /// `bool`, one literal, not generic), or a pattern that is the bare name of one.
+    ConstForm = 127 => "GUST-E0127";
+    /// An instance list of a generic kernel that is not one of its forms: no `instances(..)` on a generic kernel, one
+    /// on a kernel with no type parameter, a malformed or empty list, a duplicate or clashing instance name, a type
+    /// parameter that is unknown, missing or named twice, a type that is not a struct or enum of the module,
+    /// `#[variant(of = ..)]` of a generic kernel, or `requires(..)` on one (slice m14.g1).
+    InstanceList = 128 => "GUST-E0128";
+    /// A column group `Columns<K>` outside its one form: a read-only kernel parameter naming a struct of the module with
+    /// named fields of buffer-element types (a 32-bit scalar, a buffer-layout vector or matrix, a struct of the module;
+    /// not `bool` or an enum), used only as `let k: K = keys[i];`, `keys[i].field` and `keys.len()` with an index that
+    /// is a local name, a literal or a field path. A `Columns` type anywhere else (a helper, closure or method
+    /// parameter, a field, a result, a `let` type, a nested type), `RWColumns`, a clash of a generated buffer name or a
+    /// macro call that names the group (slice m14.c1). Two cases keep the code of their own front end: a `#[gpu_fn]`
+    /// parameter is GUST-E0714 and a `par_for!` binding GUST-E0720.
+    ColumnGroup = 129 => "GUST-E0129";
 
     // E02xx: types.
     /// A primitive type outside the 32-bit scalar subset.
@@ -145,7 +162,8 @@ codes! {
     /// A `Workgroup<..>` that is not `Workgroup<[T; N]>` with a supported `T` and a nonzero literal `N`, or that
     /// is used anywhere but as a kernel parameter type.
     WorkgroupShape = 210 => "GUST-E0210";
-    /// An enum as a struct field, a buffer or uniform element, or the payload of an `Option` or `Result`.
+    /// An enum as a struct field, a buffer or uniform element of a `#[gpu_module]`, or the payload of an `Option` or
+    /// `Result` (an enum stored as the element of a `gpu_batch!` buffer is no module resource, D275).
     EnumInResource = 211 => "GUST-E0211";
     /// A tuple as a struct field, a buffer or uniform element, or workgroup memory.
     TupleInResource = 212 => "GUST-E0212";
@@ -168,6 +186,9 @@ codes! {
     /// `dyn Trait`, `impl Trait`, or a trait of the module used as the type of a local, a field, a parameter or a
     /// result: traits are static dispatch only.
     TraitTypeUse = 218 => "GUST-E0218";
+    /// A misplaced or malformed `#[pad]`: arguments on it, a non-struct or a struct without named fields under it, a
+    /// struct no uniform reaches, or a `new` of the user's in the module (the padding constructor has that name).
+    PadMisuse = 219 => "GUST-E0219";
 
     // E03xx: expressions and calls.
     /// A CPU-only library or type name.
@@ -282,7 +303,7 @@ codes! {
     JumpInMatchArm = 417 => "GUST-E0417";
     /// A guard (`if cond`) on an arm of an enum `match`.
     EnumMatchGuard = 418 => "GUST-E0418";
-    /// A `match` that gives a value anywhere but the initializer of a typed `let`.
+    /// A `match` that gives a value anywhere but the initializer of a `let`, or in an untyped `let` whose arms show no type.
     ValueMatchForm = 419 => "GUST-E0419";
     /// A `&mut self` method call in a `for` range bound (the emitted bound pattern evaluates in another order).
     ForBoundSideEffect = 421 => "GUST-E0421";
@@ -354,9 +375,9 @@ codes! {
     AtomicReceiverNotBuffer = 610 => "GUST-E0610";
 
     // E07xx: macro entry and `#[kernel]` options.
-    /// Arguments on `#[gpu]`.
+    /// Arguments on `#[gpu_module]`.
     GpuArguments = 701 => "GUST-E0701";
-    /// `#[gpu]` on something that does not parse as a module.
+    /// `#[gpu_module]` on something that does not parse as a module.
     ItemNotModule = 702 => "GUST-E0702";
     /// More than one `#[kernel]` on a function.
     DuplicateKernelAttribute = 703 => "GUST-E0703";
@@ -380,13 +401,13 @@ codes! {
     ExportWriteFailed = 712 => "GUST-E0712";
     /// Export mode with a `CARGO_PKG_NAME` that cannot name the record directory.
     ExportPackageName = 713 => "GUST-E0713";
-    /// `#[gpu]` on a function that is not a map function: no parameter, a return type or a parameter type that is not
-    /// a buffer element, or a `#[kernel]` on it.
+    /// `#[gpu_fn]` on a function that is not a map function: no parameter, a return type or a parameter type that is
+    /// not a buffer element, or a `#[kernel]` on it.
     MapSignature = 714 => "GUST-E0714";
     /// A map function whose name, or one of whose parameters' names, collides with a name the generated module
     /// defines.
     MapNameCollision = 715 => "GUST-E0715";
-    /// `#[gpu]` on a function inside a `#[gpu]` module.
+    /// `#[gpu_fn]` on a function inside a `#[gpu_module]` module.
     NestedGpuFunction = 716 => "GUST-E0716";
     /// A kernel with workgroup memory or a barrier that does not say `cpu = "unsupported"`.
     BarrierKernelCpu = 717 => "GUST-E0717";
@@ -443,8 +464,8 @@ codes! {
 
     // E0740 to E0750: variants (M8, D139).
     /// A malformed or misplaced `#[variant]`: not `of = <kernel>` with an optional `requires(..)`, on something that is
-    /// not a function of a `#[gpu]` module, on a `#[kernel]`, setting an option of the kernel, or with a signature
-    /// that is not its kernel's.
+    /// not a function of a `#[gpu_module]` module, on a `#[kernel]`, setting an option of the kernel, or with a
+    /// signature that is not its kernel's.
     VariantAttribute = 740 => "GUST-E0740";
     /// An unknown capability or alias in a `requires(..)`.
     UnknownCapability = 741 => "GUST-E0741";
@@ -480,8 +501,20 @@ codes! {
 
     // E0753: the crate's declarations in its manifest (M8, D138).
     // E0737 to E0739 and E0752 are not assigned (docs/DIAGNOSTICS.md).
-    /// A malformed `[package.metadata.gust]` table in the `Cargo.toml` of the crate that holds the `#[gpu]` module, the `#[gpu]` function or the `par_for!` call.
+    /// A malformed `[package.metadata.gust]` table in the `Cargo.toml` of the crate that holds the `#[gpu_module]`
+    /// module, the `#[gpu_fn]` function or the `par_for!` call.
     GustMetadata = 753 => "GUST-E0753";
+
+    // E0760 to E0763: the debug build, `GUST_DEBUG=1` (m14.g3a1, D240).
+    /// A `gpu_assert!` that is not one expression: no argument, a message or a format string, or a body that does
+    /// not parse as an expression.
+    GpuAssertForm = 760 => "GUST-E0760";
+    /// A `gpu_assert!` outside a kernel body: in a helper function, a method or a closure.
+    GpuAssertPlace = 761 => "GUST-E0761";
+    /// A kernel whose storage buffers leave no binding for the hidden debug buffer of `GUST_DEBUG=1`.
+    DebugBindingBudget = 762 => "GUST-E0762";
+    /// `GUST_DEBUG=1` together with `GUST_EXPORT_DIR`: the export record has no schema for a debug kernel yet.
+    DebugWithExport = 763 => "GUST-E0763";
 
     // E08xx: rejections only the emitter makes, after validation passed.
     /// A kernel parameter that is neither a resource nor the dispatch thread.
@@ -524,6 +557,90 @@ codes! {
     ReservedPrefix = 901 => "GUST-E0901";
     /// A local that shadows a resource or dispatch-thread parameter.
     ShadowedParameter = 902 => "GUST-E0902";
+
+    // E10xx: stages and batches.
+    /// A `gpu_task!` that is not one of its forms: the shape, the closure's arity, a missing `-> T`, a result type on an
+    /// in-place stage.
+    TaskForm = 1001 => "GUST-E1001";
+    /// A `gpu_task!` capture whose element type the macro cannot see (or an in-place target that is not in the list).
+    TaskCapture = 1002 => "GUST-E1002";
+    /// A write to a `gpu_task!` capture, a `&mut` on anything but the target, or a `&mut [T]` host slice other than the
+    /// target.
+    TaskWrite = 1003 => "GUST-E1003";
+    /// A `bool` as the element of a stage of a batch: a `Stage<bool>` the stage reads or writes, or a `bool` result
+    /// type. A buffer holds a `bool` as a `u32` word, so the element is a `u32`.
+    BatchElementBool = 1004 => "GUST-E1004";
+    /// A `gpu_batch!` that is not one of its forms: `in_flight` outside 1 to 4, a stage the macro cannot track (inside a host
+    /// closure, or a capture whose type it cannot see), a host-slice capture.
+    BatchForm = 1005 => "GUST-E1005";
+    /// A construct a stage of a batch does not have yet: `.late()`, a `match`, an index of rank 3; and a stage inside an
+    /// `async` block or a loop, which the block would record never or once per turn.
+    BatchBody = 1006 => "GUST-E1006";
+    /// An index of the wrong rank for the view in a `gpu_task!`.
+    TaskIndexRank = 1007 => "GUST-E1007";
+    /// A read of an in-place stage's target at any index but the stage's own.
+    TaskInPlaceRead = 1008 => "GUST-E1008";
+    /// A library op of a `gpu_batch!` (`gust::sum`, `scan`, `compact` and the others) that is not the whole init of a
+    /// `let` with the name or names its outputs need, or that has the wrong number of arguments.
+    BatchOpForm = 1009 => "GUST-E1009";
+    /// A library op in a `gpu_batch!` in a crate that has no `gust-algo` dependency.
+    BatchOpCrate = 1010 => "GUST-E1010";
+    /// `#[derive(GpuEnum)]` on an item that is not a field-less `#[repr(u32)]` enum of literal or implicit discriminants,
+    /// or on an enum with generics, no variant, or a `u32` overflow. `Clone`, `Copy` and `PartialEq` are required but
+    /// enforced by the supertraits of `GpuEnum` (rustc's own error), and `cfg` on a variant is applied before the derive.
+    GpuEnumShape = 1011 => "GUST-E1011";
+    /// An enum stored as the element of a batch (an input, a stage's result) that has no variant whose word is 0: a
+    /// buffer starts and is resized as zeros, so a zero word would be no variant (D275).
+    BatchEnumNoZero = 1012 => "GUST-E1012";
+    /// A `count(n);` clause that is not one of its forms: outside a stage of a `gpu_batch!`, given twice, or without one
+    /// name.
+    BatchCount = 1013 => "GUST-E1013";
+    /// A counted stage whose body is not the linear one-dimensional form of this release: a 2-D body, or a
+    /// `workgroup_size` with a y or z above 1 (the counted kernel runs over a two-dimensional grid of workgroups and
+    /// computes one linear index from it).
+    BatchCountBody = 1014 => "GUST-E1014";
+    /// A `count(n);` whose `n` is not a `u32` handle of the block (an input, a stage's result or the count of a library
+    /// op), or is the stage's own in-place target.
+    BatchCountHandle = 1015 => "GUST-E1015";
+    /// `#[derive(GpuStruct)]` on an item that is not a free-standing `#[repr(C)]` struct with named fields, or on one with
+    /// generics, no field, or a size over 4 GiB. `Clone` and `Copy` are required but enforced by the supertraits of
+    /// `GpuPod` (rustc's own error).
+    GpuStructShape = 1020 => "GUST-E1020";
+    /// A field of a `#[derive(GpuStruct)]` struct whose type is not an `f32`, `u32`, `i32`, vector or matrix written by its
+    /// bare name: an array, a nested struct, an enum, a `bool`, a path, a reference or any other type.
+    GpuStructField = 1021 => "GUST-E1021";
+    /// A struct of the user's as the operand of a library op of a `gpu_batch!` (`sum`, `min`, `max`, `reduce`, `count`,
+    /// `scan`, `compact`): an op reads a number buffer.
+    BatchStructOperand = 1022 => "GUST-E1022";
+    /// A struct of the user's as the type of a `Param` of a `gpu_batch!`: a parameter holds a scalar or an enum.
+    BatchStructParam = 1023 => "GUST-E1023";
+    /// A `scatter(..)` clause that is not one of its forms (slice s2sc): outside a stage of a `gpu_batch!`, on an
+    /// in-place or 2-D stage or one with a result type, with an entry that is not `&mut name` of a handle of the block,
+    /// an empty or repeated list, a target that is also the stage's count, a target no path of the body stores, or a
+    /// `ScatterMut` parameter on a kernel of a user's module.
+    BatchScatterForm = 1024 => "GUST-E1024";
+    /// A store to a scatter target that is not `target[place] = value;` at most once on every path (slice s2sc): a
+    /// field store, a compound store, a tuple index, a second store on one path, a store inside a loop, a closure or an
+    /// expression, `&mut` of a target, or an atomic on it.
+    BatchScatterStore = 1025 => "GUST-E1025";
+    /// An `atomic(..)` clause that is not one of its forms (slice s2sa): outside a stage of a `gpu_batch!`, on an
+    /// in-place or 2-D stage or one with a result type, together with `scatter(..)`, with an entry that is not
+    /// `&mut name` of a handle of the block, an empty or repeated list, a target that is also the stage's count, a
+    /// target that is not a `u32` or `i32` handle, or a target no atomic operation touches.
+    BatchAtomicForm = 1026 => "GUST-E1026";
+    /// A use of an atomic target other than `atomic_add`, `atomic_min` or `atomic_max` at `&mut target[place]` (slice
+    /// s2sa): a plain or compound store, a field store, a borrow outside an atomic call, `atomic_exchange`,
+    /// `atomic_compare_exchange`, or `atomic_min` or `atomic_max` on an `i32` target.
+    BatchAtomicUse = 1027 => "GUST-E1027";
+    /// A deferred target or its writer clause that is not one of its forms (slice defer1a): a `deferred(..)` clause
+    /// outside a stage of a `gpu_batch!`, on an in-place or 2-D stage or one with a result type, with an empty list, an
+    /// entry that is not `&mut name`, more than one target, a name that is no handle declared with `b.deferred`, an
+    /// element that is not a number, an enum or a struct of the batch; `scatter(..)`,
+    /// `atomic(..)` or an in-place stage on a deferred handle; a 2-D `b.deferred`.
+    BatchDeferForm = 1028 => "GUST-E1028";
+    /// A use of a deferred target in its writer other than `target[place] = value;` at most once on every path
+    /// (slice defer1a): a read of the target, a field or compound store, a second store on one path, a store in a loop.
+    BatchDeferUse = 1029 => "GUST-E1029";
 }
 
 /// The error for `code` at `span`: the message prefixed with `[GUST-E....]`.
@@ -538,6 +655,21 @@ pub(crate) fn error_at(code: Code, span: proc_macro2::Span, message: impl Displa
     syn::Error::new(span, format!("[{}] {message}", code.text()))
 }
 
+/// `error` with the message of every error it combines passed through `map`; each part keeps its own span. `map`
+/// extends the text and keeps the code first. For an error that another pass explains further (slice m14.c1: the
+/// portable limit of a kernel that has a column group).
+pub(crate) fn map_messages(error: &syn::Error, map: impl Fn(&str) -> String) -> syn::Error {
+    let mut mapped: Option<syn::Error> = None;
+    for part in error.clone() {
+        let part = syn::Error::new(part.span(), map(&part.to_string()));
+        match &mut mapped {
+            Some(existing) => existing.combine(part),
+            None => mapped = Some(part),
+        }
+    }
+    mapped.expect("a syn::Error holds at least one error")
+}
+
 /// [`error`] for a failure inside `parse_nested_meta`, spanned over the option as
 /// `ParseNestedMeta::error` is.
 pub(crate) fn meta_error(
@@ -546,6 +678,47 @@ pub(crate) fn meta_error(
     message: impl Display,
 ) -> syn::Error {
     meta.error(format!("[{}] {message}", code.text()))
+}
+
+/// `error` with `suffix` after the message of every error it combines, each at its own span: the code stays first.
+/// For an error found in a kernel an instance list made (slice m14.g1), which then names the instance.
+pub(crate) fn annotate(error: &syn::Error, suffix: &str) -> syn::Error {
+    map_messages(error, |message| format!("{message} {suffix}"))
+}
+
+/// The errors a pass collects while it goes on past the first one, in the order they were found (`syn::Error::combine`
+/// keeps insertion order, so the report reads like the source).
+#[derive(Default)]
+pub(crate) struct Collector {
+    error: Option<syn::Error>,
+}
+
+impl Collector {
+    /// Adds `error` after the ones already collected.
+    pub(crate) fn push(&mut self, error: syn::Error) {
+        if let Some(existing) = &mut self.error {
+            existing.combine(error);
+        } else {
+            self.error = Some(error);
+        }
+    }
+
+    /// Adds [`error`]`(code, node, message)`.
+    pub(crate) fn reject(&mut self, code: Code, node: impl ToTokens, message: impl Display) {
+        self.push(error(code, node, message));
+    }
+
+    /// How many errors were collected (an error that combines several counts each).
+    pub(crate) fn count(&self) -> usize {
+        self.error
+            .as_ref()
+            .map_or(0, |error| error.into_iter().count())
+    }
+
+    /// `Ok` when nothing was collected, else every collected error as one.
+    pub(crate) fn finish(self) -> syn::Result<()> {
+        self.error.map_or(Ok(()), Err)
+    }
 }
 
 /// A `syn` parse error given `code`, keeping every combined error and its span.
@@ -741,7 +914,7 @@ mod tests {
             assert!(number > previous, "{code:?} is out of order");
             previous = number;
             assert!(
-                (1..=9).contains(&(number / 100)),
+                (1..=10).contains(&(number / 100)),
                 "{code:?}: unknown family"
             );
             assert!(
@@ -1286,13 +1459,13 @@ mod tests {
         );
     }
 
-    // --- Reachability: which codes a `#[gpu]` input can produce ---
+    // --- Reachability: which codes a `#[gpu_module]` input can produce ---
 
-    /// Codes no `#[gpu]` input can produce, each with the reason. The emitter and the
+    /// Codes no `#[gpu_module]` input can produce, each with the reason. The emitter and the
     /// expander keep these checks as a second line of defence: the validator rejects the
     /// same shape first, so they fire only when a module skips validation. Each has a unit
     /// test that calls the emitter or expander directly. `docs/DIAGNOSTICS.md` marks the
-    /// same codes "Unreachable through `#[gpu]`"; a test compares the two.
+    /// same codes "Unreachable through `#[gpu_module]`"; a test compares the two.
     const UNREACHABLE: &[(Code, &str)] = &[
         (
             Code::PodStructNamedFields,
@@ -1326,6 +1499,18 @@ mod tests {
             Code::ProfileRefusal,
             "the validator runs under the module's grid profile, which refuses no construct, and a pixel pin is checked by the classifier first (E0723); a test profile raises it",
         ),
+        (
+            Code::GpuEnumShape,
+            "raised only by `#[derive(GpuEnum)]`, which checks an enum of its own and never reaches the validator of a module",
+        ),
+        (
+            Code::GpuStructShape,
+            "raised only by `#[derive(GpuStruct)]`, which checks a struct of its own and never reaches the validator of a module",
+        ),
+        (
+            Code::GpuStructField,
+            "raised only by `#[derive(GpuStruct)]`, which checks a struct of its own and never reaches the validator of a module",
+        ),
     ];
 
     fn is_listed_unreachable(code: Code) -> bool {
@@ -1342,8 +1527,9 @@ mod tests {
         }
     }
 
-    /// Whether an assertion in `file` exercises the validator and emitter together as `#[gpu]`
-    /// does (the regression tests, the map tests, and the validator's own tests).
+    /// Whether an assertion in `file` exercises the validator, or the validator and emitter together as
+    /// `#[gpu_module]` does (the listed feature test files of `src/tests/`, `batch_ops.rs` and the validator's own
+    /// tests; a new test file counts only once listed here).
     fn is_pipeline_test_file(file: &str) -> bool {
         let file = file.replace('\\', "/");
         file.ends_with("src/tests/regression.rs")
@@ -1351,11 +1537,28 @@ mod tests {
             || file.ends_with("src/tests/workgroup.rs")
             || file.ends_with("src/tests/grid.rs")
             || file.ends_with("src/tests/par_for.rs")
+            || file.ends_with("src/tests/task.rs")
+            || file.ends_with("src/tests/batch.rs")
+            || file.ends_with("src/batch_ops.rs")
             || file.ends_with("src/tests/manifest.rs")
             || file.ends_with("src/tests/variant.rs")
+            || file.ends_with("src/tests/column_group.rs")
             || file.ends_with("src/tests/subgroup.rs")
             || file.ends_with("src/tests/routes.rs")
-            || file.ends_with("src/validate/mod.rs")
+            || file.ends_with("src/tests/consts.rs")
+            || file.ends_with("src/tests/pad.rs")
+            || file.ends_with("src/tests/traits.rs")
+            || file.ends_with("src/tests/enums.rs")
+            || file.ends_with("src/tests/closures.rs")
+            || file.ends_with("src/tests/gpu_assert.rs")
+            || file.ends_with("src/tests/recovery.rs")
+            || file.ends_with("src/tests/cpu_twin.rs")
+            || file.ends_with("src/tests/typed_host_api.rs")
+            || file.ends_with("src/tests/methods.rs")
+            || file.ends_with("src/tests/value_if.rs")
+            || file.ends_with("src/tests/value_match_untyped.rs")
+            || file.ends_with("tests/instances.rs")
+            || file.ends_with("src/validate/tests.rs")
             || file.ends_with("src/validate/limits.rs")
             || file.ends_with("src/validate/classify/tests.rs")
     }
@@ -1381,7 +1584,7 @@ mod tests {
                 }
             } else if !files_for(code).any(is_pipeline_test_file) {
                 problems.push(format!(
-                    "{code:?} is asserted by no test of tests/regression.rs or the validator tests: add an assert_rejected row, or list it in UNREACHABLE with a reason"
+                    "{code:?} is asserted by no pipeline test file (see `is_pipeline_test_file`): add an assert_rejected row, or list it in UNREACHABLE with a reason"
                 ));
             }
         }
@@ -1389,7 +1592,7 @@ mod tests {
     }
 
     /// Every code is asserted by a test that runs the validator or the validator and emitter
-    /// together as `#[gpu]` does (`tests/regression.rs` and the validator's own tests), or is
+    /// together as `#[gpu_module]` does (a pipeline test file, see `is_pipeline_test_file`), or is
     /// listed in `UNREACHABLE`; and a listed code is asserted directly by some test.
     ///
     /// "Asserted" is measured, not read from the source: the test binary runs again with
@@ -1534,8 +1737,11 @@ mod tests {
         sections
     }
 
-    const REACHED: &str = "Reached through `#[gpu]`";
-    const NOT_REACHED: &str = "Unreachable through `#[gpu]`";
+    const REACHED: &str = "Reached through `#[gpu_module]`";
+    const REACHED_MAP: &str = "Reached through `#[gpu_fn]`";
+    /// The map-only codes (the signature and the name of a `#[gpu_fn]` function): only they say `REACHED_MAP` (D237).
+    const MAP_ONLY: [&str; 2] = ["GUST-E0714", "GUST-E0715"];
+    const NOT_REACHED: &str = "Unreachable through `#[gpu_module]`";
 
     fn doc_text() -> String {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/DIAGNOSTICS.md");
@@ -1551,11 +1757,14 @@ mod tests {
         let mut problems = Vec::new();
         for section in sections {
             let body = section.body.join("\n");
-            let reached = body.matches(REACHED).count();
+            let map_only = MAP_ONLY.contains(&section.code.as_str());
+            let reached = body
+                .matches(if map_only { REACHED_MAP } else { REACHED })
+                .count();
             let not_reached = body.matches(NOT_REACHED).count();
             if reached + not_reached != 1 {
                 problems.push(format!(
-                    "{}: must say exactly once whether it is reached through `#[gpu]` ({reached} + {not_reached})",
+                    "{}: must say exactly once whether it is reached through `#[gpu_module]` or `#[gpu_fn]` ({reached} + {not_reached})",
                     section.code
                 ));
             } else if (not_reached == 1) != unreachable(&section.code) {
@@ -1594,7 +1803,7 @@ mod tests {
         problems
     }
 
-    /// Each section of the doc page says whether `#[gpu]` can reach its code, matching
+    /// Each section of the doc page says whether `#[gpu_module]` can reach its code, matching
     /// `UNREACHABLE`, and opens with a line saying what the code means.
     #[test]
     fn the_doc_marks_reachability_as_the_unreachable_list_does_and_opens_with_a_meaning() {
@@ -1608,14 +1817,14 @@ mod tests {
     #[test]
     fn section_problems_finds_missing_conflicting_and_misplaced_statements() {
         let sample = "## E01xx\n\
-            ### GUST-E0101 ok\n\nMeans a thing.\nReached through `#[gpu]`.\nRejected: x.\n\n\
-            ### GUST-E0102 unreachable ok\n\nMeans a thing.\nUnreachable through `#[gpu]`: defence in depth.\nRejected: x.\n\n\
+            ### GUST-E0101 ok\n\nMeans a thing.\nReached through `#[gpu_module]`.\nRejected: x.\n\n\
+            ### GUST-E0102 unreachable ok\n\nMeans a thing.\nUnreachable through `#[gpu_module]`: defence in depth.\nRejected: x.\n\n\
             ### GUST-E0103 no statement\n\nMeans a thing.\nRejected: x.\n\n\
-            ### GUST-E0104 both\n\nMeans.\nReached through `#[gpu]`. Unreachable through `#[gpu]`.\n\n\
-            ### GUST-E0105 wrong\n\nMeans.\nReached through `#[gpu]`.\n\n\
-            ### GUST-E0106 no meaning\n\nReached through `#[gpu]`.\nRejected: x.\n\n\
-            ### GUST-E0107 fenced\n\n```text\n### GUST-E0199 not a heading\n```\nMeans.\nReached through `#[gpu]`.\n\
-            ## Next family\nReached through `#[gpu]`.\n";
+            ### GUST-E0104 both\n\nMeans.\nReached through `#[gpu_module]`. Unreachable through `#[gpu_module]`.\n\n\
+            ### GUST-E0105 wrong\n\nMeans.\nReached through `#[gpu_module]`.\n\n\
+            ### GUST-E0106 no meaning\n\nReached through `#[gpu_module]`.\nRejected: x.\n\n\
+            ### GUST-E0107 fenced\n\n```text\n### GUST-E0199 not a heading\n```\nMeans.\nReached through `#[gpu_module]`.\n\
+            ## Next family\nReached through `#[gpu_module]`.\n";
         let sections = doc_sections(sample);
         let codes: Vec<&str> = sections.iter().map(|s| s.code.as_str()).collect();
         assert_eq!(

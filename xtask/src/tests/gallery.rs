@@ -5,9 +5,10 @@ use std::{
 };
 
 use super::{
-    ENTRIES, LISTINGS, Listing, Parts, TWIN_RULES, WEB_HELLO, adapter_name, anchor_names,
-    anchored_region, browser_skipped_line, check_entry_tests, check_listings, folder_holds,
-    lf_line_ends, listing_matches, no_slang_environment, output_has_line, required_files,
+    CHECK_FULL_SKIP, CHECK_GALLERY_SKIP, ENTRIES, LISTINGS, Listing, Parts, TWIN_RULES, WEB_HELLO,
+    adapter_name, anchor_names, anchored_region, browser_skipped_line, check_entry_tests,
+    check_listings, copy_gallery, folder_holds, lf_line_ends, listing_matches,
+    no_slang_environment, output_has_line, parse_arguments, require_no_artifacts, required_files,
     shared_folder_problems, slang_home_problem, slangc_cannot_be_found, tail, tree_difference,
     tree_has_slang_runtime, workspace_members,
 };
@@ -195,7 +196,10 @@ fn the_gallery_sources_have_well_formed_anchors_with_the_regions_the_guide_will_
         ["imports", "kernel", "main", "tests"]
     );
     let kernel = anchored_region(&source, "kernel").unwrap();
-    assert!(kernel.starts_with("#[gpu]\nmod vector_add {\n"), "{kernel}");
+    assert!(
+        kernel.starts_with("#[gpu_module]\nmod vector_add {\n"),
+        "{kernel}"
+    );
     assert!(kernel.ends_with("    }\n}\n"), "{kernel}");
     let main = anchored_region(&source, "main").unwrap();
     assert!(main.starts_with("fn main() {\n"), "{main}");
@@ -509,8 +513,8 @@ fn a_cache_that_holds_slang_or_is_missing_is_refused() {
     let parent = environment(&[("PATH", &path)]);
     assert_eq!(slang_home_problem(&root.join("home")), None);
     // A fake cache with an installed Slang in it (`<home>/<version>/bin/slangc`).
-    fs::create_dir_all(root.join("cache/2026.22/bin")).unwrap();
-    write(&root.join("cache/2026.22/bin"), "slangc", "");
+    fs::create_dir_all(root.join("cache/2026.22.1/bin")).unwrap();
+    write(&root.join("cache/2026.22.1/bin"), "slangc", "");
     let problem = slang_home_problem(&root.join("cache")).unwrap();
     assert!(problem.contains("is not empty"), "{problem}");
     let error = no_slang_environment(
@@ -807,7 +811,7 @@ fn the_registered_guide_listings_match_the_real_gallery_and_a_changed_gallery_li
         "an unchanged copy"
     );
     for (needle, replacement) in [
-        ("use gust::gpu;", "use gust::gpu as g;"),
+        ("use gust::gpu_module;", "use gust::gpu_module as g;"),
         ("let i = id.x;", "let i = id.y;"),
         (
             "println!(\"hello-gust: {result:?}\");",
@@ -927,7 +931,7 @@ fn the_sources_of_web_hello_have_the_anchored_regions_a_guide_chapter_can_show()
         ]
     );
     let kernel = anchored_region(&source, "kernel").unwrap();
-    assert!(kernel.contains("#[gpu]\npub fn add(a: f32, b: f32) -> f32 {\n    a + b\n}\n"));
+    assert!(kernel.contains("#[gpu_fn]\npub fn add(a: f32, b: f32) -> f32 {\n    a + b\n}\n"));
     let browser = anchored_region(&source, "browser").unwrap();
     assert!(browser.contains("#[cfg(target_arch = \"wasm32\")]\nmod browser {"));
     assert!(browser.contains("add::map_async(&a, &b)"));
@@ -962,8 +966,12 @@ fn skip_web_leaves_the_browser_entry_out_prints_it_and_records_it() {
     // The skipped line names the entry and the flag; it is not silent.
     let hello = ENTRIES.iter().find(|entry| entry.browser).unwrap();
     assert_eq!(
-        browser_skipped_line(hello),
-        "web-hello: browser run SKIPPED on request (check-full --skip-web); no evidence for the page in a browser"
+        browser_skipped_line(hello, CHECK_FULL_SKIP),
+        "web-hello: browser run SKIPPED on request (check-full --skip-web); no browser evidence for the page"
+    );
+    assert_eq!(
+        browser_skipped_line(hello, CHECK_GALLERY_SKIP),
+        "web-hello: browser run SKIPPED on request (check-gallery --skip-web); no browser evidence for the page"
     );
     // The gallery step passes the opposite of `skip_web` and records the skip beside `check-web`; without the flag the
     // preflight of the Full run covers the gallery page's tools too.
@@ -978,11 +986,76 @@ fn skip_web_leaves_the_browser_entry_out_prints_it_and_records_it() {
     );
     assert_eq!(GALLERY_BROWSER_SKIP, "check-gallery web-hello browser run");
     let web = repository_file("xtask/src/web.rs");
-    assert!(web.contains("for example in [&WEB_VECTOR_ADD, &crate::gallery::WEB_HELLO]"));
-    // Only the gpu part takes the flag, and the flagless check-gallery runs the browser.
+    assert!(web.contains(
+        "for example in [\n        &WEB_VECTOR_ADD,\n        &WEB_BATCH_FRAMES,\n        &crate::gallery::WEB_HELLO,\n    ]"
+    ));
+    // Only the gpu part takes the flag; check-full names itself and check-gallery names itself in the printed line.
     let gallery = repository_file("xtask/src/gallery.rs");
-    assert!(gallery.contains("run_parts(&workspace_root()?, parts, true)?;"));
-    assert!(gallery.contains("browser_skipped_line(entry)"));
+    assert!(gallery.contains("browser_skipped_line(entry, skipped_by)"));
+    assert!(
+        gallery.contains("run_parts(&workspace_root()?, parts, browser, CHECK_GALLERY_SKIP)?;")
+    );
+    let report = gallery
+        .split("pub(crate) fn check_gallery_gpu_report(browser: bool)")
+        .nth(1)
+        .expect("check_gallery_gpu_report");
+    assert!(report[..report.find("\n}\n").unwrap()].contains("CHECK_FULL_SKIP"));
+    // The values are pinned: swapping the two would print the wrong command.
+    assert_eq!(CHECK_FULL_SKIP, "check-full --skip-web");
+    assert_eq!(CHECK_GALLERY_SKIP, "check-gallery --skip-web");
+}
+
+#[test]
+fn check_gallery_skip_web_needs_the_gpu_part_and_the_default_runs_the_browser() {
+    // Default: no flag runs all three parts with the browser.
+    assert_eq!(parse_arguments(&[]), Ok((Parts::ALL, true)));
+    assert_eq!(
+        parse_arguments(&args(&["--gpu"])),
+        Ok((Parts::parse(&args(&["--gpu"])).unwrap(), true))
+    );
+    // With the flag: the browser is left out, alone or beside other parts, in any order.
+    let gpu = Parts::parse(&args(&["--gpu"])).unwrap();
+    assert_eq!(
+        parse_arguments(&args(&["--gpu", "--skip-web"])),
+        Ok((gpu, false))
+    );
+    assert_eq!(
+        parse_arguments(&args(&["--skip-web", "--gpu"])),
+        Ok((gpu, false))
+    );
+    assert_eq!(
+        parse_arguments(&args(&["--skip-web"])),
+        Ok((Parts::ALL, false))
+    );
+    assert_eq!(
+        parse_arguments(&args(&["--slang", "--gpu", "--skip-web"])).map(|(_, browser)| browser),
+        Ok(false)
+    );
+    // Without the GPU part the flag is refused, and the message says why.
+    for selected in [
+        &["--slang"][..],
+        &["--no-slang"],
+        &["--slang", "--no-slang"],
+    ] {
+        let mut given = args(selected);
+        given.push("--skip-web".to_owned());
+        let error = parse_arguments(&given).unwrap_err();
+        assert!(
+            error.contains("--skip-web") && error.contains("--gpu"),
+            "{error}"
+        );
+    }
+    // Other bad arguments are still named.
+    assert!(
+        parse_arguments(&args(&["--gpu", "--skip-web", "--bad"]))
+            .unwrap_err()
+            .contains("`--bad`")
+    );
+    // The message of the skip is no pass: it says there is no browser evidence.
+    assert!(
+        browser_skipped_line(ENTRIES.iter().find(|entry| entry.browser).unwrap(), "x")
+            .contains("no browser evidence")
+    );
 }
 
 #[test]
@@ -1162,4 +1235,78 @@ fn the_rules_match_the_twin_tests_the_gallery_sources_declare() {
         let ignored = text.matches("#[ignore").count();
         assert_eq!(ignored, rule.ignored, "{}: ignored attributes", rule.dir);
     }
+}
+
+#[test]
+fn the_scratch_copy_leaves_out_artifacts_and_targets_and_sees_the_repository_crates_and_cargo_config()
+ {
+    let root = scratch("copy-root");
+    let source = root.join("gallery");
+    let entry = source.join("one");
+    fs::create_dir_all(entry.join("src")).unwrap();
+    fs::create_dir_all(entry.join("gust-artifacts")).unwrap();
+    fs::create_dir_all(entry.join("target")).unwrap();
+    fs::create_dir_all(root.join(".cargo")).unwrap();
+    write(&entry, "gust-artifacts/x", "committed");
+    write(&entry, "target/y", "build output");
+    write(&entry, "src/main.rs", "fn main() {}\n");
+    write(
+        &entry,
+        "Cargo.toml",
+        "[dependencies]\ngust = { path = \"../../crates/gust\" }\n",
+    );
+    write(&root, ".cargo/config.toml", "[alias]\nxtask = \"x\"\n");
+    let destination = scratch("copy-destination");
+    copy_gallery(&root, &source, &destination).unwrap();
+    let copied = destination.join("one");
+    assert!(
+        !copied.join("gust-artifacts").exists(),
+        "artifacts are left out"
+    );
+    assert!(
+        !copied.join("target").exists(),
+        "target folders are left out"
+    );
+    assert_eq!(
+        fs::read_to_string(copied.join("src/main.rs")).unwrap(),
+        "fn main() {}\n"
+    );
+    let manifest = fs::read_to_string(copied.join("Cargo.toml")).unwrap();
+    let crates = format!("{}/crates/gust", root.to_string_lossy().replace('\\', "/"));
+    assert!(
+        manifest.contains(&crates),
+        "the manifest names the repository crates: {manifest}"
+    );
+    assert!(!manifest.contains("../../crates/"));
+    assert_eq!(
+        fs::read_to_string(destination.join(".cargo/config.toml")).unwrap(),
+        "[alias]\nxtask = \"x\"\n",
+        "the cargo configuration of the repository is copied to the root of the copy"
+    );
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&destination);
+}
+
+#[test]
+fn a_repository_without_a_cargo_config_copies_none_and_succeeds() {
+    let root = scratch("copy-no-config");
+    fs::create_dir_all(root.join("gallery")).unwrap();
+    let destination = scratch("copy-no-config-destination");
+    copy_gallery(&root, &root.join("gallery"), &destination).unwrap();
+    assert!(!destination.join(".cargo").exists(), "nothing to copy");
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&destination);
+}
+
+#[test]
+fn a_fresh_build_may_not_start_with_artifacts_in_the_copy() {
+    let root = scratch("guard");
+    let artifacts = root.join("one").join("gust-artifacts");
+    assert_eq!(require_no_artifacts(&artifacts), Ok(()));
+    fs::create_dir_all(&artifacts).unwrap();
+    let error = require_no_artifacts(&artifacts).unwrap_err();
+    assert!(error.contains("one"), "the entry is named: {error}");
+    assert!(error.contains("gust-artifacts"), "{error}");
+    assert!(error.contains("stale artifact"), "{error}");
+    let _ = fs::remove_dir_all(&root);
 }

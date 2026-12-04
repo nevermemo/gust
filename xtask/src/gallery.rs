@@ -1,12 +1,15 @@
 //! `cargo xtask check-gallery`: the example gallery (`gallery/`, plan M10 section 3.1) in three parts. Every part that
 //! runs is named in the output, the parts that do not run are named with the reason, and a missing tool or adapter
 //! fails a part (nothing is skipped silently). With no flag all three run; `--slang`, `--no-slang` and `--gpu` select
-//! parts explicitly (CI runs the first two in separate jobs).
+//! parts explicitly (CI runs the first two in separate jobs). Every `$` step of every part prints its elapsed seconds.
 //!
 //! - **Slang part** (needs the pinned Slang and its helper): builds `cargo-gust`, copies the gallery to a scratch
 //!   directory without the committed `gust-artifacts/`, runs `cargo gust build` there, `cargo gust check` on the fresh
 //!   artifacts, and compares them byte for byte with the committed ones; `cargo gust check` also runs on the committed
-//!   artifacts in place.
+//!   artifacts in place. The scratch copy also holds the repository's `.cargo/config.toml`, so cargo reads the same
+//!   configuration (the linker among it) there as in `gallery/`. With one target directory and no such file, every
+//!   switch between the two source trees rebuilt the whole dependency graph; the timings of the fix agree with the
+//!   linker being the cause, which no fingerprint log has confirmed.
 //! - **No-Slang part**: `cargo build --release` and `cargo test` in the environment of `check-precompiled` E1 (no
 //!   variable that names Slang, no `PATH` folder with `slangc` or `gust-slang-reflect`, `GUST_SLANG_HOME` an empty
 //!   directory so the default cache is not consulted), which is asserted Slang-free, including a lookup of `slangc` by the
@@ -42,7 +45,10 @@ use std::{
 
 use crate::{
     precompiled::{StripReport, child_environment, directory_has_slang_tool, slang_free_problems},
-    process::{exit_code, set_workspace_profile, without_colors},
+    process::{
+        exit_code, run_capture, set_workspace_profile, slangc_cannot_be_found, without_colors,
+    },
+    verify::SKIP_WEB_FLAG,
     web::{Example, Options as WebOptions, evidence_label, run_example},
     workspace::{cargo_target_dir, workspace_root},
 };
@@ -161,6 +167,7 @@ pub(crate) const WEB_HELLO: Example = Example {
     out_name: "web_hello",
     manifest: "gallery/web-hello/gust-artifacts/manifest.json",
     closing: "map_async exact against the host reference",
+    infos: &[],
     // A gallery crate is built the way a user builds it: no flag variables of the caller.
     cleared_env: &["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"],
 };
@@ -739,51 +746,6 @@ pub(crate) fn slang_home_problem(directory: &Path) -> Option<String> {
     }
 }
 
-/// Whether the shell of the platform finds `slangc` with the `PATH` of `environment`: `Ok(())` when it does not. The
-/// logic of `slangc_cannot_be_found` in `precompiled.rs` (private there, and that file is not this slice's), run
-/// through a shell because `Command::new("slangc")` would fall back to the parent's `PATH` on Windows.
-/// On Unix the shell is `/bin/sh` by absolute path, because std would look up a bare `sh` in the child's own (stripped)
-/// `PATH`.
-fn slangc_cannot_be_found(environment: &[(OsString, OsString)]) -> Result<(), String> {
-    let mut probe = if cfg!(windows) {
-        let mut probe = Command::new("cmd");
-        probe.args(["/d", "/c", "where", "slangc"]);
-        probe
-    } else {
-        let mut probe = Command::new("/bin/sh");
-        probe.args(["-c", "command -v slangc"]);
-        probe
-    };
-    probe
-        .env_clear()
-        .envs(environment.iter().map(|(name, value)| (name, value)))
-        .stdin(Stdio::null());
-    let output = probe
-        .output()
-        .map_err(|error| format!("could not run the lookup of `slangc`: {error}"))?;
-    let code = output.status.code();
-    // `where` answers 1 when it finds nothing and 2 for an error; `command -v` answers non-zero when it finds nothing.
-    let absent = if cfg!(windows) {
-        code == Some(1)
-    } else {
-        !output.status.success()
-    };
-    if absent {
-        return Ok(());
-    }
-    if output.status.success() {
-        return Err(format!(
-            "`slangc` is found with the stripped environment: {}",
-            String::from_utf8_lossy(&output.stdout).trim()
-        ));
-    }
-    Err(format!(
-        "the lookup of `slangc` failed (exit {}): {}",
-        exit_code(output.status),
-        String::from_utf8_lossy(&output.stderr).trim()
-    ))
-}
-
 /// The variables of a child, as `(name, value)` pairs.
 pub(crate) type Environment = [(OsString, OsString)];
 
@@ -841,7 +803,8 @@ fn cargo_program() -> Result<PathBuf, String> {
 }
 
 /// The target directory of the gallery builds: one folder beside the other xtask scratch output, away from the
-/// repository workspace's own build and not tracked by git. The no-Slang part and the GPU part share it.
+/// repository workspace's own build and not tracked by git. `name` picks the directory: `no-slang` (shared by the
+/// no-Slang and GPU parts), `slang` (the Slang part) or `web`.
 fn gallery_target(root: &Path, name: &str) -> PathBuf {
     root.join(cargo_target_dir(root)).join("gallery").join(name)
 }
@@ -867,10 +830,9 @@ fn tail(text: &str, count: usize) -> String {
 
 fn exec(mut command: Command, label: &str) -> Result<Done, String> {
     println!("  $ {label}");
-    let output = command
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("could not launch {label}: {error}"))?;
+    let started = Instant::now();
+    let output = run_capture(command.stdin(Stdio::null()), label)?;
+    println!("    {} s", started.elapsed().as_secs());
     Ok(Done {
         success: output.status.success(),
         code: exit_code(output.status),
@@ -910,10 +872,33 @@ fn gallery_cargo(directory: &Path, target: &Path) -> Result<Command, String> {
 
 /// Copies `source` to `destination` without `target` folders and without the committed `gust-artifacts/` of the
 /// entries; `../../crates/` in a manifest becomes the absolute path of the repository's `crates/` so that the copy,
-/// which sits elsewhere, finds the library crates.
+/// which sits elsewhere, finds the library crates. The repository's `.cargo/config.toml` is copied to the root of the
+/// copy when it has one, so that cargo reads the same configuration (the linker among it) there as in `gallery/`.
 fn copy_gallery(root: &Path, source: &Path, destination: &Path) -> Result<(), String> {
     let crates = format!("{}/crates/", root.to_string_lossy().replace('\\', "/"));
-    copy_tree(source, destination, &crates)
+    copy_tree(source, destination, &crates)?;
+    let from = root.join(".cargo").join("config.toml");
+    if from.is_file() {
+        let config = destination.join(".cargo");
+        fs::create_dir_all(&config)
+            .map_err(|error| format!("cannot create {}: {error}", config.display()))?;
+        fs::copy(&from, config.join("config.toml"))
+            .map_err(|error| format!("cannot copy {}: {error}", from.display()))?;
+    }
+    Ok(())
+}
+
+/// Fails when `directory` (an entry's `gust-artifacts/` in the scratch copy) exists before the fresh build: a stale
+/// artifact could then pass for a fresh one.
+fn require_no_artifacts(directory: &Path) -> Result<(), String> {
+    if directory.exists() {
+        Err(format!(
+            "{} exists before the fresh build: a stale artifact could pass for a fresh one",
+            directory.display()
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 fn copy_tree(source: &Path, destination: &Path, crates: &str) -> Result<(), String> {
@@ -1070,6 +1055,7 @@ fn slang_part(root: &Path) -> Result<String, String> {
             &label,
         )?;
         // A fresh build in the scratch copy (which has no artifacts), checked, then compared byte for byte.
+        require_no_artifacts(&scratch.join(entry.dir).join("gust-artifacts"))?;
         let label = format!("cargo gust build -p {} (scratch copy)", entry.dir);
         require(
             exec(driver_command(&scratch, "build", entry), &label)?,
@@ -1377,7 +1363,7 @@ pub(crate) fn output_has_line(output: &str, expected: &str) -> bool {
 /// for `wasm32-unknown-unknown`, served from a loopback server and run in headless Chrome through the runner of
 /// `check-web` (`web::run_example`), so the part also needs Chrome, a `wasm-bindgen` CLI of the locked version and the
 /// wasm32 target; a missing one fails the part, and so does a page that does not log its `GUST_OK` line.
-fn gpu_part(root: &Path, browser: bool) -> Result<String, String> {
+fn gpu_part(root: &Path, browser: bool, skipped_by: &str) -> Result<String, String> {
     let cargo = cargo_program()?;
     let gallery = root.join(GALLERY_DIR);
     let target = gallery_target(root, "no-slang");
@@ -1402,7 +1388,7 @@ fn gpu_part(root: &Path, browser: bool) -> Result<String, String> {
             lines.push(if browser {
                 browser_run(root, entry)?
             } else {
-                browser_skipped_line(entry)
+                browser_skipped_line(entry, skipped_by)
             });
             continue;
         }
@@ -1468,13 +1454,39 @@ fn gpu_part(root: &Path, browser: bool) -> Result<String, String> {
     Ok(lines.join("\n"))
 }
 
-/// What the part prints for a browser entry it was asked to leave out (`check-full --skip-web`), so that the skip is
-/// visible in the output and not silent.
-pub(crate) fn browser_skipped_line(entry: &Entry) -> String {
+/// What the part prints for a browser entry it was asked to leave out, so that the skip is visible in the output and
+/// not silent. `command` is what asked for it (`check-full --skip-web` or `check-gallery --skip-web`). The line is no
+/// pass: it says the page has no browser evidence.
+pub(crate) fn browser_skipped_line(entry: &Entry, command: &str) -> String {
     format!(
-        "{}: browser run SKIPPED on request (check-full --skip-web); no evidence for the page in a browser",
+        "{}: browser run SKIPPED on request ({command}); no browser evidence for the page",
         entry.dir
     )
+}
+
+/// `check-full --skip-web` as the text of [`browser_skipped_line`].
+const CHECK_FULL_SKIP: &str = "check-full --skip-web";
+
+/// `check-gallery --skip-web` as the text of [`browser_skipped_line`].
+const CHECK_GALLERY_SKIP: &str = "check-gallery --skip-web";
+
+/// The parts and the browser switch the arguments of `check-gallery` select. `--skip-web` is refused unless the GPU
+/// part is selected (no flag selects all three, so it is allowed there), since only that part has a browser entry.
+pub(crate) fn parse_arguments(args: &[String]) -> Result<(Parts, bool), String> {
+    let skip_web = args.iter().any(|argument| argument == SKIP_WEB_FLAG);
+    let rest: Vec<String> = args
+        .iter()
+        .filter(|argument| *argument != SKIP_WEB_FLAG)
+        .cloned()
+        .collect();
+    let parts = Parts::parse(&rest)?;
+    if skip_web && !parts.gpu {
+        return Err(format!(
+            "check-gallery: {SKIP_WEB_FLAG} leaves the browser entry out of the GPU part, so it needs \
+             --gpu (or no part flag, which runs all three)"
+        ));
+    }
+    Ok((parts, !skip_web))
 }
 
 /// The page of a browser entry in headless Chrome, through the runner of `check-web`. The page's `GUST_OK` line must name the
@@ -1531,12 +1543,17 @@ pub(crate) fn adapter_name(output: &str) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
-/// `cargo xtask check-gallery [--slang] [--no-slang] [--gpu]`.
+/// `cargo xtask check-gallery [--slang] [--no-slang] [--gpu] [--skip-web]`.
 pub(crate) fn check_gallery(args: &[String]) -> Result<(), String> {
-    let parts = Parts::parse(args)?;
-    run_parts(&workspace_root()?, parts, true)?;
+    let (parts, browser) = parse_arguments(args)?;
+    run_parts(&workspace_root()?, parts, browser, CHECK_GALLERY_SKIP)?;
+    let note = if browser {
+        ""
+    } else {
+        "; the browser page was NOT run: no browser evidence, owed to a run without --skip-web"
+    };
     println!(
-        "check-gallery passed (parts run: {})",
+        "check-gallery passed (parts run: {}){note}",
         parts.run_names().join(", ")
     );
     Ok(())
@@ -1553,13 +1570,14 @@ pub(crate) fn check_gallery_gpu_report(browser: bool) -> Result<String, String> 
             gpu: true,
         },
         browser,
+        CHECK_FULL_SKIP,
     )
 }
 
 /// A part of the check, as [`run_parts`] calls it.
 type PartFn<'a> = dyn Fn(&Path) -> Result<String, String> + 'a;
 
-fn run_parts(root: &Path, parts: Parts, browser: bool) -> Result<String, String> {
+fn run_parts(root: &Path, parts: Parts, browser: bool, skipped_by: &str) -> Result<String, String> {
     println!(
         "check-gallery: parts that run: {}",
         parts.run_names().join(", ")
@@ -1581,7 +1599,7 @@ fn run_parts(root: &Path, parts: Parts, browser: bool) -> Result<String, String>
             parts.not_run_names().join(", ")
         ));
     }
-    let gpu = |root: &Path| gpu_part(root, browser);
+    let gpu = |root: &Path| gpu_part(root, browser, skipped_by);
     let parts_to_run: [(bool, &str, &PartFn<'_>); 3] = [
         (parts.slang, "slang", &slang_part),
         (parts.no_slang, "no-slang", &no_slang_part),

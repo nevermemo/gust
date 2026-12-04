@@ -11,6 +11,7 @@ USAGE:
     cargo gust init   [-p <crate>] [--manifest-path <path>]
     cargo gust build  [-p <crate>] [--manifest-path <path>] [--format wgsl|spirv]... [--allow-slang-mismatch]
     cargo gust check  [-p <crate>] [--manifest-path <path>] [--recompile] [--allow-slang-mismatch]
+    cargo gust fusion [-p <crate>] [--manifest-path <path>] [--all-targets]
     cargo gust run    [cargo run arguments]
     cargo gust test   [cargo test arguments]
     cargo gust doctor
@@ -21,12 +22,15 @@ USAGE:
 
 COMMANDS:
     init     create gust-artifacts/manifest.json (an empty manifest) in the crate
-    build    collect the crate's #[gpu] kernels, compile them with Slang, verify them (D17) and write gust-artifacts/
+    build    collect the crate's #[gpu_module] and #[gpu_fn] kernels, compile them with Slang, verify them (D17) and write gust-artifacts/
              WGSL is always built; --format spirv adds SPIR-V (checked with spirv-val when it is on PATH)
     check    fail unless gust-artifacts/ is exactly what a build of the current sources gives
              --recompile also recompiles and compares the bytes; --allow-slang-mismatch accepts another Slang build
              a plain check compares the manifest's Slang build with the helper's and does not run slangc; build and
              check --recompile require the pinned slangc and a helper of the same build
+    fusion   report which stages of the crate's gpu_batch! blocks a fused kernel could take, and what blocks the rest
+             --all-targets also collects tests, examples and benches; exit status 0 (a report, not a gate); the text may
+             change between versions and is not for parsing
     run      cargo run with the route variables of the package's gust.toml (D65 to D67); test is cargo test likewise
              -p, --manifest-path, --release, --profile and --target are read (the package and the build profile), and
              every argument is passed to cargo unchanged. build and check read gust.toml too. A gust.toml beside the
@@ -66,6 +70,13 @@ pub(crate) struct CheckOptions {
     pub(crate) allow_slang_mismatch: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FusionOptions {
+    pub(crate) target: Target,
+    /// `--all-targets`: the collect step checks tests, examples and benches too.
+    pub(crate) all_targets: bool,
+}
+
 /// `cargo gust run` and `cargo gust test` (m8.r2): cargo's own arguments, read for the package and the build profile
 /// and passed on unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +107,7 @@ pub(crate) enum Command {
     Init(Target),
     Build(BuildOptions),
     Check(CheckOptions),
+    Fusion(FusionOptions),
     Run(CargoOptions),
     Test(CargoOptions),
     Doctor,
@@ -146,6 +158,17 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, String> {
             Ok(Command::Check(CheckOptions {
                 recompile: parsed.flags.contains(&"--recompile"),
                 allow_slang_mismatch: parsed.flags.contains(&"--allow-slang-mismatch"),
+                target: parsed.target,
+            }))
+        }
+        "fusion" => {
+            let parsed = options(
+                rest,
+                &["-p", "--package", "--manifest-path"],
+                &["--all-targets"],
+            )?;
+            Ok(Command::Fusion(FusionOptions {
+                all_targets: parsed.flags.contains(&"--all-targets"),
                 target: parsed.target,
             }))
         }
@@ -438,6 +461,30 @@ mod tests {
     }
 
     #[test]
+    fn fusion_takes_a_package_a_manifest_and_all_targets() {
+        assert_eq!(
+            parse(&words("fusion")).unwrap(),
+            Command::Fusion(FusionOptions {
+                target: Target::default(),
+                all_targets: false,
+            })
+        );
+        assert_eq!(
+            parse(&words(
+                "fusion --package kernels --all-targets --manifest-path=a/Cargo.toml"
+            ))
+            .unwrap(),
+            Command::Fusion(FusionOptions {
+                target: Target {
+                    package: Some("kernels".to_owned()),
+                    manifest_path: Some(PathBuf::from("a/Cargo.toml")),
+                },
+                all_targets: true,
+            })
+        );
+    }
+
+    #[test]
     fn the_slang_commands_and_their_options_parse() {
         assert_eq!(
             parse(&words("slang install")).unwrap(),
@@ -516,6 +563,11 @@ mod tests {
             ("slang locate --allow-slang-mismatch=yes", "takes no value"),
             ("build --force", "unknown option `--force`"),
             ("check --sdk-root x", "unknown option `--sdk-root`"),
+            ("fusion --recompile", "unknown option `--recompile`"),
+            ("fusion --all-targets=yes", "`--all-targets` takes no value"),
+            ("fusion --format wgsl", "unknown option `--format`"),
+            ("build --all-targets", "unknown option `--all-targets`"),
+            ("fusion -p a -p b", "`-p` was given twice"),
         ] {
             let error = parse(&words(line)).unwrap_err();
             assert!(error.contains(expected), "{line}: {error}");
@@ -528,6 +580,7 @@ mod tests {
             "init",
             "build",
             "check",
+            "fusion",
             "doctor",
             "slang install",
             "slang locate",

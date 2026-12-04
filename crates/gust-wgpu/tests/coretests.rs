@@ -1,12 +1,12 @@
 //! The scalar coretests transcription on the GPU (roadmap M5, slice m5.d2; Gpu tier).
 //!
-//! `tests/fixtures/coretests.rs` holds the five `#[gpu]` kernels of the cases that `docs/development/CORETESTS.md`
-//! transcribes from the Rust core tests (tag 1.98.0). This file runs every kernel on the adapter and on its CPU twin
-//! and compares each output slot with the expected literal of the table under the acceptance set of the row (M5 plan
-//! R1-7): exact for integers and `bool` inside the domain, every `f32` within 2.5 ULP of the literal for float `/`,
-//! and the two neighbours of the integer for `i32 as f32` above 2^24. The literal is the independent reference (D26);
-//! the twin is asserted exact in every row and is never GPU evidence. The input arrays and the output lengths are the
-//! constants of `crates/gust/tests/coretests_twin.rs`, element for element.
+//! `tests/fixtures/coretests.rs` holds the five `#[gpu_module]` kernels of the cases that
+//! `docs/development/CORETESTS.md` transcribes from the Rust core tests (tag 1.98.0). This file runs every kernel on
+//! the adapter and on its CPU twin and compares each output slot with the expected literal of the table under the
+//! acceptance set of the row (M5 plan R1-7): exact for integers and `bool` inside the domain, every `f32` within 2.5
+//! ULP of the literal for float `/`, and the two neighbours of the integer for `i32 as f32` above 2^24. The literal is
+//! the independent reference (D26); the twin is asserted exact in every row and is never GPU evidence. The input arrays
+//! and the output lengths are the constants of `crates/gust/tests/coretests_twin.rs`, element for element.
 //!
 //! Guards: the executed ids are recorded as the cases run and must equal the ids of the table (every id exactly once,
 //! none unknown); the acceptance label of every table row equals the one the case uses. A failure names the case id,
@@ -17,6 +17,8 @@
 #![allow(clippy::absurd_extreme_comparisons)]
 
 include!("../../../tests/fixtures/coretests.rs");
+
+mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -868,8 +870,7 @@ fn print_adapter(device: &HeadlessDevice) {
 
 #[test]
 fn scalar_coretests_run_on_the_gpu_and_the_twin_against_the_literals() {
-    let device =
-        HeadlessDevice::new().expect("Vulkan adapter required; this test must not silently skip");
+    let device = common::device();
     print_adapter(&device);
 
     let gpu = run_gpu(&device);

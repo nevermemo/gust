@@ -1,22 +1,23 @@
 use std::{
     collections::BTreeSet,
+    env,
     ffi::OsString,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use super::{
     DOCS_RS_DEFAULT_TARGET, DependencyKind, DocDebt, DocMessage, HELLO_DIR, HELLO_OUTPUT, Member,
     NightlyPlan, NightlyVerdict, Options, PackageSpec, RegistryCleanup, Run, WorkDir,
-    caret_satisfied, clean_registry_src, consumer_lock_problems, dep_info_entries, doc_messages,
-    doc_problems, docsrs_request, docsrs_runs, dry_run_problems, existing_crate_lines,
-    finish_outcome, fixture_dependency_problems, has_nightly, helper_choice, metadata_problems,
-    nightly_failure, nightly_verdict, package_allows, package_files, package_problems, parse_args,
-    parse_metadata, patch_config_arguments, patched_manifest, r1_command, r5_nightly_plan,
-    r8_command, readme_blocks, readme_problems, recipe_ran, registry_entries, registry_target,
-    required_file_problems, section_value, size_problems, target_dep_info_entries,
-    unused_library_patches, verify_problems,
+    caret_satisfied, clean_registry_src, consumer_lock_problems, dep_info_entries, doc_command,
+    doc_messages, doc_problems, doc_target_dir, docsrs_request, docsrs_runs, dry_run_problems,
+    existing_crate_lines, finish_outcome, fixture_dependency_problems, has_nightly, helper_choice,
+    metadata_problems, nightly_failure, nightly_verdict, package_allows, package_files,
+    package_problems, parse_args, parse_metadata, patch_config_arguments, patched_manifest,
+    r1_command, r5_libraries, r5_nightly_plan, r8_command, readme_blocks, readme_problems,
+    recipe_ran, registry_entries, registry_target, required_file_problems, section_value,
+    size_problems, target_dep_info_entries, unused_library_patches, verify_problems,
 };
 use crate::workspace::workspace_root;
 
@@ -137,7 +138,14 @@ fn the_options_are_parsed_and_the_rest_refused() {
         parse_args(&args(&["--work-dir=x"])).unwrap().work_dir,
         Some(PathBuf::from("x"))
     );
+    assert!(parse_args(&args(&["--docs-only"])).unwrap().docs_only);
+    assert!(!options.docs_only);
     for bad in [
+        args(&["--docs-only=1"]),
+        args(&["--docs-only", "--check-only"]),
+        args(&["--check-only", "--docs-only"]),
+        args(&["--docs-only", "--work-dir", "somewhere"]),
+        args(&["--work-dir=x", "--docs-only"]),
         args(&["--check-only=1"]),
         args(&["--work-dir"]),
         args(&["--work-dir="]),
@@ -146,6 +154,13 @@ fn the_options_are_parsed_and_the_rest_refused() {
     ] {
         assert!(parse_args(&bad).is_err(), "{bad:?}");
     }
+    let error = parse_args(&args(&["--docs-only", "--check-only"])).unwrap_err();
+    assert!(
+        error.contains("--docs-only")
+            && error.contains("--check-only")
+            && error.contains("--work-dir"),
+        "{error}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -204,6 +219,30 @@ fn members() -> Vec<Member> {
 
 fn member<'a>(members: &'a [Member], name: &str) -> &'a Member {
     members.iter().find(|member| member.name == name).unwrap()
+}
+
+/// `--docs-only` and the full R5 document the same set: the members that have a library (not a binary-only one), and
+/// no library at all is an error, not a pass over nothing.
+#[test]
+fn r5_documents_the_members_with_a_library_and_refuses_when_there_is_none() {
+    let members = members();
+    let all: Vec<&Member> = members.iter().collect();
+    let documented = r5_libraries(&all).unwrap();
+    let names: Vec<&str> = documented
+        .iter()
+        .map(|member| member.name.as_str())
+        .collect();
+    assert!(
+        names.contains(&"alpha") && names.contains(&"alpha-macros"),
+        "{names:?}"
+    );
+    assert!(!names.contains(&"tool"), "{names:?}");
+    let error = r5_libraries(&[member(&members, "tool")]).unwrap_err();
+    assert!(
+        error.starts_with("check-release R5:")
+            && error.contains("no publishable package has a library"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1131,6 +1170,58 @@ fn r1_and_r8_build_into_a_target_directory_inside_the_work_directory() {
         assert_eq!(command.get_current_dir(), Some(root.as_path()));
     }
     assert_eq!(args_of(&publish)[1], "--dry-run");
+}
+
+#[test]
+fn every_r5_doc_run_builds_in_the_doc_directory_of_the_target_directory() {
+    // The doc runs remove `GUST_PROFILE`; in the main target that flips the fingerprint of the build script of
+    // `crates/gust` for the next dev build.
+    let root = Path::new("ROOT");
+    assert_eq!(
+        doc_target_dir(root, None),
+        Path::new("ROOT").join("target").join("doc")
+    );
+    assert_eq!(
+        doc_target_dir(root, Some(std::ffi::OsStr::new(""))),
+        Path::new("ROOT").join("target").join("doc")
+    );
+    assert_eq!(
+        doc_target_dir(root, Some(std::ffi::OsStr::new("/t"))),
+        Path::new("/t").join("doc")
+    );
+    let work = scratch("doc-work");
+    let run = Run {
+        root,
+        cargo: OsString::from("cargo"),
+        work: &work,
+        check_only: true,
+        helper: None,
+    };
+    let wanted = doc_target_dir(root, env::var_os("CARGO_TARGET_DIR").as_deref());
+    // The stable run and a nightly run with a target: the same directory, no profile variable.
+    for (args, flags) in [
+        (strings(&["doc", "--no-deps"]), ""),
+        (
+            strings(&["+nightly", "doc", "--target", "wasm32-unknown-unknown"]),
+            "--cfg docsrs",
+        ),
+    ] {
+        let command = doc_command(&run, &OsString::from("cargo"), &args, flags);
+        assert_eq!(
+            env_of(&command, "CARGO_TARGET_DIR"),
+            Some(wanted.clone().into_os_string())
+        );
+        assert_eq!(
+            env_of(&command, "RUSTDOCFLAGS"),
+            Some(OsString::from(flags))
+        );
+        let profile = command
+            .get_envs()
+            .find(|(key, _)| *key == std::ffi::OsStr::new(crate::process::PROFILE_VARIABLE))
+            .expect("the profile variable is named on the command");
+        assert_eq!(profile.1, None, "the profile variable is removed");
+        assert_eq!(args_of(&command), args);
+    }
 }
 
 fn packages(items: &[&str]) -> BTreeSet<String> {

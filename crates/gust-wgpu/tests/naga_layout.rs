@@ -9,21 +9,21 @@
 //!
 //! The WGSL set (the test names its size and fails on drift):
 //!
-//! - 33 of the 38 Slang goldens of `tests/fixtures/*.slang`; `variant.slang` and `subgroup.slang` are macro-only, and
+//! - 34 of the 39 Slang goldens of `tests/fixtures/*.slang`; `variant.slang` and `subgroup.slang` are macro-only, and
 //!   `par_for.slang` (slice m7.p) is filtered out, because the module of a `par_for!` kernel stands inside the block of
 //!   its call, so no descriptor can be named from here (its ten kernels run in `tests/par_for.rs`). The test
 //!   `the_goldens_are_the_fixtures_directory` pins the file list against the directory, and the fixture `.rs` list
 //!   with it. Each golden is split at its `// ==== kernel <name> ====` markers where it has them, and each
 //!   `[shader("compute")]` or `[shader("fragment")]` entry of each section is compiled to WGSL with the `slangc` command
 //!   line (the stage of its shape) through
-//!   `gust::slang::compile_source_as`: 138 entries. The descriptor of an entry comes from the fixture's Rust source,
+//!   `gust::slang::compile_source_as`: 139 entries. The descriptor of an entry comes from the fixture's Rust source,
 //!   included below the way the other test files include it;
-//! - every fixture kernel, 148 in all (the 138 above and the 10 that no golden holds: `atomics.slang` keeps only the
+//! - every fixture kernel, 149 in all (the 139 above and the 10 that no golden holds: `atomics.slang` keeps only the
 //!   first of the ten kernels of `atomics.rs`, and `numeric.slang` only the first of the two of `numeric.rs`),
 //!   compiled from its descriptor's own Slang through the native reflection helper, `gust::reflect::compile_reflected`.
 //!   That is the route `HeadlessDevice` takes at run time, so these are the bytes a device is handed when it compiles
 //!   at run time. `export` takes `compile_reflected_clean` (the same helper on input without `#line` directives), so
-//!   exported WGSL is gated only through the committed precompiled file below. The helper needs no adapter. 250 WGSL
+//!   exported WGSL is gated only through the committed precompiled file below. The helper needs no adapter. 252 WGSL
 //!   modules in all;
 //! - the committed precompiled WGSL (`tests/fixtures/precompiled/52e85c5f03f72272.wgsl`), which is the only WGSL file
 //!   the repository commits; its five other copies are required to be byte-identical to it.
@@ -107,6 +107,11 @@ fixture!(
     coretests,
     "../../../tests/fixtures/coretests.rs"
 );
+fixture!(
+    f_differentiable,
+    differentiable,
+    "../../../tests/fixtures/differentiable.rs"
+);
 fixture!(f_enums, enums, "../../../tests/fixtures/enums.rs");
 fixture!(f_fetch, fetch, "../../../tests/fixtures/fetch.rs");
 fixture!(
@@ -177,7 +182,7 @@ struct Golden {
     kernels: &'static [KernelDescriptor],
 }
 
-fn goldens() -> [Golden; 33] {
+fn goldens() -> [Golden; 34] {
     [
         Golden {
             file: "arrays.slang",
@@ -220,6 +225,12 @@ fn goldens() -> [Golden; 33] {
             text: include_str!("../../../tests/fixtures/coretests.slang"),
             entries: 5,
             kernels: f_coretests::KERNELS,
+        },
+        Golden {
+            file: "differentiable.slang",
+            text: include_str!("../../../tests/fixtures/differentiable.slang"),
+            entries: 1,
+            kernels: f_differentiable::KERNELS,
         },
         Golden {
             file: "enums.slang",
@@ -925,8 +936,8 @@ fn compare_kernel(kernel: &KernelDescriptor, module: &Module) -> Vec<String> {
     problems
 }
 
-/// The compute and fragment entries the thirty-three goldens hold in all (pinned per golden in [`goldens`]).
-const GOLDEN_ENTRIES: usize = 138;
+/// The compute and fragment entries the thirty-four goldens hold in all (pinned per golden in [`goldens`]).
+const GOLDEN_ENTRIES: usize = 139;
 
 /// The fixture kernels that no golden holds: the macro's golden test keeps only the first kernel of `atomics.rs`
 /// (`atomics.slang` has one entry for the ten kernels of the module) and of `numeric.rs` (one of two).

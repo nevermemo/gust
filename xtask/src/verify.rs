@@ -1657,12 +1657,20 @@ pub(crate) struct GpuSuitePin {
 /// renamed `Workgroup<[T; N]>` parameter read past its length gives the clamped value), so the number of `test result:`
 /// lines is unchanged. The 761 is the count the whole Gpu suite printed on the RTX 5090. The Radeon 890M half is owed.
 ///
+/// Slice m15.adsupport (2026-12-04): the slice's delta over its base (761 over 78) is +3 passed and +1 result line. It
+/// adds the test file `tests/differentiable.rs` (three tests: the marks in the emitted text, both targets compile the
+/// text, and the gradient against finite differences on the GPU), so one more `test result:` line. The 764 over 79 below
+/// is what the whole Gpu suite printed on the RTX 5090 before the review fixes (which add no test to this crate: the
+/// new golden only adds a row to the existing `naga_layout` tests). Main has moved on since the base, so these two
+/// constants are the slice's base plus its delta, not the merged numbers: the merge re-sums and measures them. The
+/// Radeon 890M half is owed.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 761,
-    result_lines: 78,
+    passed: 764,
+    result_lines: 79,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -1711,9 +1719,14 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// GUST_PROFILE=dev GUST_REQUIRE_SPIRV_ROUTE=1 cargo test --locked --no-fail-fast -p gust-compute-wgpu \
 ///   --features spirv-route 2>&1 | grep '^test result:' | awk '{ sum += $4; n++ } END { print sum, n }'
 /// ```
+///
+/// Slice m15.adsupport (2026-12-04): the slice's delta over its base (774 over 79) is +3 passed and +1 result line, the
+/// three tests and the one result line of `tests/differentiable.rs`, as for [`GPU_SUITE_PIN`]. The 777 over 80 below is
+/// what the `GpuRoute` suite printed on the RTX 5090 before the review fixes (they add no test to this crate). Main has
+/// moved on since the base, so the merge re-sums and measures the merged numbers. The Radeon 890M half is owed.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 774,
-    result_lines: 79,
+    passed: 777,
+    result_lines: 80,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

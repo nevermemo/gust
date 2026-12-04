@@ -7,6 +7,7 @@ use syn::{ext::IdentExt as _, spanned::Spanned};
 use super::arrays::{ArrayScope, array_length_literal, array_lengths};
 use super::closures::{CLOSURE_NAMES, ClosureScope, closure_function, closure_key, closure_sites};
 use super::collisions;
+use super::differentiable;
 use super::expressions::integer_literal;
 use super::lowering::SelfScope;
 use super::records::LineTable;
@@ -271,6 +272,11 @@ pub(super) fn emit_helper(
     table: &mut LineTable,
     function: &syn::ItemFn,
 ) -> syn::Result<()> {
+    // A `#[differentiable]` helper is `[Differentiable]`, and its loops and calls follow the rules of
+    // `differentiable` while it is emitted (m15.adsupport).
+    let _differentiable = differentiable::DifferentiableScope::enter(
+        crate::validate::differentiable::has_differentiable(function),
+    );
     emit_function(output, table, 0, &function.sig, &function.block)?;
     writeln!(output).unwrap();
     Ok(())
@@ -332,9 +338,15 @@ fn emit_function(
         Some(syn::FnArg::Receiver(_)) => "",
         _ => "static ",
     };
+    // `[Differentiable] ` of a marked helper (a function at depth 0 under its scope), on the line of the signature.
+    let marker = if depth == 0 {
+        differentiable::function_prefix()
+    } else {
+        ""
+    };
     write!(
         output,
-        "{padding}{qualifier}{return_type} {}{}(",
+        "{padding}{marker}{qualifier}{return_type} {}{}(",
         emit_ident(&signature.ident),
         emit_generic_list(&signature.generics)
     )

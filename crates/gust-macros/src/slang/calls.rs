@@ -2,6 +2,7 @@
 
 use syn::ext::IdentExt as _;
 
+use super::differentiable;
 use super::expressions::{emit_expression, emit_value_expression};
 use super::helpers::{
     FRACT_HELPER, KEEP_HELPER, SUBGROUP_AND, SUBGROUP_COUNT, SUBGROUP_INCLUSIVE_ADD,
@@ -138,7 +139,13 @@ pub(super) fn emit_scalar_math(call: &syn::ExprMethodCall) -> syn::Result<String
     if name == "pow" {
         operands[1] = format!("uint({})", operands[1]);
     }
-    Ok(format!("{function}({})", operands.join(", ")))
+    let call = format!("{function}({})", operands.join(", "));
+    // `round` and `signum` are zero almost everywhere and have no derivative to give slangc (m15.adsupport).
+    Ok(if matches!(name.as_str(), "round" | "signum") {
+        differentiable::no_derivative(call)
+    } else {
+        call
+    })
 }
 
 /// The `f32` factor of `to_radians` and `to_degrees`, the constants of `core::f32::<impl f32>` (read from the

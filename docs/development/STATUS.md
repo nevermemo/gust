@@ -70,6 +70,7 @@ changed.
 | `#[gpu_fn]` returning a flat tuple of 2 to 8; tuple results of `map`, `map_on`, `map_async`, `map_on_async`, `map_gpu`, `map_gpu_on` | language form, fns | D319, D324 | 2026-12-02 | multiple-output map; owner asked for the item in D221, proxy ruled the form |
 | `gust_wgpu::GpuBuffer::as_binding` (and `GpuVec::as_buffer().as_binding()`) | method | D261, D330 | 2026-12-02 | live-length `BufferBinding`; D330 makes generated host text use it |
 | `gust_wgpu::DeviceOptions::unchecked_kernels` (`unsafe`), `ShaderChecks`, `DeviceOptions::shader_checks`, `HeadlessDevice::shader_checks` | method, enum, accessors | D339 (D273 item 4) | 2026-12-04 | recorded after the fact; owner asked for the track, no proxy row at build time |
+| `#[differentiable]` on a helper of a `#[gpu_module]`; GUST-E0770, GUST-E0818 | attribute, diagnostics | D345 (D346) | 2026-12-04 | m15.adsupport: `[Differentiable]`, `[MaxIters(n)]` and float helper marks; no gradient call form yet (SEMANTICS section 22) |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

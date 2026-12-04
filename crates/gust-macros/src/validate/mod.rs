@@ -44,6 +44,7 @@ mod closures;
 pub(crate) mod const_arrays;
 mod const_items;
 mod control_flow;
+pub(crate) mod differentiable;
 mod expr_rules;
 mod functions;
 pub(crate) mod generics;
@@ -175,6 +176,7 @@ pub(crate) fn validate_module_in(
     let trait_table = traits::trait_table(items);
     // `dyn`, `impl Trait` and a trait as a type come before every other check of a type (GUST-E0218).
     traits::check_type_uses(items, &trait_table)?;
+    differentiable::check_placement(items)?;
     let methods = method_table(items);
     let struct_fields: HashMap<String, HashSet<String>> = items
         .iter()

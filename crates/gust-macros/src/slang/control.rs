@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use super::differentiable;
 use super::expressions::emit_expression;
 use super::records::LineTable;
 use super::statements::emit_statements;
@@ -279,7 +280,8 @@ pub(super) fn emit_result_match(
 /// a reserved temporary so the trip count is fixed at entry, as with Rust's
 /// `Range`; the counter takes its Slang type from the start expression. The
 /// statement index keeps the temporary unique within its block, and a `_`
-/// pattern gets a reserved counter name.
+/// pattern gets a reserved counter name. In a `#[differentiable]` helper the `for` carries `[MaxIters(n)]` from its
+/// literal range (m15.adsupport, D345).
 pub(super) fn emit_for(
     output: &mut String,
     table: &mut LineTable,
@@ -304,9 +306,11 @@ pub(super) fn emit_for(
         emit_expression(end)?
     )
     .unwrap();
+    // In a `#[differentiable]` helper the limit slangc needs stands in front of the `for`, on its line.
+    let limit = differentiable::loop_prefix(&expression.expr, start, end)?;
     writeln!(
         output,
-        "{padding}for (var {variable} = {}; {variable} < {end_temporary}; {variable}++)",
+        "{padding}{limit}for (var {variable} = {}; {variable} < {end_temporary}; {variable}++)",
         emit_expression(start)?
     )
     .unwrap();

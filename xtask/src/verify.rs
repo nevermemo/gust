@@ -1747,6 +1747,12 @@ pub(crate) struct GpuSuitePin {
 /// reports clean through both paths), which is `test = false` and counts in no plain run: the file has 15 tests now and
 /// `DEBUG_GPU_TESTS` names all of them.
 ///
+/// Slice m14.prepdbg (2026-12-05): the pins stay 817 over 84. The slice adds seven tests to `tests/debug_assert.rs`
+/// (prepared batches with debug kernels: a batch of eight over three frames, a frame loop, overlapping frames, the pool's
+/// view of the batch and its frames, a paired batch, a zero-extent dispatch, a lost device) and removes none; the file is
+/// `test = false` and counts in no plain run, it has 22 tests now and `DEBUG_GPU_TESTS` names all of them. Counted, not
+/// measured.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.

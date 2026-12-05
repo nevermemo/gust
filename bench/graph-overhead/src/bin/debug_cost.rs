@@ -21,7 +21,9 @@
 //!   batch refuses a debug kernel (`Error::DebugPath`), so GUST's own timed path cannot be used for the debug arm.
 //! - host time: the wall time of `submit_batch(..).wait()` plus taking the reports, through GUST, for the debug
 //!   kernel and for the plain one. The difference of the two is what the debug buffer costs the host per call (lease,
-//!   header write, copy, map, read and decode), and it is read at 256 elements so that the kernel is not the point.
+//!   header write, copy, map, read and decode), and it is read at 256 elements so that the kernel is not the point. A
+//!   second arm does the same through a prepared batch (`encode_prepared`, the caller's submission, a wait and the
+//!   reports), printed as the "prepared" rows.
 //!
 //! The program asserts no time. It prints the adapter and the backend, and asserts that every output of the debug kernel equals
 //! the plain kernel's, and that no assert fired in any run.
@@ -31,7 +33,9 @@ use std::time::{Duration, Instant};
 
 use gust::{Access, KernelDescriptor};
 use gust_wgpu::wgpu;
-use gust_wgpu::{BufferBinding, BufferDispatch, GpuBuffer, GpuBufferAccess, HeadlessDevice};
+use gust_wgpu::{
+    BufferBinding, BufferDispatch, GpuBuffer, GpuBufferAccess, HeadlessDevice, PreparedBatch,
+};
 
 #[gust::gpu_module]
 mod agents {
@@ -546,6 +550,31 @@ fn gust_wall(
     microseconds
 }
 
+/// The wall time of one frame of a prepared batch in microseconds: `encode_prepared` into an encoder of its own, the
+/// queue submission, and the job's `wait` (which reads the debug buffers of a debug batch), with the taking of the
+/// reports. The reports are checked outside the clock as in [`gust_wall`].
+fn prepared_wall(device: &HeadlessDevice, batch: &PreparedBatch, debug_kernel: bool) -> f64 {
+    let started = Instant::now();
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let job = device.encode_prepared(&mut encoder, batch).expect("encode");
+    let index = device.wgpu_queue().submit([encoder.finish()]);
+    job.submitted(&index).wait().expect("wait");
+    let reports = device.take_debug_reports();
+    let microseconds = started.elapsed().as_secs_f64() * 1e6;
+    if debug_kernel {
+        assert!(!reports.is_empty(), "a report per debug dispatch");
+        assert!(
+            reports.iter().all(gust::debug::DebugReport::is_clean),
+            "an assert fired: {reports:?}"
+        );
+    } else {
+        assert!(reports.is_empty(), "a plain kernel reports nothing");
+    }
+    microseconds
+}
+
 /// The stages of one batch of one dispatch through `encode_batch`, in microseconds: encode (lease, header write,
 /// recording), submit (queue submit and `submitted`, which only makes the job), the raw wait for the submission, and
 /// the job's `wait` after it (map, poll and decode for a debug kernel). The reports are checked outside the clock.
@@ -783,6 +812,21 @@ fn main() {
             let per_dispatch = (debug.median() - plain.median()) / dispatches as f64;
             println!(
                 "    update minus update_plain (medians) {:.2} us per call, {per_dispatch:.2} us per dispatch",
+                debug.median() - plain.median()
+            );
+
+            // The same batch prepared once (m14.prepdbg): encode_prepared, the caller's submission and the job's wait.
+            let prepared_debug = device.prepare_batch(debug_dispatches).expect("prepare");
+            let prepared_plain = device.prepare_batch(plain_dispatches).expect("prepare");
+            let (debug, plain) = paired(
+                || prepared_wall(&device, &prepared_debug, debug_build),
+                || prepared_wall(&device, &prepared_plain, false),
+            );
+            line(&format!("prepared n={n} {label}, update"), &debug);
+            line(&format!("prepared n={n} {label}, update_plain"), &plain);
+            let per_dispatch = (debug.median() - plain.median()) / dispatches as f64;
+            println!(
+                "    prepared update minus update_plain (medians) {:.2} us per call, {per_dispatch:.2} us per dispatch",
                 debug.median() - plain.median()
             );
         }

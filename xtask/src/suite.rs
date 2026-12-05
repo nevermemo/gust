@@ -645,7 +645,7 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 9] = [
     "--show-output",
 ];
 /// The tests of `tests/debug_assert.rs`, each of which must pass under `GUST_DEBUG=1`.
-pub(crate) const DEBUG_GPU_TESTS: [&str; 15] = [
+pub(crate) const DEBUG_GPU_TESTS: [&str; 22] = [
     "a_failing_assert_reports_its_site_and_element",
     "a_passing_assert_reports_nothing",
     "the_cpu_twin_panics_on_a_failing_element_like_assert",
@@ -661,6 +661,13 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 15] = [
     "wait_timeout_reads_the_debug_reports_when_the_job_is_complete",
     "a_batch_of_eight_reports_only_its_failing_dispatches_in_order",
     "a_zero_extent_debug_dispatch_reports_clean_through_both_paths",
+    "a_prepared_batch_of_eight_reports_only_its_failing_dispatches_every_frame",
+    "a_prepared_frame_loop_reports_each_frames_own_faults",
+    "overlapping_prepared_frames_report_their_own_faults",
+    "the_pool_sees_a_prepared_debug_batch_for_its_lifetime_and_its_frames",
+    "a_paired_batch_with_a_debug_kernel_reports_each_step",
+    "a_zero_extent_prepared_debug_dispatch_reports_clean_through_both_paths",
+    "a_lost_device_refuses_a_debug_batch_before_it_leases_anything",
 ];
 /// The beginning of the run-time report line a failing assert prints (GUST-R0003): present only if the switch was on.
 pub(crate) const DEBUG_GPU_REPORT_LINE: &str = "GUST-R0003 assertion failed";

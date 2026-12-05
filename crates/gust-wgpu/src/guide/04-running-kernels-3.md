@@ -55,7 +55,7 @@ not see or bound the count: the kernel that writes the arguments clamps it. An e
 same batch every frame can do that once: `device.prepare_batch(&dispatches)` returns a `PreparedBatch`, and
 `device.submit_prepared(&batch)` or `device.encode_prepared(&mut encoder, &batch)` only record passes, as often as you
 like. The bind groups inside keep the buffers they bind alive (a pooled lease you drop can still be recycled by its
-pool). A kernel built with `GUST_DEBUG=1` is refused (`Error::DebugPath`).
+pool). A kernel built with `GUST_DEBUG=1` may be in a prepared batch: see the `gpu_assert!` section below.
 
 A frame that reads what the last frame wrote needs two buffers that exchange roles. `gust::DoubleBuffer` holds the two
 buffers and one step counter (`read()` is the buffer at `steps % 2`, `write()` the other, `flip()` adds one), and
@@ -86,11 +86,20 @@ fails partway drops the reports it had not yet read. Every frame leases re-clear
 the failures of the one before. With `GUST_DEBUG` unset nothing of this exists: the kernels, the bindings and the
 submissions are what they were.
 
-Not yet (each still returns `Error::DebugPath`): `prepare_batch` and so `encode_prepared`, `submit_prepared` and
-`PairedBatch`; `encode_batch_read` and `submit_batch_read`; `encode_dispatch_indirect`; `dispatch_batch_timed`;
-`StagedGraph` nodes; the stages of `gpu_task!` and `gpu_batch!` frames (that refusal is inferred from the shared
-validation for unfused stages, and not established for fused ones: no test places a debug kernel in a stage). A wasm32
-build refuses a debug kernel with `Error::DebugUnsupported`.
+A prepared batch (`prepare_batch`, then `encode_prepared` or `submit_prepared`, and so `PairedBatch`) leases its debug
+buffers once, at `prepare_batch`, and keeps them until it is dropped (the pool's `outstanding` count is higher by the
+number of debug dispatches plus one meanwhile; the one is a small constant buffer the headers are reset from, and a
+`PairedBatch` adds that many for each of its two batches). Each frame resets the headers with copies recorded in its own
+encoder before its passes and copies the buffers out after them, so a frame reports only its own faults, even when
+several frames are recorded before any is waited for. `encode_prepared` reads like `encode_batch` (at the job's `wait`,
+one `batch` number per frame); `submit_prepared` blocks like `submit_batch` and has read when it returns. If you drop a
+frame's `EncodedJob` before it was submitted, the batch retires its debug buffers when its last owner goes, as for
+`encode_batch`.
+
+Not yet (each still returns `Error::DebugPath`): `encode_batch_read` and `submit_batch_read`;
+`encode_dispatch_indirect`; `dispatch_batch_timed`; `StagedGraph` nodes; the stages of `gpu_task!` and `gpu_batch!`
+frames (that refusal is inferred from the shared validation for unfused stages, and not established for fused ones: no
+test places a debug kernel in a stage). A wasm32 build refuses a debug kernel with `Error::DebugUnsupported`.
 
 ## Staged graphs
 

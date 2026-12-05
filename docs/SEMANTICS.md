@@ -2475,9 +2475,13 @@ otherwise.
 and `dispatch_batch` read the reports before they return; the job of `encode_batch` reads them in `WgpuJob::wait` or in
 a `wait_timeout` that returns `Complete`, so a job dropped without a wait loses its reports. The reports per dispatch
 are in `HeadlessDevice::take_debug_launches` (`DebugLaunch`: the dispatch index, the batch number and the report);
-`take_debug_reports` is unchanged. Still refused with `Error::DebugPath`: the prepared and paired batches, the
-read-back batches, the timed batch, `encode_dispatch_indirect` and staged graphs; a frame stage is inferred to refuse
-it too (not tested for fused stages). A wasm32 build keeps `Error::DebugUnsupported`.
+`take_debug_reports` is unchanged. A prepared batch (`prepare_batch`, `encode_prepared`, `submit_prepared`, and so
+`PairedBatch`) takes a kernel built with `GUST_DEBUG=1` too (m14.prepdbg): it leases the debug buffers once and keeps
+them for its lifetime, and each frame resets the headers with copies in its own encoder before its passes and copies
+the buffers out after them, so a frame reports only its own faults, also when frames overlap; `encode_prepared` reads at
+the job's wait like `encode_batch`, `submit_prepared` before it returns like `submit_batch`. Still refused with
+`Error::DebugPath`: the read-back batches, the timed batch, `encode_dispatch_indirect` and staged graphs; a frame stage
+is inferred to refuse it too (not tested for fused stages). A wasm32 build keeps `Error::DebugUnsupported`.
 
 **Limits of this slice.** A kernel built with `GUST_DEBUG=1` runs on a native device only. It has no split variant, so a
 launch past the device's per-dimension workgroup limit is refused as for any kernel without one. A `grid` kernel only; a

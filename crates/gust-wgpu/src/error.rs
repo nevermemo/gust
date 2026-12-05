@@ -329,15 +329,18 @@ pub enum Error {
     /// any wgpu call: `dispatch` and `dispatch_batch`, `submit_batch`, `encode_batch` (and the prepared, read-back,
     /// indirect and staged-graph forms that prepare a launch: `prepare_batch`, `encode_prepared`, `submit_prepared`,
     /// `encode_dispatch_indirect`, `execute_graph`), `read_typed_buffer` and its async form, `try_create_typed_buffer`,
-    /// `create_zeroed_buffer` and the pooled allocations, `write_typed_buffer` and `write_uniform`.
+    /// `create_zeroed_buffer`, `create_uniform`, `create_indirect_buffer`, the allocations of a pool miss and of a
+    /// texture readback's staging buffer, `write_typed_buffer` and `write_uniform`.
     /// `create_typed_buffer`, whose signature has no error, panics with this error's text instead of wgpu's.
     ///
     /// A wait or poll that fails polls the device once and returns this variant when the loss is then recorded. That
     /// covers `WgpuJob::wait`, `wait_timeout` and `status`, the waits of `dispatch_batch_timed`,
     /// `write_typed_buffer_timed`, `execute_graph`, the timestamp reads and the one-shot `dispatch_*` functions,
-    /// `pool_reclaim`, and the poll of a typed readback (`read_typed_buffer`, its async form, capture). It does not
-    /// cover the readbacks of a `GpuVec` or other pooled buffer, texture readbacks, `inspect`, nor the frames and
-    /// tickets of the `batch` module: those keep `Poll` or `Map`. A job that completed before the loss still reads
+    /// `pool_reclaim`, `Frame::wait` and `PendingRead::wait` (both go through the same submission wait), and the poll
+    /// of a typed readback (`read_typed_buffer`, its async form, capture). A typed readback whose map fails after the
+    /// poll that ran the callback is also this variant when the loss is recorded by then. The waits of a `GpuVec` or
+    /// other pooled readback, of a texture readback and of `inspect` are not converted: they keep `Poll` or `Map`
+    /// (their allocations are guarded, see the list above). A job that completed before the loss still reads
     /// `Complete`.
     ///
     /// GUST knows of the loss of a device it opened (it installs the device-lost callback at open). On a native
@@ -347,10 +350,13 @@ pub enum Error {
     /// appends callbacks, so `adopt` installs GUST's own there; that path is unverified at run time until a
     /// `check-web` run, which is owed.
     ///
-    /// Residual gap: wgpu-core runs the callback from a device poll, not inside `destroy`, so a loss that no poll has
-    /// seen since it happened still reads as [`Error::Poll`] (or a wgpu panic from a call GUST does not guard), and a
-    /// readback in that state can fail as [`Error::Map`]. A concurrent poll on another thread that took the callback
-    /// but has not run it yet can leave a failed wait as `Poll`. Added in m14.devlost (provisional, D344).
+    /// Residual gap: wgpu-core runs the `Destroyed` callback from a device poll, and only once the queue is empty, not
+    /// inside `destroy`, so a loss that no poll has seen since it happened still reads as [`Error::Poll`] (or a wgpu
+    /// panic from a call GUST does not guard). Observed on an RTX 5090: in that state `read_typed_buffer` (and a timed
+    /// launch, which maps a timestamp staging buffer) panics inside wgpu, because the staging buffer is already
+    /// invalid when `map_async` runs, before GUST's poll or map handling; poll the device once (or forward the loss) to
+    /// close the gap. A readback of a kind that is not converted can fail as [`Error::Map`]. A concurrent poll on
+    /// another thread that took the callback but has not run it yet can leave a failed wait as `Poll`. Added in m14.devlost (provisional, D344).
     DeviceLost {
         /// Why the device was lost.
         reason: wgpu::DeviceLostReason,

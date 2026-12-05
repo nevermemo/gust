@@ -36,7 +36,8 @@ impl<T: GpuPod> TypedReadback<T> {
     }
 
     /// Await the mapping (`MappingReady`), copy the bytes out and unmap. A failed poll is `Error::DeviceLost` when the
-    /// device's loss is recorded after one more poll, else `Error::Poll`.
+    /// device's loss is recorded after one more poll, else `Error::Poll`; a failed map is `Error::DeviceLost` when the loss
+    /// is recorded by then (the poll that ran the lost callback is the one that failed the map), else `Error::Map`.
     pub(crate) async fn finish(self, device: &wgpu::Device) -> Result<Vec<T>, Error> {
         let Some(PendingMapping { readback, mapped }) = self.mapping else {
             return Ok(Vec::new());
@@ -46,6 +47,8 @@ impl<T: GpuPod> TypedReadback<T> {
             .await
             .map_err(|error| match error {
                 Error::Poll(text) => lost.refine(device, text),
+                // The poll above ran the lost callback and wgpu-core then failed the map: the loss is the cause.
+                Error::Map(text) => lost.get().map_or(Error::Map(text), Error::from),
                 other => other,
             })?;
         let view = readback

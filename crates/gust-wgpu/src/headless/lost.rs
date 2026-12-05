@@ -94,8 +94,9 @@ impl HeadlessDevice {
     ///
     /// A device GUST opened records its loss itself: GUST installs a device-lost callback at open. On native wgpu-core
     /// runs that callback from a device poll (not inside `destroy`), so a loss that no poll has seen since it happened
-    /// still reads `None` here, and a call that fails then reports [`Error::Poll`] (or [`Error::Map`] from a readback,
-    /// or a panic in wgpu from a call GUST does not guard) instead of [`Error::DeviceLost`]. A wait that fails polls
+    /// still reads `None` here, and a call that fails then reports [`Error::Poll`] (or a panic in wgpu: on an RTX 5090
+    /// `read_typed_buffer` and a timed launch panic in `map_async` there, and so does a call GUST does not guard)
+    /// instead of [`Error::DeviceLost`]. A wait that fails polls
     /// once, which records the loss; a poll on another thread that took the callback but has not run it yet can still
     /// leave that wait as `Poll`.
     ///

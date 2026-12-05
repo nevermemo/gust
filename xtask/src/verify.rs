@@ -1739,11 +1739,14 @@ pub(crate) struct GpuSuitePin {
 /// `HeadlessDevice::adopt`, on the doc-test line). The merge gate's Gpu suite on the RTX 5090 measures it; the Radeon
 /// 890M half is owed.
 ///
+/// Fix round of m14.devlost (2026-12-05): two more GPU tests in `tests/device_lost.rs` (a readback and a timed upload
+/// right after `destroy`), so 815 over 84 became 817 over 84. Counted, not measured.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 815,
+    passed: 817,
     result_lines: 84,
 };
 
@@ -1817,9 +1820,10 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///
 /// Slice m14.devlost (2026-12-05): 817 over 84 became 828 over 85, the eleven tests and the one result line the Gpu pin
 /// gained (six GPU tests and a new test file, three unit tests, two doc tests). Counted; the merge gate's `GpuRoute`
-/// run on the RTX 5090 measures it, and the Radeon 890M half is owed.
+/// run on the RTX 5090 measures it, and the Radeon 890M half is owed. Its fix round added two more tests to
+/// `tests/device_lost.rs`, so 828 over 85 became 830 over 85 (counted).
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 828,
+    passed: 830,
     result_lines: 85,
 };
 

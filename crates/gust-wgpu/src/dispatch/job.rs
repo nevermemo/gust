@@ -107,6 +107,16 @@ impl WgpuJob<'_> {
     /// Always returns [`Error::WouldBlock`]: the browser cannot block, and `timeout` is ignored. Use
     /// [`status`](WgpuJob::status) or an awaited readback
     /// ([`read_typed_buffer_async`](HeadlessDevice::read_typed_buffer_async)).
+    ///
+    /// # Debug reports
+    ///
+    /// When this returns `Complete` for the job of an [`encode_batch`](HeadlessDevice::encode_batch) that included
+    /// kernels built with `GUST_DEBUG=1`, it also reads and decodes their debug buffers, as [`wait`](WgpuJob::wait)
+    /// does (a call that returns `Pending` reads nothing). That read is **not** bounded by `timeout`: it waits for the
+    /// copy of each buffer and for work submitted before that copy, possibly by other threads. A second thread that
+    /// calls `wait` or `wait_timeout` on the same job blocks until the first read ends. When the read fails after the
+    /// job completed, this returns `Err` although the job finished, and the reports not yet read are dropped.
+    /// [`status`](WgpuJob::status) never reads and never blocks.
     pub fn wait_timeout(&self, timeout: Duration) -> Result<JobStatus, Error> {
         #[cfg(target_arch = "wasm32")]
         {
@@ -114,7 +124,13 @@ impl WgpuJob<'_> {
             Err(Error::WouldBlock("wait_timeout"))
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.poll_with_timeout(Some(timeout))
+        {
+            let status = self.poll_with_timeout(Some(timeout))?;
+            if status.is_complete() {
+                self.collect_debug()?;
+            }
+            Ok(status)
+        }
     }
 
     /// Wait indefinitely for this submission, without waiting for later work.
@@ -124,8 +140,10 @@ impl WgpuJob<'_> {
     /// The job of an [`encode_batch`](HeadlessDevice::encode_batch) that included kernels built with `GUST_DEBUG=1`
     /// reads and decodes their debug buffers here, once, right after the submission has completed, and keeps the
     /// reports on the device ([`take_debug_launches`](HeadlessDevice::take_debug_launches)). A job that is dropped
-    /// without `wait`, or only polled with [`status`](WgpuJob::status) or [`wait_timeout`](WgpuJob::wait_timeout),
-    /// loses its reports. The job of `submit_batch` has already read them.
+    /// without `wait` (or a `wait_timeout` that returned `Complete`), or only polled with [`status`](WgpuJob::status),
+    /// loses its reports, and the drop prints one line to stderr saying how many. The job of `submit_batch` has
+    /// already read them. A read that fails partway returns its error and drops the reports not yet read. Threads that
+    /// wait on one job are ordered by the read: the one that does not read waits until it is done.
     ///
     /// # On `wasm32` this returns an error
     ///
@@ -142,13 +160,19 @@ impl WgpuJob<'_> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.poll_with_timeout(None)?;
-            let pending = self
-                .debug
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            pending.map_or(Ok(()), PendingDebug::collect)
+            self.collect_debug()
         }
+    }
+
+    /// Reads the debug buffers of the job once. The lock is held through the read, so a second thread that gets here
+    /// waits for the first to finish instead of returning before the reports are kept.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn collect_debug(&self) -> Result<(), Error> {
+        let mut pending = self
+            .debug
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.take().map_or(Ok(()), PendingDebug::collect)
     }
 
     #[cfg(not(target_arch = "wasm32"))]

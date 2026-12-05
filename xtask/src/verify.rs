@@ -1728,11 +1728,16 @@ pub(crate) struct GpuSuitePin {
 /// `tests/encode_batch.rs` test is 803 over 83; [`GPU_ROUTE_PIN`] 815 over 84 plus one is 816 over 84. Counted
 /// here; the merge gate's Gpu suite and a `GpuRoute` run on the RTX 5090 measure both.
 ///
+/// Fix round of m14.assertbatch (2026-12-05): 803 over 83 became 804 over 83, one plain test added to the existing
+/// `tests/gpu_vec.rs` (a job and an encoded job are `Send` and `Sync` on native), no new result line.
+/// `tests/debug_assert.rs` has 13 tests now (counted in no plain run; `DEBUG_GPU_TESTS` names them). Measured: the Gpu
+/// suite on the RTX 5090 printed 804 passed over 83 result lines. The Radeon 890M half is owed.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 803,
+    passed: 804,
     result_lines: 83,
 };
 
@@ -1799,8 +1804,12 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///
 /// Slice m14.assertbatch (2026-12-05): 801 over 83 became 802 over 83, the one test of `tests/encode_batch.rs` the Gpu
 /// pin gained (no new result line). Measured by the `GpuRoute` suite on the RTX 5090; the Radeon 890M half is owed.
+///
+/// Fix round of m14.assertbatch (2026-12-05): 816 over 84 became 817 over 84, the one `tests/gpu_vec.rs` test the Gpu
+/// pin gained. Measured by the `GpuRoute` suite on the RTX 5090; the Radeon 890M half is owed. The merge step in
+/// between took this pin from 802 to 816 over 84 (main's 815 plus the slice's one test), see [`GPU_SUITE_PIN`].
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 816,
+    passed: 817,
     result_lines: 84,
 };
 

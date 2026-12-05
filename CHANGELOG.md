@@ -11,9 +11,10 @@ breaks existing code bumps the minor version, and the promise is described in th
   dispatches of `HeadlessDevice::submit_batch`, `dispatch_batch` and `encode_batch`, each with a debug buffer of its
   own. `gust_wgpu::DebugLaunch` (the report of one dispatch with its dispatch index and batch number) and
   `HeadlessDevice::take_debug_launches` are new; `take_debug_reports` is unchanged. A job from `encode_batch` reads its
-  reports in `WgpuJob::wait`, and a job dropped without it loses them. `Error::DebugBatch` is no longer returned (the
-  variant stays); the prepared batches, the read-back batches, the timed batch and staged graphs still refuse a debug
-  kernel with `Error::DebugPath`. Nothing changes with `GUST_DEBUG` unset.
+  reports in `WgpuJob::wait` (or a `wait_timeout` that returns `Complete`), and a job dropped without it loses them;
+  an `EncodedJob` dropped before `submitted` retires its debug buffers. `Error::DebugBatch` is no longer returned (the
+  variant stays); the prepared batches, the read-back batches, `encode_dispatch_indirect`, the timed batch and staged
+  graphs still refuse a debug kernel with `Error::DebugPath`. Nothing changes with `GUST_DEBUG` unset.
 - Added (m14.indenc; D344 queue item): `HeadlessDevice::encode_dispatch_indirect` records one indirect compute dispatch
   of a kernel into the caller's `wgpu::CommandEncoder` (native only), with the workgroup count read on the GPU from three
   `u32` words at a byte offset of a buffer another kernel wrote: a `GpuVec<u32>` created with `RenderUse::INDIRECT`, or a

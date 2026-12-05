@@ -645,7 +645,7 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 9] = [
     "--show-output",
 ];
 /// The tests of `tests/debug_assert.rs`, each of which must pass under `GUST_DEBUG=1`.
-pub(crate) const DEBUG_GPU_TESTS: [&str; 10] = [
+pub(crate) const DEBUG_GPU_TESTS: [&str; 13] = [
     "a_failing_assert_reports_its_site_and_element",
     "a_passing_assert_reports_nothing",
     "the_cpu_twin_panics_on_a_failing_element_like_assert",
@@ -656,6 +656,9 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 10] = [
     "a_frame_loop_reports_the_failures_of_each_frame_only",
     "take_debug_reports_keeps_its_behaviour_for_a_single_dispatch",
     "the_launch_paths_that_cannot_bind_the_debug_buffer_still_name_it",
+    "dropping_an_encoded_job_before_submission_retires_its_debug_buffers",
+    "the_debug_buffers_return_to_the_pool_after_a_wait_and_after_a_dropped_job",
+    "wait_timeout_reads_the_debug_reports_when_the_job_is_complete",
 ];
 /// The beginning of the run-time report line a failing assert prints (GUST-R0003): present only if the switch was on.
 pub(crate) const DEBUG_GPU_REPORT_LINE: &str = "GUST-R0003 assertion failed";

@@ -21,10 +21,12 @@ use std::sync::atomic::Ordering;
 
 /// The report of one dispatch of a `GUST_DEBUG=1` batch, with its place in the device's history.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DebugLaunch {
-    /// Which debug batch of the device this was: the batches that include a debug kernel and were submitted
-    /// ([`HeadlessDevice::submit_batch`]) or encoded ([`HeadlessDevice::encode_batch`]) on this device are numbered
-    /// 0, 1, 2 and so on, in that order. The count belongs to the device; another device has its own.
+    /// Which debug batch of the device this was: a number taken, in the order of the calls, by each call of
+    /// [`HeadlessDevice::submit_batch`] or [`HeadlessDevice::encode_batch`] whose batch includes a debug kernel and
+    /// passes validation, counted from 0 on each device. The numbers increase but can skip: a call that fails after
+    /// validation, and an encoding that is never submitted, still use one up.
     pub batch: u64,
     /// The index of the dispatch in the slice given to `submit_batch` or `encode_batch`.
     pub dispatch: usize,
@@ -48,6 +50,7 @@ pub(crate) struct DebugState {
     /// The reports not yet taken, oldest first.
     pub(crate) launches: std::sync::Mutex<Vec<DebugLaunch>>,
     /// How many debug batches this device has submitted or encoded.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) batches: AtomicU64,
 }
 
@@ -56,9 +59,16 @@ impl HeadlessDevice {
     /// per dispatch of a kernel with a `gpu_assert!`, clean or not, each with the index of its dispatch and the number
     /// of its batch ([`DebugLaunch`]). The list is emptied.
     ///
-    /// A batch run by [`submit_batch`](Self::submit_batch) reports when that call returns. A batch recorded by
-    /// [`encode_batch`](Self::encode_batch) reports when the [`WgpuJob`](crate::WgpuJob) of its submission is waited
-    /// for with [`wait`](crate::WgpuJob::wait): a job dropped without that wait loses its reports.
+    /// # Order
+    ///
+    /// The list is in the order the reports were **read**, not the order of the calls. A batch run by
+    /// [`submit_batch`](Self::submit_batch) reads when that call returns. A batch recorded by
+    /// [`encode_batch`](Self::encode_batch) reads when the [`WgpuJob`](crate::WgpuJob) of its submission is waited
+    /// for with [`wait`](crate::WgpuJob::wait), or when [`wait_timeout`](crate::WgpuJob::wait_timeout) returns
+    /// `Complete`; so two jobs waited in the opposite order of their `encode_batch` calls list their reports in that
+    /// opposite order. The `batch` field says which call a report belongs to. Within one batch the reports are in
+    /// dispatch order. A job dropped without a wait loses its reports (the drop prints one line to stderr), and a read
+    /// that fails partway drops the reports it had not yet read.
     pub fn take_debug_launches(&self) -> Vec<DebugLaunch> {
         std::mem::take(
             &mut *self
@@ -90,19 +100,49 @@ struct DebugLease {
 
 /// The debug buffers of one batch, waiting to be read after the batch has run. Holding them keeps the pool from
 /// handing the buffers out again before then.
+///
+/// Until the batch is handed over to a submission (`handed_over`: `EncodedJob::submitted`, or the read of
+/// `submit_batch`), the caller's encoder may still bind the buffers and nothing says when it runs, so dropping the
+/// value before that retires the buffers (`PoolStats::retired`) instead of returning them to the pool, where another
+/// lease could alias them. After the hand over the work is submitted, and dropping unread buffers returns them.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) struct PendingDebug<'device> {
     device: &'device HeadlessDevice,
     batch: u64,
     leases: Vec<DebugLease>,
+    handed_over: bool,
+}
+
+impl PendingDebug<'_> {
+    /// This value, after the submission that carries its batch was made.
+    pub(crate) const fn handed_over(mut self) -> Self {
+        self.handed_over = true;
+        self
+    }
+}
+
+impl Drop for PendingDebug<'_> {
+    fn drop(&mut self) {
+        if self.leases.is_empty() {
+            return;
+        }
+        eprintln!("{} GUST_DEBUG reports dropped unread", self.leases.len());
+        if !self.handed_over {
+            for lease in &mut self.leases {
+                lease.buffer.retire_lease();
+            }
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl PendingDebug<'_> {
     /// Reads and decodes every buffer, and keeps the reports on the device in dispatch order. Call it after the
-    /// batch's submission has completed.
-    pub(crate) fn collect(self) -> Result<(), Error> {
-        for lease in self.leases {
+    /// batch's submission has completed. An error drops the buffers not yet read.
+    pub(crate) fn collect(mut self) -> Result<(), Error> {
+        self.handed_over = true;
+        let leases = std::mem::take(&mut self.leases);
+        for lease in leases {
             let words = self.device.read_typed_buffer(&lease.buffer)?;
             let report = gust::debug::decode(&lease.kernel, lease.info, &words)
                 .map_err(Error::DebugReadback)?;
@@ -180,6 +220,7 @@ impl HeadlessDevice {
                 device: self,
                 batch,
                 leases,
+                handed_over: false,
             },
         ))
     }

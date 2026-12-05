@@ -207,6 +207,7 @@ impl PendingDebug<'_> {
                 mapped,
             }),
             element: PhantomData,
+            lost: self.device.lost.clone(),
         };
         readback.wait(&self.device.device)?;
         let all_words = block_on_mapping(readback.finish(&self.device.device))?;

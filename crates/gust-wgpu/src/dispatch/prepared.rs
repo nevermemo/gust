@@ -53,7 +53,7 @@ impl HeadlessDevice {
     ///
     /// # Kernels built with `GUST_DEBUG=1`
     ///
-    /// A batch may include kernels with a `gpu_assert!` (`KernelDescriptor::debug`), as for
+    /// A batch may include kernels with a `gpu_assert!` or automatic checks (`GUST_DEBUG=1`) (`KernelDescriptor::debug`), as for
     /// [`submit_batch`](Self::submit_batch). Each such dispatch gets a pooled debug buffer of its own, leased here once
     /// and bound in the bind groups. **The prepared batch keeps those leases until it is dropped** (and after that for
     /// as long as a frame it recorded is unread), so the pool's `outstanding` count is higher by the number of debug

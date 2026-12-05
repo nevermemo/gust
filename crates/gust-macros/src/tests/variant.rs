@@ -1505,3 +1505,50 @@ fn the_texts_of_the_attribute_errors_are_pinned() {
         "[GUST-E0740] #[variant] needs the kernel it replaces: `#[variant(of = kernel, requires(subgroups))]`"
     );
 }
+
+/// Every kernel of `source` (the kernel and its variants, after lowering), emitted: its name and Slang text.
+fn emitted_texts(source: &str) -> Vec<(String, String)> {
+    let module: syn::ItemMod = parse_str(source).unwrap();
+    let (lowered, _plan) = variant::lower(module).unwrap();
+    crate::validate::validate_module(&lowered).unwrap();
+    let mut emitted = Vec::new();
+    for item in &lowered.content.as_ref().unwrap().1 {
+        let syn::Item::Fn(function) = item else {
+            continue;
+        };
+        let Some(options) = kernel_options(function).unwrap() else {
+            continue;
+        };
+        emitted.push((
+            function.sig.ident.to_string(),
+            emit_kernel(&lowered, function, options)
+                .unwrap()
+                .source
+                .replace("\r\n", "\n"),
+        ));
+    }
+    emitted
+}
+
+#[test]
+fn every_variant_of_a_kernel_with_debug_off_is_a_plain_kernel_under_the_switch() {
+    let _on = crate::slang::debug::force_switch(true);
+    let off = module_text(
+        "#[kernel(workgroup_size(64, 1, 1), debug = \"off\")]",
+        &function_text("#[variant(of = sum, requires(subgroups))]", "sum_subgroups"),
+    );
+    let texts = emitted_texts(&off);
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    for (name, text) in &texts {
+        assert!(!text.contains("__gust_debug"), "{name}:\n{text}");
+    }
+    // Without the option the same module is a debug module, so the test above is not vacuous.
+    let on = emitted_texts(&module_text(
+        WORKGROUP,
+        &function_text("#[variant(of = sum, requires(subgroups))]", "sum_subgroups"),
+    ));
+    assert!(
+        on.iter().all(|(_, text)| text.contains("__gust_debug")),
+        "{on:?}"
+    );
+}

@@ -18,11 +18,26 @@ use crate::diagnostics::{self, Code};
 pub(crate) const DEBUG_BUFFER: &str = "__gust_debug";
 /// The Slang helper that records one failed assert.
 const FAULT_HELPER: &str = "__gust_debug_fault";
+/// The Slang helper that records a fault of any kind (m14.g3fault): site, kind, element and two argument words.
+const RECORD_HELPER: &str = "__gust_debug_record";
 
-/// One `gpu_assert!` of a kernel: where it is written and what it asserts. The file is the module's, added by the
-/// expander.
+/// What a site of a debug kernel checks (m14.g3fault). The record's word 4 carries the kind (`gust::debug::FaultKind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteKind {
+    /// A `gpu_assert!`.
+    Assert,
+    /// An index into a storage buffer.
+    Index,
+    /// A division or remainder with a divisor that is not a literal.
+    Divisor,
+}
+
+/// One site of a debug kernel: a `gpu_assert!`, an index or a division, where it is written and what it checks. The file
+/// is the module's, added by the expander.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssertSite {
+    /// What the site checks.
+    pub kind: SiteKind,
     /// Counted from 1.
     pub line: u32,
     /// Counted from 1.
@@ -182,9 +197,13 @@ impl Drop for ForceGuard {
     }
 }
 
-/// The state of one debug kernel's emission: the invocation name and the sites found so far.
+/// The state of one debug kernel's emission: the invocation name, the storage buffers, whether the automatic checks are
+/// on (`debug = "off"` turns them off, the asserts stay), how many nested pauses are open and the sites found so far.
 struct Scope {
     invocation: String,
+    resources: Vec<String>,
+    automatic: bool,
+    paused: usize,
     sites: Vec<AssertSite>,
 }
 
@@ -192,10 +211,13 @@ struct Scope {
 pub(super) struct DebugScope;
 
 impl DebugScope {
-    pub(super) fn enter(invocation: &str) -> Self {
+    pub(super) fn enter(invocation: &str, resources: &[String], automatic: bool) -> Self {
         SCOPE.with(|scope| {
             *scope.borrow_mut() = Some(Scope {
                 invocation: invocation.to_owned(),
+                resources: resources.to_vec(),
+                automatic,
+                paused: 0,
                 sites: Vec::new(),
             });
         });
@@ -233,10 +255,187 @@ pub(super) fn count_asserts(block: &syn::Block) -> usize {
     count.0
 }
 
-/// The declarations of a debug kernel: the buffer at `binding` and the helper that records a fault.
+/// Whether the `#[kernel(..)]` attribute among `attrs` says `debug = "off"` (m14.g3fault). The form is checked where the
+/// options are parsed (GUST-E0764); this reader only looks for the one accepted spelling.
+// E0764 is reported first by `kernel_attribute_facts`, so a malformed `debug` never reaches the emitter.
+pub(crate) fn debug_off(attrs: &[syn::Attribute]) -> bool {
+    let Some(attribute) = attrs
+        .iter()
+        .find(|attribute| attribute.path().is_ident("kernel"))
+    else {
+        return false;
+    };
+    let mut off = false;
+    let _ = crate::diagnostics::parse_nested_meta(
+        attribute,
+        crate::diagnostics::Code::DebugOffForm,
+        |meta| {
+            if meta.path.is_ident("debug") {
+                let value: syn::LitStr = meta.value()?.parse()?;
+                off |= value.value() == "off";
+            } else if meta.input.peek(syn::token::Paren) {
+                let content;
+                syn::parenthesized!(content in meta.input);
+                content.parse::<proc_macro2::TokenStream>()?;
+            } else if meta.input.peek(syn::Token![=]) {
+                meta.value()?.parse::<syn::Expr>()?;
+            }
+            Ok(())
+        },
+    );
+    off
+}
+
+/// The number of automatic check sites a kernel body may have (m14.g3fault): an index whose base names a storage buffer,
+/// a `/`, `%`, `/=` or `%=` whose divisor is not a literal, and a `rem_euclid` whose argument is not a literal. It
+/// mirrors the emitter's own tests (`is_literal_operand`), but the final word is the emitter's: the kernel is emitted
+/// again without checks when its emission found no site (`emit_kernel_in`). A closure is not entered: its body is emitted
+/// outside the debug scope and is not instrumented.
+pub(super) fn count_checks(block: &syn::Block, resources: &[String]) -> usize {
+    struct Count<'a> {
+        found: usize,
+        resources: &'a [String],
+    }
+    impl<'ast> Visit<'ast> for Count<'_> {
+        fn visit_expr_index(&mut self, item: &'ast syn::ExprIndex) {
+            if base_resource(&item.expr).is_some_and(|name| self.resources.contains(&name)) {
+                self.found += 1;
+            }
+            syn::visit::visit_expr_index(self, item);
+        }
+        fn visit_expr_binary(&mut self, item: &'ast syn::ExprBinary) {
+            if matches!(
+                item.op,
+                syn::BinOp::Div(_)
+                    | syn::BinOp::Rem(_)
+                    | syn::BinOp::DivAssign(_)
+                    | syn::BinOp::RemAssign(_)
+            ) && !super::operators::is_literal_operand(&item.right)
+            {
+                self.found += 1;
+            }
+            syn::visit::visit_expr_binary(self, item);
+        }
+        fn visit_expr_method_call(&mut self, item: &'ast syn::ExprMethodCall) {
+            if crate::names::ident_is(&item.method, "rem_euclid")
+                && item.args.len() == 1
+                && !super::operators::is_literal_operand(&item.args[0])
+            {
+                self.found += 1;
+            }
+            syn::visit::visit_expr_method_call(self, item);
+        }
+        fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+        fn visit_item(&mut self, _: &'ast syn::Item) {}
+    }
+    let mut count = Count {
+        found: 0,
+        resources,
+    };
+    count.visit_block(block);
+    count.found
+}
+
+/// The emitted name of the single identifier `expression` is, if it is one.
+fn base_resource(expression: &syn::Expr) -> Option<String> {
+    match expression {
+        syn::Expr::Path(path) if path.qself.is_none() => {
+            path.path.get_ident().map(super::types::emit_ident)
+        }
+        syn::Expr::Paren(paren) => base_resource(&paren.expr),
+        syn::Expr::Group(group) => base_resource(&group.expr),
+        _ => None,
+    }
+}
+
+/// Registers one automatic site and returns its number and the invocation name, or `None` when no check is wanted: no
+/// debug scope, `debug = "off"`, or a pause is open.
+fn automatic_site(
+    kind: SiteKind,
+    span: proc_macro2::Span,
+    text: String,
+) -> Option<(usize, String)> {
+    SCOPE.with(|scope| {
+        let mut scope = scope.borrow_mut();
+        let scope = scope.as_mut()?;
+        if !scope.automatic || scope.paused > 0 {
+            return None;
+        }
+        let start = span.start();
+        scope.sites.push(AssertSite {
+            kind,
+            line: start.line as u32,
+            column: start.column as u32 + 1,
+            text,
+        });
+        Some((scope.sites.len() - 1, scope.invocation.clone()))
+    })
+}
+
+/// `position`, the emitted index of `item`, wrapped in the check when `item` indexes a storage buffer of a debug kernel
+/// (`buf[__gust_chk(i, __gpu_len_buf, site, id)]`); otherwise `position` itself. Call it for a base that is not an array
+/// of the tables.
+pub(super) fn checked_index(item: &syn::ExprIndex, position: String) -> String {
+    let Some(name) = base_resource(&item.expr) else {
+        return position;
+    };
+    let is_resource = SCOPE.with(|scope| {
+        scope
+            .borrow()
+            .as_ref()
+            .is_some_and(|scope| scope.resources.contains(&name))
+    });
+    if !is_resource {
+        return position;
+    }
+    match automatic_site(
+        SiteKind::Index,
+        item.span(),
+        item.to_token_stream().to_string(),
+    ) {
+        Some((id, invocation)) => {
+            format!("__gust_chk({position}, __gpu_len_{name}, {id}u, {invocation})")
+        }
+        None => position,
+    }
+}
+
+/// `divisor`, the emitted divisor of `whole` (a `/`, `%`, `/=`, `%=` or `rem_euclid`), wrapped in the zero check when
+/// the kernel is a debug kernel with automatic checks (`__gust_zchk(b, site, id)`); otherwise `divisor` itself.
+pub(super) fn checked_divisor(
+    whole: &impl syn::spanned::Spanned,
+    tokens: String,
+    divisor: String,
+) -> String {
+    match automatic_site(SiteKind::Divisor, whole.span(), tokens) {
+        Some((id, invocation)) => format!("__gust_zchk({divisor}, {id}u, {invocation})"),
+        None => divisor,
+    }
+}
+
+/// Runs `emit` with the automatic checks paused: the text it returns has no site (used where the emitter writes one
+/// place twice, so one access gets one site).
+pub(super) fn without_checks<T>(emit: impl FnOnce() -> T) -> T {
+    SCOPE.with(|scope| {
+        if let Some(scope) = scope.borrow_mut().as_mut() {
+            scope.paused += 1;
+        }
+    });
+    let result = emit();
+    SCOPE.with(|scope| {
+        if let Some(scope) = scope.borrow_mut().as_mut() {
+            scope.paused -= 1;
+        }
+    });
+    result
+}
+
+/// The declarations of a debug kernel: the buffer at `binding`, the helper that records a fault of any kind, the assert's
+/// helper and the check helpers of the automatic sites.
 ///
 /// Every access is atomic. The cursor counts attempts and stops at 2^31, so it never wraps; a record is written only
-/// when its slot is inside the capacity the host put in word 1 of the header.
+/// when its slot is inside the capacity the host put in word 1 of the header. Word 4 of a record is its kind (0 assert,
+/// 1 index, 2 zero divisor), words 5 and 6 the index and the length of an index fault.
 pub(super) fn declarations(binding: u32) -> String {
     let mut text = String::new();
     writeln!(
@@ -245,7 +444,11 @@ pub(super) fn declarations(binding: u32) -> String {
     )
     .unwrap();
     writeln!(text).unwrap();
-    writeln!(text, "void {FAULT_HELPER}(uint site, uint3 element)").unwrap();
+    writeln!(
+        text,
+        "void {RECORD_HELPER}(uint site, uint kind, uint3 element, uint a, uint b)"
+    )
+    .unwrap();
     writeln!(text, "{{").unwrap();
     writeln!(text, "    uint capacity = {DEBUG_BUFFER}[1].load();").unwrap();
     writeln!(text, "    if ({DEBUG_BUFFER}[3].load() >= 2147483648u)").unwrap();
@@ -260,8 +463,54 @@ pub(super) fn declarations(binding: u32) -> String {
     writeln!(text, "        {DEBUG_BUFFER}[at + 1u].store(element.x);").unwrap();
     writeln!(text, "        {DEBUG_BUFFER}[at + 2u].store(element.y);").unwrap();
     writeln!(text, "        {DEBUG_BUFFER}[at + 3u].store(element.z);").unwrap();
+    writeln!(text, "        {DEBUG_BUFFER}[at + 4u].store(kind);").unwrap();
+    writeln!(text, "        {DEBUG_BUFFER}[at + 5u].store(a);").unwrap();
+    writeln!(text, "        {DEBUG_BUFFER}[at + 6u].store(b);").unwrap();
     writeln!(text, "    }}").unwrap();
     writeln!(text, "}}").unwrap();
+    writeln!(text).unwrap();
+    writeln!(
+        text,
+        "void {FAULT_HELPER}(uint site, uint3 element) {{ {RECORD_HELPER}(site, 0u, element, 0u, 0u); }}"
+    )
+    .unwrap();
+    writeln!(text).unwrap();
+    // The index check returns its index unchanged, so the access that follows is the release one (record, then run).
+    writeln!(
+        text,
+        "uint __gust_chk(uint i, uint len, uint site, uint3 element) {{ if (i >= len) {{ {RECORD_HELPER}(site, 1u, element, i, len); }} return i; }}"
+    )
+    .unwrap();
+    writeln!(
+        text,
+        "int __gust_chk(int i, uint len, uint site, uint3 element) {{ if (uint(i) >= len) {{ {RECORD_HELPER}(site, 1u, element, uint(i), len); }} return i; }}"
+    )
+    .unwrap();
+    // The divisor check, by the operand types the division rows have (the macro sees no types, so a float divisor takes
+    // the wrapper too and needs its overloads). A float divisor is not a fault and records nothing; an integer vector
+    // faults when any lane is zero.
+    for (kind, test) in [
+        ("uint", "b == 0u"),
+        ("int", "b == 0"),
+        ("uint2", "any(b == uint2(0u))"),
+        ("uint3", "any(b == uint3(0u))"),
+        ("uint4", "any(b == uint4(0u))"),
+        ("int2", "any(b == int2(0))"),
+        ("int4", "any(b == int4(0))"),
+    ] {
+        writeln!(
+            text,
+            "{kind} __gust_zchk({kind} b, uint site, uint3 element) {{ if ({test}) {{ {RECORD_HELPER}(site, 2u, element, 0u, 0u); }} return b; }}"
+        )
+        .unwrap();
+    }
+    for kind in ["float", "float2", "float3", "float4"] {
+        writeln!(
+            text,
+            "{kind} __gust_zchk({kind} b, uint site, uint3 element) {{ return b; }}"
+        )
+        .unwrap();
+    }
     writeln!(text).unwrap();
     text
 }
@@ -281,6 +530,7 @@ pub(super) fn emit_assert(
     let text = emit_expression(&condition)?;
     let start = item.span().start();
     let site = AssertSite {
+        kind: SiteKind::Assert,
         line: start.line as u32,
         column: start.column as u32 + 1,
         text: condition.to_token_stream().to_string(),

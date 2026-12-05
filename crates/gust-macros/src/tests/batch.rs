@@ -2001,3 +2001,19 @@ fn a_gpu_assert_in_a_stage_of_a_batch_is_refused_with_the_switch_on_or_off() {
         );
     }
 }
+
+#[test]
+fn the_kernel_of_a_batch_stage_is_not_instrumented_under_the_switch() {
+    let _on = crate::slang::debug::force_switch(true);
+    let scratch = Scratch::new();
+    let text = stage(
+        "batch(b, \"s\"); n, [h: Stage<f32>], |i| -> f32 { h[i] }",
+        &scratch,
+    );
+    assert!(!failed(&text), "{text}");
+    let slang = scratch.slang();
+    assert!(!slang.is_empty(), "the stage exports one kernel");
+    for needle in ["__gust_debug", "__gust_chk", "__gust_zchk"] {
+        assert!(!slang.contains(needle), "{needle}:\n{slang}");
+    }
+}

@@ -845,7 +845,7 @@ impl Plan {
                 let step = Literal::u32_suffixed(self.workgroup[0].saturating_sub(1));
                 vec![syn::parse_quote! {
                     #[allow(clippy::manual_div_ceil)]
-                    #[kernel(workgroup_size(1, 1, 1))]
+                    #[kernel(workgroup_size(1, 1, 1), debug = "off")]
                     pub fn run_args(
                         #gid: SV_DispatchThreadID,
                         #ext: Uniform<#record>,
@@ -903,7 +903,7 @@ impl Plan {
 
                 #(#scatter_marker)*
                 #(#reach_marker)*
-                #[kernel(workgroup_size(#x, #y, #z))]
+                #[kernel(workgroup_size(#x, #y, #z), debug = "off")]
                 pub fn run(#gid: SV_DispatchThreadID, #ext: Uniform<#record>, #(#parameters,)*) {
                     if #guard {
                         #(#axis_lets)*

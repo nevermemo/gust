@@ -23,8 +23,9 @@ use gust_wgpu::{
 
 #[gust::gpu_module]
 mod assertions {
-    /// Copies `input + 1` to `out`, with no assert (a kernel with no hidden buffer, even with the switch on).
-    #[kernel(workgroup_size(1, 1, 1))]
+    /// Copies `input + 1` to `out`, with no assert and `debug = "off"` (a kernel with no hidden buffer, even with the
+    /// switch on: its indexes get no automatic checks).
+    #[kernel(workgroup_size(1, 1, 1), debug = "off")]
     pub fn add_one(
         id: SV_DispatchThreadID,
         input: StructuredBuffer<uint>,
@@ -157,7 +158,8 @@ fn a_failing_assert_reports_its_site_and_element() {
     let info = assertions::below_hundred::DESCRIPTOR
         .debug
         .expect("a GUST_DEBUG=1 kernel carries its debug facts");
-    assert_eq!(info.sites.len(), 1);
+    // The assert and the three indexed accesses of the body (one of them inside the assert) are the sites.
+    assert_eq!(info.sites.len(), 4);
     assert_eq!(
         assertions::below_hundred::DESCRIPTOR
             .parameters
@@ -693,8 +695,16 @@ fn the_launch_paths_that_cannot_bind_the_debug_buffer_still_name_it() {
         ("encode_dispatch_indirect", indirect.err()),
     ] {
         match error {
-            Some(Error::DebugPath { kernel }) => {
+            Some(error @ Error::DebugPath { .. }) => {
+                let Error::DebugPath { kernel } = &error else {
+                    unreachable!()
+                };
                 assert!(kernel.ends_with("below_thousand"), "{path}: {kernel}");
+                // The text names the way out, for a kernel with no assert.
+                assert!(
+                    error.to_string().contains("debug = \"off\""),
+                    "{path}: {error}"
+                );
             }
             other => panic!("{path}: expected DebugPath, got {other:?}"),
         }
@@ -1495,4 +1505,601 @@ fn a_lost_device_refuses_a_debug_batch_before_it_leases_anything() {
     assert_eq!(after.outstanding, base.outstanding, "{after:?}");
     assert_eq!(after.misses, base.misses, "{after:?}");
     assert_eq!(after.retired, base.retired, "{after:?}");
+}
+
+// --- The automatic checks of `GUST_DEBUG=1` (m14.g3fault, D240): R0001 index out of bounds, R0002 zero divisor ---
+
+#[gust::gpu_module]
+mod checks {
+    /// Reads the table at an index the input names.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn gather(
+        id: SV_DispatchThreadID,
+        at: StructuredBuffer<uint>,
+        table: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        out[i] = table[at[i]] + 1u32;
+    }
+
+    /// The same read with the automatic checks turned off.
+    #[kernel(workgroup_size(1, 1, 1), debug = "off")]
+    pub fn gather_off(
+        id: SV_DispatchThreadID,
+        at: StructuredBuffer<uint>,
+        table: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        out[i] = table[at[i]] + 1u32;
+    }
+
+    /// Every access sits behind its own bounds test: the `&&` operand and the `if` body run only when `i < 4`.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn guarded(
+        id: SV_DispatchThreadID,
+        data: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        if i < 4u32 && data[i] > 0u32 {
+            out[i] = 1u32;
+        }
+        if i < 4u32 {
+            out[i] = out[i] + data[i];
+        }
+    }
+
+    /// Writes seven at an index the input names.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn scatter(
+        id: SV_DispatchThreadID,
+        at: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        out[at[id.x]] = 7u32;
+    }
+
+    /// Quotient plus remainder, both by the second input.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn divide(
+        id: SV_DispatchThreadID,
+        num: StructuredBuffer<uint>,
+        den: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        out[i] = num[i] / den[i] + num[i] % den[i];
+    }
+
+    /// A compound division of the data by the second input.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn halve(
+        id: SV_DispatchThreadID,
+        mut data: RWStructuredBuffer<uint>,
+        den: StructuredBuffer<uint>,
+    ) {
+        data[id.x] /= den[id.x];
+    }
+
+    /// A float division: a zero divisor is not a fault.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn divide_float(
+        id: SV_DispatchThreadID,
+        num: StructuredBuffer<f32>,
+        den: StructuredBuffer<f32>,
+        mut out: RWStructuredBuffer<f32>,
+    ) {
+        let i = id.x;
+        out[i] = num[i] / den[i];
+    }
+
+    /// An assert and an indexed store in one kernel.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn both(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        gpu_assert!(input[i] < 400u32);
+        out[input[i]] = 1u32;
+    }
+
+    /// A workgroup barrier kernel: each invocation adds its right neighbour's value within the group.
+    #[kernel(workgroup_size(64, 1, 1), cpu = "unsupported")]
+    pub fn reduce_pairs(
+        id: SV_DispatchThreadID,
+        lid: LocalId,
+        data: StructuredBuffer<u32>,
+        mut out: RWStructuredBuffer<u32>,
+        mut scratch: Workgroup<[u32; 64]>,
+    ) {
+        scratch[lid.x] = data[id.x];
+        workgroup_barrier();
+        out[id.x] = scratch[(lid.x + 1u32) % 64u32] + data[id.x];
+    }
+}
+
+/// One dispatch of `kernel` as a batch, and the launches it reported.
+fn launch_one(
+    device: &HeadlessDevice,
+    kernel: &gust::KernelDescriptor,
+    count: u32,
+    bindings: &[BufferBinding<'_>],
+) -> Vec<DebugLaunch> {
+    device
+        .submit_batch(&[BufferDispatch::new(kernel, count, bindings)])
+        .unwrap()
+        .wait()
+        .unwrap();
+    device.take_debug_launches()
+}
+
+fn words(device: &HeadlessDevice, values: &[u32], access: GpuBufferAccess) -> GpuBuffer<u32> {
+    device.create_typed_buffer("check words", values, access)
+}
+
+/// The recorded faults of `report`, as (kind, element, args[..2], site text without spaces, line, column).
+fn fault_rows(
+    report: &gust::debug::DebugReport,
+) -> Vec<(gust::debug::FaultKind, [u32; 3], [u32; 2], String, u32, u32)> {
+    report
+        .faults
+        .iter()
+        .map(|fault| {
+            (
+                fault.kind,
+                fault.element,
+                [fault.args[0], fault.args[1]],
+                fault.site.text.replace(' ', ""),
+                fault.site.line,
+                fault.site.column,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_index_past_the_buffer_reports_r0001_and_the_access_runs_on() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let table_values: Vec<u32> = (10..18).collect();
+    let at_values = [0u32, 1, 2, 9, 4, 5, 4000, 7];
+    let at = words(&device, &at_values, GpuBufferAccess::ReadOnly);
+    let table = words(&device, &table_values, GpuBufferAccess::ReadOnly);
+    let out = words(&device, &[0u32; 8], GpuBufferAccess::ReadWrite);
+    let bindings = [
+        BufferBinding::read_only(&at),
+        BufferBinding::read_only(&table),
+        BufferBinding::read_write(&out),
+    ];
+    let launches = launch_one(&device, &checks::gather::DESCRIPTOR, 8, &bindings);
+    // Record, then run unchanged: the elements that stayed inside the table are what they are without the check.
+    let written = device.read_typed_buffer(&out).unwrap();
+    for i in [0usize, 1, 2, 4, 5, 7] {
+        assert_eq!(
+            written[i],
+            table_values[at_values[i] as usize] + 1,
+            "element {i}"
+        );
+    }
+    if !debug_build() {
+        assert!(checks::gather::DESCRIPTOR.debug.is_none());
+        assert!(launches.is_empty(), "{launches:?}");
+        return;
+    }
+    let info = checks::gather::DESCRIPTOR.debug.expect("a debug kernel");
+    // `at[i]`, `table[at[i]]` and `out[i]`: one site for each indexed access.
+    assert_eq!(info.sites.len(), 3);
+    assert_eq!(launches.len(), 1);
+    let report = &launches[0].report;
+    eprintln!("debug_assert report:\n{report}");
+    assert_eq!(report.attempts, 2);
+    let (line, column) = position_of("table[at[i]]");
+    let rows = fault_rows(report);
+    assert_eq!(
+        rows,
+        vec![
+            (
+                gust::debug::FaultKind::Index,
+                [3, 0, 0],
+                [9, 8],
+                "table[at[i]]".to_owned(),
+                line,
+                column
+            ),
+            (
+                gust::debug::FaultKind::Index,
+                [6, 0, 0],
+                [4000, 8],
+                "table[at[i]]".to_owned(),
+                line,
+                column
+            ),
+        ]
+    );
+    let text = report.faults[0].to_string();
+    assert!(
+        text.starts_with("GUST-R0001 index out of bounds: index 9, length 8, in `table [at [i]]`"),
+        "{text}"
+    );
+    assert!(report.to_string().contains("2 fault(s)"), "{report}");
+}
+
+#[test]
+fn an_out_of_bounds_store_reports_r0001() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let at = words(&device, &[0u32, 1, 2, 100], GpuBufferAccess::ReadOnly);
+    let out = words(&device, &[0u32; 4], GpuBufferAccess::ReadWrite);
+    let bindings = [
+        BufferBinding::read_only(&at),
+        BufferBinding::read_write(&out),
+    ];
+    let launches = launch_one(&device, &checks::scatter::DESCRIPTOR, 4, &bindings);
+    let written = device.read_typed_buffer(&out).unwrap();
+    assert_eq!(written[..3], [7, 7, 7]);
+    if !debug_build() {
+        assert!(launches.is_empty());
+        return;
+    }
+    let (line, column) = position_of("out[at[id.x]]");
+    let rows = fault_rows(&launches[0].report);
+    assert_eq!(
+        rows,
+        vec![(
+            gust::debug::FaultKind::Index,
+            [3, 0, 0],
+            [100, 4],
+            "out[at[id.x]]".to_owned(),
+            line,
+            column
+        )]
+    );
+}
+
+#[test]
+fn a_zero_integer_divisor_reports_r0002_for_division_and_remainder() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let num = words(&device, &[10u32, 20, 30, 40], GpuBufferAccess::ReadOnly);
+    let den = words(&device, &[2u32, 0, 5, 0], GpuBufferAccess::ReadOnly);
+    let out = words(&device, &[0u32; 4], GpuBufferAccess::ReadWrite);
+    let bindings = [
+        BufferBinding::read_only(&num),
+        BufferBinding::read_only(&den),
+        BufferBinding::read_write(&out),
+    ];
+    let launches = launch_one(&device, &checks::divide::DESCRIPTOR, 4, &bindings);
+    let written = device.read_typed_buffer(&out).unwrap();
+    assert_eq!((written[0], written[2]), (5, 6));
+    if !debug_build() {
+        assert!(launches.is_empty());
+        return;
+    }
+    let report = &launches[0].report;
+    eprintln!("debug_assert report:\n{report}");
+    assert_eq!(report.attempts, 4);
+    let (div_line, div_column) = position_of("num[i] / den[i]");
+    let (rem_line, rem_column) = position_of("num[i] % den[i]");
+    let mut rows = fault_rows(report);
+    rows.sort_by_key(|row| (row.3.clone(), row.1));
+    let kind = gust::debug::FaultKind::ZeroDivisor;
+    assert_eq!(
+        rows,
+        vec![
+            (
+                kind,
+                [1, 0, 0],
+                [0, 0],
+                "num[i]%den[i]".to_owned(),
+                rem_line,
+                rem_column
+            ),
+            (
+                kind,
+                [3, 0, 0],
+                [0, 0],
+                "num[i]%den[i]".to_owned(),
+                rem_line,
+                rem_column
+            ),
+            (
+                kind,
+                [1, 0, 0],
+                [0, 0],
+                "num[i]/den[i]".to_owned(),
+                div_line,
+                div_column
+            ),
+            (
+                kind,
+                [3, 0, 0],
+                [0, 0],
+                "num[i]/den[i]".to_owned(),
+                div_line,
+                div_column
+            ),
+        ]
+    );
+    assert!(
+        report.faults[0]
+            .to_string()
+            .starts_with("GUST-R0002 zero divisor: `"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_zero_divisor_of_a_compound_assignment_reports_r0002() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let data = words(&device, &[10u32, 20, 30, 40], GpuBufferAccess::ReadWrite);
+    let den = words(&device, &[2u32, 0, 5, 1], GpuBufferAccess::ReadOnly);
+    let bindings = [
+        BufferBinding::read_write(&data),
+        BufferBinding::read_only(&den),
+    ];
+    let launches = launch_one(&device, &checks::halve::DESCRIPTOR, 4, &bindings);
+    let written = device.read_typed_buffer(&data).unwrap();
+    assert_eq!((written[0], written[2], written[3]), (5, 6, 40));
+    if !debug_build() {
+        assert!(launches.is_empty());
+        return;
+    }
+    let (line, column) = position_of("data[id.x] /= den[id.x]");
+    assert_eq!(
+        fault_rows(&launches[0].report),
+        vec![(
+            gust::debug::FaultKind::ZeroDivisor,
+            [1, 0, 0],
+            [0, 0],
+            "data[id.x]/=den[id.x]".to_owned(),
+            line,
+            column
+        )]
+    );
+}
+
+#[test]
+fn a_float_zero_divisor_is_not_a_fault() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let num =
+        device.create_typed_buffer("num", &[1.0f32, 2.0, 3.0, 4.0], GpuBufferAccess::ReadOnly);
+    let den =
+        device.create_typed_buffer("den", &[0.0f32, 2.0, 0.0, 4.0], GpuBufferAccess::ReadOnly);
+    let out = device.create_typed_buffer("out", &[0.0f32; 4], GpuBufferAccess::ReadWrite);
+    let bindings = [
+        BufferBinding::read_only(&num),
+        BufferBinding::read_only(&den),
+        BufferBinding::read_write(&out),
+    ];
+    let launches = launch_one(&device, &checks::divide_float::DESCRIPTOR, 4, &bindings);
+    let written: Vec<f32> = device.read_typed_buffer(&out).unwrap();
+    assert_eq!((written[1], written[3]), (1.0, 1.0));
+    if !debug_build() {
+        assert!(launches.is_empty());
+        return;
+    }
+    assert_eq!(
+        launches.len(),
+        1,
+        "a float division still makes a debug kernel"
+    );
+    assert!(launches[0].report.is_clean(), "{}", launches[0].report);
+}
+
+#[test]
+fn an_assert_and_an_index_fault_share_one_report() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let input = words(&device, &input_values(), GpuBufferAccess::ReadOnly);
+    let out = words(&device, &[0u32; COUNT as usize], GpuBufferAccess::ReadWrite);
+    let bindings = [
+        BufferBinding::read_only(&input),
+        BufferBinding::read_write(&out),
+    ];
+    let launches = launch_one(&device, &checks::both::DESCRIPTOR, COUNT, &bindings);
+    if !debug_build() {
+        assert!(launches.is_empty());
+        return;
+    }
+    let report = &launches[0].report;
+    eprintln!("debug_assert report:\n{report}");
+    assert_eq!(report.attempts, 4);
+    let count = |wanted| {
+        report
+            .faults
+            .iter()
+            .filter(|fault| fault.kind == wanted)
+            .count()
+    };
+    assert_eq!(count(gust::debug::FaultKind::Assert), 2);
+    assert_eq!(count(gust::debug::FaultKind::Index), 2);
+    let mut indexes: Vec<[u32; 2]> = report
+        .faults
+        .iter()
+        .filter(|fault| fault.kind == gust::debug::FaultKind::Index)
+        .map(|fault| [fault.args[0], fault.args[1]])
+        .collect();
+    indexes.sort();
+    assert_eq!(indexes, [[500, COUNT], [900, COUNT]]);
+    let text = report.to_string();
+    assert!(text.contains("4 fault(s)"), "{text}");
+    assert!(
+        text.contains("GUST-R0003") && text.contains("GUST-R0001"),
+        "{text}"
+    );
+}
+
+#[test]
+fn more_index_faults_than_the_buffer_holds_are_counted() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let at = words(&device, &[100u32; 64], GpuBufferAccess::ReadOnly);
+    let table = words(&device, &[1u32; 8], GpuBufferAccess::ReadOnly);
+    let out = words(&device, &[0u32; 64], GpuBufferAccess::ReadWrite);
+    let bindings = [
+        BufferBinding::read_only(&at),
+        BufferBinding::read_only(&table).independent_length(),
+        BufferBinding::read_write(&out),
+    ];
+    let launches = launch_one(&device, &checks::gather::DESCRIPTOR, 64, &bindings);
+    if !debug_build() {
+        assert!(launches.is_empty());
+        return;
+    }
+    let report = &launches[0].report;
+    assert_eq!(report.attempts, 64);
+    assert_eq!(report.faults.len(), gust::debug::FAULT_CAPACITY as usize);
+    assert!(
+        report.to_string().contains("(48 more not recorded)"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_kernel_with_debug_off_has_no_debug_buffer_and_no_report() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    assert!(
+        checks::gather_off::DESCRIPTOR.debug.is_none(),
+        "`debug = \"off\"` leaves no debug facts, with the switch on or off"
+    );
+    assert_ne!(
+        checks::gather_off::DESCRIPTOR
+            .parameters
+            .last()
+            .map(|parameter| parameter.name),
+        Some("__gust_debug")
+    );
+    let at = words(&device, &[0u32, 1, 2, 3], GpuBufferAccess::ReadOnly);
+    let table = words(&device, &[10u32, 11, 12, 13], GpuBufferAccess::ReadOnly);
+    let out = words(&device, &[0u32; 4], GpuBufferAccess::ReadWrite);
+    let bindings = [
+        BufferBinding::read_only(&at),
+        BufferBinding::read_only(&table),
+        BufferBinding::read_write(&out),
+    ];
+    let launches = launch_one(&device, &checks::gather_off::DESCRIPTOR, 4, &bindings);
+    assert!(launches.is_empty(), "{launches:?}");
+    assert_eq!(device.read_typed_buffer(&out).unwrap(), [11, 12, 13, 14]);
+}
+
+#[test]
+fn a_batch_with_checked_and_unchecked_kernels_reports_only_the_checked() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let at = words(&device, &[0u32, 9, 2, 3], GpuBufferAccess::ReadOnly);
+    let table = words(&device, &[10u32, 11, 12, 13], GpuBufferAccess::ReadOnly);
+    let num = words(&device, &[8u32, 8, 8, 8], GpuBufferAccess::ReadOnly);
+    let den = words(&device, &[1u32, 2, 4, 8], GpuBufferAccess::ReadOnly);
+    let outs: Vec<GpuBuffer<u32>> = (0..3)
+        .map(|_| words(&device, &[0u32; 4], GpuBufferAccess::ReadWrite))
+        .collect();
+    let gather_bindings = |out| {
+        [
+            BufferBinding::read_only(&at),
+            BufferBinding::read_only(&table),
+            BufferBinding::read_write(out),
+        ]
+    };
+    let first = gather_bindings(&outs[0]);
+    let third = gather_bindings(&outs[2]);
+    let second = [
+        BufferBinding::read_only(&num),
+        BufferBinding::read_only(&den),
+        BufferBinding::read_write(&outs[1]),
+    ];
+    device
+        .submit_batch(&[
+            BufferDispatch::new(&checks::gather::DESCRIPTOR, 4, &first),
+            BufferDispatch::new(&checks::divide::DESCRIPTOR, 4, &second),
+            BufferDispatch::new(&checks::gather_off::DESCRIPTOR, 4, &third),
+        ])
+        .unwrap()
+        .wait()
+        .unwrap();
+    let launches = device.take_debug_launches();
+    if !debug_build() {
+        assert!(launches.is_empty());
+        return;
+    }
+    assert_eq!(
+        launches.len(),
+        2,
+        "the `debug = \"off\"` kernel makes no report"
+    );
+    assert_eq!((launches[0].batch, launches[0].dispatch), (0, 0));
+    assert_eq!((launches[1].batch, launches[1].dispatch), (0, 1));
+    assert_eq!(launches[0].report.attempts, 1);
+    assert!(launches[1].report.is_clean(), "{}", launches[1]);
+}
+
+/// A workgroup barrier kernel with checks passes the shader validation of the default route and runs (U8 of the
+/// design): the last group reads past the data and past nothing else.
+#[test]
+fn a_workgroup_barrier_kernel_with_checks_runs_and_reports() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let data_values: Vec<u32> = (0..128).collect();
+    let data = words(&device, &data_values, GpuBufferAccess::ReadOnly);
+    let out = words(&device, &[0u32; 192], GpuBufferAccess::ReadWrite);
+    let bindings = [
+        BufferBinding::read_only(&data).independent_length(),
+        BufferBinding::read_write(&out),
+    ];
+    let launches = launch_one(&device, &checks::reduce_pairs::DESCRIPTOR, 192, &bindings);
+    let written = device.read_typed_buffer(&out).unwrap();
+    for group in 0..2usize {
+        for lane in 0..64usize {
+            let i = group * 64 + lane;
+            let neighbour = group * 64 + (lane + 1) % 64;
+            assert_eq!(
+                written[i],
+                data_values[neighbour] + data_values[i],
+                "element {i}"
+            );
+        }
+    }
+    if !debug_build() {
+        assert!(launches.is_empty());
+        return;
+    }
+    let report = &launches[0].report;
+    // Two reads of `data[id.x]` in each of the 64 invocations of the last group.
+    assert_eq!(report.attempts, 128, "{report}");
+    for fault in &report.faults {
+        assert_eq!(fault.kind, gust::debug::FaultKind::Index);
+        assert!(fault.args[0] >= 128 && fault.args[1] == 128, "{fault}");
+    }
+}
+
+#[test]
+fn guarded_accesses_past_the_length_report_nothing() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let data = words(&device, &[1u32, 0, 2, 3], GpuBufferAccess::ReadOnly);
+    let out = words(&device, &[0u32; 4], GpuBufferAccess::ReadWrite);
+    let bindings = [
+        BufferBinding::read_only(&data).independent_length(),
+        BufferBinding::read_write(&out).independent_length(),
+    ];
+    // Eight invocations over four elements: the last four test `i < 4` first, so no access of theirs reaches a buffer.
+    let launches = launch_one(&device, &checks::guarded::DESCRIPTOR, 8, &bindings);
+    let written: Vec<u32> = device.read_typed_buffer(&out).unwrap();
+    assert_eq!(written, vec![2, 0, 3, 4]);
+    if !debug_build() {
+        assert!(launches.is_empty());
+        return;
+    }
+    assert_eq!(launches.len(), 1);
+    let report = &launches[0].report;
+    assert!(
+        report.is_clean() && report.attempts == 0,
+        "a check behind its guard must not run: {report}"
+    );
 }

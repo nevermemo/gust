@@ -2493,6 +2493,45 @@ refused by the shape classifier as GUST-E0723 in both builds; the emitter keeps 
 defence, which no source reaches through `#[gpu_module]`. In an instance of a generic kernel (section 19) each of these
 errors names the instance, its generic kernel and its type map.
 
+**Automatic index and divisor checks (m14.g3fault, provisional, D344).** With `GUST_DEBUG=1` a kernel is also checked
+without any assert: each indexed access of a storage buffer (`buf[i]`, read, write, compound or atomic) records
+`GUST-R0001` when the index is not below the buffer's length, and each integer `/`, `%`, `/=`, `%=` and `rem_euclid`
+whose divisor is not a literal records `GUST-R0002` when the divisor is zero (a component of a vector divisor counts).
+Both are record, then run unchanged (D240): nothing is skipped or clamped, so the access and the division run as the GPU
+runs them, and the kernel writes what it writes without the check. The records share the buffer, the 16-record capacity
+and the counting of GUST-R0003; a record's kind is word 4 and its two arguments (index and length) are words 5 and 6 (`DebugFault::args` has those two; word 7 is reserved). With
+the switch unset nothing changes: no Slang, no binding, every golden and record as before. The facts of the limits:
+
+- Only the kernel function's own body is instrumented. Helpers, closures and methods are emitted before the debug
+  declarations, so an access or a division inside one is not checked (the same reason a `gpu_assert!` cannot stand in
+  one, GUST-E0761); read the value in the kernel, or use `GUST-R0003` on the result.
+- The kernels that `par_for!`, `gpu_task!`, `gpu_batch!` and `#[map]` generate carry `debug = "off"` and are not
+  instrumented. A kernel with a `gpu_assert!` keeps the assert's own check either way.
+- A `pixel` kernel is not instrumented: it has no debug buffer, so under the switch it builds as it does without it, with
+  no site and no error. A `gpu_assert!` in a `pixel` kernel is refused as before (GUST-E0723, section 20 above).
+- Not checked either: an index into a local, a workgroup or a uniform array, and the inner index of `buf[i][j]`. A
+  `buf[i] = [e; N]` over the repeat limit checks `i` once for each of the `N` stores, so one site can record up to `N`
+  faults of one element.
+- `#[kernel(.., debug = "off")]` removes the automatic checks of one kernel (GUST-E0764 for any other form) and is
+  without effect with the switch unset. A kernel that already has eight storage buffers is GUST-E0762 under the switch,
+  and the text names `debug = "off"` when the kernel has no assert.
+- A kernel is a debug kernel when its emission found a site: one whose only candidates are a literal divisor or a
+  literal `rem_euclid` argument gets no buffer. The macro sees no types, so a float division is wrapped like an integer
+  one (and makes its kernel a debug kernel), but the float check records nothing: a float division is not a fault.
+- `i32::MIN / -1` is not checked. A negative signed index is reported as its `u32` value. A literal divisor is not
+  checked.
+- Recording, then running the access, is safe only because wgpu's own run-time checks keep an out-of-bounds access
+  inside its buffer. On a device opened with `DeviceOptions::unchecked_kernels` (D339) the access after a GUST-R0001
+  record is undefined behaviour; do not use the switch with that option.
+- Not tested: automatic checks in a subgroup kernel. A subgroup kernel needs a `dev+subgroups` profile, the
+  `debug_assert` test crate builds under the default one (the kernel is GUST-E0744 there), so that case is uncovered. A
+  workgroup barrier kernel with checks is tested and runs.
+- The CPU twin is unchanged: it panics on an out-of-bounds index or a zero divisor as Rust does, while the GPU runs on
+  with a value the hardware defines. That is the documented edge-case difference of D39, not something to match.
+- A kernel with checks is a debug kernel, so every launch path that refuses a debug kernel refuses it
+  (`Error::DebugPath` text names the paths and `debug = "off"`), and export mode refuses it (GUST-E0763). A kernel with a
+  `gpu_assert!` stays a debug kernel with `debug = "off"`: the option removes only the automatic checks.
+
 **A condition with a side effect.** The condition is meant to be a pure test. If it has an effect (an atomic call), the
 twin runs it always (`assert!` evaluates its condition), the GPU build with the switch off never runs it, and the GPU
 build with the switch on runs it. The GPU result then differs from the twin's in the same build, and the two GPU builds

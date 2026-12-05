@@ -1764,6 +1764,13 @@ pub(crate) struct GpuSuitePin {
 /// is the same one result line. [`GPU_ROUTE_PIN`] moved 834 over 86 to 837 over 86 by the same three. The Gpu suite on
 /// the RTX 5090 measures the first.
 ///
+/// Slice m14.g3fault (2026-12-05): the pins stay 824 over 85 (it merged after m14.g1inc). The slice adds eleven tests to `tests/debug_assert.rs`
+/// (index and divisor faults, a compound division, a float divisor, an assert beside an index fault, the record
+/// capacity, `debug = "off"`, a mixed batch, a workgroup barrier kernel with checks and guarded accesses that report
+/// nothing) and removes none; the file is `test = false` and counts in no plain run, it has 33 tests now and
+/// `DEBUG_GPU_TESTS` names all of them. Its unit test in `gust` and its tests in `gust-compute-macros` are in no
+/// pinned call. Counted, not measured.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.

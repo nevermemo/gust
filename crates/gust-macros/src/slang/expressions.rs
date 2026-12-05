@@ -76,11 +76,17 @@ pub(super) fn emit_expression(expression: &syn::Expr) -> syn::Result<String> {
         // `/`, `%`, `/=` and `%=` with a divisor that is not a literal go through `__gust_div` and `__gust_rem`.
         syn::Expr::Binary(binary) if division_helper(binary).is_some() => {
             let (name, assign) = division_helper(binary).expect("guarded by the match arm");
+            let left = emit_expression(&binary.left)?;
+            let divisor = emit_expression(&binary.right)?;
+            // A debug kernel's zero-divisor check wraps the divisor (m14.g3fault); the rows are unchanged.
+            let divisor = if is_literal_operand(&binary.right) {
+                divisor
+            } else {
+                super::debug::checked_divisor(binary, binary.to_token_stream().to_string(), divisor)
+            };
             format!(
-                "__gust_{name}{}({}, {})",
+                "__gust_{name}{}({left}, {divisor})",
                 if assign { "_assign" } else { "" },
-                emit_expression(&binary.left)?,
-                emit_expression(&binary.right)?
             )
         }
         // In a module that names a matrix, `*` and `*=` go through the overloads of `__gust_mul`.
@@ -105,9 +111,11 @@ pub(super) fn emit_expression(expression: &syn::Expr) -> syn::Result<String> {
                      `x = x * y` instead",
                 ));
             }
+            // The place is written twice: the first copy keeps its checks, the second is plain, so one access has one site.
             let place = emit_expression(&binary.left)?;
+            let again = super::debug::without_checks(|| emit_expression(&binary.left))?;
             format!(
-                "({place} = __gust_mul({place}, {}))",
+                "({place} = __gust_mul({again}, {}))",
                 emit_expression(&binary.right)?
             )
         }
@@ -157,10 +165,16 @@ pub(super) fn emit_expression(expression: &syn::Expr) -> syn::Result<String> {
                 .skip(1)
                 .map(emit_expression)
                 .collect::<syn::Result<_>>()?;
+            let position = emit_expression(&index.index)?;
+            let position = if array_place_length_of(&index.expr).is_none() {
+                super::debug::checked_index(index, position)
+            } else {
+                position
+            };
             format!(
                 "{}[{}].{}({})",
                 emit_expression(&index.expr)?,
-                emit_expression(&index.index)?,
+                position,
                 method,
                 args.join(", ")
             )
@@ -234,6 +248,9 @@ pub(super) fn emit_expression(expression: &syn::Expr) -> syn::Result<String> {
                 {
                     format!("min(uint({position}), {}u)", length - 1)
                 }
+                // A storage buffer: a debug kernel checks the index against the buffer's length and runs the access as
+                // written (m14.g3fault).
+                None => super::debug::checked_index(index, position),
                 _ => position,
             };
             format!("{}[{}]", emit_expression(&index.expr)?, position)

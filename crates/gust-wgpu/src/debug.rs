@@ -1,6 +1,6 @@
 //! The host half of `GUST_DEBUG=1` (slices m14.g3a1, D240, and m14.assertbatch): the leased debug buffers of a batch.
 //!
-//! A kernel built with `GUST_DEBUG=1` that has a `gpu_assert!` carries `KernelDescriptor::debug` and one hidden
+//! A kernel built with `GUST_DEBUG=1` that has a `gpu_assert!`, an indexed access or an integer division to check (m14.g3fault) carries `KernelDescriptor::debug` and one hidden
 //! storage parameter (`__gust_debug`, the last). [`HeadlessDevice::submit_batch`] and [`HeadlessDevice::encode_batch`]
 //! bind it: each debug dispatch of the batch gets its own small buffer from the pool with the header
 //! [`gust::debug::header`] written. After the batch has run, the buffers are read back and decoded, and the reports are
@@ -65,7 +65,7 @@ pub(crate) struct DebugState {
 
 impl HeadlessDevice {
     /// The reports of the `GUST_DEBUG=1` dispatches this device has finished since the last call, oldest first: one
-    /// per dispatch of a kernel with a `gpu_assert!`, clean or not, each with the index of its dispatch and the number
+    /// per dispatch of a kernel with a `gpu_assert!` or automatic checks, clean or not, each with the index of its dispatch and the number
     /// of its batch ([`DebugLaunch`]). The list is emptied.
     ///
     /// # Order

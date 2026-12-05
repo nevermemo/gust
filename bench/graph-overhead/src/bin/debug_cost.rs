@@ -9,10 +9,12 @@
 //! switch explicitly off) and `GUST_DEBUG=1` (the switch on). The build is the one thing that differs, so every run
 //! uses the same release profile with debug assertions on (a `GUST_DEBUG=1` kernel refuses a build without them).
 //!
-//! The module holds two kernels with one body: `update` carries seven hand-written `gpu_assert!`s (one before each
-//! computed index, one before each division or remainder), `update_plain` carries none. With the switch off the asserts
-//! emit nothing, so the two are the same kernel; with it on, `update` is the debug kernel and `update_plain` is the
-//! same kernel without the debug binding, measured in the same run as the reference.
+//! The module holds two kernels with one body and no `gpu_assert!`: `update` is checked by the automatic index and
+//! zero-divisor checks of `GUST_DEBUG=1` (thirteen sites, m14.g3fault), `update_plain` says `debug = "off"`. With the
+//! switch off the two are the same kernel; with it on, `update` is the debug kernel and `update_plain` is the same
+//! kernel without the debug binding, measured in the same run as the reference. (The first version of this program, of
+//! spike DS3, hand-wrote seven asserts in `update`; this body has six more accesses than that one, so its absolute times
+//! are not comparable with DS3's, only the ratio of the two kernels of one run is.)
 //!
 //! Two clocks, apart:
 //!
@@ -49,8 +51,9 @@ mod agents {
         pub state: u32,
     }
 
-    /// One agent update: three loads (one direct, two through computed indices), a remainder and a division, and a few
-    /// dozen arithmetic operations, with a hand-written assert before each index and each divisor.
+    /// One agent update: nine indexed accesses (the neighbour's and six table reads through computed indices) and four
+    /// divisions or remainders by a value that is not a literal, thirteen sites for the automatic checks of
+    /// `GUST_DEBUG=1` (m14.g3fault), and a few dozen arithmetic operations. It has no `gpu_assert!`.
     #[kernel(workgroup_size(256, 1, 1))]
     pub fn update(
         id: SV_DispatchThreadID,
@@ -60,21 +63,23 @@ mod agents {
     ) {
         let i = id.x;
         if i < out.len() {
-            gpu_assert!(i < input.len());
             let a = input[i];
             let m = cells.len();
-            gpu_assert!(m != 0u32);
             let j = (a.state ^ (i * 2654435761u32)) % m;
-            gpu_assert!(j < cells.len());
             let c1 = cells[j];
             let k = (j + c1 * 7u32 + 13u32) & (m - 1u32);
-            gpu_assert!(k < cells.len());
             let c2 = cells[k];
             let l = (k * 3u32 + c2) & (m - 1u32);
-            gpu_assert!(l < cells.len());
             let c3 = cells[l];
-            gpu_assert!(c2 != 0u32);
+            let n = (l + c3 * 5u32 + 1u32) & (m - 1u32);
+            let c4 = cells[n];
+            let p = (n * 11u32 + c4) & (m - 1u32);
+            let c5 = cells[p];
+            let r = (p + c5 * 3u32 + i) & (m - 1u32);
+            let c6 = cells[r];
+            let b = input[(i + 1u32) % out.len()];
             let q = (a.state >> 3u32) / c2;
+            let q2 = (b.state >> 5u32) / c6;
             let w = (q & 255u32) as f32 * 0.00390625;
             let ax = (w - 0.5) * 0.2 + c1 as f32 * 0.001;
             let ay = (0.5 - w) * 0.15 - c3 as f32 * 0.0005;
@@ -85,20 +90,22 @@ mod agents {
             let nvx = vx * drag;
             let nvy = vy * drag;
             let speed = speed2.sqrt();
-            gpu_assert!(i < out.len());
             out[i] = Agent {
                 x: a.x + nvx * 0.016,
                 y: a.y + nvy * 0.016,
                 vx: nvx,
                 vy: nvy,
-                energy: a.energy * 0.9995 + speed * 0.0005 + w * 0.001,
-                state: (a.state * 1664525u32 + 1013904223u32) ^ (q << 5u32),
+                energy: a.energy * 0.9995
+                    + speed * 0.0005
+                    + w * 0.001
+                    + (q2 & 15u32) as f32 * 0.00001,
+                state: (a.state * 1664525u32 + 1013904223u32) ^ (q << 5u32) ^ (c4 + c5),
             };
         }
     }
 
-    /// The body of `update` with no assert at all.
-    #[kernel(workgroup_size(256, 1, 1))]
+    /// The same body with `debug = "off"`: the reference without any check, with the switch on or off.
+    #[kernel(workgroup_size(256, 1, 1), debug = "off")]
     pub fn update_plain(
         id: SV_DispatchThreadID,
         input: StructuredBuffer<Agent>,
@@ -115,7 +122,15 @@ mod agents {
             let c2 = cells[k];
             let l = (k * 3u32 + c2) & (m - 1u32);
             let c3 = cells[l];
+            let n = (l + c3 * 5u32 + 1u32) & (m - 1u32);
+            let c4 = cells[n];
+            let p = (n * 11u32 + c4) & (m - 1u32);
+            let c5 = cells[p];
+            let r = (p + c5 * 3u32 + i) & (m - 1u32);
+            let c6 = cells[r];
+            let b = input[(i + 1u32) % out.len()];
             let q = (a.state >> 3u32) / c2;
+            let q2 = (b.state >> 5u32) / c6;
             let w = (q & 255u32) as f32 * 0.00390625;
             let ax = (w - 0.5) * 0.2 + c1 as f32 * 0.001;
             let ay = (0.5 - w) * 0.15 - c3 as f32 * 0.0005;
@@ -131,8 +146,11 @@ mod agents {
                 y: a.y + nvy * 0.016,
                 vx: nvx,
                 vy: nvy,
-                energy: a.energy * 0.9995 + speed * 0.0005 + w * 0.001,
-                state: (a.state * 1664525u32 + 1013904223u32) ^ (q << 5u32),
+                energy: a.energy * 0.9995
+                    + speed * 0.0005
+                    + w * 0.001
+                    + (q2 & 15u32) as f32 * 0.00001,
+                state: (a.state * 1664525u32 + 1013904223u32) ^ (q << 5u32) ^ (c4 + c5),
             };
         }
     }
@@ -684,6 +702,12 @@ fn main() {
         cfg!(debug_assertions)
     );
     assert!(agents::update_plain::DESCRIPTOR.debug.is_none());
+    println!(
+        "automatic check sites in update: {}",
+        agents::update::DESCRIPTOR
+            .debug
+            .map_or(0, |facts| facts.sites.len())
+    );
     let renamed = agents::update_plain::DESCRIPTOR.slang_source.replace(
         agents::update_plain::DESCRIPTOR.entry_point,
         agents::update::DESCRIPTOR.entry_point,

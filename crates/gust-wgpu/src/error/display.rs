@@ -374,7 +374,7 @@ impl fmt::Display for Error {
             ),
             Self::DebugPath { kernel } => write!(
                 formatter,
-                "kernel `{kernel}` was built with GUST_DEBUG=1 and has a hidden debug buffer that this launch path does not bind; run it through `submit_batch`, `dispatch_batch`, `encode_batch` or a prepared batch",
+                "kernel `{kernel}` was built with GUST_DEBUG=1 and has a hidden debug buffer that this launch path does not bind; run it through `submit_batch`, `dispatch_batch`, `encode_batch`, a prepared batch (`prepare_batch` with `encode_prepared` or `submit_prepared`) or a `PairedBatch`, or, for a kernel with no `gpu_assert!`, build it with `#[kernel(debug = \"off\")]` (the automatic index and divisor checks of `GUST_DEBUG=1` then leave it a plain kernel)",
             ),
             Self::DebugBatch { dispatches } => write!(
                 formatter,

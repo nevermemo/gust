@@ -66,6 +66,28 @@ pub(crate) fn emit_kernel_files(
     options: KernelOptions,
     shared: bool,
 ) -> syn::Result<EmittedKernel> {
+    // The `DebugBindingBudget` pre-check (E0762) runs inside this first emission, before the wrapper decides anything.
+    let emitted = emit_kernel_with(stage, module, kernel, options, shared, true)?;
+    // Defensive, and without a unit test: `count_checks` mirrors the emitter's own tests, so no source reaches this
+    // branch today, and forcing it would take a production hook. It keeps the invariant if the two ever diverge.
+    // The one source of "is a debug kernel" is the sites the emission found (m14.g3fault, fix round gf_h): a kernel that
+    // took the debug buffer for automatic checks and found none is emitted again as a plain kernel, so it never
+    // declares a buffer with no site (which would also move the split variant's launch-base binding).
+    if emitted.sites.is_empty() && emitted.source.contains(super::debug::DEBUG_BUFFER) {
+        return emit_kernel_with(stage, module, kernel, options, shared, false);
+    }
+    Ok(emitted)
+}
+
+/// [`emit_kernel_files`] with the automatic checks allowed or not.
+fn emit_kernel_with(
+    stage: &dyn StageProfile,
+    module: &syn::ItemMod,
+    kernel: &syn::ItemFn,
+    options: KernelOptions,
+    shared: bool,
+    automatic_allowed: bool,
+) -> syn::Result<EmittedKernel> {
     // A trait path call is emitted as the method call it stands for (slice m9.g1); the copy keeps the kernel's name.
     let desugared = crate::validate::traits::desugar(module)?;
     let module = desugared.as_ref().unwrap_or(module);
@@ -420,9 +442,20 @@ pub(crate) fn emit_kernel_files(
     };
     // The debug buffer of `GUST_DEBUG=1` (m14.g3a1): declared only for a kernel with an assert, after the kernel's own
     // bindings. The switch off emits nothing of it.
-    let debug_scope = if super::debug::count_asserts(&kernel.block) > 0 && super::debug::switch_on()
-    {
-        if stage.slang_stage() != "compute" {
+    //
+    // m14.g3fault: under the switch a kernel is a debug kernel when it has a `gpu_assert!` or, unless it says
+    // `debug = "off"`, a site for an automatic check (an index into a storage buffer, a division whose divisor is not a
+    // literal). The checks live in the kernel's own body: helpers, methods and closures are emitted outside the scope.
+    //
+    // A pixel kernel is not instrumented (fix round gf_h, coordinator ruling D2): it has no debug buffer, so under the
+    // switch it builds as it does without it.
+    let asserts = super::debug::count_asserts(&kernel.block);
+    let is_compute = stage.slang_stage() == "compute";
+    let automatic_wanted =
+        automatic_allowed && is_compute && !super::debug::debug_off(&kernel.attrs);
+    let automatic = automatic_wanted && super::debug::count_checks(&kernel.block, &resources) > 0;
+    let debug_scope = if (asserts > 0 || automatic) && super::debug::switch_on() {
+        if !is_compute {
             return Err(diagnostics::error(
                 Code::GpuAssertPlace,
                 &kernel.sig,
@@ -431,20 +464,30 @@ pub(crate) fn emit_kernel_files(
         }
         let max_storage_buffers = crate::validate::limits::max_storage_buffers();
         if resources.len() >= max_storage_buffers {
+            let advice = if asserts > 0 {
+                "remove a buffer or build without `GUST_DEBUG`"
+            } else {
+                "add `debug = \"off\"` to this kernel's `#[kernel(..)]` (it then has no automatic checks), remove a \
+                 buffer, or build without `GUST_DEBUG`"
+            };
             return Err(diagnostics::error(
                 Code::DebugBindingBudget,
                 &kernel.sig,
                 format!(
-                    "`GUST_DEBUG=1` adds one storage buffer to a kernel with a `gpu_assert!`, and this kernel already \
-                     has {} of the {max_storage_buffers} that `max_storage_buffers_per_shader_stage` allows: remove a \
-                     buffer or build without `GUST_DEBUG`",
+                    "`GUST_DEBUG=1` adds one storage buffer to a kernel with a `gpu_assert!` or an index or divisor to \
+                     check, and this kernel already has {} of the {max_storage_buffers} that \
+                     `max_storage_buffers_per_shader_stage` allows: {advice}",
                     resources.len()
                 ),
             ));
         }
         output.push_str(&super::debug::declarations(facts.next_binding));
         facts.next_binding += 1;
-        Some(super::debug::DebugScope::enter(facts.invocation))
+        Some(super::debug::DebugScope::enter(
+            facts.invocation,
+            &resources,
+            automatic_wanted,
+        ))
     } else {
         None
     };

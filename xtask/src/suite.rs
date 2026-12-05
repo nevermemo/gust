@@ -645,7 +645,7 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 9] = [
     "--show-output",
 ];
 /// The tests of `tests/debug_assert.rs`, each of which must pass under `GUST_DEBUG=1`.
-pub(crate) const DEBUG_GPU_TESTS: [&str; 22] = [
+pub(crate) const DEBUG_GPU_TESTS: [&str; 33] = [
     "a_failing_assert_reports_its_site_and_element",
     "a_passing_assert_reports_nothing",
     "the_cpu_twin_panics_on_a_failing_element_like_assert",
@@ -668,6 +668,17 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 22] = [
     "a_paired_batch_with_a_debug_kernel_reports_each_step",
     "a_zero_extent_prepared_debug_dispatch_reports_clean_through_both_paths",
     "a_lost_device_refuses_a_debug_batch_before_it_leases_anything",
+    "an_index_past_the_buffer_reports_r0001_and_the_access_runs_on",
+    "an_out_of_bounds_store_reports_r0001",
+    "a_zero_integer_divisor_reports_r0002_for_division_and_remainder",
+    "a_zero_divisor_of_a_compound_assignment_reports_r0002",
+    "a_float_zero_divisor_is_not_a_fault",
+    "an_assert_and_an_index_fault_share_one_report",
+    "more_index_faults_than_the_buffer_holds_are_counted",
+    "a_kernel_with_debug_off_has_no_debug_buffer_and_no_report",
+    "a_batch_with_checked_and_unchecked_kernels_reports_only_the_checked",
+    "a_workgroup_barrier_kernel_with_checks_runs_and_reports",
+    "guarded_accesses_past_the_length_report_nothing",
 ];
 /// The beginning of the run-time report line a failing assert prints (GUST-R0003): present only if the switch was on.
 pub(crate) const DEBUG_GPU_REPORT_LINE: &str = "GUST-R0003 assertion failed";

@@ -524,6 +524,16 @@ fn kernel_parts(attribute: &syn::Attribute) -> syn::Result<KernelParts> {
             let path = meta.path.clone();
             let value: syn::Ident = meta.value()?.parse()?;
             parts.layout.push(quote::quote!(#path = #value));
+        } else if meta.path.is_ident("debug") {
+            // `debug = "off"` (m14.g3fault) is kept as written by every variant of the kernel; `kernel_attribute_facts`
+            // reports a wrong form.
+            let path = meta.path.clone();
+            let value: syn::LitStr = meta.value()?.parse()?;
+            if value.value() == "off" {
+                parts.layout.push(quote::quote!(#path = #value));
+            } else {
+                parts.rewritable = false;
+            }
         } else if meta.path.is_ident("cpu") {
             let path = meta.path.clone();
             let value: syn::LitStr = meta.value()?.parse()?;

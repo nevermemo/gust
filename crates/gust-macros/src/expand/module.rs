@@ -372,7 +372,9 @@ fn expand_kernels(
                 Code::DebugWithExport,
                 &function.sig,
                 "`GUST_DEBUG=1` and `GUST_EXPORT_DIR` together: the export record has no layout for the hidden debug \
-                 buffer yet, so a kernel with a `gpu_assert!` cannot be exported: build without `GUST_DEBUG` to export",
+                 buffer yet, so a kernel with a `gpu_assert!`, or with an index or a divisor that `GUST_DEBUG=1` checks, cannot be \
+                 exported: build without `GUST_DEBUG` to export (or add `debug = \"off\"` to a kernel that has no \
+                 `gpu_assert!`)",
             ));
         }
         let debug_binding = if debug_sites.is_empty() {

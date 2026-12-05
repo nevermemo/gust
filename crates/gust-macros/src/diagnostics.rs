@@ -515,6 +515,9 @@ codes! {
     DebugBindingBudget = 762 => "GUST-E0762";
     /// `GUST_DEBUG=1` together with `GUST_EXPORT_DIR`: the export record has no schema for a debug kernel yet.
     DebugWithExport = 763 => "GUST-E0763";
+    // E0764: the automatic checks of `GUST_DEBUG=1` (m14.g3fault, D240; provisional, D344). E0765 stays unassigned.
+    /// A `debug` option of `#[kernel(..)]` that is not `debug = "off"`, or is given twice.
+    DebugOffForm = 764 => "GUST-E0764";
 
     // E0770: `#[differentiable]` (m15.adsupport, D345; provisional, D344).
     /// A `#[differentiable]` that is not on a plain helper function of the module: on a kernel, a method, a struct, an

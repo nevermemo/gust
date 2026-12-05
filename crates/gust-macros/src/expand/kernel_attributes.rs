@@ -82,6 +82,7 @@ pub(crate) fn kernel_attribute_facts(
     let mut cpu = None;
     let mut pin: Option<ShapePin> = None;
     let mut size_tokens: Option<TokenStream> = None;
+    let mut debug_seen = false;
     // The options below report their own coded errors. Failures `syn` words itself (a
     // missing comma, a literal that is not an integer) get the malformed-attribute code.
     diagnostics::parse_nested_meta(attribute, Code::MalformedKernelAttribute, |meta| {
@@ -191,6 +192,25 @@ pub(crate) fn kernel_attribute_facts(
             }
             cpu = Some(CpuTwin::Unsupported);
             Ok(())
+        } else if meta.path.is_ident("debug") {
+            // `debug = "off"` (m14.g3fault, D240; provisional, D344): no automatic checks under `GUST_DEBUG=1`; no effect
+            // with the switch unset.
+            if debug_seen {
+                return Err(diagnostics::meta_error(
+                    &meta,
+                    Code::DebugOffForm,
+                    "duplicate `debug` option",
+                ));
+            }
+            debug_seen = true;
+            let form = "the only form of the `debug` option is `debug = \"off\"`";
+            let Ok(input) = meta.value() else {
+                return Err(diagnostics::meta_error(&meta, Code::DebugOffForm, form));
+            };
+            match input.parse::<syn::LitStr>() {
+                Ok(value) if value.value() == "off" => Ok(()),
+                _ => Err(diagnostics::meta_error(&meta, Code::DebugOffForm, form)),
+            }
         } else if meta.path.is_ident("requires") {
             // The capabilities the kernel's own body needs (M8, D139). `variant::lower` reads them (and reports an
             // unknown one, GUST-E0741) before this runs; here the option is only accepted.

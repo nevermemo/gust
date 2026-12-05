@@ -56,26 +56,57 @@ fn gpu_assert_with_the_switch_on_declares_the_buffer_and_lowers_to_a_closed_if()
         "{text}"
     );
     assert!(text.contains("if (!("), "{text}");
-    assert!(text.contains("__gust_debug_fault(0u, id);"), "{text}");
-    assert_eq!(emitted.sites.len(), 1);
-    let site = &emitted.sites[0];
+    // The sites are numbered in the order the emitter meets them: the assert's own read of `values`, the assert, then
+    // the store to `out` and the read of `values`.
+    assert!(text.contains("__gust_debug_fault(1u, id);"), "{text}");
+    assert_eq!(emitted.sites.len(), 4);
+    let asserts: Vec<_> = emitted
+        .sites
+        .iter()
+        .filter(|site| site.kind == crate::slang::debug::SiteKind::Assert)
+        .collect();
+    assert_eq!(asserts.len(), 1);
+    let site = asserts[0];
     assert_eq!((site.line, site.column), (5, 5));
     assert_eq!(site.text.replace(' ', ""), "values[i]<10u32");
     // The statement after the assert is still emitted: record, then run unchanged.
-    assert!(text.contains("out[i] = values[i];"), "{text}");
+    assert!(
+        text.contains("out[__gust_chk(i, __gpu_len_out, 2u, id)] = values[__gust_chk(i, __gpu_len_values, 3u, id)];"),
+        "{text}"
+    );
     // The line table still maps every statement.
     assert!(!emitted.lines.is_empty());
 }
 
 #[test]
-fn a_kernel_without_an_assert_is_the_same_with_the_switch_on() {
+fn a_kernel_with_nothing_to_check_is_the_same_with_the_switch_on() {
+    // No asserts and no indexed access or division: nothing for the switch to add (m14.g3fault).
+    let plain = "mod m {\n#[kernel]\npub fn run(id: SV_DispatchThreadID) {\n    let i = id.x;\n    let j = i + 1u32;\n}\n}";
     let off = {
+        let _off = crate::slang::debug::force_switch(false);
+        translate_with_lines(plain).unwrap()
+    };
+    let _on = crate::slang::debug::force_switch(true);
+    let on = translate_with_lines(plain).unwrap();
+    assert_eq!(off.source, on.source);
+    assert!(on.sites.is_empty());
+}
+
+#[test]
+fn a_kernel_with_debug_off_is_the_same_with_the_switch_on() {
+    let off_kernel = NO_ASSERT_KERNEL.replace("#[kernel]", "#[kernel(debug = \"off\")]");
+    let off = {
+        let _off = crate::slang::debug::force_switch(false);
+        translate_with_lines(&off_kernel).unwrap()
+    };
+    let plain = {
         let _off = crate::slang::debug::force_switch(false);
         translate_with_lines(NO_ASSERT_KERNEL).unwrap()
     };
     let _on = crate::slang::debug::force_switch(true);
-    let on = translate_with_lines(NO_ASSERT_KERNEL).unwrap();
+    let on = translate_with_lines(&off_kernel).unwrap();
     assert_eq!(off.source, on.source);
+    assert_eq!(off.source, plain.source, "the attribute changes no Slang");
     assert!(on.sites.is_empty());
 }
 
@@ -430,4 +461,273 @@ fn a_gpu_assert_condition_cannot_hold_a_barrier_or_a_subgroup_call() {
             assert_rejected(&source, Code::GpuAssertForm);
         }
     }
+}
+
+// --- The automatic index and zero-divisor checks (m14.g3fault, D240; provisional, D344) ---
+
+/// The sites of `source` with the switch on, as (kind, line, column, text without spaces).
+fn automatic_sites(source: &str) -> Vec<(crate::slang::debug::SiteKind, u32, u32, String)> {
+    let _on = crate::slang::debug::force_switch(true);
+    translate_with_lines(source)
+        .unwrap_or_else(|error| panic!("{error}"))
+        .sites
+        .into_iter()
+        .map(|site| {
+            (
+                site.kind,
+                site.line,
+                site.column,
+                site.text.replace(' ', ""),
+            )
+        })
+        .collect()
+}
+
+const DIVIDE_KERNEL: &str = "mod m {\n#[kernel]\npub fn run(id: SV_DispatchThreadID, num: StructuredBuffer<u32>, den: StructuredBuffer<u32>, mut out: RWStructuredBuffer<u32>) {\n    let i = id.x;\n    out[i] = num[i] / den[i];\n}\n}";
+
+#[test]
+fn an_index_and_a_division_are_sites_with_their_own_text_line_and_kind() {
+    use crate::slang::debug::SiteKind::{Divisor, Index};
+    let sites = automatic_sites(DIVIDE_KERNEL);
+    let of = |kind| sites.iter().filter(|site| site.0 == kind).count();
+    assert_eq!((of(Index), of(Divisor)), (3, 1), "{sites:?}");
+    let division = sites.iter().find(|site| site.0 == Divisor).unwrap();
+    assert_eq!(
+        (division.1, division.2, division.3.as_str()),
+        (5, 14, "num[i]/den[i]")
+    );
+    let texts: Vec<&str> = sites
+        .iter()
+        .filter(|site| site.0 == Index)
+        .map(|site| site.3.as_str())
+        .collect();
+    for wanted in ["out[i]", "num[i]", "den[i]"] {
+        assert!(texts.contains(&wanted), "{wanted} not in {texts:?}");
+    }
+    // The switch off: the same kernel, and no site.
+    let _off = crate::slang::debug::force_switch(false);
+    let plain = translate_with_lines(DIVIDE_KERNEL).unwrap();
+    assert!(plain.sites.is_empty());
+    for helper in ["__gust_debug", "__gust_chk", "__gust_zchk"] {
+        assert!(!plain.source.contains(helper), "{}", plain.source);
+    }
+}
+
+#[test]
+fn a_literal_divisor_needs_no_site_and_a_float_division_has_one_that_records_nothing() {
+    use crate::slang::debug::SiteKind::Divisor;
+    let literal = DIVIDE_KERNEL.replace("num[i] / den[i]", "num[i] / 4u32");
+    assert!(
+        automatic_sites(&literal)
+            .iter()
+            .all(|site| site.0 != Divisor)
+    );
+    // The macro sees no types, so a float division is wrapped like an integer one and has its site (SEMANTICS section
+    // 20); the float overload of the check records nothing at run time.
+    let float = DIVIDE_KERNEL.replace("u32>", "f32>");
+    let sites = automatic_sites(&float);
+    assert_eq!(
+        sites.iter().filter(|site| site.0 == Divisor).count(),
+        1,
+        "{sites:?}"
+    );
+}
+
+#[test]
+fn a_compound_division_and_a_rem_euclid_are_one_site_each() {
+    use crate::slang::debug::SiteKind::Divisor;
+    let compound = "mod m {\n#[kernel]\npub fn run(id: SV_DispatchThreadID, den: StructuredBuffer<u32>, mut data: RWStructuredBuffer<u32>) {\n    data[id.x] /= den[id.x];\n}\n}";
+    let sites = automatic_sites(compound);
+    assert_eq!(
+        sites.iter().filter(|site| site.0 == Divisor).count(),
+        1,
+        "the place of a compound division is `inout`, emitted once, and its divisor is checked once: {sites:?}"
+    );
+    let euclid = "mod m {\n#[kernel]\npub fn run(id: SV_DispatchThreadID, den: StructuredBuffer<u32>, mut data: RWStructuredBuffer<u32>) {\n    data[id.x] = id.x.rem_euclid(den[id.x]);\n}\n}";
+    let sites = automatic_sites(euclid);
+    assert_eq!(sites.iter().filter(|site| site.0 == Divisor).count(), 1);
+    let _on = crate::slang::debug::force_switch(true);
+    let text = translate_with_lines(euclid).unwrap().source;
+    assert!(text.contains("__gust_zchk("), "{text}");
+}
+
+#[test]
+fn a_helper_and_a_closure_are_not_instrumented_only_the_kernel_body_is() {
+    use crate::slang::debug::SiteKind::Divisor;
+    // The Q1 limitation of the design: helpers, closures and methods are emitted before the debug declarations.
+    let source = "mod m {\nfn share(a: u32, b: u32) -> u32 {\n    a / b\n}\n#[kernel]\npub fn run(id: SV_DispatchThreadID, den: StructuredBuffer<u32>, mut out: RWStructuredBuffer<u32>) {\n    out[id.x] = share(id.x, den[id.x]);\n}\n}";
+    let sites = automatic_sites(source);
+    assert!(sites.iter().all(|site| site.0 != Divisor), "{sites:?}");
+    assert_eq!(
+        sites.len(),
+        2,
+        "the two indexed accesses of the body: {sites:?}"
+    );
+}
+
+#[test]
+fn debug_off_removes_the_automatic_checks_and_keeps_the_asserts() {
+    let _on = crate::slang::debug::force_switch(true);
+    let off = DIVIDE_KERNEL.replace("#[kernel]", "#[kernel(debug = \"off\")]");
+    let emitted = translate_with_lines(&off).unwrap();
+    assert!(emitted.sites.is_empty());
+    for helper in ["__gust_debug", "__gust_chk", "__gust_zchk"] {
+        assert!(!emitted.source.contains(helper), "{}", emitted.source);
+    }
+    // With an assert the kernel is still a debug kernel, and only the assert is a site.
+    let asserting = ASSERT_KERNEL.replace("#[kernel]", "#[kernel(debug = \"off\")]");
+    let emitted = translate_with_lines(&asserting).unwrap();
+    assert_eq!(emitted.sites.len(), 1);
+    assert_eq!(emitted.sites[0].kind, crate::slang::debug::SiteKind::Assert);
+    assert!(emitted.source.contains("__gust_debug_fault(0u, id);"));
+    assert!(
+        !emitted.source.contains("__gust_chk(i, "),
+        "{}",
+        emitted.source
+    );
+}
+
+#[test]
+fn the_budget_error_of_an_automatic_only_kernel_names_the_debug_option() {
+    let params = (0..8)
+        .map(|n| format!("b{n}: StructuredBuffer<u32>"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        "mod m {{\n#[kernel]\npub fn run(id: SV_DispatchThreadID, {params}) {{\n    let x = b0[id.x];\n}}\n}}"
+    );
+    let _on = crate::slang::debug::force_switch(true);
+    let error = translate(&source).expect_err("no binding left");
+    assert_code(&error, Code::DebugBindingBudget);
+    assert!(error.to_string().contains("debug = \"off\""), "{error}");
+    // With the option the kernel builds.
+    let off = source.replace("#[kernel]", "#[kernel(debug = \"off\")]");
+    translate(&off).unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn a_malformed_debug_option_is_refused_with_the_switch_on_and_off() {
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        for option in [
+            "debug",
+            "debug = \"on\"",
+            "debug = true",
+            "debug = \"off\", debug = \"off\"",
+        ] {
+            let source = NO_ASSERT_KERNEL.replace("#[kernel]", &format!("#[kernel({option})]"));
+            let module: syn::ItemMod = crate::diagnostics::testing::parse_str(&source).unwrap();
+            let function = module
+                .content
+                .as_ref()
+                .unwrap()
+                .1
+                .iter()
+                .find_map(|item| match item {
+                    syn::Item::Fn(function) => Some(function),
+                    _ => None,
+                })
+                .unwrap();
+            let error = kernel_options(function).expect_err(option);
+            assert_code(&error, Code::DebugOffForm);
+        }
+    }
+}
+
+#[test]
+fn a_pixel_kernel_is_not_instrumented_and_builds_under_the_switch() {
+    // Ruling D2 of the fix round: a pixel kernel has no debug buffer, so an index into a storage buffer and a variable
+    // integer divisor leave it without sites and without an error (GUST-E0765 is gone).
+    let body = "let k = id.x / (id.x + 1u32); out[id.x] = input[k];";
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        let text = expanded_pixel_kernel(body);
+        assert!(!text.contains("GUST-E07"), "switch {switch}: {text}");
+        assert!(!text.contains("compile_error"), "switch {switch}: {text}");
+        assert!(!text.contains("__gust_debug"), "switch {switch}: {text}");
+    }
+}
+
+#[test]
+fn a_kernel_whose_only_candidates_are_literals_is_a_plain_kernel() {
+    // M1 of the fix round: the macro counts a check only for a divisor or a `rem_euclid` argument that is not a literal,
+    // and a kernel whose emission found no site declares no debug buffer, so a literal-only kernel is the kernel
+    // without the switch.
+    let _on = crate::slang::debug::force_switch(true);
+    // Both texts of a literal `%` and `rem_euclid`: the default route and the SPIR-V route's guards.
+    for route in [false, true] {
+        let _route = crate::slang::guards::Forced::new(route);
+        for body in [
+            "let a = id.x.rem_euclid(2u32); let b = id.x % 4u32; let c = id.x / 8u32;",
+            "let c = (id.x / 8u32).rem_euclid(2u32);",
+            "let mut c = id.x; c /= 2u32; c %= 3u32;",
+        ] {
+            let source = with_kernel("", body);
+            let emitted = translate_with_lines(&source).unwrap_or_else(|error| panic!("{error}"));
+            assert!(
+                emitted.sites.is_empty(),
+                "route {route}, {body}: {:?}",
+                emitted.sites
+            );
+            for helper in ["__gust_debug", "__gust_chk", "__gust_zchk"] {
+                assert!(
+                    !emitted.source.contains(helper),
+                    "route {route}, {body}:\n{}",
+                    emitted.source
+                );
+            }
+        }
+    }
+    // Through the whole expansion: no hidden parameter either.
+    use crate::expand::{Environment, Profile, expand_in};
+    let source = with_kernel("", "let c = (id.x / 8u32).rem_euclid(2u32);");
+    let module: syn::ItemMod = crate::diagnostics::testing::parse_str(&source).unwrap();
+    let expanded = expand_in(
+        module,
+        &Environment {
+            manifest_dir: None,
+            export_dir: None,
+            package: Some("demo".to_owned()),
+            reported_file: None,
+        },
+        Profile::Other,
+    )
+    .unwrap()
+    .to_string();
+    assert!(!expanded.contains("__gust_debug"), "{expanded}");
+}
+
+#[test]
+fn a_closure_and_a_method_are_not_instrumented_either() {
+    use crate::slang::debug::SiteKind::Divisor;
+    let closure = "mod m {\n#[kernel]\npub fn run(id: SV_DispatchThreadID, den: StructuredBuffer<u32>, mut out: RWStructuredBuffer<u32>) {\n    let f = |a: u32, b: u32| -> u32 { a / b };\n    out[id.x] = f(id.x, den[id.x]);\n}\n}";
+    let sites = automatic_sites(closure);
+    assert!(sites.iter().all(|site| site.0 != Divisor), "{sites:?}");
+    assert_eq!(sites.len(), 2, "{sites:?}");
+    let method = "mod m {\npub struct S { pub n: u32 }\nimpl S { fn share(&self, b: u32) -> u32 { self.n / b } }\n#[kernel]\npub fn run(id: SV_DispatchThreadID, den: StructuredBuffer<u32>, mut out: RWStructuredBuffer<u32>) {\n    let s = S { n: id.x };\n    out[id.x] = s.share(den[id.x]);\n}\n}";
+    let sites = automatic_sites(method);
+    assert!(sites.iter().all(|site| site.0 != Divisor), "{sites:?}");
+    assert_eq!(sites.len(), 2, "{sites:?}");
+}
+
+#[test]
+fn a_kernel_with_checks_and_no_assert_is_refused_in_export_mode_with_the_way_out() {
+    use crate::expand::{Environment, Profile, expand_in};
+    let _on = crate::slang::debug::force_switch(true);
+    let module: syn::ItemMod = crate::diagnostics::testing::parse_str(DIVIDE_KERNEL).unwrap();
+    let error = expand_in(
+        module,
+        &Environment {
+            manifest_dir: None,
+            export_dir: Some(std::path::PathBuf::from("records")),
+            package: Some("demo".to_owned()),
+            reported_file: None,
+        },
+        Profile::Other,
+    )
+    .expect_err("export mode");
+    assert_code(&error, Code::DebugWithExport);
+    let text = error.to_string();
+    assert!(text.contains("an index or a divisor"), "{text}");
+    assert!(text.contains("debug = \"off\""), "{text}");
 }

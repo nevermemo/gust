@@ -1753,6 +1753,12 @@ pub(crate) struct GpuSuitePin {
 /// `test = false` and counts in no plain run, it has 22 tests now and `DEBUG_GPU_TESTS` names all of them. Counted, not
 /// measured.
 ///
+/// Slice m14.g3fault (2026-12-05): the pins stay 817 over 84. The slice adds eleven tests to `tests/debug_assert.rs`
+/// (index and divisor faults, a compound division, a float divisor, an assert beside an index fault, the record
+/// capacity, `debug = "off"`, a mixed batch, a workgroup barrier kernel with checks and guarded accesses that report
+/// nothing) and removes none; the file is `test = false` and counts in no plain run, it has 33 tests now and
+/// `DEBUG_GPU_TESTS` names all of them. Its unit test in `gust` and its tests in `gust-compute-macros` are in no pinned call. Counted, not measured.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.

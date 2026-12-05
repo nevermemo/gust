@@ -139,6 +139,11 @@ pub(super) fn emit_scalar_math(call: &syn::ExprMethodCall) -> syn::Result<String
     if name == "pow" {
         operands[1] = format!("uint({})", operands[1]);
     }
+    // `rem_euclid` divides by its argument: a debug kernel checks it for zero like a `%` (m14.g3fault).
+    if name == "rem_euclid" && !super::operators::is_literal_operand(&call.args[0]) {
+        let tokens = quote::ToTokens::to_token_stream(call).to_string();
+        operands[1] = super::debug::checked_divisor(call, tokens, std::mem::take(&mut operands[1]));
+    }
     let call = format!("{function}({})", operands.join(", "));
     // `round` and `signum` are zero almost everywhere and have no derivative to give slangc (m15.adsupport).
     Ok(if matches!(name.as_str(), "round" | "signum") {

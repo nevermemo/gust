@@ -1064,8 +1064,13 @@ fn a_gpu_assert_in_a_generic_kernel_is_per_instance_when_on_and_gone_when_off() 
         assert_eq!(kernels.len(), 2);
         for (name, text, sites) in &kernels {
             assert_eq!(text.matches("__gust_debug;").count(), 1, "{name}:\n{text}");
-            assert_eq!(sites.len(), 1, "{name}");
-            assert_eq!(sites[0].line as usize, line, "{name}");
+            // The assert is one site; the indexed accesses of the body are automatic sites of their own.
+            let asserts: Vec<_> = sites
+                .iter()
+                .filter(|site| site.kind == crate::slang::debug::SiteKind::Assert)
+                .collect();
+            assert_eq!(asserts.len(), 1, "{name}");
+            assert_eq!(asserts[0].line as usize, line, "{name}");
         }
         assert_eq!(kernels[0].0, "place_a");
         assert_eq!(kernels[1].0, "place_b");
@@ -1280,5 +1285,25 @@ fn a_gpu_assert_in_a_helper_that_several_kernels_share_keeps_the_plain_text() {
             !error.to_string().contains("in instance"),
             "switch {switch}: {error}"
         );
+    }
+}
+
+#[test]
+fn every_instance_of_a_generic_kernel_with_debug_off_is_a_plain_kernel_under_the_switch() {
+    let _on = crate::slang::debug::force_switch(true);
+    let list = format!("{GOOD_LIST}, debug = \"off\"");
+    let made = lowered(&module_with(&generic_kernel(&list, BOUNDS))).unwrap();
+    validate_module(&made.module).unwrap();
+    let kernels = emitted_kernels(&made.module);
+    assert_eq!(kernels.len(), 2);
+    for (name, text, sites) in &kernels {
+        assert!(sites.is_empty(), "{name}: {sites:?}");
+        assert!(!text.contains("__gust_debug"), "{name}:\n{text}");
+    }
+    // Without the option the instances are debug kernels, so the test above is not vacuous.
+    let made = lowered(&good()).unwrap();
+    for (name, text, sites) in &emitted_kernels(&made.module) {
+        assert!(!sites.is_empty(), "{name}");
+        assert!(text.contains("__gust_debug"), "{name}:\n{text}");
     }
 }

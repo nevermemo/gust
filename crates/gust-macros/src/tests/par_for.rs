@@ -655,3 +655,19 @@ fn a_directory_that_cannot_be_written_is_a_coded_export_error() {
     let expansion = par_for_in(tokens, &environment, Profile::Other, 1).to_string();
     assert_rendered_code(&expansion, Code::ExportWriteFailed);
 }
+
+#[test]
+fn the_generated_kernel_carries_debug_off_so_gust_debug_never_instruments_it() {
+    // m14.g3fault: a `par_for!` kernel is generated code; `GUST_DEBUG=1` checks only the kernels written by hand.
+    let _on = crate::slang::debug::force_switch(true);
+    let scratch = Scratch::new("debug off");
+    let expansion = expand(BODY, &scratch, "src/demo.rs", 1, Profile::Other);
+    assert!(!failed(&expansion), "{expansion}");
+    let slang = scratch.files(".slang");
+    assert_eq!(slang.len(), 1, "{slang:?}");
+    // The body indexes two buffers, so a kernel without the attribute would have the debug buffer and two sites.
+    let text = scratch.read(&slang[0]);
+    for needle in ["__gust_debug", "__gust_chk", "__gust_zchk"] {
+        assert!(!text.contains(needle), "{needle} in:\n{text}");
+    }
+}

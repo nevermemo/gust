@@ -7,6 +7,21 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed (m14.g3fault; provisional, D344): `gust::debug::DebugFault` is now `#[non_exhaustive]` and gains the fields
+  `kind: FaultKind` and `args: [u32; 2]`, which breaks downstream code that builds it with a struct literal or matches
+  it exhaustively; `DebugReport`'s clean text is now "no fault recorded" (it was "no assertion failed"), and its
+  headline says "fault(s)" when a fault is not an assert. A kernel built with the switch on and no `gpu_assert!` may now
+  be a debug kernel, so `Error::DebugPath` and GUST-E0762 and GUST-E0763 can name kernels they did not before.
+- Added (m14.g3fault, D240; provisional, D344): with `GUST_DEBUG=1` an indexed access of a storage buffer in a
+  kernel's own body (not every one: see the limits in `docs/SEMANTICS.md` section 20) is checked against the buffer's length (`GUST-R0001`) and every integer `/`, `%`, `/=`, `%=` and
+  `rem_euclid` with a divisor that is not a literal against zero (`GUST-R0002`), record then run unchanged, so a kernel
+  needs no `gpu_assert!` to be a debug kernel. New public items: `gust::debug::FaultKind`, and the fields `kind` and
+  `args` of `DebugFault` (now `#[non_exhaustive]`); the `debug = "off"` option of `#[kernel(..)]` (GUST-E0764 for any
+  other form) turns the automatic checks off for one kernel; a `pixel` kernel is not instrumented. The kernels
+  that `par_for!`, `gpu_task!`, `gpu_batch!` and `#[map]` generate carry `debug = "off"`. Helpers, closures and methods
+  are not instrumented. With `GUST_DEBUG` unset nothing changes; a kernel built with the switch on that had no assert
+  now gets the debug buffer, so it counts against the eight storage buffers (GUST-E0762) and is refused in export mode
+  (GUST-E0763) unless it says `debug = "off"`.
 - Changed (m14.prepdbg, D363): a kernel built with `GUST_DEBUG=1` may now be in a prepared batch: `prepare_batch`,
   `encode_prepared`, `submit_prepared` and `PairedBatch` accept it instead of refusing it with `Error::DebugPath`
   (additive, as D355 amended D313). The prepared batch leases the debug buffers once and keeps them until it is

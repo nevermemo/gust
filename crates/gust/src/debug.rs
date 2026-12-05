@@ -14,9 +14,11 @@
 //! | 3 | fault cursor: the number of attempts to record a fault (it may exceed `F`) |
 //! | 4 | log cursor (unused here) |
 //! | 5 to 7 | reserved |
-//! | 8 and after | `F` fault records of 8 words: site, x, y, z, four argument words (unused here) |
+//! | 8 and after | `F` fault records of 8 words: site, x, y, z, kind ([`FaultKind`]), two argument words, one reserved |
 //!
-//! The semantics of an assert are in `docs/SEMANTICS.md`; the report text is the diagnostic `GUST-R0003`.
+//! The kind is 0 for an assert, 1 for an index out of bounds (arguments: the index and the length) and 2 for a zero
+//! divisor. The semantics are in `docs/SEMANTICS.md`; the report texts are the diagnostics `GUST-R0001`, `GUST-R0002` and
+//! `GUST-R0003`.
 
 use core::fmt;
 
@@ -57,28 +59,75 @@ pub struct DebugInfo {
     pub sites: &'static [DebugSite],
 }
 
-/// One failed assert: its site and the element that failed it.
+/// What a recorded fault is (word 4 of its record; provisional, D344). Zero is an assert, which is what the argument
+/// words held before the automatic checks existed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FaultKind {
+    /// A failed `gpu_assert!` (GUST-R0003).
+    Assert,
+    /// An index at or past the length of a storage buffer (GUST-R0001); `args[0]` is the index as a `u32`, `args[1]`
+    /// the length.
+    Index,
+    /// An integer division or remainder by zero (GUST-R0002).
+    ZeroDivisor,
+}
+
+impl FaultKind {
+    /// The kind a record's word 4 names, or `None` for a word this build does not know.
+    pub const fn from_word(word: u32) -> Option<Self> {
+        match word {
+            0 => Some(Self::Assert),
+            1 => Some(Self::Index),
+            2 => Some(Self::ZeroDivisor),
+            _ => None,
+        }
+    }
+}
+
+/// One failed check: its site, its kind and the element that failed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DebugFault {
     /// The site that failed.
     pub site: DebugSite,
     /// The dispatch-thread id (`x`, `y`, `z`) of the invocation that failed it.
     pub element: [u32; 3],
+    /// What failed (provisional, D344).
+    pub kind: FaultKind,
+    /// The record's argument words 5 and 6 (the record has no more in use; word 7 is reserved): the index and the
+    /// length of an index fault, zero for the other kinds. Provisional, D344.
+    pub args: [u32; 2],
 }
 
 impl fmt::Display for DebugFault {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            out,
-            "GUST-R0003 assertion failed: `{}` at {}:{}:{}, element ({}, {}, {})",
-            self.site.text,
-            self.site.file,
-            self.site.line,
-            self.site.column,
-            self.element[0],
-            self.element[1],
-            self.element[2]
-        )
+        let (site, element) = (&self.site, self.element);
+        match self.kind {
+            FaultKind::Assert => write!(
+                out,
+                "GUST-R0003 assertion failed: `{}` at {}:{}:{}, element ({}, {}, {})",
+                site.text, site.file, site.line, site.column, element[0], element[1], element[2]
+            ),
+            FaultKind::Index => write!(
+                out,
+                "GUST-R0001 index out of bounds: index {}, length {}, in `{}` at {}:{}:{}, element ({}, {}, {})",
+                self.args[0],
+                self.args[1],
+                site.text,
+                site.file,
+                site.line,
+                site.column,
+                element[0],
+                element[1],
+                element[2]
+            ),
+            FaultKind::ZeroDivisor => write!(
+                out,
+                "GUST-R0002 zero divisor: `{}` at {}:{}:{}, element ({}, {}, {})",
+                site.text, site.file, site.line, site.column, element[0], element[1], element[2]
+            ),
+        }
     }
 }
 
@@ -94,7 +143,7 @@ pub struct DebugReport {
 }
 
 impl DebugReport {
-    /// True when no assert failed.
+    /// True when no check failed: no assert, index or divisor.
     pub fn is_clean(&self) -> bool {
         self.attempts == 0 && self.faults.is_empty()
     }
@@ -104,13 +153,23 @@ impl fmt::Display for DebugReport {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(out, "{}: ", self.kernel)?;
         if self.is_clean() {
-            return write!(out, "no assertion failed");
+            return write!(out, "no fault recorded");
         }
+        // An assert-only report keeps its wording; any other fault makes it "fault(s)".
+        let word = if self
+            .faults
+            .iter()
+            .all(|fault| fault.kind == FaultKind::Assert)
+        {
+            "assertion failure(s)"
+        } else {
+            "fault(s)"
+        };
         // The cursor stops counting at `COUNTER_LIMIT`: past it the number is a floor, not a count.
         if self.attempts >= COUNTER_LIMIT {
-            write!(out, "at least {COUNTER_LIMIT} assertion failure(s)")?;
+            write!(out, "at least {COUNTER_LIMIT} {word}")?;
         } else {
-            write!(out, "{} assertion failure(s)", self.attempts)?;
+            write!(out, "{} {word}", self.attempts)?;
         }
         for fault in &self.faults {
             write!(out, "\n  {fault}")?;
@@ -177,9 +236,17 @@ pub fn decode(kernel: &str, info: &DebugInfo, words: &[u32]) -> Result<DebugRepo
             .ok_or_else(|| {
                 format!("the debug buffer of {kernel} names site {id}, which it does not have")
             })?;
+        let kind = FaultKind::from_word(words[at + 4]).ok_or_else(|| {
+            format!(
+                "the debug buffer of {kernel} has a record of kind {}, which this build does not know",
+                words[at + 4]
+            )
+        })?;
         faults.push(DebugFault {
             site,
             element: [words[at + 1], words[at + 2], words[at + 3]],
+            kind,
+            args: [words[at + 5], words[at + 6]],
         });
     }
     faults.sort_by_key(|fault| (fault.site.id, fault.element));
@@ -232,7 +299,7 @@ mod tests {
     fn a_fresh_buffer_decodes_clean() {
         let report = decode("m::k", &INFO, &initial_words()).unwrap();
         assert!(report.is_clean());
-        assert_eq!(report.to_string(), "m::k: no assertion failed");
+        assert_eq!(report.to_string(), "m::k: no fault recorded");
     }
 
     #[test]
@@ -300,6 +367,46 @@ mod tests {
         let mut words = initial_words();
         words[1] = u32::MAX;
         assert!(decode("m::k", &INFO, &words).is_err());
+    }
+
+    #[test]
+    fn index_and_divisor_records_decode_and_print_their_codes() {
+        let mut words = initial_words();
+        words[3] = 2;
+        words[8..16].copy_from_slice(&[0, 4, 5, 6, 1, 4096, 4096, 0]);
+        words[16..24].copy_from_slice(&[1, 7, 0, 0, 2, 0, 0, 0]);
+        let report = decode("m::k", &INFO, &words).unwrap();
+        assert_eq!(report.faults[0].kind, FaultKind::Index);
+        assert_eq!(report.faults[0].args[..2], [4096, 4096]);
+        assert_eq!(report.faults[1].kind, FaultKind::ZeroDivisor);
+        assert_eq!(
+            report.faults[0].to_string(),
+            "GUST-R0001 index out of bounds: index 4096, length 4096, in `x < 2` at src/k.rs:7:9, element (4, 5, 6)"
+        );
+        assert_eq!(
+            report.faults[1].to_string(),
+            "GUST-R0002 zero divisor: `y > 0` at src/k.rs:8:9, element (7, 0, 0)"
+        );
+        // Any fault that is not an assert makes the headline "fault(s)"; an assert-only report keeps its words.
+        assert!(report.to_string().starts_with("m::k: 2 fault(s)"));
+        let mut asserts = initial_words();
+        asserts[3] = 1;
+        asserts[8..12].copy_from_slice(&[0, 1, 1, 1]);
+        assert!(
+            decode("m::k", &INFO, &asserts)
+                .unwrap()
+                .to_string()
+                .starts_with("m::k: 1 assertion failure(s)")
+        );
+        // A kind this build does not know is an error, not a guess.
+        let mut unknown = initial_words();
+        unknown[3] = 1;
+        unknown[12] = 9;
+        assert!(
+            decode("m::k", &INFO, &unknown)
+                .unwrap_err()
+                .contains("kind 9")
+        );
     }
 
     // The host twin of an asserting kernel (m14.g3a2). The Unit suite builds this with `GUST_DEBUG` unset, the build in

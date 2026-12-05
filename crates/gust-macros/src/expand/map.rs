@@ -906,7 +906,7 @@ fn kernel_function(signature: &Signature) -> syn::ItemFn {
         });
     let ceiling = Literal::u32_suffixed(CEILING);
     syn::parse_quote! {
-        #[kernel(workgroup_size(256, 1, 1))]
+        #[kernel(workgroup_size(256, 1, 1), debug = "off")]
         pub fn #kernel(
             __gust_gid: SV_DispatchThreadID,
             #(#kernel_parameters,)*

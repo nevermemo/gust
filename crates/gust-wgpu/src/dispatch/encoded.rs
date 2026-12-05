@@ -107,7 +107,7 @@ impl HeadlessDevice {
     ///
     /// # Kernels built with `GUST_DEBUG=1`
     ///
-    /// A batch may include kernels with a `gpu_assert!` (`KernelDescriptor::debug`). Each such dispatch gets a pooled
+    /// A batch may include kernels with a `gpu_assert!` or automatic checks (`GUST_DEBUG=1`) (`KernelDescriptor::debug`). Each such dispatch gets a pooled
     /// buffer of its own, bound as its hidden last parameter, and the buffers travel with the returned
     /// [`EncodedJob`]; [`submitted`](EncodedJob::submitted) hands them to the [`WgpuJob`]. The reports are read when
     /// that job is waited for with [`wait`](WgpuJob::wait) (or when [`wait_timeout`](WgpuJob::wait_timeout) returns

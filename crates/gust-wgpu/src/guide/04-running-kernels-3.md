@@ -78,6 +78,12 @@ its debug buffers, because your encoder still binds them. Take the reports with 
 `DebugLaunch` per debug dispatch, each with the `dispatch` index in your slice, the `batch` number and the `DebugReport`
 with its GUST-R0003 lines; `take_debug_reports()` gives the reports alone.
 
+Under `GUST_DEBUG=1` a kernel needs no assert to be a debug kernel (m14.g3fault, provisional): an indexed access of a
+storage buffer past its length is a GUST-R0001 line and an integer division by zero is a GUST-R0002 line
+(`DebugFault::kind` tells the three apart: `FaultKind::Assert`, `Index`, `ZeroDivisor`). The access or division still
+runs as the GPU runs it. Only the kernel's own body is checked, not a helper, a closure or a method. A kernel that must
+not be checked takes `#[kernel(.., debug = "off")]`.
+
 The list comes out in the order the reports were read (when `submit_batch` returns, or at the wait of a job), so two jobs
 waited in the opposite order of their `encode_batch` calls list in that opposite order; `batch` numbers follow the
 order of the calls. Batch numbers count the device's debug batches from 0 and can skip: they are taken after

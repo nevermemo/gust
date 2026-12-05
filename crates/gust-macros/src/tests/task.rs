@@ -1206,3 +1206,14 @@ fn only_the_elided_kernel_carries_the_allow_attribute_on_its_unstored_parameter(
     assert!(!failed(&kept), "{kept}");
     assert!(!kept.contains(ALLOW), "{kept}");
 }
+
+#[test]
+fn the_kernel_of_a_gpu_task_is_not_instrumented_under_the_switch() {
+    // A generated kernel carries `debug = "off"` (m14.g3fault): with the switch on its Slang has no debug buffer, no
+    // check helper, and it exports (a debug kernel would be GUST-E0763 in export mode).
+    let _on = crate::slang::debug::force_switch(true);
+    let text = slang_of("n, [a: &[f32]], |i| -> f32 { a[i] * 2.0 }", Profile::Other);
+    for needle in ["__gust_debug", "__gust_chk", "__gust_zchk"] {
+        assert!(!text.contains(needle), "{needle}:\n{text}");
+    }
+}

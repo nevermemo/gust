@@ -69,7 +69,7 @@ impl StageProfile for PixelProfile {
             workgroup_size: false,
             cpu: true,
             default_workgroup: [1, 1, 1],
-            expected: "expected `cpu = \"unsupported\"` or `shape = pixel`",
+            expected: "expected `cpu = \"unsupported\"`, `debug = \"off\"` or `shape = pixel`",
         }
     }
 

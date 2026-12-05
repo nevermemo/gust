@@ -1096,3 +1096,18 @@ fn a_tuple_map_counts_its_outputs_against_the_portable_storage_buffer_floor() {
     assert!(message.starts_with("[GUST-E0746] "), "{message}");
     assert!(message.contains("storage buffer count is 9"), "{message}");
 }
+
+#[test]
+fn the_generated_kernel_carries_debug_off_so_gust_debug_never_instruments_it() {
+    // m14.g3fault: the kernel of `#[map]` is generated code, with its own bounds guard; `GUST_DEBUG=1` checks only the
+    // kernels written by hand.
+    let _on = crate::slang::debug::force_switch(true);
+    let text = expanded(SAXPY, Profile::Other);
+    assert!(
+        text.contains("gpu_saxpy_map_kernel"),
+        "the kernel's Slang is in the expansion: {text}"
+    );
+    for needle in ["__gust_debug", "__gust_chk", "__gust_zchk"] {
+        assert!(!text.contains(needle), "{needle} in the expansion");
+    }
+}

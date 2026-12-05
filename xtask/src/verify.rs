@@ -1733,6 +1733,11 @@ pub(crate) struct GpuSuitePin {
 /// `tests/debug_assert.rs` has 13 tests now (counted in no plain run; `DEBUG_GPU_TESTS` names them). Measured: the Gpu
 /// suite on the RTX 5090 printed 804 passed over 83 result lines. The Radeon 890M half is owed.
 ///
+/// Slice m14.drain (2026-12-05): the pins stay 804 over 83. The slice adds two tests to `tests/debug_assert.rs` (a batch
+/// of eight debug dispatches reports only the failing ones, in order, with one submission; a zero-extent debug dispatch
+/// reports clean through both paths), which is `test = false` and counts in no plain run: the file has 15 tests now and
+/// `DEBUG_GPU_TESTS` names all of them.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.

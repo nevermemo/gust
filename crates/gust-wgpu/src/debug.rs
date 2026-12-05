@@ -15,7 +15,12 @@ use gust::debug::{DebugInfo, DebugReport};
 use crate::{Error, GpuBuffer, HeadlessDevice};
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{BufferBinding, BufferDispatch, EncodedJob, PreparedDispatch, WgpuJob, pool::Fill};
+use crate::{
+    BufferBinding, BufferDispatch, Completion, EncodedJob, PendingMapping, PreparedDispatch,
+    TypedReadback, WgpuJob, completion::blocking::block_on_mapping, pool::Fill,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use std::marker::PhantomData;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::Ordering;
 
@@ -110,6 +115,8 @@ pub(crate) struct PendingDebug<'device> {
     device: &'device HeadlessDevice,
     batch: u64,
     leases: Vec<DebugLease>,
+    /// The one staging buffer of the batch's copies, once they were recorded.
+    staging: Option<wgpu::Buffer>,
     handed_over: bool,
 }
 
@@ -137,14 +144,77 @@ impl Drop for PendingDebug<'_> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl PendingDebug<'_> {
+    /// Records into `encoder` one copy per lease into one staging buffer, each lease at its own offset, in dispatch
+    /// order. The staging buffer is kept for [`collect`](Self::collect), which maps it once. The encoder must be
+    /// submitted after the batch's passes were recorded into it.
+    pub(crate) fn record_copies(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if self.leases.is_empty() {
+            return;
+        }
+        let total: u64 = self
+            .leases
+            .iter()
+            .map(|lease| lease.buffer.len as u64 * size_of::<u32>() as u64)
+            .sum();
+        let staging = self.device.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("GUST debug readback"),
+            size: total,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut offset = 0;
+        for lease in &self.leases {
+            let bytes = lease.buffer.len as u64 * size_of::<u32>() as u64;
+            encoder.copy_buffer_to_buffer(&lease.buffer.raw, 0, &staging, offset, bytes);
+            offset += bytes;
+        }
+        self.staging = Some(staging);
+    }
+
     /// Reads and decodes every buffer, and keeps the reports on the device in dispatch order. Call it after the
-    /// batch's submission has completed. An error drops the buffers not yet read.
+    /// batch's submission has completed. A batch that recorded no pass has no copies in a submission, so the copies
+    /// are made here in a submission of their own. The leases are taken before the staging buffer is mapped, so a
+    /// failed read still returns them to the pool (and prints no "dropped unread" line); the reports not yet read are
+    /// lost.
     pub(crate) fn collect(mut self) -> Result<(), Error> {
         self.handed_over = true;
+        if self.leases.is_empty() {
+            return Ok(());
+        }
+        if self.staging.is_none() {
+            let mut encoder =
+                self.device
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("GUST debug readback encoder"),
+                    });
+            self.record_copies(&mut encoder);
+            self.device.submit_counted([encoder.finish()]);
+        }
+        let staging = self
+            .staging
+            .take()
+            .expect("the copies were recorded above or by the batch");
         let leases = std::mem::take(&mut self.leases);
+        let mapped = Completion::new();
+        let callback = mapped.clone();
+        staging.map_async(wgpu::MapMode::Read, .., move |result| {
+            let _ = callback.complete(result.map_err(|error| error.to_string()));
+        });
+        let readback = TypedReadback::<u32> {
+            mapping: Some(PendingMapping {
+                readback: staging,
+                mapped,
+            }),
+            element: PhantomData,
+        };
+        readback.wait(&self.device.device)?;
+        let all_words = block_on_mapping(readback.finish(&self.device.device))?;
+        let mut rest = all_words.as_slice();
         for lease in leases {
-            let words = self.device.read_typed_buffer(&lease.buffer)?;
-            let report = gust::debug::decode(&lease.kernel, lease.info, &words)
+            let (words, tail) = rest.split_at(lease.buffer.len);
+            rest = tail;
+            let report = gust::debug::decode(&lease.kernel, lease.info, words)
                 .map_err(Error::DebugReadback)?;
             self.device
                 .debug
@@ -220,6 +290,7 @@ impl HeadlessDevice {
                 device: self,
                 batch,
                 leases,
+                staging: None,
                 handed_over: false,
             },
         ))
@@ -230,8 +301,21 @@ impl HeadlessDevice {
         &'device self,
         dispatches: &[BufferDispatch<'_>],
     ) -> Result<WgpuJob<'device>, Error> {
-        let (prepared, pending) = self.prepare_debug_batch(dispatches)?;
-        let job = self.submit_dispatches(&prepared)?;
+        let (prepared, mut pending) = self.prepare_debug_batch(dispatches)?;
+        let job = if prepared.is_empty() {
+            self.submit_dispatches(&prepared)?
+        } else {
+            // The copies of the debug buffers go into the batch's own submission, after its passes.
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("GUST typed batch encoder"),
+                });
+            self.record_prepared(&mut encoder, &prepared)?;
+            pending.record_copies(&mut encoder);
+            let submission = self.submit_counted([encoder.finish()]);
+            self.encoded_job(true).submitted(&submission)
+        };
         job.wait()?;
         pending.collect()?;
         Ok(job)
@@ -244,8 +328,12 @@ impl HeadlessDevice {
         encoder: &mut wgpu::CommandEncoder,
         dispatches: &[BufferDispatch<'_>],
     ) -> Result<EncodedJob<'device>, Error> {
-        let (prepared, pending) = self.prepare_debug_batch(dispatches)?;
+        let (prepared, mut pending) = self.prepare_debug_batch(dispatches)?;
         self.record_prepared(encoder, &prepared)?;
+        if !prepared.is_empty() {
+            // The caller submits this encoder (`EncodedJob`), so the copies recorded after the passes run with them.
+            pending.record_copies(encoder);
+        }
         Ok(self.encoded_job(!prepared.is_empty()).with_debug(pending))
     }
 }

@@ -39,8 +39,8 @@ it are history, kept as they were written.
 **Where GUST is.** M14's API surface, group (2) of D242, has landed: the D237 rename, `gpu_task!` and `gpu_batch!`
 with frames and tickets (D243, D244), device sharing for a renderer (D247) and `encode_batch` (D251), `#[pad]`
 (D239), the runtime fixes of D223, `map` over structs and with multiple outputs (D221), and D240's debugging minimum
-up to `gpu_assert!` (D313; an asserting kernel must be the one dispatch of its submission, so neither a batch nor a
-frame of several dispatches in one `encode_batch` can use it). Later rulings, most of them by the owner's proxy from
+up to `gpu_assert!` (D313; since D355 an asserting kernel may be any dispatch of `submit_batch`, `dispatch_batch`
+and `encode_batch`; the prepared, read-back and timed batches, indirect encoding and staged graphs still refuse it). Later rulings, most of them by the owner's proxy from
 D258 on, added more: generic kernels (D312), column groups (D314), deferred writes (D298), the `fuse` options (D299,
 D305, D316, D332) and the unchecked route (D339).
 
@@ -78,7 +78,7 @@ the cost of CPU-equivalent float semantics (D326). The default stays unfused; de
    R16Float and Rgba16Float (D232, Breeze gap G4, D352); the compiler support autodiff needs, the loop limit and
    division marks (D245, D246, D353). Each owes its 890M half (D341).
 3. Breeze's open gaps unblocked by D344: indirect dispatch into a caller's encoder on the raw tier (landed 2026-12-04, D354), and `gpu_assert!`
-   in a frame of several dispatches; host overhead per batch stays open.
+   in a frame of several dispatches (landed 2026-12-05, D355); host overhead per batch stays open.
 4. Done 2026-12-04: M13's close (D249), `check-full` on the RTX 5090 plus lavapipe (D341).
 
 DX20 ownership splits stopped on 2026-12-04 (D337). Merges that change no behaviour are gated together.

@@ -88,7 +88,7 @@ the cost of CPU-equivalent float semantics (D326). The default stays unfused; de
 1. Done 2026-12-05: a diagnostic for a lost device (Breeze gap G17, D360): `Error::DeviceLost` and
    `HeadlessDevice::lost`, the loss recorded for devices GUST opens and forwarded by the caller for adopted devices.
 2. Index and zero-divisor checks under `GUST_DEBUG` (D238, D240, D242 group (3)), on by default under the switch
-   (D359), after a faster read of a batch's debug buffers (m14.drain, D359).
+   (D359); the faster read of a batch's debug buffers it waited for is done (m14.drain, D361).
 3. Sharing GPU code across crates (D238, D240): a file index in the line table, then shared modules, then their
    documentation.
 4. `gpu_log!` (D238, D240).

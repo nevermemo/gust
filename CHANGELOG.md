@@ -7,6 +7,9 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed (m14.drain, D361): under `GUST_DEBUG`, the debug buffers of a batch are read back with one staging
+  buffer and one map: their copies ride in the batch's own submission (`submit_batch`, `dispatch_batch`) or in
+  the caller's encoder (`encode_batch`), instead of one submission and one map per buffer. No public item changed.
 - Added (m14.devlost, D360; provisional, D344): a lost device is a GUST diagnostic. `Error::DeviceLost { reason, message }`,
   `gust_wgpu::DeviceLostInfo`, `HeadlessDevice::lost` and `HeadlessDevice::note_device_lost` are new. A device GUST
   opens records its loss (a device-lost callback installed at open); the launch, `submit_batch`, `encode_batch`,

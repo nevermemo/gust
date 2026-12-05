@@ -2470,9 +2470,16 @@ in the Unit suite (`gust::debug` test `the_twin_of_an_asserting_kernel_is_assert
 m14.g3a2): it panics on a failing element with the `assert!` text, and writes what the kernel without the assert writes
 otherwise.
 
-**Limits of this slice.** A kernel built with `GUST_DEBUG=1` runs as one dispatch that the host waits for, on a native
-device (`HeadlessDevice::submit_batch` binds a leased buffer, waits, reads and decodes it; a batch of several
-dispatches, a wasm32 build and every other launch path refuse it with a named error). It has no split variant, so a
+**In a batch (m14.assertbatch, D355).** A kernel built with `GUST_DEBUG=1` may be any number of the dispatches of
+`HeadlessDevice::submit_batch`, `dispatch_batch` and `encode_batch`, each with a debug buffer of its own. `submit_batch`
+and `dispatch_batch` read the reports before they return; the job of `encode_batch` reads them in `WgpuJob::wait` or in
+a `wait_timeout` that returns `Complete`, so a job dropped without a wait loses its reports. The reports per dispatch
+are in `HeadlessDevice::take_debug_launches` (`DebugLaunch`: the dispatch index, the batch number and the report);
+`take_debug_reports` is unchanged. Still refused with `Error::DebugPath`: the prepared and paired batches, the
+read-back batches, the timed batch, `encode_dispatch_indirect` and staged graphs; a frame stage is inferred to refuse
+it too (not tested for fused stages). A wasm32 build keeps `Error::DebugUnsupported`.
+
+**Limits of this slice.** A kernel built with `GUST_DEBUG=1` runs on a native device only. It has no split variant, so a
 launch past the device's per-dimension workgroup limit is refused as for any kernel without one. A `grid` kernel only; a
 kernel that already has eight storage buffers is refused (GUST-E0762) because the buffer would be the ninth; export mode
 refuses a kernel with an assert (GUST-E0763) until its record has a layout. A fault in a helper is not reported:

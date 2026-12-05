@@ -7,12 +7,20 @@ pub struct LineRecord {
     pub slang_start: u32,
     pub slang_end: u32,
     pub rust_line: u32,
+    /// The file of `rust_line`, in one of two numberings (m14.g1map). From the emitter (`EmittedKernel::lines`): 0 is
+    /// the kernel's own file and `n` is `EmittedKernel::files[n - 1]`. In a `FileTable` (`expand::origin`), which
+    /// renumbers the records: an index into the table's distinct recorded paths, 0 still the kernel's own. The export
+    /// record and the descriptor use only the second numbering.
+    pub file: u16,
 }
 
 /// Emitted Slang text and the line table recorded while writing it.
 pub struct EmittedKernel {
     pub source: String,
     pub lines: Vec<LineRecord>,
+    /// The reported path of each file other than the kernel's own that `lines` names (file number 1 is `files[0]`),
+    /// empty for a body written in one file, which is every body until a module can include a shared one.
+    pub files: Vec<String>,
     /// The `gpu_assert!` sites of a kernel emitted with `GUST_DEBUG=1`, indexed by the number the shader reports; empty
     /// otherwise.
     pub sites: Vec<super::debug::AssertSite>,
@@ -48,6 +56,7 @@ impl LineTable {
             slang_start: start,
             slang_end: start,
             rust_line,
+            file: 0,
         });
         Some(self.records.len() - 1)
     }

@@ -276,3 +276,38 @@ fn the_clean_compile_without_a_helper_is_the_helper_unavailable_error() {
         "{error:?}"
     );
 }
+
+/// Both reflection paths write the compile copy of the descriptor's whole line table: a body from two Rust files has
+/// the shared file's own `#line` directive in `kernel.slang`, not the partial map of `source` alone (m14.g1map).
+#[cfg(feature = "slang-runtime")]
+#[test]
+fn the_reflection_paths_compile_copy_names_the_shared_file_of_a_body_from_two_files() {
+    const SHARED: KernelDescriptor = KERNEL
+        .with_source(SourceOrigin {
+            file: "src/k.rs",
+            lines: &[crate::LineSpan {
+                slang_start: 1,
+                slang_end: 1,
+                rust_line: 5,
+            }],
+        })
+        .with_source_files(crate::SourceFiles::new(
+            &["src/k.rs", "src/shared.rs"],
+            &[
+                crate::FileLine::new(1, 1, 0, 5),
+                crate::FileLine::new(2, 2, 1, 30),
+            ],
+        ));
+    let shared = SHARED;
+    let directory = crate::slang::TemporaryDirectory::create().unwrap();
+    let copy = write_reflection_inputs(directory.path(), &shared).unwrap();
+    assert!(
+        copy.contains("#line 30 \"src/shared.rs\"\nline two\n"),
+        "{copy}"
+    );
+    let written = fs::read_to_string(directory.path().join("kernel.slang")).unwrap();
+    assert_eq!(written, copy);
+    // The partial map (`source` alone) is what a slip would have written: no directive for the shared file.
+    let partial = crate::slang::compile_copy(SOURCE, &shared.source);
+    assert!(!partial.contains("src/shared.rs"), "{partial}");
+}

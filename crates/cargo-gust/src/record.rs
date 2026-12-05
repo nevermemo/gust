@@ -73,9 +73,10 @@
 use std::{fs, path::Path};
 
 use gust::{
-    Access, KernelDescriptor, LineSpan, ParameterDescriptor, ParameterKind, ResourceBinding,
-    ResourceLayout, ScalarKind, ShaderLayoutRules, Shape, SourceOrigin, StructFieldLayout,
-    TextureAccess, TextureDimension, TextureLayout, TypeLayout, TypeLayoutKind,
+    Access, FileLine, KernelDescriptor, LineSpan, ParameterDescriptor, ParameterKind,
+    ResourceBinding, ResourceLayout, ScalarKind, ShaderLayoutRules, Shape, SourceFiles,
+    SourceOrigin, StructFieldLayout, TextureAccess, TextureDimension, TextureLayout, TypeLayout,
+    TypeLayoutKind,
     artifact::content_key,
     capability::Capability,
     texture::{Format, SampleClass},
@@ -100,14 +101,19 @@ pub(crate) const SPLIT_RECORD_SCHEMA: u32 = 5;
 /// The schema of the record of a batch stage's kernel (m14.pfsibS): schema 5's grammar, with `split_of` optional, plus
 /// `reach` on the storage parameters.
 pub(crate) const REACH_RECORD_SCHEMA: u32 = 6;
+/// The schema of the record of a body whose line table names more than one Rust file (m14.g1map): schema 6's grammar
+/// (`reach` optional, `requires` and `variant` present) plus `source.files` and a fourth number, the file, in each
+/// `source.lines` entry. Written only for such a body.
+pub(crate) const FILES_RECORD_SCHEMA: u32 = 7;
 /// Every record schema this tool reads (`RECORD_SCHEMA` of D89 is this set).
-pub(crate) const RECORD_SCHEMAS: [u32; 6] = [
+pub(crate) const RECORD_SCHEMAS: [u32; 7] = [
     RECORD_SCHEMA,
     SITE_RECORD_SCHEMA,
     SHAPE_RECORD_SCHEMA,
     VARIANT_RECORD_SCHEMA,
     SPLIT_RECORD_SCHEMA,
     REACH_RECORD_SCHEMA,
+    FILES_RECORD_SCHEMA,
 ];
 
 /// The suffix of the file that holds a record's JSON.
@@ -146,8 +152,11 @@ pub(crate) struct Record {
     /// The recorded Rust source file (relative, `/` separators); empty when unknown. For a schema 2 record: the
     /// file of its first call site.
     pub(crate) file: String,
-    /// `[slang_start, slang_end, rust_line]`. For a schema 2 record: the lines of its first call site.
+    /// `[slang_start, slang_end, rust_line]`. For a schema 2 record: the lines of its first call site. For a schema 7
+    /// record: the lines of `file` only, as in every other schema; the whole table is `file_table`.
     pub(crate) lines: Vec<[u32; 3]>,
+    /// The whole line table of a schema 7 record, which names more than one file; `None` for every other record.
+    pub(crate) file_table: Option<FileTable>,
     /// The clean Slang text, byte for byte.
     pub(crate) slang: String,
     /// The call sites of a schema 2 record, sorted by (file, first Rust line); empty for schema 1. The origin of the
@@ -155,7 +164,17 @@ pub(crate) struct Record {
     pub(crate) sites: Vec<Site>,
 }
 
+/// The line table of a body from several Rust files (schema 7), as the record states it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileTable {
+    /// The recorded paths, the body's own (`Record::file`) first; at least two.
+    pub(crate) files: Vec<String>,
+    /// `[slang_start, slang_end, rust_line, file]`, the whole table, `file` an index into `files`.
+    pub(crate) lines: Vec<[u32; 4]>,
+}
+
 /// One call site of a `par_for!` body: the source file of the call and the line table of its copy of the body.
+/// A call site is one file's: schema 2 has no file list (a `par_for!` body cannot reach a shared module).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Site {
     pub(crate) file: String,
@@ -402,6 +421,7 @@ impl Record {
                     VARIANT_RECORD_SCHEMA,
                     SPLIT_RECORD_SCHEMA,
                     REACH_RECORD_SCHEMA,
+                    FILES_RECORD_SCHEMA,
                 ]
                 .contains(&schema) =>
             {
@@ -462,6 +482,7 @@ impl Record {
             | REACH_RECORD_SCHEMA => root.get("source").is_none(),
             _ => false,
         };
+        let mut file_table = None;
         let (file, lines) = if sited {
             // The call sites are the sidecars' business; a record that names a source would differ between two calls
             // with equal bodies, which is what schema 2 exists to avoid.
@@ -474,10 +495,29 @@ impl Record {
             (String::new(), Vec::new())
         } else {
             let source = root.field("source", "record")?;
-            (
-                string(source, "file", "source")?,
-                parse_lines(array(source, "lines", "source")?, "source.lines")?,
-            )
+            let file = string(source, "file", "source")?;
+            if schema == FILES_RECORD_SCHEMA {
+                let table = parse_file_table(source, &file)?;
+                // The record's own `lines` are the own file's, as in every other schema.
+                let own = table
+                    .lines
+                    .iter()
+                    .filter(|line| line[3] == 0)
+                    .map(|line| [line[0], line[1], line[2]])
+                    .collect();
+                file_table = Some(table);
+                (file, own)
+            } else {
+                if source.get("files").is_some() {
+                    return Err(format!(
+                        "source: a schema {schema} record has no `files` (it is a schema {FILES_RECORD_SCHEMA} key; the number is what keeps an older reader from reading a body from several files as one file's)"
+                    ));
+                }
+                (
+                    file,
+                    parse_lines(array(source, "lines", "source")?, "source.lines")?,
+                )
+            }
         };
         let record = Self {
             key,
@@ -492,6 +532,7 @@ impl Record {
             parameters,
             file,
             lines,
+            file_table,
             slang: slang.to_owned(),
             sites: Vec::new(),
         };
@@ -666,7 +707,7 @@ impl Record {
         // A record of schema 1 to 3 names no variant and no capability (the constructor's defaults say so), and no
         // target: the tool describes the body for the GPU. A record of schema 4 names both, and `name` stays the
         // kernel's, so every body of a kernel has one descriptor name and its own entry point and key.
-        KernelDescriptor::new(
+        let descriptor = KernelDescriptor::new(
             leak(&self.module),
             leak(&self.name),
             leak(&self.entry_point),
@@ -687,7 +728,31 @@ impl Record {
                 file: leak(file),
                 lines: Box::leak(lines.into_boxed_slice()),
             }
-        })
+        });
+        // A body from several files also carries the whole table (m14.g1map); a call site's table never does.
+        match (&self.file_table, self.sites.first()) {
+            (Some(table), None) => {
+                let files: Vec<&'static str> = table.files.iter().map(|path| leak(path)).collect();
+                let lines: Vec<FileLine> = table
+                    .lines
+                    .iter()
+                    .map(|[slang_start, slang_end, rust_line, file]| {
+                        // The parser checked the index; the constructor is the one way to build the (non-exhaustive) type.
+                        FileLine::new(
+                            *slang_start,
+                            *slang_end,
+                            u16::try_from(*file).unwrap_or(u16::MAX),
+                            *rust_line,
+                        )
+                    })
+                    .collect();
+                descriptor.with_source_files(SourceFiles::new(
+                    Box::leak(files.into_boxed_slice()),
+                    Box::leak(lines.into_boxed_slice()),
+                ))
+            }
+            _ => descriptor,
+        }
     }
 }
 
@@ -893,6 +958,73 @@ fn array<'a>(value: &'a Json, key: &str, context: &str) -> Result<&'a [Json], St
         .ok_or_else(|| format!("{context}: `{key}` must be an array"))
 }
 
+/// The `source.files` and four-number `source.lines` of a schema 7 record. The body's own file (`own`, the record's
+/// `source.file`) is `files[0]`; there are at least two distinct files, and each line's `file` indexes the list. Whether a
+/// path is fit for a `#line` directive is the compile copy's to judge (it leaves such a line unattributed), so a path is
+/// only checked here for being a non-empty string.
+fn parse_file_table(source: &Json, own: &str) -> Result<FileTable, String> {
+    let files = array(source, "files", "source")?
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            path.as_str()
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned)
+                .ok_or(format!("source.files[{index}]: expected a non-empty path"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if files.len() < 2 {
+        return Err(
+            "source: a schema 7 record names at least two files (a body from one file is written as schema 1 to 6)"
+                .to_owned(),
+        );
+    }
+    if files[0] != own {
+        return Err("source: `files[0]` must be the record's own `file`".to_owned());
+    }
+    for (index, path) in files.iter().enumerate() {
+        if files[..index].contains(path) {
+            return Err(format!("source.files[{index}]: `{path}` is listed twice"));
+        }
+    }
+    let lines = array(source, "lines", "source")?
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let context = format!("source.lines[{index}]");
+            let items = line
+                .as_array()
+                .filter(|items| items.len() == 4)
+                .ok_or(format!(
+                    "{context}: expected [slang_start, slang_end, rust_line, file]"
+                ))?;
+            let mut numbers = [0_u32; 4];
+            for (slot, item) in numbers.iter_mut().zip(items) {
+                *slot = item
+                    .as_u32()
+                    .ok_or(format!("{context}: expected four numbers"))?;
+            }
+            // `FileLine::file` is a `u16`: an index above it is refused here, not clamped when the descriptor is built.
+            if numbers[3] > u32::from(u16::MAX) {
+                return Err(format!(
+                    "{context}: file {} is above {} (the index of a file is a 16-bit number)",
+                    numbers[3],
+                    u16::MAX
+                ));
+            }
+            if numbers[3] as usize >= files.len() {
+                return Err(format!(
+                    "{context}: file {} is not in `source.files` ({} files)",
+                    numbers[3],
+                    files.len()
+                ));
+            }
+            Ok(numbers)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(FileTable { files, lines })
+}
+
 /// The `[slang_start, slang_end, rust_line]` triples of a line table.
 fn parse_lines(lines: &[Json], context: &str) -> Result<Vec<[u32; 3]>, String> {
     lines
@@ -1012,7 +1144,8 @@ fn parse_reach(
     let Some(found) = value.get("reach") else {
         return Ok(None);
     };
-    if schema != REACH_RECORD_SCHEMA {
+    // Schema 7 is schema 6's grammar, so it may carry one too (its `reach` is optional there).
+    if schema != REACH_RECORD_SCHEMA && schema != FILES_RECORD_SCHEMA {
         return Err(format!(
             "{context}: a schema {schema} record has no `reach` (it is a schema {REACH_RECORD_SCHEMA} key; the number is what keeps an older reader from reading a batch stage's kernel as a plain one)"
         ));

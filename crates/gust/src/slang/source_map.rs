@@ -4,7 +4,9 @@
 //! is Allman style with one statement per line, so brace depth is enough to turn
 //! a construct's first line into a range that ends at its closing brace.
 
+#[cfg(test)]
 use crate::SourceOrigin;
+use crate::descriptor::LineOrigin;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SourceMapSegment {
@@ -291,14 +293,23 @@ impl SourceMap {
 
     /// Schema version 2: `rust_file` is the kernel's Rust source path or `null`,
     /// and a segment carries `rust_line` only when `origin` has a record for its
-    /// first Slang line. The key is omitted otherwise. `line_directives` says
+    /// first Slang line. The key is omitted otherwise. A body from several Rust
+    /// files (`SourceFiles`) adds `rust_file` to a segment whose file is not the
+    /// top-level one; the key is omitted otherwise, so a body from one file writes
+    /// the same text as before. `line_directives` says
     /// whether the text the compiler read carried `#line` directives and so
     /// differs from the clean `kernel.export.slang` beside it (M1.3).
-    pub(crate) fn json(&self, origin: &SourceOrigin, line_directives: bool) -> String {
-        let rust_file = if origin.file.is_empty() {
+    pub(crate) fn json<'a>(
+        &self,
+        origin: impl Into<LineOrigin<'a>>,
+        line_directives: bool,
+    ) -> String {
+        let origin: LineOrigin<'_> = origin.into();
+        let own_file = origin.file();
+        let rust_file = if own_file.is_empty() {
             "null".to_owned()
         } else {
-            format!("\"{}\"", json_escape(origin.file))
+            format!("\"{}\"", json_escape(own_file))
         };
         let mut output = format!(
             "{{\n  \"schema_version\": 2,\n  \"rust_file\": {rust_file},\n  \"line_directives\": {line_directives},\n  \"segments\": ["
@@ -309,8 +320,15 @@ impl SourceMap {
             }
             let rust_line = u32::try_from(segment.start_line)
                 .ok()
-                .and_then(|line| origin.rust_line_at(line))
-                .map(|line| format!(",\"rust_line\":{line}"))
+                .and_then(|line| origin.location_at(line))
+                .map(|(file, line)| {
+                    let other_file = if file == own_file {
+                        String::new()
+                    } else {
+                        format!(",\"rust_file\":\"{}\"", json_escape(file))
+                    };
+                    format!(",\"rust_line\":{line}{other_file}")
+                })
                 .unwrap_or_default();
             output.push_str(&format!(
                 "\n    {{\"slang_start\":{},\"slang_end\":{},\"kernel\":\"{}\",\"construct\":\"{}\",\"ordinal\":{}{rust_line}}}",
@@ -864,5 +882,48 @@ mod tests {
             "{json}"
         );
         assert_eq!(json, SourceMap::from_slang(KERNEL).json(&origin, true));
+    }
+
+    #[test]
+    fn sidecar_json_names_a_segment_file_only_when_it_is_not_the_bodys_own() {
+        use crate::{FileLine, KernelDescriptor, LineSpan, SourceFiles};
+        const OWN: &[LineSpan] = &[LineSpan {
+            slang_start: 10,
+            slang_end: 10,
+            rust_line: 41,
+        }];
+        const FILES: SourceFiles = SourceFiles::new(
+            &["crates/demo/src/lib.rs", "crates/demo/src/shared.rs"],
+            &[FileLine::new(10, 10, 0, 41), FileLine::new(23, 38, 1, 50)],
+        );
+        const KERNEL_WITH_FILES: KernelDescriptor =
+            KernelDescriptor::new("example", "run", "run", [1, 1, 1], &[], "")
+                .with_source(SourceOrigin {
+                    file: "crates/demo/src/lib.rs",
+                    lines: OWN,
+                })
+                .with_source_files(FILES);
+        let json = SourceMap::from_slang(KERNEL).json(&KERNEL_WITH_FILES, true);
+        // The top-level file stays the body's own; a segment of its own file has no `rust_file`.
+        assert!(
+            json.contains(
+                "\"rust_file\": \"crates/demo/src/lib.rs\",\n  \"line_directives\": true"
+            ),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"construct\":\"local\",\"ordinal\":0,\"rust_line\":41}"),
+            "{json}"
+        );
+        // A segment of the shared file says so after its line.
+        let map = SourceMap::from_slang(KERNEL);
+        let outer = segment(&map, "loop", 24);
+        assert!(
+            json.contains(&format!(
+                "\"construct\":\"loop\",\"ordinal\":{},\"rust_line\":50,\"rust_file\":\"crates/demo/src/shared.rs\"}}",
+                outer.ordinal
+            )),
+            "{json}"
+        );
     }
 }

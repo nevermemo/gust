@@ -62,12 +62,82 @@ pub(super) fn origin_tokens(
     let Some(file) = known_origin_file(reported, manifest_dir, lines) else {
         return quote!(::gust::SourceOrigin::UNKNOWN);
     };
-    let lines = lines.iter().map(|line| {
+    // A body from several files keeps only the lines of its own file here: `source` is then a true partial map for a
+    // reader that does not know `SourceFiles`, and `source_files_chain` carries the whole table. A body from one file
+    // has only file 0, so its tokens are what they always were.
+    let lines = lines.iter().filter(|line| line.file == 0).map(|line| {
         let (slang_start, slang_end, rust_line) =
             (line.slang_start, line.slang_end, line.rust_line);
         quote!(::gust::LineSpan { slang_start: #slang_start, slang_end: #slang_end, rust_line: #rust_line })
     });
     quote!(::gust::SourceOrigin { file: #file, lines: &[#(#lines),*] })
+}
+
+/// The line table of a body over every file it names, with the paths the descriptor and the export record store.
+pub(super) struct FileTable {
+    /// The recorded paths ([`recorded_path`]) of the files the lines use; index 0 is the body's own file.
+    pub(super) files: Vec<String>,
+    /// Every line record, in emission order, its `file` renumbered to an index into `files`.
+    pub(super) lines: Vec<crate::slang::LineRecord>,
+}
+
+/// The table of a body, or `None` when its own file has no safe path or there is nothing to map (an unknown origin).
+/// `shared` is the reported paths of the files other than the body's own (file number `n` is `shared[n - 1]`). A file
+/// with no safe path loses its lines, as an unsafe own file loses all of them: lines without a file cannot be
+/// reported. Files no line uses are not listed, so a table over one file has one entry.
+pub(super) fn file_table(
+    reported: &str,
+    manifest_dir: Option<&str>,
+    shared: &[String],
+    lines: &[crate::slang::LineRecord],
+) -> Option<FileTable> {
+    known_origin_file(reported, manifest_dir, lines)?;
+    let recorded = |number: u16| {
+        match usize::from(number).checked_sub(1) {
+            None => Some(recorded_path(reported, manifest_dir)),
+            Some(index) => shared
+                .get(index)
+                .map(|path| recorded_path(path, manifest_dir)),
+        }
+        .filter(|path| !path.is_empty())
+    };
+    let mut files = vec![recorded(0)?];
+    let mut kept = Vec::with_capacity(lines.len());
+    for line in lines {
+        let Some(path) = recorded(line.file) else {
+            continue;
+        };
+        // Entries are the distinct recorded paths, not the emitter's file numbers: two files that reduce to one
+        // recorded path (a bare file name, say) share an entry, and a shared path equal to the body's own is index 0.
+        let index = match files.iter().position(|known| *known == path) {
+            Some(index) => index,
+            None => {
+                files.push(path);
+                files.len() - 1
+            }
+        };
+        kept.push(crate::slang::LineRecord {
+            file: u16::try_from(index).expect("a table names fewer than 2^16 files"),
+            ..*line
+        });
+    }
+    Some(FileTable { files, lines: kept })
+}
+
+/// The `.with_source_files(..)` call of a body whose table names more than one file, or nothing for the body of one
+/// file (and for an unknown origin). Built through the constructors of the two types, so a field added to either later
+/// is not a change here (D344).
+pub(super) fn source_files_chain(table: Option<&FileTable>) -> TokenStream {
+    let Some(table) = table.filter(|table| table.files.len() > 1) else {
+        return TokenStream::new();
+    };
+    let files = &table.files;
+    let lines = table.lines.iter().map(|line| {
+        let (slang_start, slang_end, file, rust_line) =
+            (line.slang_start, line.slang_end, line.file, line.rust_line);
+        quote!(::gust::FileLine::new(#slang_start, #slang_end, #file, #rust_line))
+    });
+    quote!(.with_source_files(::gust::SourceFiles::new(&[#(#files),*], &[#(#lines),*])))
 }
 
 /// The path stored in a descriptor, or `""` when no safe path can be derived. The

@@ -865,7 +865,9 @@ fn uniform_json() -> String {
             slang_start: 3,
             slang_end: 9,
             rust_line: 12,
+            file: 0,
         }],
+        files: &[],
         shape: None,
         variant: None,
         split_of: None,
@@ -942,7 +944,9 @@ fn texture_json() -> String {
             slang_start: 3,
             slang_end: 9,
             rust_line: 12,
+            file: 0,
         }],
+        files: &[],
         shape: None,
         variant: None,
         split_of: None,
@@ -1007,13 +1011,16 @@ fn sample_written_by(write: impl Fn(&KernelRecord<'_>) -> String) -> String {
                 slang_start: 3,
                 slang_end: 9,
                 rust_line: 12,
+                file: 0,
             },
             LineRecord {
                 slang_start: 5,
                 slang_end: 5,
                 rust_line: 14,
+                file: 0,
             },
         ],
+        files: &[],
         shape: None,
         variant: None,
         split_of: None,
@@ -1039,6 +1046,82 @@ fn the_kernel_record_matches_the_golden() {
         "sample.kernel.json",
         &include_str!("../../tests/golden/sample.kernel.json").replace("\r\n", "\n"),
     );
+}
+
+/// A body whose table names two files (m14.g1map): schema 7, the file list and a file number on each line. cargo-gust's
+/// reader parses this same file (`record_tests.rs`).
+#[test]
+fn a_record_over_two_files_is_schema_7_and_matches_the_golden() {
+    let actual = sample_written_by(|record| {
+        KernelRecord {
+            lines: &[
+                LineRecord {
+                    slang_start: 3,
+                    slang_end: 9,
+                    rust_line: 12,
+                    file: 0,
+                },
+                LineRecord {
+                    slang_start: 5,
+                    slang_end: 5,
+                    rust_line: 14,
+                    file: 1,
+                },
+            ],
+            files: &["src/lib.rs".to_owned(), "src/shared.rs".to_owned()],
+            ..*record
+        }
+        .json()
+    });
+    assert_golden(
+        &actual,
+        "sample.files.kernel.json",
+        &include_str!("../../tests/golden/sample.files.kernel.json").replace("\r\n", "\n"),
+    );
+}
+
+/// A table without a file list is one file's: the lines of another file are not written under the first's name, and
+/// the sidecar of a call site never names a second file.
+#[test]
+fn a_table_without_a_file_list_writes_only_the_lines_of_its_own_file() {
+    let record = |files: &'static [String]| {
+        sample_written_by(move |record| {
+            KernelRecord {
+                lines: &[
+                    LineRecord {
+                        slang_start: 3,
+                        slang_end: 9,
+                        rust_line: 12,
+                        file: 0,
+                    },
+                    LineRecord {
+                        slang_start: 5,
+                        slang_end: 5,
+                        rust_line: 14,
+                        file: 1,
+                    },
+                ],
+                files,
+                ..*record
+            }
+            .json()
+        })
+    };
+    let own_only = record(&[]);
+    assert!(own_only.contains("\"schema\": 1,"), "{own_only}");
+    assert!(own_only.contains("[3, 9, 12]") && !own_only.contains("[5, 5, 14]"));
+    let site = SiteRecord {
+        key: "0123456789abcdef",
+        file: "src/lib.rs",
+        lines: &[LineRecord {
+            slang_start: 5,
+            slang_end: 5,
+            rust_line: 14,
+            file: 1,
+        }],
+    }
+    .json();
+    assert!(!site.contains("[5, 5, 14"), "{site}");
 }
 
 #[test]
@@ -1444,11 +1527,13 @@ fn the_call_site_record_matches_the_golden() {
             slang_start: 3,
             slang_end: 9,
             rust_line: 12,
+            file: 0,
         },
         LineRecord {
             slang_start: 5,
             slang_end: 5,
             rust_line: 14,
+            file: 0,
         },
     ];
     let actual = SiteRecord {

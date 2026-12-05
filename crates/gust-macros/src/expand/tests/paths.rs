@@ -355,6 +355,7 @@ fn an_empty_recorded_path_drops_the_whole_line_table() {
         slang_start: 3,
         slang_end: 4,
         rust_line: 12,
+        file: 0,
     }];
     let unknown = "SourceOrigin :: UNKNOWN";
     // No safe file: no origin, never `LineSpan`s with an empty file.
@@ -370,4 +371,111 @@ fn an_empty_recorded_path_drops_the_whole_line_table() {
     // ... and no lines is still unknown.
     let output = origin_tokens("/repo/src/lib.rs", REPO, &[]).to_string();
     assert!(output.ends_with(unknown), "{output}");
+}
+
+fn record(slang_start: u32, rust_line: u32, file: u16) -> crate::slang::LineRecord {
+    crate::slang::LineRecord {
+        slang_start,
+        slang_end: slang_start,
+        rust_line,
+        file,
+    }
+}
+
+#[test]
+fn a_body_from_one_file_has_no_source_files_and_its_origin_is_unchanged() {
+    let lines = [record(3, 12, 0), record(4, 13, 0)];
+    let table = file_table("/repo/src/lib.rs", REPO, &[], &lines).expect("a known origin");
+    assert_eq!(table.files, ["src/lib.rs"]);
+    assert_eq!(table.lines, lines);
+    assert!(source_files_chain(Some(&table)).is_empty());
+    assert!(source_files_chain(None).is_empty());
+    // A shared file that no line uses is not listed.
+    let unused = ["/repo/src/shared.rs".to_owned()];
+    let table = file_table("/repo/src/lib.rs", REPO, &unused, &lines).unwrap();
+    assert_eq!(table.files, ["src/lib.rs"]);
+}
+
+#[test]
+fn a_body_from_two_files_keeps_its_own_lines_in_the_origin_and_all_of_them_in_the_files() {
+    let lines = [
+        record(3, 12, 0),
+        record(4, 30, 1),
+        record(5, 31, 1),
+        record(6, 13, 0),
+    ];
+    let shared = ["/repo/src/shared.rs".to_owned()];
+    let origin = origin_tokens("/repo/src/lib.rs", REPO, &lines).to_string();
+    assert!(
+        origin.contains("rust_line : 12u32") && origin.contains("rust_line : 13u32"),
+        "{origin}"
+    );
+    assert!(!origin.contains("rust_line : 30u32"), "{origin}");
+    let table = file_table("/repo/src/lib.rs", REPO, &shared, &lines).unwrap();
+    assert_eq!(table.files, ["src/lib.rs", "src/shared.rs"]);
+    assert_eq!(table.lines, lines);
+    let chain = source_files_chain(Some(&table)).to_string();
+    assert!(
+        chain.starts_with(". with_source_files (:: gust :: SourceFiles :: new ("),
+        "{chain}"
+    );
+    assert!(chain.contains("\"src/shared.rs\""), "{chain}");
+    // Built through the constructors, never as literals (D344).
+    assert!(
+        chain.contains(":: gust :: FileLine :: new (4u32 , 4u32 , 1u16 , 30u32)"),
+        "{chain}"
+    );
+    assert!(!chain.contains("FileLine {"), "{chain}");
+}
+
+#[test]
+fn a_shared_file_with_no_safe_path_loses_its_lines_and_the_others_are_renumbered() {
+    let lines = [record(3, 12, 0), record(4, 30, 1), record(5, 40, 2)];
+    let shared = [
+        "src/my shared.rs".to_owned(),
+        "/repo/src/other.rs".to_owned(),
+    ];
+    let table = file_table("/repo/src/lib.rs", REPO, &shared, &lines).unwrap();
+    assert_eq!(table.files, ["src/lib.rs", "src/other.rs"]);
+    assert_eq!(table.lines, [record(3, 12, 0), record(5, 40, 1)]);
+    // The body's own file with no safe path: no origin at all, as before.
+    assert!(file_table("src/my kernel.rs", REPO, &shared, &lines).is_none());
+    // A line that names a file the list does not have is dropped, not mislabelled.
+    let table = file_table(
+        "/repo/src/lib.rs",
+        REPO,
+        &[],
+        &[record(3, 12, 0), record(4, 9, 5)],
+    )
+    .unwrap();
+    assert_eq!(table.lines, [record(3, 12, 0)]);
+}
+
+#[test]
+fn files_that_record_as_one_path_share_one_entry_and_a_shared_path_equal_to_the_bodys_is_index_0() {
+    // Two absolute paths outside the crate both record as their file name; the reader refuses a duplicate path.
+    let lines = [record(3, 12, 0), record(4, 30, 1), record(5, 40, 2)];
+    let shared = [
+        "/elsewhere/a/shared.rs".to_owned(),
+        "/elsewhere/b/shared.rs".to_owned(),
+    ];
+    let table = file_table("/repo/src/lib.rs", REPO, &shared, &lines).unwrap();
+    assert_eq!(table.files, ["src/lib.rs", "shared.rs"]);
+    assert_eq!(
+        table.lines,
+        [record(3, 12, 0), record(4, 30, 1), record(5, 40, 1)]
+    );
+    // A shared file that is the body's own path maps to index 0, and the origin's own-file lines include its lines.
+    let same = ["/repo/src/lib.rs".to_owned()];
+    let table = file_table(
+        "/repo/src/lib.rs",
+        REPO,
+        &same,
+        &[record(3, 12, 0), record(4, 30, 1)],
+    )
+    .unwrap();
+    assert_eq!(table.files, ["src/lib.rs"]);
+    assert_eq!(table.lines, [record(3, 12, 0), record(4, 30, 0)]);
+    let origin = origin_tokens("/repo/src/lib.rs", REPO, &table.lines).to_string();
+    assert!(origin.contains("rust_line : 30u32"), "{origin}");
 }

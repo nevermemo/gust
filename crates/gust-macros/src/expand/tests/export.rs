@@ -542,6 +542,7 @@ fn the_record_file_is_the_one_the_descriptor_origin_names() {
         slang_start: 3,
         slang_end: 4,
         rust_line: 12,
+        file: 0,
     }];
     assert_eq!(
         known_origin_file("/repo/src/lib.rs", REPO, &lines).as_deref(),

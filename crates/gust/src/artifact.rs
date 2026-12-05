@@ -434,7 +434,7 @@ mod tests {
         };
         let kernel = vector_add::add::DESCRIPTOR;
         verify_artifact(&kernel, &ARTIFACT).expect("the clean text verifies");
-        let copy = crate::slang::compile_copy(kernel.slang_source, &kernel.source);
+        let copy = crate::slang::compile_copy(kernel.slang_source, &kernel);
         assert_ne!(copy, kernel.slang_source, "the copy must carry directives");
         let clean_hash = format!("{:016x}", fnv1a64(&[kernel.slang_source.as_bytes()]));
         let copy_hash = format!("{:016x}", fnv1a64(&[copy.as_bytes()]));

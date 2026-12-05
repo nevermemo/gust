@@ -969,6 +969,111 @@ fn compile_copy_keeps_every_line_of_a_multi_line_record_on_its_rust_line() {
     assert_eq!(compile_copy(source, &origin), expected);
 }
 
+/// A body from two files (the shape a shared module gives): `source` holds the own-file lines only, `SourceFiles` the
+/// whole table.
+const TWO_FILE_KERNEL: KernelDescriptor =
+    KernelDescriptor::new("demo", "k", "k", [1, 1, 1], &[], "")
+        .with_source(SourceOrigin {
+            file: "src/k.rs",
+            lines: &[
+                crate::LineSpan {
+                    slang_start: 1,
+                    slang_end: 1,
+                    rust_line: 5,
+                },
+                crate::LineSpan {
+                    slang_start: 5,
+                    slang_end: 5,
+                    rust_line: 9,
+                },
+            ],
+        })
+        .with_source_files(crate::SourceFiles::new(
+            &["src/k.rs", "src/shared.rs"],
+            &[
+                crate::FileLine::new(1, 1, 0, 5),
+                crate::FileLine::new(2, 4, 1, 30),
+                crate::FileLine::new(3, 3, 1, 31),
+                crate::FileLine::new(5, 5, 0, 9),
+            ],
+        ));
+
+#[test]
+fn compile_copy_names_the_file_of_each_line_of_a_body_from_two_files() {
+    let source = "a\nb\nc\nd\ne\nf\n";
+    let expected = concat!(
+        "#line 5 \"src/k.rs\"\na\n",
+        "#line 30 \"src/shared.rs\"\nb\n",
+        "#line 31 \"src/shared.rs\"\nc\n",
+        "#line 30 \"src/shared.rs\"\nd\n",
+        "#line 9 \"src/k.rs\"\ne\n",
+        "#line 6 \"kernel.slang\"\nf\n",
+    );
+    assert_eq!(compile_copy(source, &TWO_FILE_KERNEL), expected);
+    // `source` alone is the partial map an unaware reader sees: the shared lines get no directive.
+    let partial = concat!(
+        "#line 5 \"src/k.rs\"\na\n",
+        "#line 2 \"kernel.slang\"\nb\nc\nd\n",
+        "#line 9 \"src/k.rs\"\ne\n",
+        "#line 6 \"kernel.slang\"\nf\n",
+    );
+    assert_eq!(compile_copy(source, &TWO_FILE_KERNEL.source), partial);
+}
+
+#[test]
+fn compile_copy_leaves_a_line_unattributed_when_its_file_cannot_sit_in_a_directive_or_is_missing() {
+    const FILES: crate::SourceFiles = crate::SourceFiles::new(
+        &["src/k.rs", "src/bad\"file.rs"],
+        &[
+            crate::FileLine::new(1, 1, 0, 5),
+            crate::FileLine::new(2, 2, 1, 6),
+            // File 7 is not in the table.
+            crate::FileLine::new(3, 3, 7, 8),
+        ],
+    );
+    const KERNEL: KernelDescriptor = KernelDescriptor::new("demo", "k", "k", [1, 1, 1], &[], "")
+        .with_source(SourceOrigin {
+            file: "src/k.rs",
+            lines: &[],
+        })
+        .with_source_files(FILES);
+    assert_eq!(
+        compile_copy("a\nb\nc\n", &KERNEL),
+        "#line 5 \"src/k.rs\"\na\n#line 2 \"kernel.slang\"\nb\nc\n"
+    );
+}
+
+#[test]
+fn a_failure_in_the_second_file_of_a_body_is_reported_in_that_file() {
+    let source = "a\nb\nc\nd\ne\nf\n";
+    let map = SourceMap::from_slang(source);
+    // A location through the `#line` directive of the shared file, and one in Slang coordinates.
+    let through_directive = "error[E1]: bad\n --> src/shared.rs:31:5\n";
+    let annotated = annotate_diagnostics(&TWO_FILE_KERNEL, source, &map, through_directive);
+    assert_eq!(
+        annotated,
+        format!(
+            "{through_directive}\noriginating Rust source: src/shared.rs:31\n(column is in the generated Slang)"
+        )
+    );
+    let in_slang = "kernel.slang(3): error: bad\n";
+    assert_eq!(
+        annotate_diagnostics(&TWO_FILE_KERNEL, source, &map, in_slang),
+        format!("{in_slang}\noriginating Rust source: src/shared.rs:31")
+    );
+    // A line of the body's own file keeps naming it, and a file that is in no table is unattributed.
+    let own = "kernel.slang(5): error: bad\n";
+    assert_eq!(
+        annotate_diagnostics(&TWO_FILE_KERNEL, source, &map, own),
+        format!("{own}\noriginating Rust source: src/k.rs:9")
+    );
+    let stranger = "error[E1]: bad\n --> src/other.rs:3:5\n";
+    assert_eq!(
+        annotate_diagnostics(&TWO_FILE_KERNEL, source, &map, stranger),
+        stranger
+    );
+}
+
 #[test]
 fn compile_copy_is_the_source_when_the_origin_cannot_be_trusted() {
     const LINE: &[crate::LineSpan] = &[crate::LineSpan {

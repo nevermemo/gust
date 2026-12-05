@@ -195,10 +195,11 @@ fn db_a_dropped_encoder_is_taken_back_with_set_steps() {
     );
 }
 
-/// A prepared batch refuses a kernel with a hidden debug buffer (`Error::DebugPath`), an empty batch records nothing
-/// and its job is complete at once, and a prepared batch records again on every call.
+/// A prepared batch takes a debug kernel (the debug tests cover that), but a descriptor that claims a hidden binding
+/// its module does not have is still refused, with a binding-count error and not the old `Error::DebugPath`; an empty
+/// batch records nothing and its job is complete at once, and a prepared batch records again on every call.
 #[test]
-fn db_prepared_batches_refuse_debug_kernels_and_record_empty_ones_as_nothing() {
+fn db_prepared_batches_check_a_debug_descriptor_and_record_empty_ones_as_nothing() {
     static DEBUG: gust::debug::DebugInfo = gust::debug::DebugInfo {
         binding: 2,
         sites: &[],
@@ -210,10 +211,24 @@ fn db_prepared_batches_refuse_debug_kernels_and_record_empty_ones_as_nothing() {
         BufferBinding::read_write(pair.write()),
     ];
     let debug_kernel = ops::step::DESCRIPTOR.with_debug(Some(&DEBUG));
+    let base = device.buffer_pool_stats();
     let refused = device
         .prepare_batch(&[BufferDispatch::new(&debug_kernel, N, &bindings)])
         .unwrap_err();
-    assert!(matches!(refused, Error::DebugPath { .. }), "{refused:?}");
+    // The error itself shows that the debug route appended the hidden binding (3 given, 2 declared by the module).
+    assert!(
+        matches!(
+            refused,
+            Error::BindingCount {
+                expected: 2,
+                actual: 3
+            }
+        ),
+        "{refused:?}"
+    );
+    let after = device.buffer_pool_stats();
+    assert_eq!(after.outstanding, base.outstanding, "{after:?}");
+    assert_eq!(after.retired, base.retired, "{after:?}");
 
     let empty = device.prepare_batch(&[]).unwrap();
     let counted = device.gust_submissions();

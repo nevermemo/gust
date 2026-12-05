@@ -14,11 +14,11 @@
 
 mod common;
 
-use gust::Extent;
 use gust::cpu::CpuDevice;
+use gust::{DoubleBuffer, Extent};
 use gust_wgpu::{
     BufferBinding, BufferDispatch, DebugLaunch, Error, GpuBuffer, GpuBufferAccess, GpuVec,
-    HeadlessDevice, RenderUse, StagedGraph,
+    HeadlessDevice, PairedBatch, PreparedBatch, RenderUse, StagedGraph, WgpuJob,
 };
 
 #[gust::gpu_module]
@@ -56,6 +56,15 @@ mod assertions {
         let i = id.x;
         gpu_assert!(input[i] < 1000u32);
         out[i] = input[i] + 1u32;
+    }
+
+    /// Moves each element between the low half and the high half of the range of a thousand, asserting that it starts
+    /// low: run again and again over one buffer, it passes, fails for every element, passes, and so on.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn flip(id: SV_DispatchThreadID, mut data: RWStructuredBuffer<uint>) {
+        let i = id.x;
+        gpu_assert!(data[i] < 100u32);
+        data[i] = (data[i] + 500u32) % 1000u32;
     }
 
     /// The same copy over a two-dimensional launch of width 4, asserting each input is below 50.
@@ -632,7 +641,8 @@ fn take_debug_reports_keeps_its_behaviour_for_a_single_dispatch() {
     assert!(device.take_debug_reports().is_empty());
 }
 
-/// The launch paths that still cannot bind the debug buffer name it, each with the error it had before batches.
+/// The launch paths that still cannot bind the debug buffer name it, each with the error it had before batches. (The
+/// prepared batch is no longer one of them: m14.prepdbg, the tests below.)
 #[test]
 fn the_launch_paths_that_cannot_bind_the_debug_buffer_still_name_it() {
     let handle = common::device_handle();
@@ -642,7 +652,6 @@ fn the_launch_paths_that_cannot_bind_the_debug_buffer_still_name_it() {
     let bindings = pair(&input, &outs[0]);
     let dispatch = BufferDispatch::new(&assertions::below_thousand::DESCRIPTOR, COUNT, &bindings);
     let timed = device.dispatch_batch_timed(&[dispatch]);
-    let prepared = device.prepare_batch(&[dispatch]);
     let submitted_read = device.submit_batch_read(&[dispatch], &[], &outs[0]);
     let mut encoder = device
         .wgpu_device()
@@ -670,7 +679,6 @@ fn the_launch_paths_that_cannot_bind_the_debug_buffer_still_name_it() {
     );
     if !debug_build() {
         assert!(timed.is_ok());
-        assert!(prepared.is_ok());
         assert!(submitted_read.is_ok());
         assert!(encoded_read.is_ok());
         assert!(staged.is_ok());
@@ -679,7 +687,6 @@ fn the_launch_paths_that_cannot_bind_the_debug_buffer_still_name_it() {
     }
     for (path, error) in [
         ("dispatch_batch_timed", timed.err()),
-        ("prepare_batch", prepared.err()),
         ("submit_batch_read", submitted_read.err()),
         ("encode_batch_read", encoded_read.err()),
         ("execute_graph", staged.err()),
@@ -985,4 +992,507 @@ fn a_zero_extent_debug_dispatch_reports_clean_through_both_paths() {
         assert!(launch.report.is_clean(), "{launch}");
         assert!(launch.report.kernel.ends_with("below_hundred"), "{launch}");
     }
+}
+
+// Prepared batches with debug kernels (slice m14.prepdbg).
+
+/// Records `batch` into an encoder of its own, submits it with the queue and returns the job, without waiting.
+fn encode_and_submit<'device>(
+    device: &'device HeadlessDevice,
+    batch: &PreparedBatch,
+) -> WgpuJob<'device> {
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let job = device.encode_prepared(&mut encoder, batch).unwrap();
+    let index = device.wgpu_queue().submit([encoder.finish()]);
+    job.submitted(&index)
+}
+
+/// A prepared batch of the one-dispatch `flip` kernel over `data`.
+fn flip_batch(device: &HeadlessDevice, data: &GpuBuffer<u32>) -> PreparedBatch {
+    let bindings = [BufferBinding::read_write(data)];
+    device
+        .prepare_batch(&[BufferDispatch::new(
+            &assertions::flip::DESCRIPTOR,
+            COUNT,
+            &bindings,
+        )])
+        .unwrap()
+}
+
+/// `COUNT` elements, each below the bound of `flip`.
+fn flip_data(device: &HeadlessDevice) -> GpuBuffer<u32> {
+    let values: Vec<u32> = (0..COUNT).collect();
+    device.create_typed_buffer("flip data", &values, GpuBufferAccess::ReadWrite)
+}
+
+/// The elements `[0, 0, 0]`, `[1, 0, 0]` and so on up to `COUNT`: every element of a launch of `COUNT` failed.
+fn every_element() -> Vec<[u32; 3]> {
+    (0..COUNT).map(|element| [element, 0, 0]).collect()
+}
+
+/// A prepared batch of eight debug dispatches in which only the third and the seventh fail, recorded three times
+/// (`submit_prepared`, `encode_prepared`, `submit_prepared`): every frame reports exactly those two, once each (the
+/// headers were reset, so nothing adds up), with the frame's own batch number, the outputs are what a plain batch
+/// writes, and the frames take nothing from the pool after the setup.
+#[test]
+fn a_prepared_batch_of_eight_reports_only_its_failing_dispatches_every_frame() {
+    const DISPATCHES: usize = 8;
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let inputs: Vec<GpuBuffer<u32>> = (0..DISPATCHES)
+        .map(|dispatch| {
+            let values: Vec<u32> = (0..COUNT)
+                .map(|i| match (dispatch, i) {
+                    (2, 7) => 500,
+                    (6, 3) => 900,
+                    _ => i,
+                })
+                .collect();
+            device.create_typed_buffer("assert input", &values, GpuBufferAccess::ReadOnly)
+        })
+        .collect();
+    let outs: Vec<GpuBuffer<u32>> = (0..DISPATCHES)
+        .map(|_| {
+            device.create_typed_buffer(
+                "assert out",
+                &vec![0u32; COUNT as usize],
+                GpuBufferAccess::ReadWrite,
+            )
+        })
+        .collect();
+    let bindings: Vec<_> = inputs
+        .iter()
+        .zip(&outs)
+        .map(|(input, out)| pair(input, out))
+        .collect();
+    let dispatches: Vec<_> = bindings
+        .iter()
+        .map(|bindings| {
+            BufferDispatch::new(&assertions::below_hundred::DESCRIPTOR, COUNT, bindings)
+        })
+        .collect();
+    let base = device.buffer_pool_stats();
+    let prepared = device.prepare_batch(&dispatches).unwrap();
+    let after_setup = device.buffer_pool_stats();
+    if debug_build() {
+        assert_eq!(
+            after_setup.outstanding,
+            base.outstanding + DISPATCHES + 1,
+            "one lease per debug dispatch and the header: {after_setup:?}"
+        );
+    }
+    for frame in 0..3u64 {
+        let submissions = device.gust_submissions();
+        if frame == 1 {
+            encode_and_submit(&device, &prepared).wait().unwrap();
+            assert_eq!(device.gust_submissions(), submissions, "the caller submits");
+        } else {
+            device.submit_prepared(&prepared).unwrap().wait().unwrap();
+            assert_eq!(device.gust_submissions(), submissions + 1, "one submission");
+        }
+        let launches = device.take_debug_launches();
+        let stats = device.buffer_pool_stats();
+        assert_eq!(stats.outstanding, after_setup.outstanding, "frame {frame}");
+        assert_eq!(stats.hits, after_setup.hits, "frame {frame}: {stats:?}");
+        assert_eq!(stats.misses, after_setup.misses, "frame {frame}: {stats:?}");
+        if !debug_build() {
+            assert!(launches.is_empty());
+            continue;
+        }
+        let dispatch_order: Vec<usize> = launches.iter().map(|launch| launch.dispatch).collect();
+        assert_eq!(dispatch_order, (0..DISPATCHES).collect::<Vec<_>>());
+        for launch in &launches {
+            match launch.dispatch {
+                2 => check_launch(
+                    launch,
+                    (frame, 2),
+                    "below_hundred",
+                    &[[7, 0, 0]],
+                    "gpu_assert!(input[i] < 100u32);",
+                ),
+                6 => check_launch(
+                    launch,
+                    (frame, 6),
+                    "below_hundred",
+                    &[[3, 0, 0]],
+                    "gpu_assert!(input[i] < 100u32);",
+                ),
+                dispatch => {
+                    assert_eq!((launch.batch, launch.dispatch), (frame, dispatch));
+                    assert!(launch.report.is_clean(), "{launch}");
+                }
+            }
+        }
+    }
+    // The outputs are what a plain batch writes (read after the loop: a read takes a pooled staging buffer).
+    for (dispatch, out) in outs.iter().enumerate() {
+        let expected: Vec<u32> = (0..COUNT)
+            .map(|i| match (dispatch, i) {
+                (2, 7) => 501,
+                (6, 3) => 901,
+                _ => i + 1,
+            })
+            .collect();
+        assert_eq!(device.read_typed_buffer(out).unwrap(), expected);
+    }
+    drop(prepared);
+    assert_eq!(
+        device.buffer_pool_stats().outstanding,
+        base.outstanding,
+        "dropping the prepared batch returns its leases"
+    );
+}
+
+/// A frame loop over one prepared batch whose data changes under it: every frame the kernel passes, then fails for
+/// every element, then passes again. Each frame reports its own result only (a clean frame after a failing one is the
+/// reset at work), with the frame's batch number, through `submit_prepared` and `encode_prepared` in turn.
+#[test]
+fn a_prepared_frame_loop_reports_each_frames_own_faults() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let data = flip_data(&device);
+    let prepared = flip_batch(&device, &data);
+    let everything = every_element();
+    for frame in 0..6u64 {
+        if frame % 2 == 0 {
+            device.submit_prepared(&prepared).unwrap().wait().unwrap();
+        } else {
+            encode_and_submit(&device, &prepared).wait().unwrap();
+        }
+        let launches = device.take_debug_launches();
+        if !debug_build() {
+            assert!(launches.is_empty());
+            continue;
+        }
+        assert_eq!(launches.len(), 1, "frame {frame}");
+        let failing: &[[u32; 3]] = if frame % 2 == 1 { &everything } else { &[] };
+        check_launch(
+            &launches[0],
+            (frame, 0),
+            "flip",
+            failing,
+            "gpu_assert!(data[i] < 100u32);",
+        );
+    }
+    let expected: Vec<u32> = (0..COUNT).collect();
+    assert_eq!(device.read_typed_buffer(&data).unwrap(), expected);
+}
+
+/// Frames recorded before any is waited for. Four frames in one encoder and one submission (clean, failing, clean,
+/// failing), their jobs waited for in the opposite order; then two frames in two encoders submitted in the opposite
+/// order of their recording. Each frame reports the faults of its own run, with its own batch number.
+#[test]
+fn overlapping_prepared_frames_report_their_own_faults() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let data = flip_data(&device);
+    let prepared = flip_batch(&device, &data);
+    let everything = every_element();
+
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let before = device.gust_submissions();
+    let jobs: Vec<_> = (0..4)
+        .map(|_| device.encode_prepared(&mut encoder, &prepared).unwrap())
+        .collect();
+    assert_eq!(
+        device.gust_submissions(),
+        before,
+        "encoding submits nothing"
+    );
+    assert!(device.take_debug_launches().is_empty());
+    let index = device.wgpu_queue().submit([encoder.finish()]);
+    let jobs: Vec<_> = jobs.into_iter().map(|job| job.submitted(&index)).collect();
+    for job in jobs.iter().rev() {
+        job.wait().unwrap();
+    }
+    let mut launches = device.take_debug_launches();
+    if debug_build() {
+        assert_eq!(launches.len(), 4);
+        let read_order: Vec<u64> = launches.iter().map(|launch| launch.batch).collect();
+        assert_eq!(read_order, [3, 2, 1, 0], "the order of the waits");
+        launches.sort_by_key(|launch| launch.batch);
+        for (frame, launch) in launches.iter().enumerate() {
+            let failing: &[[u32; 3]] = if frame % 2 == 1 { &everything } else { &[] };
+            check_launch(
+                launch,
+                (frame as u64, 0),
+                "flip",
+                failing,
+                "gpu_assert!(data[i] < 100u32);",
+            );
+        }
+    } else {
+        assert!(launches.is_empty());
+    }
+    let expected: Vec<u32> = (0..COUNT).collect();
+    assert_eq!(device.read_typed_buffer(&data).unwrap(), expected);
+
+    // Recorded as A then B, run as B then A: B sees the clean data and A the flipped one, whatever the order of the
+    // recording.
+    let record = || {
+        let mut encoder = device
+            .wgpu_device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let job = device.encode_prepared(&mut encoder, &prepared).unwrap();
+        (encoder, job)
+    };
+    let (encoder_a, job_a) = record();
+    let (encoder_b, job_b) = record();
+    let index_b = device.wgpu_queue().submit([encoder_b.finish()]);
+    let index_a = device.wgpu_queue().submit([encoder_a.finish()]);
+    let job_a = job_a.submitted(&index_a);
+    let job_b = job_b.submitted(&index_b);
+    job_a.wait().unwrap();
+    job_b.wait().unwrap();
+    let launches = device.take_debug_launches();
+    if !debug_build() {
+        assert!(launches.is_empty());
+        return;
+    }
+    assert_eq!(launches.len(), 2);
+    check_launch(
+        &launches[0],
+        (4, 0),
+        "flip",
+        &everything,
+        "gpu_assert!(data[i] < 100u32);",
+    );
+    check_launch(
+        &launches[1],
+        (5, 0),
+        "flip",
+        &[],
+        "gpu_assert!(data[i] < 100u32);",
+    );
+    assert_eq!(device.read_typed_buffer(&data).unwrap(), expected);
+}
+
+/// What the pool sees of a prepared debug batch. The batch holds a lease per debug dispatch and one for the constant
+/// header until it is dropped, and a frame holds them after that until it is read or dropped. A frame dropped before
+/// the caller's submission retires the buffers (the encoder may still bind them); a submitted one never does.
+#[test]
+fn the_pool_sees_a_prepared_debug_batch_for_its_lifetime_and_its_frames() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let data = flip_data(&device);
+    // The flip kernel's one debug buffer, and the header.
+    let (held, held_retired): (usize, u64) = if debug_build() { (2, 2) } else { (0, 0) };
+    let base = device.buffer_pool_stats();
+
+    let prepared = flip_batch(&device, &data);
+    assert_eq!(
+        device.buffer_pool_stats().outstanding,
+        base.outstanding + held
+    );
+    drop(prepared);
+    let stats = device.buffer_pool_stats();
+    assert_eq!(
+        (stats.outstanding, stats.retired),
+        (base.outstanding, base.retired)
+    );
+
+    // A frame recorded and dropped before any submission.
+    let prepared = flip_batch(&device, &data);
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let job = device.encode_prepared(&mut encoder, &prepared).unwrap();
+    drop(job);
+    drop(encoder);
+    drop(prepared);
+    let stats = device.buffer_pool_stats();
+    assert_eq!(stats.outstanding, base.outstanding, "{stats:?}");
+    assert_eq!(stats.retired, base.retired + held_retired, "{stats:?}");
+    assert!(device.take_debug_launches().is_empty());
+
+    // The batch dropped while a submitted frame is unread: the frame keeps the buffers, and reads them.
+    let prepared = flip_batch(&device, &data);
+    let job = encode_and_submit(&device, &prepared);
+    drop(prepared);
+    assert_eq!(
+        device.buffer_pool_stats().outstanding,
+        base.outstanding + held,
+        "the frame holds the buffers"
+    );
+    job.wait().unwrap();
+    let stats = device.buffer_pool_stats();
+    assert_eq!(stats.outstanding, base.outstanding, "{stats:?}");
+    assert_eq!(
+        stats.retired,
+        base.retired + held_retired,
+        "no new retirement: {stats:?}"
+    );
+    let launches = device.take_debug_launches();
+    assert_eq!(launches.len(), usize::from(debug_build()));
+
+    // A submitted frame dropped unread loses its report, and returns the buffers once the batch is gone too.
+    let prepared = flip_batch(&device, &data);
+    let job = encode_and_submit(&device, &prepared);
+    drop(job);
+    assert_eq!(
+        device.buffer_pool_stats().outstanding,
+        base.outstanding + held,
+        "the batch still holds them"
+    );
+    drop(prepared);
+    let stats = device.buffer_pool_stats();
+    assert_eq!(stats.outstanding, base.outstanding, "{stats:?}");
+    assert_eq!(stats.retired, base.retired + held_retired, "{stats:?}");
+    assert!(device.take_debug_launches().is_empty());
+    // The device is idle again before the test ends.
+    assert_eq!(
+        device.read_typed_buffer(&data).unwrap().len(),
+        COUNT as usize
+    );
+}
+
+/// A pair of buffers stepped by a `PairedBatch` whose kernel asserts its input is below 100 and adds one: each step
+/// (`submit` and `encode` in turn) reports its own result with its own batch number, the first two clean and the rest
+/// failing for every element, and the pair ends where the plain run would leave it.
+#[test]
+fn a_paired_batch_with_a_debug_kernel_reports_each_step() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let seed = vec![98u32; COUNT as usize];
+    let mut buffers_pair = DoubleBuffer::new(
+        device.create_typed_buffer("pair a", &seed, GpuBufferAccess::ReadWrite),
+        device.create_typed_buffer("pair b", &seed, GpuBufferAccess::ReadWrite),
+    );
+    let paired = PairedBatch::new(&device, &buffers_pair, |read, write| {
+        let bindings = pair(read, write);
+        device.prepare_batch(&[BufferDispatch::new(
+            &assertions::below_hundred::DESCRIPTOR,
+            COUNT,
+            &bindings,
+        )])
+    })
+    .unwrap();
+    let everything = every_element();
+    for step in 0..4u64 {
+        if step % 2 == 0 {
+            paired
+                .submit(&device, &mut buffers_pair)
+                .unwrap()
+                .wait()
+                .unwrap();
+        } else {
+            let mut encoder = device
+                .wgpu_device()
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            let job = paired
+                .encode(&device, &mut encoder, &mut buffers_pair)
+                .unwrap();
+            let index = device.wgpu_queue().submit([encoder.finish()]);
+            job.submitted(&index).wait().unwrap();
+        }
+        let launches = device.take_debug_launches();
+        if !debug_build() {
+            assert!(launches.is_empty());
+            continue;
+        }
+        assert_eq!(launches.len(), 1, "step {step}");
+        let failing: &[[u32; 3]] = if step >= 2 { &everything } else { &[] };
+        check_launch(
+            &launches[0],
+            (step, 0),
+            "below_hundred",
+            failing,
+            "gpu_assert!(input[i] < 100u32);",
+        );
+    }
+    assert_eq!(buffers_pair.steps(), 4);
+    assert_eq!(
+        device.read_typed_buffer(buffers_pair.read()).unwrap(),
+        vec![102u32; COUNT as usize]
+    );
+}
+
+/// A prepared debug dispatch of extent zero records no pass, so it takes the separate copy of the read: each path still
+/// makes one clean report with its batch and dispatch, and the batch's leases go back to the pool when it is dropped.
+#[test]
+fn a_zero_extent_prepared_debug_dispatch_reports_clean_through_both_paths() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let values = input_values();
+    let (input, outs) = buffers(&device, &values, 1);
+    // Independent lengths, so that the buffers need not match an extent of zero.
+    let bindings = [
+        BufferBinding::read_only(&input).independent_length(),
+        BufferBinding::read_write(&outs[0]).independent_length(),
+    ];
+    let base = device.buffer_pool_stats();
+    let prepared = device
+        .prepare_batch(&[BufferDispatch::new(
+            &assertions::below_hundred::DESCRIPTOR,
+            0,
+            &bindings,
+        )])
+        .unwrap();
+    device.submit_prepared(&prepared).unwrap().wait().unwrap();
+    let submitted = device.take_debug_launches();
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let job = device.encode_prepared(&mut encoder, &prepared).unwrap();
+    let index = device.wgpu_queue().submit([encoder.finish()]);
+    job.submitted(&index).wait().unwrap();
+    let encoded = device.take_debug_launches();
+    drop(prepared);
+    assert_eq!(device.buffer_pool_stats().outstanding, base.outstanding);
+    assert_eq!(
+        device.read_typed_buffer(&outs[0]).unwrap(),
+        vec![0u32; values.len()],
+        "no element ran"
+    );
+    if !debug_build() {
+        assert!(submitted.is_empty() && encoded.is_empty());
+        return;
+    }
+    for (launches, number) in [(submitted, 0u64), (encoded, 1)] {
+        assert_eq!(launches.len(), 1, "frame {number}");
+        let launch = &launches[0];
+        assert_eq!((launch.batch, launch.dispatch), (number, 0), "{launch}");
+        assert!(launch.report.is_clean(), "{launch}");
+        assert!(launch.report.kernel.ends_with("below_hundred"), "{launch}");
+    }
+}
+
+/// On a device with a recorded loss, preparing, submitting or encoding a batch with a debug kernel is
+/// `Error::DeviceLost` before anything is leased from the pool or written to a buffer.
+#[test]
+fn a_lost_device_refuses_a_debug_batch_before_it_leases_anything() {
+    if !debug_build() {
+        return;
+    }
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let data = flip_data(&device);
+    let bindings = [BufferBinding::read_write(&data)];
+    let dispatches = [BufferDispatch::new(
+        &assertions::flip::DESCRIPTOR,
+        COUNT,
+        &bindings,
+    )];
+    let base = device.buffer_pool_stats();
+    device.note_device_lost(wgpu::DeviceLostReason::Destroyed, "a test");
+    let refused = device.prepare_batch(&dispatches).unwrap_err();
+    assert!(matches!(refused, Error::DeviceLost { .. }), "{refused:?}");
+    let refused = device.submit_batch(&dispatches).map(|_job| ()).unwrap_err();
+    assert!(matches!(refused, Error::DeviceLost { .. }), "{refused:?}");
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let refused = device
+        .encode_batch(&mut encoder, &dispatches)
+        .map(|_job| ())
+        .unwrap_err();
+    assert!(matches!(refused, Error::DeviceLost { .. }), "{refused:?}");
+    let after = device.buffer_pool_stats();
+    assert_eq!(after.outstanding, base.outstanding, "{after:?}");
+    assert_eq!(after.misses, base.misses, "{after:?}");
+    assert_eq!(after.retired, base.retired, "{after:?}");
 }

@@ -6,8 +6,10 @@
 //! the bind groups and keeps them, and [`encode_prepared`](HeadlessDevice::encode_prepared) and
 //! [`submit_prepared`](HeadlessDevice::submit_prepared) only record passes.
 
+use crate::debug::DebugSet;
 use crate::{BufferDispatch, EncodedJob, Error, HeadlessDevice, PreparedDispatch, WgpuJob};
 use gust::DoubleBuffer;
+use std::sync::Arc;
 
 /// A batch whose validation, pipeline lookup and bind groups were done once by [`HeadlessDevice::prepare_batch`]:
 /// recording it ([`encode_prepared`](HeadlessDevice::encode_prepared),
@@ -30,6 +32,9 @@ use gust::DoubleBuffer;
 pub struct PreparedBatch {
     device_id: u64,
     prepared: Vec<PreparedDispatch>,
+    /// The debug buffers of a batch with `GUST_DEBUG=1` kernels, leased once and shared with every frame in flight;
+    /// `None` for a batch without one.
+    debug: Option<Arc<DebugSet>>,
 }
 
 impl std::fmt::Debug for PreparedBatch {
@@ -44,21 +49,36 @@ impl std::fmt::Debug for PreparedBatch {
 impl HeadlessDevice {
     /// Validate `dispatches` and build their bind groups once, for recording many times.
     ///
-    /// Every check and every error is `submit_batch`'s, in the same order, except one: a kernel built with
-    /// `GUST_DEBUG=1` is refused with [`Error::DebugPath`], because its hidden debug buffer is bound and read back per
-    /// call, which a recorded batch does not do. Nothing is recorded or submitted.
+    /// Every check and every error is `submit_batch`'s, in the same order. Nothing is recorded or submitted.
+    ///
+    /// # Kernels built with `GUST_DEBUG=1`
+    ///
+    /// A batch may include kernels with a `gpu_assert!` (`KernelDescriptor::debug`), as for
+    /// [`submit_batch`](Self::submit_batch). Each such dispatch gets a pooled debug buffer of its own, leased here once
+    /// and bound in the bind groups. **The prepared batch keeps those leases until it is dropped** (and after that for
+    /// as long as a frame it recorded is unread), so the pool's `outstanding` count is higher by the number of debug
+    /// dispatches plus one for the batch's lifetime (the one is a small constant buffer the headers are reset from; a
+    /// [`PairedBatch`] adds that many for each of its two batches). Every frame records a copy that resets the buffers' headers before its passes and the copies
+    /// that read them after, so each frame reports its own faults only, whether frames are recorded one after the
+    /// other or into one encoder; see [`encode_prepared`](Self::encode_prepared) and
+    /// [`submit_prepared`](Self::submit_prepared) for when the reports are read. In a wasm32 build such a batch is
+    /// [`Error::DebugUnsupported`].
     pub fn prepare_batch(&self, dispatches: &[BufferDispatch<'_>]) -> Result<PreparedBatch, Error> {
-        if let Some(debug) = dispatches
+        if dispatches
             .iter()
-            .find(|dispatch| dispatch.kernel.debug.is_some())
+            .any(|dispatch| dispatch.kernel.debug.is_some())
         {
-            return Err(Error::DebugPath {
-                kernel: debug.kernel.qualified_name().to_string(),
+            let (prepared, set) = self.prepare_debug_batch(dispatches, true)?;
+            return Ok(PreparedBatch {
+                device_id: self.id,
+                prepared,
+                debug: Some(set),
             });
         }
         Ok(PreparedBatch {
             device_id: self.id,
             prepared: self.prepare_extent_batch(dispatches)?,
+            debug: None,
         })
     }
 
@@ -67,13 +87,27 @@ impl HeadlessDevice {
     ///
     /// The batch is recorded again on every call and makes no bind group. An `Err` (a foreign batch, or the pixel
     /// attachment of a `pixel` call, [`Error::OutOfMemory`]) is `encode_batch`'s: only the attachment can leave
-    /// passes in the encoder, and then the encoder is discarded.
+    /// passes in the encoder, and then the encoder is discarded. For a batch with debug kernels the reset copies are
+    /// also left in the encoder after an `Err`, so discard it then too.
+    ///
+    /// # Kernels built with `GUST_DEBUG=1`
+    ///
+    /// The frame's debug buffers travel with the returned [`EncodedJob`] and are read when the job of your submission
+    /// is waited for, exactly as for [`encode_batch`](Self::encode_batch): the reports come from
+    /// [`take_debug_launches`](Self::take_debug_launches), each frame has a batch number of its own taken by this call,
+    /// and a job dropped without a wait loses its reports. Two frames of one prepared batch may be recorded before
+    /// either is waited for, into one encoder or into several: each resets its headers inside its own commands, so
+    /// each reports only its own faults. **Keep the `EncodedJob` until your submission** (dropping it earlier retires
+    /// the batch's debug buffers when the batch is dropped, as for `encode_batch`).
     pub fn encode_prepared<'device>(
         &'device self,
         encoder: &mut wgpu::CommandEncoder,
         batch: &PreparedBatch,
     ) -> Result<EncodedJob<'device>, Error> {
         self.check_prepared(batch)?;
+        if let Some(set) = &batch.debug {
+            return self.encode_prepared_debug(encoder, &batch.prepared, set);
+        }
         self.record_prepared(encoder, &batch.prepared)?;
         Ok(self.encoded_job(!batch.prepared.is_empty()))
     }
@@ -81,8 +115,16 @@ impl HeadlessDevice {
     /// Record a prepared batch into an encoder of its own and submit it, returning before the GPU work completes:
     /// [`submit_batch`](Self::submit_batch) without the preparation, one counted
     /// [`gust_submissions`](Self::gust_submissions) step, and none for an empty batch (its job is complete at once).
+    ///
+    /// A batch with `GUST_DEBUG=1` kernels does what `submit_batch` does for them: it waits for its submission and
+    /// reads the frame's debug buffers before it returns, so the job is complete and the reports are ready for
+    /// [`take_debug_launches`](Self::take_debug_launches). To record without blocking, use
+    /// [`encode_prepared`](Self::encode_prepared) and wait for the job later.
     pub fn submit_prepared(&self, batch: &PreparedBatch) -> Result<WgpuJob<'_>, Error> {
         self.check_prepared(batch)?;
+        if let Some(set) = &batch.debug {
+            return self.submit_prepared_debug(&batch.prepared, set);
+        }
         if batch.prepared.is_empty() {
             return Ok(self.encoded_job(false).nothing_submitted());
         }
@@ -136,6 +178,9 @@ impl HeadlessDevice {
 /// batches are bound to the two buffers of the pair given to [`new`](Self::new), and only the pair's parity picks
 /// between them. Used with another pair, it still records the old buffers and flips the other pair; GUST does not
 /// check this.
+///
+/// **Kernels built with `GUST_DEBUG=1`** work as for [`PreparedBatch`]: each of the two slots leases its own debug
+/// buffers, and [`submit`](Self::submit) blocks and reads them before it returns, as `submit_prepared` does.
 pub struct PairedBatch {
     /// Slot `k` reads buffer `k` and writes buffer `1 - k`, and is recorded when the pair's step count is `k` mod 2.
     slots: [PreparedBatch; 2],

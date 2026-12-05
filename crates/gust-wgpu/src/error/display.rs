@@ -374,7 +374,7 @@ impl fmt::Display for Error {
             ),
             Self::DebugPath { kernel } => write!(
                 formatter,
-                "kernel `{kernel}` was built with GUST_DEBUG=1 and has a hidden debug buffer that this launch path does not bind; run it through `submit_batch`, `dispatch_batch` or `encode_batch`",
+                "kernel `{kernel}` was built with GUST_DEBUG=1 and has a hidden debug buffer that this launch path does not bind; run it through `submit_batch`, `dispatch_batch`, `encode_batch` or a prepared batch",
             ),
             Self::DebugBatch { dispatches } => write!(
                 formatter,

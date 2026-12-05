@@ -6,9 +6,14 @@
 //! [`gust::debug::header`] written. After the batch has run, the buffers are read back and decoded, and the reports are
 //! kept on the device ([`HeadlessDevice::take_debug_launches`], [`HeadlessDevice::take_debug_reports`]): `submit_batch`
 //! reads them after its own wait, `encode_batch` after the wait of the job its submission makes. Native only.
+//!
+//! A prepared batch (slice m14.prepdbg) leases its buffers once, at `prepare_batch`, and keeps them in a [`DebugSet`]
+//! shared with every frame in flight. Each frame resets the headers with copies recorded in its own encoder before its
+//! passes, and reads its own staging buffer after them, so overlapping frames cannot see each other's faults.
 
 use std::fmt;
-use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use gust::debug::{DebugInfo, DebugReport};
 
@@ -21,19 +26,18 @@ use crate::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use std::marker::PhantomData;
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::Ordering;
 
 /// The report of one dispatch of a `GUST_DEBUG=1` batch, with its place in the device's history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DebugLaunch {
     /// Which debug batch of the device this was: a number taken, in the order of the calls, by each call of
-    /// [`HeadlessDevice::submit_batch`] or [`HeadlessDevice::encode_batch`] whose batch includes a debug kernel and
-    /// passes validation, counted from 0 on each device. The numbers increase but can skip: a call that fails after
-    /// validation, and an encoding that is never submitted, still use one up.
+    /// [`HeadlessDevice::submit_batch`], [`HeadlessDevice::encode_batch`], [`HeadlessDevice::encode_prepared`] or
+    /// [`HeadlessDevice::submit_prepared`] whose batch includes a debug kernel and passes validation, counted from 0
+    /// on each device (each frame of a prepared batch takes one). The numbers increase but can skip: a call that fails
+    /// after validation, and an encoding that is never submitted, still use one up.
     pub batch: u64,
-    /// The index of the dispatch in the slice given to `submit_batch` or `encode_batch`.
+    /// The index of the dispatch in the slice given to `submit_batch`, `encode_batch` or `prepare_batch`.
     pub dispatch: usize,
     /// What the dispatch reported; its `kernel` names the kernel.
     pub report: DebugReport,
@@ -68,9 +72,10 @@ impl HeadlessDevice {
     ///
     /// The list is in the order the reports were **read**, not the order of the calls. A batch run by
     /// [`submit_batch`](Self::submit_batch) reads when that call returns. A batch recorded by
-    /// [`encode_batch`](Self::encode_batch) reads when the [`WgpuJob`](crate::WgpuJob) of its submission is waited
-    /// for with [`wait`](crate::WgpuJob::wait), or when [`wait_timeout`](crate::WgpuJob::wait_timeout) returns
-    /// `Complete`; so two jobs waited in the opposite order of their `encode_batch` calls list their reports in that
+    /// [`encode_batch`](Self::encode_batch) or [`encode_prepared`](Self::encode_prepared) reads when the
+    /// [`WgpuJob`](crate::WgpuJob) of its submission is waited for with [`wait`](crate::WgpuJob::wait), or when
+    /// [`wait_timeout`](crate::WgpuJob::wait_timeout) returns `Complete`; [`submit_prepared`](Self::submit_prepared)
+    /// reads when it returns, like `submit_batch`; so two jobs waited in the opposite order of their `encode_batch` calls list their reports in that
     /// opposite order. The `batch` field says which call a report belongs to. Within one batch the reports are in
     /// dispatch order. A job dropped without a wait loses its reports (the drop prints one line to stderr), and a read
     /// that fails partway drops the reports it had not yet read.
@@ -103,21 +108,51 @@ struct DebugLease {
     buffer: GpuBuffer<u32>,
 }
 
-/// The debug buffers of one batch, waiting to be read after the batch has run. Holding them keeps the pool from
-/// handing the buffers out again before then.
+/// The leased debug buffers of one batch. A one-shot batch (`submit_batch`, `encode_batch`) makes one for the call; a
+/// prepared batch makes one at `prepare_batch` and shares it, by `Arc`, with every frame in flight, so the buffers go
+/// back to the pool only after the last of them is gone.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) struct DebugSet {
+    leases: Vec<DebugLease>,
+    /// The constant header each frame of a prepared batch copies over every lease before its passes; `None` for a
+    /// one-shot batch, whose leases start with the header written.
+    header: Option<GpuBuffer<u32>>,
+    /// Set when a frame was dropped before its submission: the caller's encoder may still bind the buffers, so the
+    /// last owner retires them (`PoolStats::retired`) instead of returning them to the pool.
+    retire_on_drop: AtomicBool,
+}
+
+impl Drop for DebugSet {
+    fn drop(&mut self) {
+        if *self.retire_on_drop.get_mut() {
+            for lease in &mut self.leases {
+                lease.buffer.retire_lease();
+            }
+            if let Some(header) = &mut self.header {
+                header.retire_lease();
+            }
+        }
+    }
+}
+
+/// The debug buffers of one frame of a batch, waiting to be read after the frame has run. Holding the set keeps the
+/// pool from handing the buffers out again before then.
 ///
-/// Until the batch is handed over to a submission (`handed_over`: `EncodedJob::submitted`, or the read of
+/// Until the frame is handed over to a submission (`handed_over`: `EncodedJob::submitted`, or the read of
 /// `submit_batch`), the caller's encoder may still bind the buffers and nothing says when it runs, so dropping the
-/// value before that retires the buffers (`PoolStats::retired`) instead of returning them to the pool, where another
-/// lease could alias them. After the hand over the work is submitted, and dropping unread buffers returns them.
+/// value before that flags the shared set, which retires the buffers (`PoolStats::retired`) when its last owner goes
+/// (the batch itself, for a prepared batch) instead of returning them to the pool, where another lease could alias
+/// them. After the hand over the work is submitted, and dropping unread buffers returns them.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) struct PendingDebug<'device> {
     device: &'device HeadlessDevice,
     batch: u64,
-    leases: Vec<DebugLease>,
-    /// The one staging buffer of the batch's copies, once they were recorded.
+    set: Arc<DebugSet>,
+    /// The one staging buffer of the frame's copies, once they were recorded.
     staging: Option<wgpu::Buffer>,
     handed_over: bool,
+    /// The reports were taken (or the read was given up): nothing is lost on drop.
+    read: bool,
 }
 
 impl PendingDebug<'_> {
@@ -130,14 +165,15 @@ impl PendingDebug<'_> {
 
 impl Drop for PendingDebug<'_> {
     fn drop(&mut self) {
-        if self.leases.is_empty() {
+        if self.read || self.set.leases.is_empty() {
             return;
         }
-        eprintln!("{} GUST_DEBUG reports dropped unread", self.leases.len());
+        eprintln!(
+            "{} GUST_DEBUG reports dropped unread",
+            self.set.leases.len()
+        );
         if !self.handed_over {
-            for lease in &mut self.leases {
-                lease.buffer.retire_lease();
-            }
+            self.set.retire_on_drop.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -148,10 +184,11 @@ impl PendingDebug<'_> {
     /// order. The staging buffer is kept for [`collect`](Self::collect), which maps it once. The encoder must be
     /// submitted after the batch's passes were recorded into it.
     pub(crate) fn record_copies(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        if self.leases.is_empty() {
+        if self.set.leases.is_empty() {
             return;
         }
         let total: u64 = self
+            .set
             .leases
             .iter()
             .map(|lease| lease.buffer.len as u64 * size_of::<u32>() as u64)
@@ -163,7 +200,7 @@ impl PendingDebug<'_> {
             mapped_at_creation: false,
         });
         let mut offset = 0;
-        for lease in &self.leases {
+        for lease in &self.set.leases {
             let bytes = lease.buffer.len as u64 * size_of::<u32>() as u64;
             encoder.copy_buffer_to_buffer(&lease.buffer.raw, 0, &staging, offset, bytes);
             offset += bytes;
@@ -171,14 +208,28 @@ impl PendingDebug<'_> {
         self.staging = Some(staging);
     }
 
+    /// Records into `encoder`, before the batch's passes, one copy of the constant header over every lease of a
+    /// prepared batch, so a frame starts clean whatever the frame before it left (a copy in the frame's own encoder is
+    /// ordered with its passes; a queue write would run at the start of the next submission, before every frame of
+    /// it). Nothing for a one-shot batch, whose buffers were written when leased.
+    pub(crate) fn record_resets(&self, encoder: &mut wgpu::CommandEncoder) {
+        let Some(header) = &self.set.header else {
+            return;
+        };
+        let bytes = header.len as u64 * size_of::<u32>() as u64;
+        for lease in &self.set.leases {
+            encoder.copy_buffer_to_buffer(&header.raw, 0, &lease.buffer.raw, 0, bytes);
+        }
+    }
+
     /// Reads and decodes every buffer, and keeps the reports on the device in dispatch order. Call it after the
     /// batch's submission has completed. A batch that recorded no pass has no copies in a submission, so the copies
-    /// are made here in a submission of their own. The leases are taken before the staging buffer is mapped, so a
-    /// failed read still returns them to the pool (and prints no "dropped unread" line); the reports not yet read are
-    /// lost.
+    /// are made here in a submission of their own. The frame counts as read before the staging buffer is mapped, so a
+    /// failed read still returns the leases to the pool (and prints no "dropped unread" line); the reports not yet
+    /// read are lost.
     pub(crate) fn collect(mut self) -> Result<(), Error> {
         self.handed_over = true;
-        if self.leases.is_empty() {
+        if self.set.leases.is_empty() {
             return Ok(());
         }
         if self.staging.is_none() {
@@ -195,7 +246,7 @@ impl PendingDebug<'_> {
             .staging
             .take()
             .expect("the copies were recorded above or by the batch");
-        let leases = std::mem::take(&mut self.leases);
+        self.read = true;
         let mapped = Completion::new();
         let callback = mapped.clone();
         staging.map_async(wgpu::MapMode::Read, .., move |result| {
@@ -212,7 +263,7 @@ impl PendingDebug<'_> {
         readback.wait(&self.device.device)?;
         let all_words = block_on_mapping(readback.finish(&self.device.device))?;
         let mut rest = all_words.as_slice();
-        for lease in leases {
+        for lease in &self.set.leases {
             let (words, tail) = rest.split_at(lease.buffer.len);
             rest = tail;
             let report = gust::debug::decode(&lease.kernel, lease.info, words)
@@ -235,11 +286,15 @@ impl PendingDebug<'_> {
 #[cfg(not(target_arch = "wasm32"))]
 impl HeadlessDevice {
     /// Validates and prepares a batch that includes a debug kernel: every debug dispatch gets a leased buffer with the
-    /// header written, bound as its last resource. Nothing is recorded.
-    fn prepare_debug_batch(
+    /// header written, bound as its last resource. Nothing is recorded, and no batch number is taken (a frame takes
+    /// one, [`debug_frame`](Self::debug_frame)). `reset_header` is for a prepared batch: the set also holds the
+    /// constant header its frames copy over the leases.
+    pub(crate) fn prepare_debug_batch(
         &self,
         dispatches: &[BufferDispatch<'_>],
-    ) -> Result<(Vec<PreparedDispatch>, PendingDebug<'_>), Error> {
+        reset_header: bool,
+    ) -> Result<(Vec<PreparedDispatch>, Arc<DebugSet>), Error> {
+        self.check_not_lost()?;
         let initial = gust::debug::initial_words();
         let mut leases = Vec::new();
         for (dispatch, request) in dispatches.iter().enumerate() {
@@ -284,17 +339,37 @@ impl HeadlessDevice {
                 .collect();
             self.prepare_extent_batch(&full)?
         };
-        let batch = self.debug.batches.fetch_add(1, Ordering::Relaxed);
+        let header = if reset_header {
+            let words = gust::debug::header();
+            Some(self.pooled_buffer::<u32>(
+                "GUST debug header",
+                words.len(),
+                Fill::Values(&words),
+            )?)
+        } else {
+            None
+        };
         Ok((
             prepared,
-            PendingDebug {
-                device: self,
-                batch,
+            Arc::new(DebugSet {
                 leases,
-                staging: None,
-                handed_over: false,
-            },
+                header,
+                retire_on_drop: AtomicBool::new(false),
+            }),
         ))
+    }
+
+    /// A frame of `set`: takes the next batch number of the device. The frame holds the set, so the buffers stay out
+    /// of the pool until it is read or dropped.
+    pub(crate) fn debug_frame(&self, set: Arc<DebugSet>) -> PendingDebug<'_> {
+        PendingDebug {
+            device: self,
+            batch: self.debug.batches.fetch_add(1, Ordering::Relaxed),
+            set,
+            staging: None,
+            handed_over: false,
+            read: false,
+        }
     }
 
     /// Runs a batch that includes a debug kernel: one submission, one wait, then every debug buffer read and decoded.
@@ -302,9 +377,40 @@ impl HeadlessDevice {
         &'device self,
         dispatches: &[BufferDispatch<'_>],
     ) -> Result<WgpuJob<'device>, Error> {
-        let (prepared, mut pending) = self.prepare_debug_batch(dispatches)?;
+        let (prepared, set) = self.prepare_debug_batch(dispatches, false)?;
+        self.submit_debug_frame(&prepared, self.debug_frame(set))
+    }
+
+    /// A frame of a prepared batch into its own submission: [`submit_debug_frame`](Self::submit_debug_frame) over the
+    /// batch's shared set.
+    pub(crate) fn submit_prepared_debug<'device>(
+        &'device self,
+        prepared: &[PreparedDispatch],
+        set: &Arc<DebugSet>,
+    ) -> Result<WgpuJob<'device>, Error> {
+        self.submit_debug_frame(prepared, self.debug_frame(Arc::clone(set)))
+    }
+
+    /// A frame of a prepared batch into the caller's encoder: [`encode_debug_frame`](Self::encode_debug_frame) over
+    /// the batch's shared set.
+    pub(crate) fn encode_prepared_debug<'device>(
+        &'device self,
+        encoder: &mut wgpu::CommandEncoder,
+        prepared: &[PreparedDispatch],
+        set: &Arc<DebugSet>,
+    ) -> Result<EncodedJob<'device>, Error> {
+        self.encode_debug_frame(encoder, prepared, self.debug_frame(Arc::clone(set)))
+    }
+
+    /// One frame of a batch with debug kernels: the resets of its headers (a prepared batch's), its passes and the
+    /// copies of its buffers in one submission, one wait, then the buffers read and decoded.
+    pub(crate) fn submit_debug_frame<'device>(
+        &'device self,
+        prepared: &[PreparedDispatch],
+        mut pending: PendingDebug<'device>,
+    ) -> Result<WgpuJob<'device>, Error> {
         let job = if prepared.is_empty() {
-            self.submit_dispatches(&prepared)?
+            self.submit_dispatches(prepared)?
         } else {
             // The copies of the debug buffers go into the batch's own submission, after its passes.
             let mut encoder = self
@@ -312,7 +418,8 @@ impl HeadlessDevice {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("GUST typed batch encoder"),
                 });
-            self.record_prepared(&mut encoder, &prepared)?;
+            pending.record_resets(&mut encoder);
+            self.record_prepared(&mut encoder, prepared)?;
             pending.record_copies(&mut encoder);
             let submission = self.submit_counted([encoder.finish()]);
             self.encoded_job(true).submitted(&submission)
@@ -329,8 +436,22 @@ impl HeadlessDevice {
         encoder: &mut wgpu::CommandEncoder,
         dispatches: &[BufferDispatch<'_>],
     ) -> Result<EncodedJob<'device>, Error> {
-        let (prepared, mut pending) = self.prepare_debug_batch(dispatches)?;
-        self.record_prepared(encoder, &prepared)?;
+        let (prepared, set) = self.prepare_debug_batch(dispatches, false)?;
+        self.encode_debug_frame(encoder, &prepared, self.debug_frame(set))
+    }
+
+    /// One frame of a batch with debug kernels into the caller's encoder: the resets of its headers (a prepared
+    /// batch's) before its passes, the copies of its buffers after them.
+    pub(crate) fn encode_debug_frame<'device>(
+        &'device self,
+        encoder: &mut wgpu::CommandEncoder,
+        prepared: &[PreparedDispatch],
+        mut pending: PendingDebug<'device>,
+    ) -> Result<EncodedJob<'device>, Error> {
+        if !prepared.is_empty() {
+            pending.record_resets(encoder);
+        }
+        self.record_prepared(encoder, prepared)?;
         if !prepared.is_empty() {
             // The caller submits this encoder (`EncodedJob`), so the copies recorded after the passes run with them.
             pending.record_copies(encoder);
@@ -354,6 +475,34 @@ impl HeadlessDevice {
         &'device self,
         _encoder: &mut wgpu::CommandEncoder,
         _dispatches: &[crate::BufferDispatch<'_>],
+    ) -> Result<crate::EncodedJob<'device>, Error> {
+        Err(Error::DebugUnsupported)
+    }
+
+    /// A debug kernel needs the blocking wait of a native build.
+    pub(crate) fn prepare_debug_batch(
+        &self,
+        _dispatches: &[crate::BufferDispatch<'_>],
+        _reset_header: bool,
+    ) -> Result<(Vec<crate::PreparedDispatch>, Arc<DebugSet>), Error> {
+        Err(Error::DebugUnsupported)
+    }
+
+    /// Never reached: no prepared batch of a wasm32 build holds a debug set.
+    pub(crate) fn submit_prepared_debug<'device>(
+        &'device self,
+        _prepared: &[crate::PreparedDispatch],
+        _set: &Arc<DebugSet>,
+    ) -> Result<crate::WgpuJob<'device>, Error> {
+        Err(Error::DebugUnsupported)
+    }
+
+    /// Never reached: no prepared batch of a wasm32 build holds a debug set.
+    pub(crate) fn encode_prepared_debug<'device>(
+        &'device self,
+        _encoder: &mut wgpu::CommandEncoder,
+        _prepared: &[crate::PreparedDispatch],
+        _set: &Arc<DebugSet>,
     ) -> Result<crate::EncodedJob<'device>, Error> {
         Err(Error::DebugUnsupported)
     }

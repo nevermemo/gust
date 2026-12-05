@@ -1,7 +1,9 @@
 use crate::Error;
 #[cfg(doc)]
 use crate::HeadlessDevice;
+use crate::debug::PendingDebug;
 use gust::JobStatus;
+use std::sync::Mutex;
 #[cfg(target_arch = "wasm32")]
 use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
@@ -62,6 +64,10 @@ pub struct WgpuJob<'device> {
     pub(crate) device: &'device wgpu::Device,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) submission: Option<wgpu::SubmissionIndex>,
+    /// The debug buffers of an `encode_batch` that included `GUST_DEBUG=1` kernels, read by the first `wait` (and
+    /// then `None`). Always `None` for the job of `submit_batch`, which reads its own.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) debug: Mutex<Option<PendingDebug<'device>>>,
     /// Set by the `on_submitted_work_done` callback of this job's submission (`true` from the start for a job that
     /// submitted nothing). An `Arc<AtomicBool>` is `Send + Sync` and the callback must be `Send`; the field exists on
     /// `wasm32` only, so the auto traits of `WgpuJob` on native are what they were.
@@ -101,6 +107,16 @@ impl WgpuJob<'_> {
     /// Always returns [`Error::WouldBlock`]: the browser cannot block, and `timeout` is ignored. Use
     /// [`status`](WgpuJob::status) or an awaited readback
     /// ([`read_typed_buffer_async`](HeadlessDevice::read_typed_buffer_async)).
+    ///
+    /// # Debug reports
+    ///
+    /// When this returns `Complete` for the job of an [`encode_batch`](HeadlessDevice::encode_batch) that included
+    /// kernels built with `GUST_DEBUG=1`, it also reads and decodes their debug buffers, as [`wait`](WgpuJob::wait)
+    /// does (a call that returns `Pending` reads nothing). That read is **not** bounded by `timeout`: it waits for the
+    /// copy of each buffer and for work submitted before that copy, possibly by other threads. A second thread that
+    /// calls `wait` or `wait_timeout` on the same job blocks until the first read ends. When the read fails after the
+    /// job completed, this returns `Err` although the job finished, and the reports not yet read are dropped.
+    /// [`status`](WgpuJob::status) never reads and never blocks.
     pub fn wait_timeout(&self, timeout: Duration) -> Result<JobStatus, Error> {
         #[cfg(target_arch = "wasm32")]
         {
@@ -108,10 +124,26 @@ impl WgpuJob<'_> {
             Err(Error::WouldBlock("wait_timeout"))
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.poll_with_timeout(Some(timeout))
+        {
+            let status = self.poll_with_timeout(Some(timeout))?;
+            if status.is_complete() {
+                self.collect_debug()?;
+            }
+            Ok(status)
+        }
     }
 
     /// Wait indefinitely for this submission, without waiting for later work.
+    ///
+    /// # Debug reports
+    ///
+    /// The job of an [`encode_batch`](HeadlessDevice::encode_batch) that included kernels built with `GUST_DEBUG=1`
+    /// reads and decodes their debug buffers here, once, right after the submission has completed, and keeps the
+    /// reports on the device ([`take_debug_launches`](HeadlessDevice::take_debug_launches)). A job that is dropped
+    /// without `wait` (or a `wait_timeout` that returned `Complete`), or only polled with [`status`](WgpuJob::status),
+    /// loses its reports, and the drop prints one line to stderr saying how many. The job of `submit_batch` has
+    /// already read them. A read that fails partway returns its error and drops the reports not yet read. Threads that
+    /// wait on one job are ordered by the read: the one that does not read waits until it is done.
     ///
     /// # On `wasm32` this returns an error
     ///
@@ -126,7 +158,21 @@ impl WgpuJob<'_> {
             Err(Error::WouldBlock("wait"))
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.poll_with_timeout(None).map(|_| ())
+        {
+            self.poll_with_timeout(None)?;
+            self.collect_debug()
+        }
+    }
+
+    /// Reads the debug buffers of the job once. The lock is held through the read, so a second thread that gets here
+    /// waits for the first to finish instead of returning before the reports are kept.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn collect_debug(&self) -> Result<(), Error> {
+        let mut pending = self
+            .debug
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.take().map_or(Ok(()), PendingDebug::collect)
     }
 
     #[cfg(not(target_arch = "wasm32"))]

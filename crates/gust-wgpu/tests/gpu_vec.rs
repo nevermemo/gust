@@ -95,6 +95,14 @@ fn a_gpu_vec_is_send_and_sync_on_native() {
     assert_send_sync::<gust_wgpu::BufferPool>();
 }
 
+/// The jobs carry the debug buffers of a batch (m14.assertbatch) and must stay usable across threads.
+#[test]
+fn a_job_and_an_encoded_job_are_send_and_sync_on_native() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<gust_wgpu::WgpuJob<'static>>();
+    assert_send_sync::<gust_wgpu::EncodedJob<'static>>();
+}
+
 #[test]
 fn a_gpu_vec_round_trips_and_knows_its_device() {
     let device = device();

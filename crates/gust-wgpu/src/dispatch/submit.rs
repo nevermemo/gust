@@ -3,7 +3,7 @@ use crate::completion::blocking::recv_mapping;
 #[allow(deprecated)]
 use crate::{
     BufferBinding, BufferDispatch, Error, F32BufferBinding, F32BufferDispatch, HeadlessDevice,
-    WgpuJob,
+    PreparedDispatch, WgpuJob,
 };
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(deprecated)]
@@ -147,9 +147,12 @@ impl HeadlessDevice {
     /// [`EncodedJob::submitted`](crate::EncodedJob::submitted). A batch with no work makes no submission and returns a
     /// job that is complete at once. To put a batch and your own commands in one submission, use `encode_batch`.
     ///
-    /// A batch that includes a kernel built with `GUST_DEBUG=1` (`KernelDescriptor::debug`) must be that one dispatch:
-    /// the device binds the kernel's hidden debug buffer, waits for the dispatch, reads the buffer back and keeps the
-    /// report ([`take_debug_reports`](Self::take_debug_reports)); the job it returns is complete (slice m14.g3a1).
+    /// A batch may include any number of kernels built with `GUST_DEBUG=1` (`KernelDescriptor::debug`): the device
+    /// binds each one's hidden debug buffer (one pooled buffer per debug dispatch), waits for the batch's one
+    /// submission, reads every buffer back and keeps the reports, each with its dispatch index and batch number
+    /// ([`take_debug_launches`](Self::take_debug_launches), [`take_debug_reports`](Self::take_debug_reports)); the job
+    /// it returns is complete (slices m14.g3a1 and m14.assertbatch). In a wasm32 build such a batch is
+    /// [`Error::DebugUnsupported`].
     pub fn submit_batch<'device>(
         &'device self,
         dispatches: &[BufferDispatch<'_>],
@@ -169,6 +172,15 @@ impl HeadlessDevice {
         dispatches: &[BufferDispatch<'_>],
     ) -> Result<WgpuJob<'device>, Error> {
         let prepared = self.prepare_extent_batch(dispatches)?;
+        self.submit_dispatches(&prepared)
+    }
+
+    /// Records prepared dispatches into an encoder of their own and submits it: one counted submission, none for an
+    /// empty batch (its job is complete at once).
+    pub(crate) fn submit_dispatches<'device>(
+        &'device self,
+        prepared: &[PreparedDispatch],
+    ) -> Result<WgpuJob<'device>, Error> {
         if prepared.is_empty() {
             return Ok(self.encoded_job(false).nothing_submitted());
         }
@@ -177,7 +189,7 @@ impl HeadlessDevice {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("GUST typed batch encoder"),
             });
-        self.record_prepared(&mut encoder, &prepared)?;
+        self.record_prepared(&mut encoder, prepared)?;
         let submission = self.submit_counted([encoder.finish()]);
         Ok(self.encoded_job(true).submitted(&submission))
     }

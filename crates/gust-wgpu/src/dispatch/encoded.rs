@@ -3,6 +3,7 @@
 //! [`HeadlessDevice::encode_dispatch_indirect`] (m14.indenc, native only) records one indirect dispatch beside
 //! them and returns the same job.
 
+use crate::debug::PendingDebug;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
     BindGroupSlot, BufferBinding, GpuBuffer, encode::encode_indirect_pass, is_indirect_args_layout,
@@ -11,6 +12,7 @@ use crate::{
 use crate::{BufferDispatch, Error, HeadlessDevice, PassTimestamps, PreparedDispatch, WgpuJob};
 #[cfg(not(target_arch = "wasm32"))]
 use gust::{Access, GpuPod, ScalarKind, TypeLayoutKind};
+use std::sync::Mutex;
 #[cfg(target_arch = "wasm32")]
 use std::sync::{Arc, atomic::Ordering};
 
@@ -102,11 +104,32 @@ impl HeadlessDevice {
     /// There is no timed form of this call, on purpose: the timestamp profiler's lock is held from the recording to the
     /// read of the result, which cannot span a submission that you make. Use
     /// `dispatch_batch_timed` when you need GPU time of a batch; it submits itself.
+    ///
+    /// # Kernels built with `GUST_DEBUG=1`
+    ///
+    /// A batch may include kernels with a `gpu_assert!` (`KernelDescriptor::debug`). Each such dispatch gets a pooled
+    /// buffer of its own, bound as its hidden last parameter, and the buffers travel with the returned
+    /// [`EncodedJob`]; [`submitted`](EncodedJob::submitted) hands them to the [`WgpuJob`]. The reports are read when
+    /// that job is waited for with [`wait`](WgpuJob::wait) (or when [`wait_timeout`](WgpuJob::wait_timeout) returns
+    /// `Complete`), and then kept on the device
+    /// ([`take_debug_launches`](Self::take_debug_launches), [`take_debug_reports`](Self::take_debug_reports)), in the
+    /// order they are read. **A job dropped without `wait` loses its reports** (one line on stderr says how many).
+    /// **Keep the `EncodedJob` until your submission**: dropping it before `submitted` retires its debug buffers
+    /// (`PoolStats::retired`), because your encoder still binds them. Keep the buffers of the batch alive until your
+    /// submission, as for any batch. The batch number of a report counts the debug batches this device has encoded or
+    /// submitted, from 0 on a new device, in the order of the calls (numbers can skip, see [`DebugLaunch`](crate::DebugLaunch)).
+    /// In a wasm32 build such a batch is [`Error::DebugUnsupported`].
     pub fn encode_batch<'device>(
         &'device self,
         encoder: &mut wgpu::CommandEncoder,
         dispatches: &[BufferDispatch<'_>],
     ) -> Result<EncodedJob<'device>, Error> {
+        if dispatches
+            .iter()
+            .any(|dispatch| dispatch.kernel.debug.is_some())
+        {
+            return self.encode_debug_batch(encoder, dispatches);
+        }
         let prepared = self.prepare_extent_batch(dispatches)?;
         self.record_prepared(encoder, &prepared)?;
         Ok(self.encoded_job(!prepared.is_empty()))
@@ -162,7 +185,8 @@ impl HeadlessDevice {
     /// read-write binding of `args` ([`Error::AliasedBinding`]: wgpu refuses a usage scope that writes the buffer
     /// the GPU reads as arguments; read-only use is fine) and `args` must be this device's
     /// ([`Error::ForeignPersistentBuffer`]). The kernel and binding limits are checked as for a call, except the
-    /// workgroup count. A kernel built with `GUST_DEBUG=1` is refused ([`Error::DebugPath`]), and a kernel with a
+    /// workgroup count. A kernel built with `GUST_DEBUG=1` is refused ([`Error::DebugPath`]; unlike
+    /// [`encode_batch`](Self::encode_batch), this call binds no debug buffer), and a kernel with a
     /// texture or sampler parameter is not supported, as in a staged graph.
     ///
     /// # The count is not checked
@@ -264,6 +288,7 @@ impl HeadlessDevice {
         EncodedJob {
             device: self,
             recorded,
+            debug: None,
         }
     }
 }
@@ -271,15 +296,26 @@ impl HeadlessDevice {
 /// A batch recorded into a caller's encoder by [`HeadlessDevice::encode_batch`] (or one indirect dispatch recorded by
 /// `HeadlessDevice::encode_dispatch_indirect`, native only), waiting for the caller's submission. Call [`submitted`](Self::submitted) with that submission's index to get the job.
 ///
-/// Dropping it, or the encoder, without a submission records nothing anywhere else: no job exists and nothing runs.
+/// Dropping it, or the encoder, without a submission runs nothing and makes no job. **Keep the `EncodedJob` until your
+/// `queue.submit` and call `submitted`:** the debug buffers of a batch with `GUST_DEBUG=1` kernels travel with it, and
+/// dropping it earlier retires them (they leave the pool, `PoolStats::retired`) because your encoder still binds them.
 #[must_use = "call `submitted` with the index of the submission that carries the encoder"]
 pub struct EncodedJob<'device> {
     device: &'device HeadlessDevice,
     /// Whether any pass was recorded: an empty batch recorded none, and its job is complete at once.
     recorded: bool,
+    /// The debug buffers of the batch's `GUST_DEBUG=1` dispatches, read when the job is waited for.
+    debug: Option<PendingDebug<'device>>,
 }
 
 impl<'device> EncodedJob<'device> {
+    /// This job, carrying the debug buffers of its batch.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn with_debug(mut self, pending: PendingDebug<'device>) -> Self {
+        self.debug = Some(pending);
+        self
+    }
+
     /// The job of this batch, after `index` of the `queue.submit` that carried the encoder it was recorded into.
     ///
     /// Like [`HeadlessDevice::submit_batch`]'s, the job waits for exactly that submission on native
@@ -297,6 +333,7 @@ impl<'device> EncodedJob<'device> {
         WgpuJob {
             device: &self.device.device,
             submission: Some(index.clone()),
+            debug: Mutex::new(self.debug.map(PendingDebug::handed_over)),
             #[cfg(target_arch = "wasm32")]
             done,
         }
@@ -307,6 +344,7 @@ impl<'device> EncodedJob<'device> {
         WgpuJob {
             device: &self.device.device,
             submission: None,
+            debug: Mutex::new(self.debug.map(PendingDebug::handed_over)),
             #[cfg(target_arch = "wasm32")]
             done: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }

@@ -368,11 +368,11 @@ impl fmt::Display for Error {
             ),
             Self::DebugPath { kernel } => write!(
                 formatter,
-                "kernel `{kernel}` was built with GUST_DEBUG=1 and has a hidden debug buffer that this launch path does not bind; run it as a single dispatch through `submit_batch` or a typed call",
+                "kernel `{kernel}` was built with GUST_DEBUG=1 and has a hidden debug buffer that this launch path does not bind; run it through `submit_batch`, `dispatch_batch` or `encode_batch`",
             ),
             Self::DebugBatch { dispatches } => write!(
                 formatter,
-                "a batch of {dispatches} dispatches includes a kernel built with GUST_DEBUG=1; a debug kernel runs as a single dispatch (a batch of exactly one)",
+                "a batch of {dispatches} dispatches includes a kernel built with GUST_DEBUG=1, which an older GUST refused",
             ),
             Self::DebugUnsupported => write!(
                 formatter,

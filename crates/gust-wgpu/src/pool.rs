@@ -339,7 +339,7 @@ impl Lease {
 
     /// Never put the buffer back: a command recorded into an encoder of the caller's still uses it, and nothing says
     /// when that command runs. Dropping the lease counts it as retired.
-    fn retire(mut self) {
+    pub(crate) fn retire(mut self) {
         self.retired = true;
     }
 

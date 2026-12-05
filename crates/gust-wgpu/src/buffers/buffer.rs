@@ -71,7 +71,6 @@ pub struct GpuBuffer<T> {
     pub(crate) indirect: bool,
     /// The pool lease of a pooled buffer (`raw` may be larger than `len` elements; bindings use the logical
     /// length). Dropping the buffer returns the allocation to its device's pool.
-    #[allow(dead_code)] // held for its `Drop`, which returns the allocation
     pub(crate) lease: Option<pool::Lease>,
     pub(crate) marker: PhantomData<T>,
 }
@@ -89,6 +88,14 @@ impl<T> std::fmt::Debug for GpuBuffer<T> {
 }
 
 impl<T> GpuBuffer<T> {
+    /// Gives up the pool lease of a pooled buffer as retired: the allocation is dropped, never put back, because a
+    /// command recorded into a caller's encoder may still use it. A buffer with no lease is left alone.
+    pub(crate) fn retire_lease(&mut self) {
+        if let Some(lease) = self.lease.take() {
+            lease.retire();
+        }
+    }
+
     /// The number of elements.
     pub const fn len(&self) -> usize {
         self.len

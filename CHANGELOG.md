@@ -7,6 +7,9 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed (m14.indlen, D354 follow-up): a binding of an indirect dispatch (`encode_dispatch_indirect` and the staged
+  graph's `run_indirect`) that is not bound with `independent_length()` is `Error::IndirectBindingLength` whatever the
+  buffer's length; before, only a one-element buffer was, and any other length was `Error::BufferLength`.
 - Added (m14.assertbatch, D355): `gpu_assert!` kernels built with `GUST_DEBUG=1` can be any number of the
   dispatches of `HeadlessDevice::submit_batch`, `dispatch_batch` and `encode_batch`, each with a debug buffer of its
   own. `gust_wgpu::DebugLaunch` (the report of one dispatch with its dispatch index and batch number) and

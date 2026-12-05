@@ -457,24 +457,42 @@ fn an_offset_that_would_overflow_is_refused() {
     }
 }
 
-/// A binding without `independent_length` is refused: the host has no element count. Against the placeholder count of
-/// one, a one-element buffer passes the length check and is `IndirectBindingLength`; any other length is
-/// `BufferLength` (the staged graph's rule, unchanged).
+/// A binding without `independent_length` is refused: the host has no element count. It is `IndirectBindingLength`
+/// whatever the buffer's length, a one-element buffer and a several-element one alike.
 #[test]
 fn a_binding_that_is_not_independent_is_refused() {
     let rig = Rig::new();
     let one = rig
         .device()
         .create_typed_buffer("one", &[SENTINEL], GpuBufferAccess::ReadWrite);
-    let mark = [BufferBinding::read_write(&one)];
+    let several =
+        rig.device()
+            .create_typed_buffer("several", &[SENTINEL; 5], GpuBufferAccess::ReadWrite);
+    for buffer in [&one, &several] {
+        let mark = [BufferBinding::read_write(buffer)];
+        let error = rig.refuse(
+            &BufferDispatch::new(&MARK, 1, &mark),
+            rig.args.as_buffer(),
+            0,
+        );
+        match error {
+            Error::IndirectBindingLength { parameter } => assert_eq!(parameter, "dst"),
+            other => panic!("expected IndirectBindingLength, got {other:?}"),
+        }
+    }
+    // The binding count of the kernel is checked first: two bindings for the one-parameter kernel is `BindingCount`.
+    let twice = [
+        BufferBinding::read_write(&one),
+        BufferBinding::read_write(&one),
+    ];
     let error = rig.refuse(
-        &BufferDispatch::new(&MARK, 1, &mark),
+        &BufferDispatch::new(&MARK, 1, &twice),
         rig.args.as_buffer(),
         0,
     );
     match error {
-        Error::IndirectBindingLength { parameter } => assert_eq!(parameter, "dst"),
-        other => panic!("expected IndirectBindingLength, got {other:?}"),
+        Error::BindingCount { expected, actual } => assert_eq!((expected, actual), (1, 2)),
+        other => panic!("expected BindingCount, got {other:?}"),
     }
 }
 

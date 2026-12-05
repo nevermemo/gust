@@ -179,8 +179,10 @@ impl HeadlessDevice {
     ///
     /// `dispatch.element_count` and the extent are ignored; every binding must be bound with
     /// [`independent_length`](BufferBinding::independent_length) and be non-empty. A binding without it is
-    /// [`Error::IndirectBindingLength`] when it holds one element and [`Error::BufferLength`] otherwise, because the
-    /// length check runs against a count of one first, as in a staged graph; an empty independent binding is
+    /// [`Error::IndirectBindingLength`] whatever its length, as in a staged graph. It is reported after the
+    /// kernel checks, the texture and sampler refusal and the binding count ([`Error::BindingCount`],
+    /// [`Error::DebugPath`]), and before every other binding check (kind, layout, device, access, aliasing between
+    /// bindings); an empty independent binding is
     /// [`Error::IndependentLengthEmpty`]. A `pixel` kernel has no indirect form, no binding may be a
     /// read-write binding of `args` ([`Error::AliasedBinding`]: wgpu refuses a usage scope that writes the buffer
     /// the GPU reads as arguments; read-only use is fine) and `args` must be this device's

@@ -265,7 +265,7 @@ pub enum Error {
         /// The bytes of the buffer's logical length.
         available: u64,
     },
-    /// A parameter of an indirect dispatch is not bound with an independent length and a non-empty buffer.
+    /// A parameter of an indirect dispatch is not bound with an independent length.
     IndirectBindingLength {
         /// The parameter's name.
         parameter: String,

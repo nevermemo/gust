@@ -101,6 +101,9 @@ impl HeadlessDevice {
         let mut opened = Self::finish(&adapter, device, queue, options.capabilities);
         opened.capture = options.capture;
         opened.shader_checks = options.shader_checks();
+        // A device GUST opened owns its device-lost callback; an adopted one (`adopt`) never gets one from GUST. The
+        // browser path compiles the same call and is unverified until a `check-web` run (owed).
+        opened.install_lost_callback();
         Ok(opened)
     }
 
@@ -148,6 +151,7 @@ impl HeadlessDevice {
             pool: BufferPool::new(),
             submissions: AtomicU64::new(0),
             debug: crate::debug::DebugState::default(),
+            lost: crate::LostSlot::default(),
             #[cfg(all(feature = "spirv-route", not(target_arch = "wasm32")))]
             route_events: Mutex::new(Vec::new()),
         }

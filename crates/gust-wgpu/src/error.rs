@@ -318,8 +318,45 @@ pub enum Error {
     },
     /// Waiting for the device failed: the poll returned an error, the device was lost, or the wait did not finish. Also
     /// returned when an allocation's error scope caught a wgpu error other than out-of-memory, or did not resolve. The
-    /// text is the reason.
+    /// text is the reason. A device that was lost reads as [`Error::DeviceLost`] instead where GUST knows of the loss
+    /// ([`HeadlessDevice::lost`](crate::HeadlessDevice::lost)); on an adopted device whose loss nobody forwarded
+    /// ([`HeadlessDevice::note_device_lost`](crate::HeadlessDevice::note_device_lost)), and for a loss that no device
+    /// poll has seen yet, it is still this variant.
     Poll(String),
+    /// The GPU device was lost: `reason` is `Destroyed` when its `destroy` ran and `Unknown` for anything else, driver
+    /// errors included; `message` is wgpu's text (on native empty for `Destroyed`; the browser passes its own).
+    /// Nothing the device does works any more. Once GUST has recorded the loss, these calls return this error before
+    /// any wgpu call: `dispatch` and `dispatch_batch`, `submit_batch`, `encode_batch` (and the prepared, read-back,
+    /// indirect and staged-graph forms that prepare a launch: `prepare_batch`, `encode_prepared`, `submit_prepared`,
+    /// `encode_dispatch_indirect`, `execute_graph`), `read_typed_buffer` and its async form, `try_create_typed_buffer`,
+    /// `create_zeroed_buffer` and the pooled allocations, `write_typed_buffer` and `write_uniform`.
+    /// `create_typed_buffer`, whose signature has no error, panics with this error's text instead of wgpu's.
+    ///
+    /// A wait or poll that fails polls the device once and returns this variant when the loss is then recorded. That
+    /// covers `WgpuJob::wait`, `wait_timeout` and `status`, the waits of `dispatch_batch_timed`,
+    /// `write_typed_buffer_timed`, `execute_graph`, the timestamp reads and the one-shot `dispatch_*` functions,
+    /// `pool_reclaim`, and the poll of a typed readback (`read_typed_buffer`, its async form, capture). It does not
+    /// cover the readbacks of a `GpuVec` or other pooled buffer, texture readbacks, `inspect`, nor the frames and
+    /// tickets of the `batch` module: those keep `Poll` or `Map`. A job that completed before the loss still reads
+    /// `Complete`.
+    ///
+    /// GUST knows of the loss of a device it opened (it installs the device-lost callback at open). On a native
+    /// adopted device it installs none (wgpu-core keeps one callback per device and a new one replaces the old), so
+    /// the caller forwards its own with [`HeadlessDevice::note_device_lost`](crate::HeadlessDevice::note_device_lost);
+    /// without that, the failures stay [`Error::Poll`] and the panics stay wgpu's. On `wasm32` the browser backend
+    /// appends callbacks, so `adopt` installs GUST's own there; that path is unverified at run time until a
+    /// `check-web` run, which is owed.
+    ///
+    /// Residual gap: wgpu-core runs the callback from a device poll, not inside `destroy`, so a loss that no poll has
+    /// seen since it happened still reads as [`Error::Poll`] (or a wgpu panic from a call GUST does not guard), and a
+    /// readback in that state can fail as [`Error::Map`]. A concurrent poll on another thread that took the callback
+    /// but has not run it yet can leave a failed wait as `Poll`. Added in m14.devlost (provisional, D344).
+    DeviceLost {
+        /// Why the device was lost.
+        reason: wgpu::DeviceLostReason,
+        /// wgpu's message; on native empty when `reason` is `Destroyed`.
+        message: String,
+    },
     /// A readback failed: the buffer could not be mapped (including a mapping that did not complete within the bounded
     /// wait), or the mapped bytes cannot be decoded as the requested element type. The text is the reason.
     Map(String),

@@ -220,7 +220,7 @@ impl HeadlessDevice {
             }) {
                 Ok(status) if status.wait_finished() => reclaimed += 1,
                 Ok(_) | Err(wgpu::PollError::Timeout) => kept.push(retired),
-                Err(error) => return Err(Error::Poll(error.to_string())),
+                Err(error) => return Err(self.poll_failed(&error)),
             }
         }
         pool.retired = kept;

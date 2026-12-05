@@ -197,6 +197,7 @@ impl HeadlessDevice {
         ),
         Error,
     > {
+        self.check_not_lost()?;
         self.check_buffer_size(label, descriptor.size)?;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let buffer = self.device.create_buffer(descriptor);
@@ -232,6 +233,7 @@ impl HeadlessDevice {
         size: u64,
         usage: wgpu::BufferUsages,
     ) -> Result<wgpu::Buffer, Error> {
+        self.check_not_lost()?;
         let descriptor = wgpu::BufferDescriptor {
             label: Some(label),
             size,
@@ -254,7 +256,8 @@ impl HeadlessDevice {
     /// Fallible [`create_typed_buffer`](Self::create_typed_buffer): the same buffer, but a request above
     /// `max_buffer_size` is `Error::DeviceLimit` (decided before any wgpu call) and an allocation the adapter cannot
     /// serve is `Error::OutOfMemory` (through an error scope), where the original panics in wgpu's uncaptured-error
-    /// handler. The original keeps its signature and its panics.
+    /// handler. The original keeps its signature and its panics. On a device whose loss is recorded
+    /// ([`HeadlessDevice::lost`]) this is `Error::DeviceLost`, before any wgpu call.
     ///
     /// On `wasm32` this applies the pre-check only and pushes no scope: the scope cannot be awaited in a synchronous
     /// function, and a scope nobody reads would swallow the error the browser's uncaptured-error handler reports.
@@ -264,6 +267,7 @@ impl HeadlessDevice {
         values: &[T],
         access: GpuBufferAccess,
     ) -> Result<GpuBuffer<T>, Error> {
+        self.check_not_lost()?;
         assert_pod_matches_storage_layout::<T>();
         let usage = self.storage_usage(access);
         let size = u64::from(T::LAYOUT.stride).saturating_mul(values.len().max(1) as u64);

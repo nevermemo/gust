@@ -18,12 +18,20 @@ impl HeadlessDevice {
     /// count, storage buffer count and binding size) are checked at dispatch time. Use
     /// [`try_create_typed_buffer`](Self::try_create_typed_buffer) or
     /// [`create_zeroed_buffer`](Self::create_zeroed_buffer) for a request that may be too large.
+    ///
+    /// On a device whose loss is recorded ([`lost`](Self::lost)) it panics with the text of
+    /// [`Error::DeviceLost`] instead of wgpu's invalid-buffer panic; `try_create_typed_buffer` returns the error. With
+    /// empty `values` the panic is new: wgpu did not panic there before (an empty buffer made without initial data
+    /// only fails when it is used).
     pub fn create_typed_buffer<T: GpuPod>(
         &self,
         label: &str,
         values: &[T],
         access: GpuBufferAccess,
     ) -> GpuBuffer<T> {
+        if let Err(error) = self.check_not_lost() {
+            panic!("{error}");
+        }
         assert_pod_matches_storage_layout::<T>();
         let usage = self.storage_usage(access);
         let raw = if values.is_empty() {
@@ -144,6 +152,7 @@ impl HeadlessDevice {
         uniform: &GpuUniform<T>,
         value: &T,
     ) -> Result<(), Error> {
+        self.check_not_lost()?;
         if uniform.device_id != self.id {
             return Err(Error::ForeignPersistentBuffer);
         }
@@ -161,6 +170,7 @@ impl HeadlessDevice {
         buffer: &GpuBuffer<T>,
         values: &[T],
     ) -> Result<(), Error> {
+        self.check_not_lost()?;
         self.validate_buffer_device(buffer)?;
         if buffer.len != values.len() {
             return Err(Error::PersistentBufferLength {

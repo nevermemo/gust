@@ -97,6 +97,7 @@ impl HeadlessDevice {
         &self,
         buffer: &GpuBuffer<T>,
     ) -> Result<TypedReadback<T>, Error> {
+        self.check_not_lost()?;
         self.validate_buffer_device(buffer)?;
         if buffer.access != GpuBufferAccess::ReadWrite {
             return Err(Error::PersistentBufferNotReadable);
@@ -117,6 +118,7 @@ impl HeadlessDevice {
             return TypedReadback {
                 mapping: None,
                 element: PhantomData,
+                lost: self.lost.clone(),
             };
         }
 
@@ -145,6 +147,7 @@ impl HeadlessDevice {
         TypedReadback {
             mapping: Some(PendingMapping { readback, mapped }),
             element: PhantomData,
+            lost: self.lost.clone(),
         }
     }
 

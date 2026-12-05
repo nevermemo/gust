@@ -1,6 +1,7 @@
 use crate::Error;
 #[cfg(doc)]
 use crate::HeadlessDevice;
+use crate::LostSlot;
 use crate::debug::PendingDebug;
 use gust::JobStatus;
 use std::sync::Mutex;
@@ -68,6 +69,9 @@ pub struct WgpuJob<'device> {
     /// then `None`). Always `None` for the job of `submit_batch`, which reads its own.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) debug: Mutex<Option<PendingDebug<'device>>>,
+    /// The device's record of its loss, read when a wait or poll fails (`Error::DeviceLost`).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) lost: &'device LostSlot,
     /// Set by the `on_submitted_work_done` callback of this job's submission (`true` from the start for a job that
     /// submitted nothing). An `Arc<AtomicBool>` is `Send + Sync` and the callback must be `Send`; the field exists on
     /// `wasm32` only, so the auto traits of `WgpuJob` on native are what they were.
@@ -81,7 +85,11 @@ impl WgpuJob<'_> {
     /// On `wasm32` this reads the flag that `Queue::on_submitted_work_done` sets: `Pending` until the callback has
     /// run, then `Complete`; a job with no submission is `Complete`. A lost device also reads `Complete` there (the
     /// WebGPU specification runs the completion steps when the device is lost, and wgpu calls back when the promise
-    /// rejects), where native returns `Err(Error::Poll)`.
+    /// rejects), where native returns `Err`: [`Error::DeviceLost`] where GUST knows of the loss (a device it opened, or
+    /// an adopted one whose caller forwarded the loss with `HeadlessDevice::note_device_lost`), else `Err(Error::Poll)`.
+    /// Native reads the loss after one flushing poll, and only when this poll fails: a job whose submission finished
+    /// before the loss still reads `Complete` (the work is done, and saying so is true), so `status`, `wait_timeout`
+    /// and `wait` do not check the record first, unlike the calls that start new work.
     pub fn status(&self) -> Result<JobStatus, Error> {
         #[cfg(target_arch = "wasm32")]
         {
@@ -186,7 +194,7 @@ impl WgpuJob<'_> {
         }) {
             Ok(status) if status.wait_finished() => Ok(JobStatus::Complete),
             Ok(_) | Err(wgpu::PollError::Timeout) => Ok(JobStatus::Pending),
-            Err(error) => Err(Error::Poll(error.to_string())),
+            Err(error) => Err(self.lost.poll_error(self.device, &error)),
         }
     }
 }

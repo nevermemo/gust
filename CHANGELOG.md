@@ -32,7 +32,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   The two options and the two hidden helper macros `gust::__gust_import!` and `gust::__gust_refused!` (`#[doc(hidden)]`)
   are provisional. A module with neither option expands exactly as before: every golden, record and artifact is
   byte-identical.
-- Added (m14.g1inc, step 2b, D240; provisional, D344): a shared `lib` module is checked as the importers will read it.
+- Added (m14.g1inc, step 2b, D366, D240; provisional, D344): a shared `lib` module is checked as the importers will read it.
   GUST-E0773 refuses an attribute outside `doc`, the lint levels, `derive`, `repr`, `#[pad]` and `#[differentiable]`
   (`cfg` and `cfg_attr` included) and a `$` in a `lib` module; GUST-E0774 refuses an importer item with the name of a
   shared item, at the importer's item. A `#[pad]` struct of a `lib` module is padded and laid out for a constant buffer

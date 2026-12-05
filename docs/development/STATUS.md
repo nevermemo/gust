@@ -1,6 +1,6 @@
 # Current status
 
-## Active: roadmap M14 (its API surface landed, D337; group (3) in the owner's order, D345; M13 closed 2026-12-04 on the RTX 5090 plus lavapipe, D249, D341); M11 retired (D347)
+## Active: after M14 (M14 closed 2026-12-05 as landed, not stable, D358; M13 closed 2026-12-04, D249; both on the RTX 5090 plus lavapipe, D341); the owner's proxy queue of 2026-12-05 (ROADMAP); M11 retired (D347)
 
 Since 2026-11-22 (D226) everything is prerelease and no 0.1 or 0.2 release line is maintained; the dated records below
 that mention those lines are history. The `semver` CI job is retired until the first release (RELEASE.md).
@@ -27,7 +27,7 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   kernel).
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
-  `check-web` on the RTX 5090 (the M13 close ran `check-full --skip-web`, D249).
+  `check-web` on the RTX 5090 (the M13 and M14 closes ran `check-full --skip-web`, D249, D358).
 - Local spikes of 2026-12-04, each with its registered rule: autodiff, MLP inference (rule (b)), neuroevolution,
   the sort spike's three rounds (creation order rotated; the three-word pass), render interop (also the browser),
   and the walker step (two signals at 2^20: median at most 4.0 ms, p95 at most 8.0 ms, creation order rotated).

@@ -274,6 +274,10 @@ fn an_opened_device_destroyed_refuses_readback_buffers_and_encoding_without_a_pa
         device_lost(live.device.write_uniform(&uniform, &9u32)),
         gone
     );
+    assert_eq!(
+        device_lost(live.device.create_uniform("uniform2", &1u32).map(|_| ())),
+        gone
+    );
     let mut graph = StagedGraph::new();
     graph.dispatch(BufferDispatch::new(&ADD_ONE, N, &bindings), &[]);
     assert_eq!(
@@ -298,6 +302,65 @@ fn an_opened_device_destroyed_refuses_readback_buffers_and_encoding_without_a_pa
         })
         .expect("a text payload");
     assert_eq!(text, LOST_DESTROYED_TEXT);
+}
+
+/// Destroy and read back with NO poll in between: the loss is not recorded when the call starts, so the guard at the
+/// top passes. What the RTX 5090 shows (m14.devlost fix round): wgpu has already made the staging buffer invalid, so
+/// `map_async` panics inside wgpu (an uncaptured validation error) before GUST's poll or map handling runs. That is the
+/// documented residual gap, and this test pins it: the call must not hang, and it either panics with wgpu's
+/// invalid-buffer text or (a wgpu that records the loss earlier) returns `DeviceLost`; it must never return `Ok`.
+#[test]
+fn a_readback_right_after_destroy_without_a_flush_is_a_wgpu_panic_or_device_lost() {
+    let live = Live::new(common::device());
+    live.destroy();
+    assert!(
+        live.device.lost().is_none(),
+        "no poll since destroy, so the loss is not recorded"
+    );
+    let (device, dst) = (live.device.clone(), live.dst.clone());
+    let outcome = bounded("read_typed_buffer", move || {
+        catch_unwind(AssertUnwindSafe(|| device.read_typed_buffer(&dst))).map_err(|payload| {
+            payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| {
+                    payload
+                        .downcast_ref::<&str>()
+                        .map(|text| (*text).to_owned())
+                })
+                .unwrap_or_default()
+        })
+    });
+    match outcome {
+        Err(text) => {
+            println!("S2: read_typed_buffer without a flush panicked: {text}");
+            assert!(text.contains("is invalid"), "{text}");
+        }
+        Ok(read) => {
+            println!("S2: read_typed_buffer without a flush returned: {read:?}");
+            assert_eq!(device_lost(read), (Destroyed, String::new()));
+        }
+    }
+}
+
+/// A `poll_failed` site: `write_typed_buffer_timed` waits for its upload with `wait_for_submission`, whose failure on
+/// the lost device (no poll since `destroy`, so nothing is recorded when the call starts) becomes `DeviceLost`.
+#[test]
+fn a_timed_upload_right_after_destroy_without_a_flush_is_device_lost() {
+    let live = Live::new(common::device());
+    live.destroy();
+    assert!(
+        live.device.lost().is_none(),
+        "no poll since destroy, so the loss is not recorded"
+    );
+    let (device, dst) = (live.device.clone(), live.dst.clone());
+    let timed = bounded("write_typed_buffer_timed", move || {
+        device
+            .write_typed_buffer_timed(&dst, &[5u32; N as usize])
+            .map(|_timing| ())
+    });
+    println!("N3: write_typed_buffer_timed without a flush: {timed:?}");
+    assert_eq!(device_lost(timed), (Destroyed, String::new()));
 }
 
 #[test]

@@ -291,7 +291,7 @@ impl HeadlessDevice {
         self.wait_for_submission(submission.clone())?;
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|error| Error::Poll(error.to_string()))?;
+            .map_err(|error| self.poll_failed(&error))?;
         let gpu_elapsed = match (&profiler, total_passes) {
             (Some(profiler), 1..) => Some(self.read_timestamp_duration(profiler, submission)?),
             _ => None,

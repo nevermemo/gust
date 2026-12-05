@@ -70,6 +70,7 @@ impl HeadlessDevice {
         label: &str,
         values: &[T],
     ) -> Result<GpuBuffer<T>, Error> {
+        self.check_not_lost()?;
         if !crate::is_indirect_args_layout(T::LAYOUT) {
             return Err(Error::IndirectArgsLayout(T::LAYOUT.name));
         }
@@ -126,6 +127,7 @@ impl HeadlessDevice {
         label: &str,
         value: &T,
     ) -> Result<GpuUniform<T>, Error> {
+        self.check_not_lost()?;
         check_uniform_type::<T>()?;
         let raw = self.device.create_buffer_init(&BufferInitDescriptor {
             label: Some(label),

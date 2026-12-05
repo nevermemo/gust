@@ -25,7 +25,7 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   and dbuf, the 890M and browser halves of renderuse, bin1, fmt16 and adsupport, and the 890M halves of indenc,
   assertbatch and indlen (native only: `encode_dispatch_indirect` has no browser form and wasm32 refuses a debug
   kernel), the 890M and browser halves of devlost (D360; the browser half needs an adopted device's loss), and the
-  890M halves of drain (D361) and prepdbg (D363).
+  890M halves of drain (D361), prepdbg (D363) and g1inc step 2a (D364).
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
   `check-web` on the RTX 5090 (the M13 and M14 closes ran `check-full --skip-web`, D249, D358).
@@ -86,6 +86,7 @@ changed.
 | (no new item) error order of an indirect dispatch's binding check; text and meaning of `gust_wgpu::Error::IndirectBindingLength` | behaviour | D357 | 2026-12-05 | a binding without `independent_length` is refused first, whatever its length |
 | `gust_wgpu::Error::DeviceLost`, `gust_wgpu::DeviceLostInfo`, `gust_wgpu::HeadlessDevice::lost`, `gust_wgpu::HeadlessDevice::note_device_lost` | error variant, type, methods | D360 | 2026-12-05 | a lost device as a typed error; also changes existing calls on a lost device: `Error::DeviceLost` where `Error::Poll`, a silent `Ok` or a wgpu panic came before; `create_typed_buffer` panics with GUST's text |
 | `gust::FileLine`, `gust::SourceFiles`, `gust::KernelDescriptor::source_files`, `gust::KernelDescriptor::with_source_files` | types, methods | D362 | 2026-12-05 | a file index in the line table; export record schema 7 for a body from several files; unused by the macro until g1.inc |
+| `#[gpu_module(lib)]`, `#[gpu_module(include(crate::path))]`, hidden `gust::__gust_import!` and `gust::__gust_refused!`; GUST-E0771, GUST-E0772 | attribute options, hidden macros, diagnostics | D364 | 2026-12-05 | shared GPU modules within one crate, step 2a; E0773, E0774 and uniforms of shared structs follow in step 2b |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

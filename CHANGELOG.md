@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Added (m14.g1inc, step 2a, D240; provisional, D344): shared GPU modules within one crate. `#[gpu_module(lib)]` marks a
+- Added (m14.g1inc, step 2a, D364, D240; provisional, D344): shared GPU modules within one crate. `#[gpu_module(lib)]` marks a
   module of shared items with no kernel, and `#[gpu_module(include(crate::path::common))]` makes an importer module whose
   kernels use them: the Slang is made from both, the Rust output imports the shared items (`use ..::*;`) instead of
   repeating them, and the line table of an importer names the shared file (the `m14.g1map` table). One `include(..)` per

@@ -77,6 +77,15 @@ const SPLIT_SCHEMA: u64 = 5;
 /// whose parameters carry a `reach`, so every other record keeps its bytes.
 const REACH_SCHEMA: u64 = 6;
 
+/// The version of the `kernel.json` layout of a body whose line table names more than one Rust file (m14.g1map):
+/// schema 6's grammar (`reach` optional, `requires` and `variant` always present) plus `source.files`, the recorded path
+/// of each file with the body's own first, and a fourth number in each `source.lines` entry, the index of the line's
+/// file in `source.files`. Then `source.lines` is the whole table. A reader of schema 1 to 6 refuses it instead of
+/// reading a shared module's lines as the body's own file's. Written only for such a body, so every other record keeps
+/// its bytes. The name `debug_sites` is kept for a later site table of the debug tools (`sites` means the call sites of a
+/// `par_for!` record in the reader); no key is reserved for it here.
+const FILES_SCHEMA: u64 = 7;
+
 /// What the expansion reads from the process environment.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Environment {
@@ -762,6 +771,9 @@ pub(super) struct KernelRecord<'a> {
     /// The recorded source file (see `recorded_path`); empty when unknown, in which case the line table is empty too.
     pub file: &'a str,
     pub lines: &'a [LineRecord],
+    /// The recorded paths of the files `lines` names, the body's own first, when it names more than one; empty for
+    /// every body from one file. A record with some is schema 7 and its `lines` are the whole table.
+    pub files: &'a [String],
     /// The name of the kernel's shape when it is not `grid` (`None` for every kernel today). A record with a shape is
     /// schema 3 and carries the `shape` key; one without keeps the schema of its kind.
     pub shape: Option<&'a str>,
@@ -814,7 +826,12 @@ impl KernelRecord<'_> {
 
     fn write_json(&self, schema: u64, with_source: bool) -> String {
         let reaches = self.reach.is_some();
-        let schema = if reaches {
+        // Schema 7. A later site table of the debug tools is to be named `debug_sites` here, not `sites`, which is
+        // the reader's word for the call sites of a `par_for!` record; nothing is reserved for it yet.
+        let several_files = with_source && !self.files.is_empty();
+        let schema = if several_files {
+            FILES_SCHEMA
+        } else if reaches {
             REACH_SCHEMA
         } else if self.split_of.is_some() {
             SPLIT_SCHEMA
@@ -917,8 +934,8 @@ impl KernelRecord<'_> {
                 ),
             ));
             members.push(("variant", Json::string(variant.variant)));
-        } else if reaches {
-            // Schema 6 has both keys, empty for a plain body (as schema 5 does for a split).
+        } else if reaches || several_files {
+            // Schema 6 and 7 have both keys, empty for a plain body (as schema 5 does for a split).
             members.push(("requires", Json::Array(Vec::new())));
             members.push(("variant", Json::string("")));
         }
@@ -926,29 +943,40 @@ impl KernelRecord<'_> {
             members.push(("split_of", Json::string(owner)));
         }
         if with_source {
-            members.push((
-                "source",
-                Json::object(vec![
-                    ("file", Json::string(self.file)),
-                    ("lines", lines_json(self.lines)),
-                ]),
-            ));
+            let mut source = vec![
+                ("file", Json::string(self.file)),
+                ("lines", lines_json(self.lines, several_files)),
+            ];
+            if several_files {
+                source.push((
+                    "files",
+                    Json::Array(self.files.iter().map(|file| Json::string(file)).collect()),
+                ));
+            }
+            members.push(("source", Json::object(source)));
         }
         render(Json::object(members))
     }
 }
 
-/// A line table as JSON: one `[slang_start, slang_end, rust_line]` triple per record.
-fn lines_json(lines: &[LineRecord]) -> Json {
+/// A line table as JSON: one `[slang_start, slang_end, rust_line]` triple per record of the body's own file, or, with
+/// `with_files` (schema 7), one `[slang_start, slang_end, rust_line, file]` entry per record of the whole table.
+fn lines_json(lines: &[LineRecord], with_files: bool) -> Json {
     Json::Array(
         lines
             .iter()
+            // A table without a file list is one file's: a record of another file has nowhere to name it.
+            .filter(|line| with_files || line.file == 0)
             .map(|line| {
-                Json::Array(vec![
+                let mut entry = vec![
                     Json::Number(line.slang_start.into()),
                     Json::Number(line.slang_end.into()),
                     Json::Number(line.rust_line.into()),
-                ])
+                ];
+                if with_files {
+                    entry.push(Json::Number(line.file.into()));
+                }
+                Json::Array(entry)
             })
             .collect(),
     )
@@ -980,7 +1008,8 @@ impl SiteRecord<'_> {
             ("schema", Json::Number(SITE_SCHEMA)),
             ("key", Json::string(self.key)),
             ("file", Json::string(self.file)),
-            ("lines", lines_json(self.lines)),
+            // The sidecar of a call site names one file: a `par_for!` body cannot reach a shared module.
+            ("lines", lines_json(self.lines, false)),
         ]))
     }
 }

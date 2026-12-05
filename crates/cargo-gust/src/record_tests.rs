@@ -229,7 +229,7 @@ fn error_of(json: &str) -> String {
 fn malformed_records_are_refused_with_the_path_of_the_problem() {
     for (json, expected) in [
         (
-            broken("\"schema\": 1", "\"schema\": 7"),
+            broken("\"schema\": 1", "\"schema\": 8"),
             "unsupported schema",
         ),
         (broken("  \"schema\": 1,\n", ""), "record: missing `schema`"),
@@ -490,10 +490,10 @@ fn a_schema_2_record_that_names_a_source_is_refused() {
 }
 
 #[test]
-fn an_unknown_schema_is_refused_naming_the_six_this_tool_reads() {
-    let error = error_of(&broken("  \"schema\": 1,", "  \"schema\": 7,"));
+fn an_unknown_schema_is_refused_naming_the_seven_this_tool_reads() {
+    let error = error_of(&broken("  \"schema\": 1,", "  \"schema\": 8,"));
     assert!(
-        error.contains("unsupported schema") && error.contains("schemas 1, 2, 3, 4, 5 and 6"),
+        error.contains("unsupported schema") && error.contains("schemas 1, 2, 3, 4, 5, 6 and 7"),
         "{error}"
     );
 }
@@ -1759,6 +1759,172 @@ fn a_split_under_schema_6_copies_its_bodys_reach() {
     assert_eq!(
         record.parameters[1].reach.map(|reach| reach.read),
         Some(Reach::Any)
+    );
+}
+
+/// The schema 7 golden of `gust-macros` (a body from two Rust files; `a_record_over_two_files_is_schema_7_and_matches_the_golden` holds the
+/// writer to it), with the key of this crate's sample text, whose parameters it shares.
+fn files_record_json() -> String {
+    let golden = include_str!("../../gust-macros/tests/golden/sample.files.kernel.json")
+        .replace("\r\n", "\n");
+    let placeholder = "\"key\": \"0123456789abcdef\"";
+    assert!(golden.contains(placeholder));
+    golden.replacen(placeholder, &format!("\"key\": \"{SAMPLE_KEY}\""), 1)
+}
+
+#[test]
+fn a_schema_7_record_reads_its_file_table_and_rebuilds_the_descriptor_with_it() {
+    let (record, schema, sited) = Record::parse_any(&files_record_json(), SAMPLE_SLANG).unwrap();
+    assert_eq!((schema, sited), (7, false));
+    assert_eq!(record.file, "src/lib.rs");
+    // `lines` is the own file's, as under every other schema; the whole table is `file_table`.
+    assert_eq!(record.lines, [[3, 9, 12]]);
+    let table = record.file_table.as_ref().unwrap();
+    assert_eq!(table.files, ["src/lib.rs", "src/shared.rs"]);
+    assert_eq!(table.lines, [[3, 9, 12, 0], [5, 5, 14, 1]]);
+
+    let descriptor = record.descriptor();
+    assert_eq!(descriptor.source.file, "src/lib.rs");
+    assert_eq!(
+        descriptor.source.lines,
+        [LineSpan {
+            slang_start: 3,
+            slang_end: 9,
+            rust_line: 12
+        }]
+    );
+    let files = descriptor.source_files();
+    assert_eq!(files.files, ["src/lib.rs", "src/shared.rs"]);
+    assert_eq!(
+        files.lines,
+        [FileLine::new(3, 9, 0, 12), FileLine::new(5, 5, 1, 14)]
+    );
+    // A record of one file has no table, and its descriptor says so.
+    assert!(sample().file_table.is_none());
+    assert_eq!(*sample().descriptor().source_files(), SourceFiles::NONE);
+}
+
+#[test]
+fn a_schema_7_record_keeps_the_grammar_of_schema_6_reach_optional_and_shape_allowed() {
+    // `reach` is optional under 7 (it is required under 6).
+    let json = files_record_json().replacen(
+        "      \"name\": \"pairs\",\n",
+        &format!("      \"name\": \"pairs\",\n      \"reach\": {READS_ANY},\n"),
+        1,
+    );
+    let (record, _, _) = Record::parse_any(&json, SAMPLE_SLANG).unwrap();
+    assert_eq!(
+        record.parameters[1].reach.map(|reach| reach.read),
+        Some(Reach::Any)
+    );
+    let json = files_record_json().replacen(
+        "  \"requires\"",
+        "  \"shape\": \"pixel\",\n  \"requires\"",
+        1,
+    );
+    let (record, _, _) = Record::parse_any(&json, SAMPLE_SLANG).unwrap();
+    assert_eq!(record.shape, Shape::Pixel);
+}
+
+#[test]
+fn a_schema_7_record_that_breaks_its_file_table_is_refused() {
+    let cases = [
+        // One file is schema 1 to 6's business.
+        (
+            "\"files\": [\n      \"src/lib.rs\",\n      \"src/shared.rs\"\n    ]",
+            "\"files\": [\"src/lib.rs\"]",
+            "at least two files",
+        ),
+        (
+            "\"src/lib.rs\",\n      \"src/shared.rs\"",
+            "\"src/shared.rs\",\n      \"src/lib.rs\"",
+            "`files[0]` must be the record's own `file`",
+        ),
+        (
+            "\"src/lib.rs\",\n      \"src/shared.rs\"",
+            "\"src/lib.rs\",\n      \"src/lib.rs\"",
+            "listed twice",
+        ),
+        (
+            "\"src/lib.rs\",\n      \"src/shared.rs\"",
+            "\"src/lib.rs\",\n      \"\"",
+            "expected a non-empty path",
+        ),
+        (
+            "[5, 5, 14, 1]",
+            "[5, 5, 14, 2]",
+            "file 2 is not in `source.files`",
+        ),
+        (
+            "[5, 5, 14, 1]",
+            "[5, 5, 14]",
+            "expected [slang_start, slang_end, rust_line, file]",
+        ),
+        (
+            "[5, 5, 14, 1]",
+            "[5, 5, 14, \"1\"]",
+            "expected four numbers",
+        ),
+    ];
+    for (from, to, wanted) in cases {
+        let json = files_record_json();
+        assert!(json.contains(from), "{from}");
+        let error = Record::parse_any(&json.replacen(from, to, 1), SAMPLE_SLANG).unwrap_err();
+        assert!(error.contains(wanted), "{wanted}: {error}");
+    }
+    // `source.files` is a schema 7 key: an earlier number that carries one is malformed, not a plain record.
+    // (With a `reach`, which schema 6 requires, so the refusal is the `files` one.)
+    let json = files_record_json()
+        .replacen("\"schema\": 7", "\"schema\": 6", 1)
+        .replacen(
+            "      \"name\": \"pairs\",\n",
+            &format!("      \"name\": \"pairs\",\n      \"reach\": {READS_ANY},\n"),
+            1,
+        );
+    let error = Record::parse_any(&json, SAMPLE_SLANG).unwrap_err();
+    assert!(
+        error.contains("a schema 6 record has no `files`"),
+        "{error}"
+    );
+    // The same under schema 1, the plain record.
+    let own = "    \"file\": \"src/lib.rs\",\n";
+    assert!(SAMPLE_RECORD_JSON.contains(own));
+    let json = SAMPLE_RECORD_JSON.replacen(
+        own,
+        &format!("{own}    \"files\": [\"src/lib.rs\", \"src/shared.rs\"],\n"),
+        1,
+    );
+    let error = Record::parse_any(&json, SAMPLE_SLANG).unwrap_err();
+    assert!(
+        error.contains("a schema 1 record has no `files`"),
+        "{error}"
+    );
+    // An index above 16 bits is refused, not clamped.
+    let json = files_record_json().replacen("[5, 5, 14, 1]", "[5, 5, 14, 65536]", 1);
+    let error = Record::parse_any(&json, SAMPLE_SLANG).unwrap_err();
+    assert!(error.contains("is above 65535"), "{error}");
+    // And a schema 7 record without `files` is not one.
+    let without = "    \"files\": [\n      \"src/lib.rs\",\n      \"src/shared.rs\"\n    ],\n";
+    let json = files_record_json();
+    assert!(json.contains(without));
+    let error = Record::parse_any(&json.replacen(without, "", 1), SAMPLE_SLANG).unwrap_err();
+    assert!(error.contains("files"), "{error}");
+}
+
+#[test]
+fn a_reader_of_schemas_1_to_6_refuses_a_schema_7_record() {
+    let before = [
+        RECORD_SCHEMA,
+        SITE_RECORD_SCHEMA,
+        SHAPE_RECORD_SCHEMA,
+        VARIANT_RECORD_SCHEMA,
+        SPLIT_RECORD_SCHEMA,
+        REACH_RECORD_SCHEMA,
+    ];
+    let error = Record::parse_schemas(&files_record_json(), SAMPLE_SLANG, &before).unwrap_err();
+    assert!(
+        error.contains("unsupported schema") && error.contains("schemas 1, 2, 3, 4, 5 and 6"),
+        "{error}"
     );
 }
 

@@ -7,6 +7,18 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m14.g1map): the line table of a kernel body can name more than one Rust file, so a body that includes a shared
+  module can map its Slang lines to several files in compile diagnostics (`#line` directives of the compile copy, on the
+  compile and both reflection paths) and in the source map. The macro emits no second file yet: that comes with the
+  include slice (g1.inc), so today every body has one file and the new table is empty. New public items:
+  `gust::FileLine` (with `FileLine::new`), `gust::SourceFiles` (with `SourceFiles::new` and `SourceFiles::NONE`),
+  `KernelDescriptor::source_files` and `KernelDescriptor::with_source_files`; both types are `#[non_exhaustive]` and
+  every item is provisional (D344). `SourceOrigin`, `LineSpan` and every existing signature are unchanged, and `source`
+  of a multi-file body holds the own-file lines only. The export record is schema 7 for such a body (`source.files` and
+  a fourth number per line, read by `cargo gust`; schemas 1 to 6 are written exactly as before), and the source-map
+  sidecar stays schema 2 with an optional `rust_file` on a segment whose file differs. The `par_for!` call-site sidecars
+  (schema 2) stay single-file. Nothing changes for a body from one file: every golden, record and artifact is
+  byte-identical.
 - Changed (m14.indlen, D357): a binding of an indirect dispatch (`encode_dispatch_indirect` and the staged graph's
   `dispatch_indirect` and `run_indirect`) that is not bound with `independent_length()` is
   `Error::IndirectBindingLength` whatever the buffer's length, after the kernel checks and the binding count and

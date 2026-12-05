@@ -17,6 +17,8 @@ pub(super) struct BuiltBody {
     pub(super) entry_point: String,
     pub(super) slang_source: String,
     pub(super) source_origin: TokenStream,
+    /// The `.with_source_files(..)` call of a body from several Rust files, else nothing (m14.g1map).
+    pub(super) source_files: TokenStream,
     pub(super) artifacts: TokenStream,
     pub(super) strict_artifact: TokenStream,
     pub(super) export_error: TokenStream,
@@ -41,6 +43,8 @@ pub(super) struct SplitBody {
     pub(super) lines: Vec<crate::slang::LineRecord>,
     /// The `SourceOrigin` of the variant's own text, whose lines are one or two further down than the base's.
     pub(super) origin: TokenStream,
+    /// The variant's own table over every file it names (m14.g1map).
+    pub(super) table: Option<FileTable>,
     /// The binding of the hidden uniform: the first one after the kernel's own.
     pub(super) binding: u32,
 }
@@ -339,7 +343,25 @@ fn expand_kernels(
         let shape = stage.shape();
         let shape_path = shape_tokens(shape);
         let reported = reported_file(original_kernel, environment);
-        let source_origin = source_origin(reported.as_deref(), manifest_dir, &emitted.lines);
+        // The table over every file the body names (m14.g1map); `Some` with one file for every body today.
+        let table = reported.as_deref().and_then(|reported| {
+            file_table(
+                reported,
+                manifest_dir.and_then(Path::to_str),
+                &emitted.files,
+                &emitted.lines,
+            )
+        });
+        // `source` holds the lines of the own file: by recorded path, so a shared file that records as the body's own
+        // path counts as it (the table's numbering), and with no table (an unknown origin) there is none.
+        let source_origin = source_origin(
+            reported.as_deref(),
+            manifest_dir,
+            table
+                .as_ref()
+                .map_or(&emitted.lines[..], |table| &table.lines[..]),
+        );
+        let source_files = source_files_chain(table.as_ref());
         let slang_source = emitted.source;
         // The `GUST_DEBUG=1` build of a kernel with a `gpu_assert!` (m14.g3a1): its Slang declares one more buffer after
         // the kernel's own bindings, and the descriptor says so. The export record has no schema for it yet, so export
@@ -408,8 +430,23 @@ fn expand_kernels(
             );
             let key = artifact::content_key(&entry_point, &variant.source);
             let lookup = find_artifact(&key);
+            let split_table = reported.as_deref().and_then(|reported| {
+                file_table(
+                    reported,
+                    manifest_dir.and_then(Path::to_str),
+                    &variant.files,
+                    &variant.lines,
+                )
+            });
             Some(SplitBody {
-                origin: self::source_origin(reported.as_deref(), manifest_dir, &variant.lines),
+                origin: self::source_origin(
+                    reported.as_deref(),
+                    manifest_dir,
+                    split_table
+                        .as_ref()
+                        .map_or(&variant.lines[..], |table| &table.lines[..]),
+                ),
+                table: split_table,
                 key,
                 lookup,
                 lines: variant.lines,
@@ -466,6 +503,9 @@ fn expand_kernels(
                 } else {
                     None
                 };
+                // A body from several files writes the whole table and the file list (schema 7); every other body
+                // writes the lines it always did.
+                let multi = table.as_ref().filter(|table| table.files.len() > 1);
                 let record = artifact::KernelRecord {
                     key: &key,
                     module: &module_name,
@@ -474,7 +514,14 @@ fn expand_kernels(
                     workgroup_size,
                     parameters: &parameters,
                     file: file.as_deref().unwrap_or_default(),
-                    lines: if file.is_some() { &emitted.lines } else { &[] },
+                    // The table's lines (renumbered, files with no safe path dropped) whenever there is a table, so the
+                    // record's own-file lines are the descriptor's `source`.
+                    lines: match table.as_ref() {
+                        Some(table) => table.lines.as_slice(),
+                        None if file.is_some() => emitted.lines.as_slice(),
+                        None => &[],
+                    },
+                    files: multi.map_or(&[][..], |table| table.files.as_slice()),
                     shape: record_shape(shape),
                     variant: variant_record,
                     split_of: None,
@@ -509,15 +556,17 @@ fn expand_kernels(
                     let mut split_parameters = parameters.clone();
                     split_parameters.push(artifact::launch_base_parameter(split.binding));
                     let split_file = origin_file(reported.as_deref(), manifest_dir, &split.lines);
+                    let split_multi = split.table.as_ref().filter(|table| table.files.len() > 1);
                     let split_record = artifact::KernelRecord {
                         key: &split.key,
                         parameters: &split_parameters,
                         file: split_file.as_deref().unwrap_or_default(),
-                        lines: if split_file.is_some() {
-                            &split.lines
-                        } else {
-                            &[]
+                        lines: match split.table.as_ref() {
+                            Some(table) => table.lines.as_slice(),
+                            None if split_file.is_some() => split.lines.as_slice(),
+                            None => &[],
                         },
+                        files: split_multi.map_or(&[][..], |table| table.files.as_slice()),
                         // A schema 5 record always names the body's `requires` and `variant`: none, for a plain body.
                         variant: Some(variant_record.unwrap_or(artifact::VariantRecord {
                             requires: &[],
@@ -550,6 +599,7 @@ fn expand_kernels(
             entry_point,
             slang_source,
             source_origin,
+            source_files,
             artifacts,
             strict_artifact,
             export_error,
@@ -651,6 +701,7 @@ fn expand_kernels(
             entry_point,
             slang_source,
             source_origin,
+            source_files,
             artifacts,
             strict_artifact,
             ..
@@ -709,15 +760,15 @@ fn expand_kernels(
                     binding,
                     key: split_key,
                     lookup: split_lookup,
+                    table: split_table,
                     ..
                 } = split;
+                let split_files = source_files_chain(split_table.as_ref());
                 // The variant's own artifact pair when the crate holds it, else none: a host compiles the variant at
                 // run time, or refuses the launch (D208, D209).
                 let split_artifacts = artifact::artifact_tokens(split_key, split_lookup);
-                let item = quote! {
-                    #[doc(hidden)]
-                    #[allow(non_upper_case_globals)]
-                    const #split_ident: ::gust::KernelDescriptor = ::gust::__gust_descriptor! {
+                let split_value = quote! {
+                    ::gust::__gust_descriptor! {
                         module: #module_name,
                         name: stringify!(#name),
                         entry_point: #entry_point,
@@ -735,7 +786,17 @@ fn expand_kernels(
                         requires: &[#(#requires),*],
                         target: #target_path,
                         split: ::core::option::Option::None,
-                    };
+                    }
+                };
+                let split_value = if split_files.is_empty() {
+                    split_value
+                } else {
+                    quote!((#split_value) #split_files)
+                };
+                let item = quote! {
+                    #[doc(hidden)]
+                    #[allow(non_upper_case_globals)]
+                    const #split_ident: ::gust::KernelDescriptor = #split_value;
                 };
                 (item, quote!(::core::option::Option::Some(&#split_ident)))
             }
@@ -816,6 +877,11 @@ fn expand_kernels(
             descriptor_value
         } else {
             quote!((#descriptor_value) #debug_chain)
+        };
+        let descriptor_value = if source_files.is_empty() {
+            descriptor_value
+        } else {
+            quote!((#descriptor_value) #source_files)
         };
         generated.push(quote! {
             #params_item

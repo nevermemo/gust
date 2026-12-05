@@ -25,7 +25,9 @@ use std::{
 
 #[cfg(feature = "slang-runtime")]
 use crate::Shape;
-use crate::{KernelDescriptor, SourceOrigin};
+#[cfg(all(test, feature = "slang-runtime"))]
+use crate::SourceOrigin;
+use crate::{KernelDescriptor, descriptor::LineOrigin};
 #[cfg(feature = "slang-runtime")]
 use source_map::{SourceMap, SourceMapSegment};
 
@@ -293,7 +295,7 @@ pub fn compile(kernel: &KernelDescriptor, target: Target) -> Result<Vec<u8>, Err
     compile_with_origin(
         kernel.slang_source,
         kernel.entry_point,
-        &kernel.source,
+        kernel.into(),
         kernel.shape,
         target,
     )
@@ -443,14 +445,14 @@ pub fn compile_source_as(
     shape: Shape,
     target: Target,
 ) -> Result<Vec<u8>, Error> {
-    compile_with_origin(source, entry, &SourceOrigin::UNKNOWN, shape, target)
+    compile_with_origin(source, entry, LineOrigin::unknown(), shape, target)
 }
 
 #[cfg(feature = "slang-runtime")]
 fn compile_with_origin(
     source: &str,
     entry: &str,
-    origin: &SourceOrigin,
+    origin: LineOrigin<'_>,
     shape: Shape,
     target: Target,
 ) -> Result<Vec<u8>, Error> {
@@ -465,11 +467,11 @@ fn compile_with_origin(
 }
 
 #[cfg(feature = "slang-runtime")]
-fn compile_in_directory(
+fn compile_in_directory<'a>(
     directory: TemporaryDirectory,
     source: &str,
     entry: &str,
-    origin: &SourceOrigin,
+    origin: impl Into<LineOrigin<'a>>,
     shape: Shape,
     target: Target,
 ) -> Result<Vec<u8>, Error> {
@@ -507,11 +509,11 @@ fn slangc_command(
 
 #[cfg(feature = "slang-runtime")]
 /// Compile inside `directory`, which the caller owns and removes.
-fn compile_at(
+fn compile_at<'a>(
     directory: &Path,
     source: &str,
     entry: &str,
-    origin: &SourceOrigin,
+    origin: impl Into<LineOrigin<'a>>,
     shape: Shape,
     target: Target,
 ) -> Result<Vec<u8>, Error> {
@@ -529,15 +531,16 @@ fn compile_at(
 /// [`compile_at`] with the environment that names the `slangc` given, so a test proves the compile asks for the pinned
 /// one ([`pinned_slangc_in`]) before it launches anything.
 #[cfg(feature = "slang-runtime")]
-fn compile_at_in(
+fn compile_at_in<'a>(
     env: &crate::toolchain::Env,
     directory: &Path,
     source: &str,
     entry: &str,
-    origin: &SourceOrigin,
+    origin: impl Into<LineOrigin<'a>>,
     shape: Shape,
     target: Target,
 ) -> Result<Vec<u8>, Error> {
+    let origin: LineOrigin<'_> = origin.into();
     let source_path = directory.join(KERNEL_FILE);
     let map_path = directory.join("kernel.map.json");
     let output_path = directory.join(format!("kernel.{}", target.extension()));
@@ -627,6 +630,9 @@ fn directive_file_is_usable(file: &str) -> bool {
 /// Slang coordinates and the construct lookup of DX19 keeps working for it.
 /// Lines before the first mapping are copied untouched.
 ///
+/// A body that came from several files (`SourceFiles`) names the file of each line in its directive; a line whose
+/// file cannot sit in a directive is left unattributed.
+///
 /// Directives also land inside struct and helper bodies, because those lines are
 /// attributed too (a field line carries its struct's line). A directive is not a
 /// token, so this changes no meaning for the source the emitter produces
@@ -647,8 +653,9 @@ fn directive_file_is_usable(file: &str) -> bool {
         reason = "only the run-time bridge and a unit test of `artifact` call it"
     )
 )]
-pub(crate) fn compile_copy(source: &str, origin: &SourceOrigin) -> String {
-    if origin.lines.is_empty() || !directive_file_is_usable(origin.file) {
+pub(crate) fn compile_copy<'a>(source: &str, origin: impl Into<LineOrigin<'a>>) -> String {
+    let origin: LineOrigin<'_> = origin.into();
+    if origin.is_unmapped() {
         return source.to_owned();
     }
     let mut copy = String::with_capacity(source.len() + source.len() / 4);
@@ -659,9 +666,13 @@ pub(crate) fn compile_copy(source: &str, origin: &SourceOrigin) -> String {
             continue;
         };
         // A record for Rust line 0 is malformed (lines are 1-based): unattributed.
-        match origin.rust_line_at(number).filter(|line| *line > 0) {
-            Some(rust_line) => {
-                copy.push_str(&format!("#line {rust_line} \"{}\"\n", origin.file));
+        // A file that cannot sit in a directive gives its lines no directive (all of them, for a body from one file).
+        match origin
+            .location_at(number)
+            .filter(|(file, line)| *line > 0 && directive_file_is_usable(file))
+        {
+            Some((file, rust_line)) => {
+                copy.push_str(&format!("#line {rust_line} \"{file}\"\n"));
                 previous_attributed = true;
             }
             None => {
@@ -681,10 +692,10 @@ pub(crate) fn compile_copy(source: &str, origin: &SourceOrigin) -> String {
 /// that differs from `source`, the clean text beside it as `kernel.export.slang`,
 /// so the directory still shows the readable artifact. Returns the copy; it
 /// carries `#line` directives exactly when it differs from `source`.
-pub(crate) fn write_compile_inputs(
+pub(crate) fn write_compile_inputs<'a>(
     directory: &Path,
     source: &str,
-    origin: &SourceOrigin,
+    origin: impl Into<LineOrigin<'a>>,
 ) -> Result<String, std::io::Error> {
     let copy = compile_copy(source, origin);
     fs::write(directory.join(KERNEL_FILE), &copy)?;
@@ -699,12 +710,13 @@ pub(crate) fn write_compile_inputs(
 /// location when the descriptor carries a line table, to a Slang failure.
 /// Shared by every path that compiles a kernel, so none reports less than the
 /// others. A diagnostic with no usable error location is returned unchanged.
-pub(crate) fn annotate_diagnostics(
-    origin: &SourceOrigin,
+pub(crate) fn annotate_diagnostics<'a>(
+    origin: impl Into<LineOrigin<'a>>,
     slang_source: &str,
     source_map: &SourceMap,
     diagnostics: &str,
 ) -> String {
+    let origin: LineOrigin<'_> = origin.into();
     let located = locate(origin, slang_source, source_map, diagnostics);
     // The macro renames the few user names that slangc cannot take as `__gust_r_<name>` (M6 plan 2.5). The location
     // above was found on the original text. naga and wgpu messages are not touched: they name slangc's mangled
@@ -716,11 +728,8 @@ pub(crate) fn annotate_diagnostics(
             segment.kernel, segment.construct, segment.ordinal
         ));
     }
-    if let Some(rust_line) = located.rust_line {
-        annotated.push_str(&format!(
-            "\noriginating Rust source: {}:{rust_line}",
-            origin.file
-        ));
+    if let Some((file, rust_line)) = located.rust_source {
+        annotated.push_str(&format!("\noriginating Rust source: {file}:{rust_line}"));
     }
     if located.rust_location {
         annotated.push_str("\n(column is in the generated Slang)");
@@ -767,9 +776,9 @@ fn strip_rename_prefix(text: &str) -> String {
 struct Located {
     /// The construct segment of the failing Slang line, if it has one.
     segment: Option<SourceMapSegment>,
-    /// The Rust line, independent of the segment: a helper or struct above the
+    /// The Rust file and line, independent of the segment: a helper or struct above the
     /// first `// @rust kernel:` marker has a line record but no construct.
-    rust_line: Option<u32>,
+    rust_source: Option<(&'static str, u32)>,
     /// The compiler printed the Rust location itself (a `#line` directive took
     /// effect), so its column is a Slang column.
     rust_location: bool,
@@ -777,49 +786,42 @@ struct Located {
 
 #[cfg(feature = "slang-runtime")]
 fn locate(
-    origin: &SourceOrigin,
+    origin: LineOrigin<'_>,
     slang_source: &str,
     source_map: &SourceMap,
     diagnostics: &str,
 ) -> Located {
     let none = Located {
         segment: None,
-        rust_line: None,
+        rust_source: None,
         rust_location: false,
     };
     let line_count = slang_source.lines().count();
-    match parse_diagnostic_location(diagnostics, origin.file) {
-        Some(DiagnosticLocation::Slang(line)) if line <= line_count => Located {
+    match parse_diagnostic_location_in(diagnostics, origin.files()) {
+        Some((DiagnosticLocation::Slang(line), _)) if line <= line_count => Located {
             segment: source_map.origin_at(line),
-            rust_line: u32::try_from(line)
+            rust_source: u32::try_from(line)
                 .ok()
-                .and_then(|line| origin.rust_line_at(line))
-                .filter(|_| !origin.file.is_empty()),
+                .and_then(|line| origin.location_at(line))
+                .filter(|(file, _)| !file.is_empty()),
             rust_location: false,
         },
-        Some(DiagnosticLocation::Rust(rust_line)) => Located {
-            // Many Slang lines can come from one Rust line; the lowest is the
-            // outermost construct that starts on it, deterministically.
-            segment: first_slang_line_of(origin, rust_line)
-                .map(|line| usize::try_from(line).unwrap_or(usize::MAX))
-                .filter(|line| *line <= line_count)
-                .and_then(|line| source_map.origin_at(line)),
-            rust_line: Some(rust_line),
-            rust_location: true,
-        },
+        Some((DiagnosticLocation::Rust(rust_line), index)) => {
+            let file = origin.files().get(index).copied().unwrap_or_default();
+            Located {
+                // Many Slang lines can come from one Rust line; the lowest is the
+                // outermost construct that starts on it, deterministically.
+                segment: origin
+                    .first_slang_line_of(file, rust_line)
+                    .map(|line| usize::try_from(line).unwrap_or(usize::MAX))
+                    .filter(|line| *line <= line_count)
+                    .and_then(|line| source_map.origin_at(line)),
+                rust_source: Some((file, rust_line)),
+                rust_location: true,
+            }
+        }
         _ => none,
     }
-}
-
-#[cfg(feature = "slang-runtime")]
-/// The lowest Slang line of any record generated from `rust_line`.
-fn first_slang_line_of(origin: &SourceOrigin, rust_line: u32) -> Option<u32> {
-    origin
-        .lines
-        .iter()
-        .filter(|span| span.rust_line == rust_line)
-        .map(|span| span.slang_start)
-        .min()
 }
 
 #[cfg(feature = "slang-runtime")]
@@ -827,7 +829,7 @@ fn first_slang_line_of(origin: &SourceOrigin, rust_line: u32) -> Option<u32> {
 /// map, such as the reflection helper path.
 pub(crate) fn annotate_kernel_diagnostics(kernel: &KernelDescriptor, diagnostics: &str) -> String {
     let map = SourceMap::from_slang(kernel.slang_source);
-    annotate_diagnostics(&kernel.source, kernel.slang_source, &map, diagnostics)
+    annotate_diagnostics(kernel, kernel.slang_source, &map, diagnostics)
 }
 
 /// Map a `slangc` diagnostic to a generated construct segment. The sidecar
@@ -838,13 +840,13 @@ pub(crate) fn annotate_kernel_diagnostics(kernel: &KernelDescriptor, diagnostics
 /// the Rust file (a `#line` directive took effect) maps through the lowest Slang
 /// line generated from that Rust line.
 #[cfg(test)]
-fn map_slang_diagnostic(
+fn map_slang_diagnostic<'a>(
     source_map: &SourceMap,
-    origin: &SourceOrigin,
+    origin: impl Into<LineOrigin<'a>>,
     slang_source: &str,
     diagnostic: &str,
 ) -> Option<SourceMapSegment> {
-    locate(origin, slang_source, source_map, diagnostic).segment
+    locate(origin.into(), slang_source, source_map, diagnostic).segment
 }
 
 #[cfg(feature = "slang-runtime")]
@@ -858,29 +860,49 @@ enum DiagnosticLocation {
 }
 
 #[cfg(feature = "slang-runtime")]
-/// Whether `path` names the compile copy or the kernel's Rust file. The Rust file
-/// must match `rust_file` exactly: the compiler echoes the directive's string
-/// verbatim, and the directive only ever holds `/` separators. Any other file
+/// Whether `path` names the compile copy or one of the kernel's Rust files. A Rust
+/// file must match one of `rust_files` exactly: the compiler echoes the directive's
+/// string verbatim, and the directive only ever holds `/` separators. The index of
+/// the match is returned with it (0 for a Slang location). Any other file
 /// stays unattributed. The same eligibility guard as injection applies
 /// ([`directive_file_is_usable`]): a recorded file that gets no directives, such as
 /// one named `kernel.slang`, can never be the origin of a location, so its name
 /// cannot turn a Slang location into a Rust one.
-fn classify_location(path: &str, line: usize, rust_file: &str) -> Option<DiagnosticLocation> {
-    if directive_file_is_usable(rust_file) && path == rust_file {
-        u32::try_from(line).ok().map(DiagnosticLocation::Rust)
+fn classify_location(
+    path: &str,
+    line: usize,
+    rust_files: &[&str],
+) -> Option<(DiagnosticLocation, usize)> {
+    if let Some(index) = rust_files
+        .iter()
+        .position(|file| directive_file_is_usable(file) && path == *file)
+    {
+        u32::try_from(line)
+            .ok()
+            .map(|line| (DiagnosticLocation::Rust(line), index))
     } else if path.rsplit(['/', '\\']).next()? == KERNEL_FILE {
-        Some(DiagnosticLocation::Slang(line))
+        Some((DiagnosticLocation::Slang(line), 0))
     } else {
         None
     }
 }
 
+#[cfg(all(test, feature = "slang-runtime"))]
+/// [`parse_diagnostic_location_in`] for a body from one file.
+fn parse_diagnostic_location(diagnostic: &str, rust_file: &str) -> Option<DiagnosticLocation> {
+    parse_diagnostic_location_in(diagnostic, &[rust_file]).map(|(location, _)| location)
+}
+
 #[cfg(feature = "slang-runtime")]
 /// Select an error in this compilation unit, not an earlier warning or a filename
 /// that merely ends with `kernel.slang`. Both `(line)` and `(line,column)` occur
-/// in compiler diagnostics. A location in `rust_file` (empty for none) is a Rust
-/// location. Unrecognized locations remain unmapped.
-fn parse_diagnostic_location(diagnostic: &str, rust_file: &str) -> Option<DiagnosticLocation> {
+/// in compiler diagnostics. A location in one of `rust_files` (empty for none) is a
+/// Rust location, and the index of that file comes with it. Unrecognized locations
+/// remain unmapped.
+fn parse_diagnostic_location_in(
+    diagnostic: &str,
+    rust_files: &[&str],
+) -> Option<(DiagnosticLocation, usize)> {
     let mut error_header = false;
     diagnostic.lines().find_map(|diagnostic| {
         let diagnostic = diagnostic.trim();
@@ -898,7 +920,7 @@ fn parse_diagnostic_location(diagnostic: &str, rust_file: &str) -> Option<Diagno
             let (path_line, column) = location.rsplit_once(':')?;
             let (path, line) = path_line.rsplit_once(':')?;
             positive_coordinate(column)?;
-            return classify_location(path, positive_coordinate(line)?, rust_file);
+            return classify_location(path, positive_coordinate(line)?, rust_files);
         }
         let (location, message) = diagnostic.trim().split_once("):")?;
         let message = message.trim_start();
@@ -915,7 +937,7 @@ fn parse_diagnostic_location(diagnostic: &str, rust_file: &str) -> Option<Diagno
         if coordinates.next().is_some() {
             return None;
         }
-        classify_location(path, line, rust_file)
+        classify_location(path, line, rust_files)
     })
 }
 

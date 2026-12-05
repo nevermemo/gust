@@ -197,8 +197,9 @@ of call sites, so its record is schema 2 and has no `source`: equal bodies write
 record bytes (`write_once` makes the second write a no-op). Each call site writes a
 sidecar `<key>.<site16>.site.json` (`schema` 2, `key`, `file`, `lines`), where `site16`
 is FNV-1a 64 over the relative file, a zero byte and the decimal line of the call.
-`cargo gust` reads schemas 1 to 6 (schema 3 adds a pixel shape, schema 4 a capability variant, schema 5 the split of a
-grid body, schema 6 the `reach` of a batch stage's buffers: below); the
+`cargo gust` reads schemas 1 to 7 (schema 3 adds a pixel shape, schema 4 a capability variant, schema 5 the split of a
+grid body, schema 6 the `reach` of a batch stage's buffers: below; schema 7 the file table of a body from several Rust
+files, provisional, m14.g1map: `source.files` and a fourth number per line, written only for such a body); the
 record keeps every call site, sorted by file and first line, and the
 `SourceOrigin` of a schema 2 kernel is the first one's. A `.site.json` next to a schema 1 record, a schema 2
 record without one, and a sidecar of another key are errors.
@@ -367,7 +368,7 @@ in export mode). Record schema 5 is schema 4's grammar plus a required `split_of
 record always has `requires` and `variant`, empty for a plain body); manifest schema 4 is schema 3's grammar plus an
 optional `split_of` on the split's entry, written exactly when some entry has one, so a crate with no grid GPU kernel
 keeps the bytes it had. The split's entry has the body's module, name and entry point and no `variants` list, a body
-has at most one split, and the variant checks and lists ignore split entries. `cargo gust` reads record schemas 1 to 6
+has at most one split, and the variant checks and lists ignore split entries. `cargo gust` reads record schemas 1 to 7
 and manifest schemas 1 to 4; `split_of` under an older schema is refused (an unknown key in a manifest). The host runs a
 `split` only when it has the macro's shape (`split_variant_matches`: the kernel's parameters and then the hidden
 uniform, the same entry point and workgroup size, no variant of its own, no artifact or WGSL artifacts only) and the
@@ -524,7 +525,7 @@ byte for byte. A reader of schemas 1 and 2 refuses a schema 3 record, and a `sha
 capability (one `{key, requires, variant}` item per body, sorted by key); it is written exactly when some entry has
 `variants`, so a crate without variants keeps the bytes it had, and a reader of schemas 1 and 2 refuses it. The record
 of a body is schema 4 (below), the record of a split is schema 5 and its manifest entry makes the manifest schema 4
-(`split_of`: see the split variant above), and `cargo gust` reads record schemas 1 to 6 and manifest schemas 1 to 4.
+(`split_of`: see the split variant above), and `cargo gust` reads record schemas 1 to 7 and manifest schemas 1 to 4.
 
 Fusion reach and `cargo gust fusion` (m14.pfsibS). The macro has a pure, syntactic analysis of a `gpu_batch!` block
 (`gust-macros/src/fusion.rs`): per stage and per buffer it reads whether the body reaches the buffer not at all
@@ -906,7 +907,9 @@ compiler's own error location is the Rust file and line, and the bridge appends
 Slang. Lines without a Rust origin return to `kernel.slang` coordinates. The copy is
 used by `slang::compile*` and by both reflection paths; the exported `.slang`
 (`write_source`, `KernelDescriptor::slang_source`) never contains a directive. A
-descriptor without a table compiles the clean text as before.
+descriptor without a table compiles the clean text as before. A descriptor whose body came from several Rust files
+(`KernelDescriptor::source_files`, provisional) names each line's own file in its directive, and a line whose file cannot
+appear in a directive gets none (it stays in `kernel.slang` coordinates).
 
 ## Benchmarks, gallery and guide
 

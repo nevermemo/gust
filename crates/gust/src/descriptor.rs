@@ -161,6 +161,9 @@ pub struct KernelDescriptor {
     /// other kernel and for every descriptor built by hand ([`KernelDescriptor::new`]). The derived
     /// `PartialEq`/`Eq` compare it.
     pub debug: Option<&'static crate::debug::DebugInfo>,
+    /// The line table of a body whose Slang came from more than one Rust file (provisional, D344), or
+    /// [`SourceFiles::NONE`]. Read it with [`source_files`](Self::source_files). The derived `PartialEq`/`Eq` compare it.
+    pub(crate) source_files: SourceFiles,
 }
 
 /// The name of the hidden uniform of a split variant ([`KernelDescriptor::split`]), as its parameter descriptor and its
@@ -403,6 +406,202 @@ pub struct LineSpan {
     pub rust_line: u32,
 }
 
+/// An inclusive, 1-based Slang line range generated from one Rust line of one of several files (provisional, D344).
+/// [`LineSpan`] with a file: `file` indexes [`SourceFiles::files`].
+///
+/// The struct is `#[non_exhaustive]`: build one with [`FileLine::new`].
+///
+/// ```
+/// use gust::FileLine;
+///
+/// let line = FileLine::new(3, 4, 1, 17);
+/// assert_eq!((line.slang_start, line.slang_end, line.file, line.rust_line), (3, 4, 1, 17));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FileLine {
+    /// The first Slang line of the range.
+    pub slang_start: u32,
+    /// The last Slang line of the range (inclusive).
+    pub slang_end: u32,
+    /// The index into [`SourceFiles::files`] of the Rust file that those Slang lines were generated from.
+    pub file: u16,
+    /// The 1-based Rust line, in that file.
+    pub rust_line: u32,
+}
+
+impl FileLine {
+    /// A range of Slang lines `slang_start..=slang_end` generated from line `rust_line` of file number `file`.
+    pub const fn new(slang_start: u32, slang_end: u32, file: u16, rust_line: u32) -> Self {
+        Self {
+            slang_start,
+            slang_end,
+            file,
+            rust_line,
+        }
+    }
+}
+
+/// The line table of a body whose Slang came from more than one Rust file, such as a kernel that includes a shared
+/// module (provisional, D344). It is reached through [`KernelDescriptor::source_files`]; [`SourceOrigin`] and
+/// [`LineSpan`] keep their shape and meaning.
+///
+/// When `lines` is empty ([`SourceFiles::NONE`], every descriptor of a body from one file) the table is
+/// [`KernelDescriptor::source`] alone. When it has lines it is the complete table, outer construct first, so the
+/// innermost record containing a Slang line is the last match, as for [`SourceOrigin::lines`]; `files[0]` is the body's
+/// own file, equal to `source.file`, and `source` holds only the lines of that file, so a reader that does not know
+/// this type sees a true but partial map and never a wrong file.
+/// Like `source` it is diagnostic metadata only: it never affects the emitted Slang, the pipeline cache identity or
+/// the runtime ABI.
+///
+/// The struct is `#[non_exhaustive]`: build one with [`SourceFiles::new`].
+///
+/// ```
+/// use gust::{FileLine, KernelDescriptor, SourceFiles, SourceOrigin};
+///
+/// const FILES: SourceFiles = SourceFiles::new(
+///     &["src/kernels.rs", "src/shared.rs"],
+///     &[FileLine::new(1, 2, 1, 9), FileLine::new(3, 4, 0, 20)],
+/// );
+/// const RUN: KernelDescriptor = KernelDescriptor::new("demo", "run", "gpu_demo_run", [64, 1, 1], &[], "// slang")
+///     .with_source_files(FILES);
+/// assert_eq!(RUN.source_files().files[1], "src/shared.rs");
+/// // A descriptor from one file has no table of this kind, and its `source` is untouched.
+/// const PLAIN: KernelDescriptor = KernelDescriptor::new("demo", "run", "gpu_demo_run", [64, 1, 1], &[], "// slang");
+/// assert_eq!(*PLAIN.source_files(), SourceFiles::NONE);
+/// assert_eq!(PLAIN.source, SourceOrigin::UNKNOWN);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SourceFiles {
+    /// The Rust files; index 0 is the body's own file. The `#[gpu_module]` macro writes only relative, `/`-separated
+    /// paths that are safe in a `#line` directive. A descriptor built by hand or read from an export record is not
+    /// checked beyond that (the reader of a record refuses only an empty path), so the compile copy leaves a line
+    /// unattributed when its file cannot appear in a directive (see [`SourceOrigin::file`]).
+    pub files: &'static [&'static str],
+    /// The complete line table, or empty when the body came from one file.
+    pub lines: &'static [FileLine],
+}
+
+impl SourceFiles {
+    /// No table over several files: the body's origin is [`KernelDescriptor::source`] alone.
+    pub const NONE: Self = Self {
+        files: &[],
+        lines: &[],
+    };
+
+    /// A table of `lines` over `files`.
+    pub const fn new(files: &'static [&'static str], lines: &'static [FileLine]) -> Self {
+        Self { files, lines }
+    }
+}
+
+/// What a reader of the line table of a kernel sees: its [`SourceOrigin`] and, when the body came from several files,
+/// its [`SourceFiles`]. The one place that decides which of the two answers.
+#[derive(Clone, Copy)]
+pub(crate) struct LineOrigin<'a> {
+    origin: &'a SourceOrigin,
+    files: &'a SourceFiles,
+}
+
+/// A bare [`SourceOrigin`] is a line origin only in tests. Everywhere a kernel descriptor exists the origin must be built
+/// from the descriptor (`LineOrigin::from(kernel)`), so a body from several files is never read through its own file's
+/// lines alone by a slip; with no descriptor, [`LineOrigin::unknown`] is the origin.
+#[cfg(test)]
+impl<'a> From<&'a SourceOrigin> for LineOrigin<'a> {
+    fn from(origin: &'a SourceOrigin) -> Self {
+        Self {
+            origin,
+            files: &SourceFiles::NONE,
+        }
+    }
+}
+
+impl<'a> From<&'a KernelDescriptor> for LineOrigin<'a> {
+    fn from(kernel: &'a KernelDescriptor) -> Self {
+        Self {
+            origin: &kernel.source,
+            files: &kernel.source_files,
+        }
+    }
+}
+
+impl LineOrigin<'static> {
+    /// The origin of source text that has no descriptor: no line to map.
+    #[cfg(feature = "slang-runtime")]
+    pub(crate) fn unknown() -> Self {
+        Self {
+            origin: &SourceOrigin::UNKNOWN,
+            files: &SourceFiles::NONE,
+        }
+    }
+}
+
+impl<'a> LineOrigin<'a> {
+    /// Whether there is no line to map.
+    pub(crate) fn is_unmapped(&self) -> bool {
+        self.files.lines.is_empty() && self.origin.lines.is_empty()
+    }
+
+    /// The body's own file, as [`SourceOrigin::file`].
+    #[cfg(feature = "slang-runtime")]
+    pub(crate) fn file(&self) -> &'static str {
+        self.origin.file
+    }
+
+    /// The files a location may name: those of the table, else the body's own.
+    #[cfg(feature = "slang-runtime")]
+    pub(crate) fn files(&self) -> &'a [&'static str] {
+        if self.files.lines.is_empty() {
+            std::slice::from_ref(&self.origin.file)
+        } else {
+            self.files.files
+        }
+    }
+
+    /// The Rust file and line of the innermost record containing `slang_line`. `None` when no record contains it or the
+    /// record names a file the table does not have.
+    pub(crate) fn location_at(&self, slang_line: u32) -> Option<(&'static str, u32)> {
+        if self.files.lines.is_empty() {
+            return self
+                .origin
+                .rust_line_at(slang_line)
+                .map(|line| (self.origin.file, line));
+        }
+        let span = self
+            .files
+            .lines
+            .iter()
+            .rev()
+            .find(|span| span.slang_start <= slang_line && slang_line <= span.slang_end)?;
+        let file = *self.files.files.get(usize::from(span.file))?;
+        Some((file, span.rust_line))
+    }
+
+    /// The lowest Slang line of any record generated from line `rust_line` of `file`.
+    #[cfg(feature = "slang-runtime")]
+    pub(crate) fn first_slang_line_of(&self, file: &str, rust_line: u32) -> Option<u32> {
+        if self.files.lines.is_empty() {
+            return self
+                .origin
+                .lines
+                .iter()
+                .filter(|span| span.rust_line == rust_line)
+                .map(|span| span.slang_start)
+                .min();
+        }
+        self.files
+            .lines
+            .iter()
+            .filter(|span| {
+                span.rust_line == rust_line
+                    && self.files.files.get(usize::from(span.file)) == Some(&file)
+            })
+            .map(|span| span.slang_start)
+            .min()
+    }
+}
+
 impl KernelDescriptor {
     /// A descriptor with the fields every kernel has and the defaults of the rest: [`Shape::Grid`] (and
     /// `compatible_shapes` of `&[Shape::Grid]`), [`SourceOrigin::UNKNOWN`], no artifacts, the portable variant (`""`),
@@ -444,6 +643,7 @@ impl KernelDescriptor {
             target: Target::Gpu,
             split: None,
             debug: None,
+            source_files: SourceFiles::NONE,
         }
     }
 
@@ -498,6 +698,21 @@ impl KernelDescriptor {
     /// The descriptor with `source` as its [`source`](Self::source).
     pub const fn with_source(mut self, source: SourceOrigin) -> Self {
         self.source = source;
+        self
+    }
+
+    /// The line table over more than one Rust file (provisional, D344): [`SourceFiles::NONE`] unless the body's
+    /// Slang came from several files. When it has lines it is the complete table and [`source`](Self::source) holds
+    /// only the lines of the body's own file.
+    pub const fn source_files(&self) -> &SourceFiles {
+        &self.source_files
+    }
+
+    /// The descriptor with `source_files` as its [`source_files`](Self::source_files). It does not check that the table
+    /// agrees with [`source`](Self::source): the caller keeps `source_files.files[0]` equal to `source.file` and puts
+    /// only the lines of that file in `source`.
+    pub const fn with_source_files(mut self, source_files: SourceFiles) -> Self {
+        self.source_files = source_files;
         self
     }
 
@@ -607,6 +822,7 @@ impl KernelDescriptor {
             target,
             split,
             debug: None,
+            source_files: SourceFiles::NONE,
         }
     }
 

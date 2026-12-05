@@ -501,6 +501,7 @@ pub(crate) fn emit_kernel_in(
     Ok(EmittedKernel {
         source: output,
         lines: records,
+        files: Vec::new(),
         sites,
     })
 }

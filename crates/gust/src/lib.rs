@@ -245,8 +245,9 @@ pub use abi::{
 pub use artifact::{Artifact, Format};
 pub use batch::{Batch, FrameRun, LastWriter, Submitted, Ticket};
 pub use descriptor::{
-    Access, Kernel, KernelDescriptor, LineSpan, ModuleDescriptor, PIXEL_MAX_ELEMENTS,
-    PIXEL_ROW_WIDTH, ParameterDescriptor, ParameterKind, ResourceBinding, Shape, SourceOrigin,
+    Access, FileLine, Kernel, KernelDescriptor, LineSpan, ModuleDescriptor, PIXEL_MAX_ELEMENTS,
+    PIXEL_ROW_WIDTH, ParameterDescriptor, ParameterKind, ResourceBinding, Shape, SourceFiles,
+    SourceOrigin,
 };
 pub use dispatch::{
     Arg, BindingKind, Call, Extent, Independent, LengthRule, Resource, Run, SampledCall,

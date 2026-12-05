@@ -127,8 +127,7 @@ pub fn compile_reflected_with_helper(
     let json = directory.path().join("reflection.json");
     // The helper reads the compile copy (`#line` directives, M1.3); its source
     // hash is of that text, which `from_output` checks against the same copy.
-    let compiled_source =
-        slang::write_compile_inputs(directory.path(), kernel.slang_source, &kernel.source)?;
+    let compiled_source = write_reflection_inputs(directory.path(), kernel)?;
     let mut command = helper_command(helper.as_ref(), kernel, target, &source, &artifact, &json);
     let output =
         slang::output_retrying_busy(&mut command).map_err(|source| Error::HelperUnavailable {
@@ -158,6 +157,17 @@ pub fn compile_reflected_with_helper(
         fs::read(artifact)?,
         &fs::read_to_string(json)?,
     )
+}
+
+/// Write the compile copy of `kernel` into `directory`, for both reflection paths (the helper's and `slangc`'s). Its
+/// origin is the descriptor's whole line table, not `kernel.source` alone, so a body from several Rust files has each
+/// line's own file in its `#line` directives (m14.g1map).
+#[cfg(feature = "slang-runtime")]
+pub(super) fn write_reflection_inputs(
+    directory: &Path,
+    kernel: &KernelDescriptor,
+) -> Result<String, std::io::Error> {
+    slang::write_compile_inputs(directory, kernel.slang_source, kernel)
 }
 
 /// The helper's command line: source, entry point, target, artifact path, reflection path, and the stage of the
@@ -539,7 +549,7 @@ pub fn reflect(kernel: &KernelDescriptor, target: Target) -> Result<Reflection, 
         Target::Wgsl => "wgsl",
         Target::Spirv => "spv",
     };
-    slang::write_compile_inputs(directory.path(), kernel.slang_source, &kernel.source)?;
+    write_reflection_inputs(directory.path(), kernel)?;
     let slangc = slang::pinned_slangc().map_err(Error::Compiler)?;
     let mut command =
         slangc_reflection_command(&slangc, &source, target, kernel.entry_point, kernel.shape);

@@ -77,8 +77,9 @@ the cost of CPU-equivalent float semantics (D326). The default stays unfused; de
    indirect-draw buffers (D229, D350); a pair of buffers that swap each frame (D232, D349); 16-bit texture formats
    R16Float and Rgba16Float (D232, Breeze gap G4, D352); the compiler support autodiff needs, the loop limit and
    division marks (D245, D246, D353). Each owes its 890M half (D341).
-3. Breeze's open gaps unblocked by D344: indirect dispatch into a caller's encoder on the raw tier (landed 2026-12-04, D354), and `gpu_assert!`
-   in a frame of several dispatches (landed 2026-12-05, D355); host overhead per batch stays open.
+3. Done 2026-12-05: Breeze's open gaps unblocked by D344: indirect dispatch into a caller's encoder on the raw tier (landed 2026-12-04, D354), and `gpu_assert!`
+   in a frame of several dispatches (landed 2026-12-05, D355); host overhead per batch measured with no change needed
+   (D356: a repeating frame uses `prepare_batch` and `encode_prepared`).
 4. Done 2026-12-04: M13's close (D249), `check-full` on the RTX 5090 plus lavapipe (D341).
 
 DX20 ownership splits stopped on 2026-12-04 (D337). Merges that change no behaviour are gated together.

@@ -7,6 +7,8 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m14.hostcost, D356): the `gust-wgpu` example `hostcost` times on the host `encode_batch`, `encode_prepared`,
+  `submit_batch` and `submit_prepared` against a plain wgpu pass. No library change.
 - Added (m14.assertbatch, D355): `gpu_assert!` kernels built with `GUST_DEBUG=1` can be any number of the
   dispatches of `HeadlessDevice::submit_batch`, `dispatch_batch` and `encode_batch`, each with a debug buffer of its
   own. `gust_wgpu::DebugLaunch` (the report of one dispatch with its dispatch index and batch number) and

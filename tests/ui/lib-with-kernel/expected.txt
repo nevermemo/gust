@@ -1,0 +1,4 @@
+code: none
+file: lib-with-kernel/src/main.rs
+line: 6
+message: [GUST-E0772] a `#[gpu_module(lib)]` module holds helpers, structs and constants, never a `#[kernel]` or `#[variant]` function: put the entry point in the module that includes it

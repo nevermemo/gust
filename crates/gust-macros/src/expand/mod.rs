@@ -169,6 +169,26 @@ pub(crate) fn expand_in_routed(
     profile: Profile,
     request: &routing::Request<'_>,
 ) -> syn::Result<TokenStream> {
+    expand_in_shared(module, environment, profile, request, None)
+}
+
+/// The leading items of an importer's module that are a shared `lib` module's (m14.g1inc): the Slang and the line
+/// records are made from them, the Rust output drops them and says `use <path>::*;` instead.
+pub(crate) struct Shared {
+    /// How many items at the start of the module are shared.
+    pub(crate) count: usize,
+    /// The path of the shared module, as the importer wrote it in `include(..)`.
+    pub(crate) path: syn::Path,
+}
+
+/// [`expand_in_routed`] for a module that may be an importer: `shared` names its shared leading items.
+pub(crate) fn expand_in_shared(
+    module: syn::ItemMod,
+    environment: &Environment,
+    profile: Profile,
+    request: &routing::Request<'_>,
+    shared: Option<&Shared>,
+) -> syn::Result<TokenStream> {
     let (module, plan, constructors, attribution) = prepare_user_module(module, environment)?;
     expand_validated_with(
         module,
@@ -180,6 +200,7 @@ pub(crate) fn expand_in_routed(
         &plan,
         request,
         &attribution,
+        shared,
     )
 }
 
@@ -269,5 +290,6 @@ pub(crate) fn expand_validated_routed(
         &variant::VariantPlan::default(),
         request,
         &no_attribution,
+        None,
     )
 }

@@ -1747,12 +1747,23 @@ pub(crate) struct GpuSuitePin {
 /// reports clean through both paths), which is `test = false` and counts in no plain run: the file has 15 tests now and
 /// `DEBUG_GPU_TESTS` names all of them.
 ///
+/// Slice m14.g1inc, step 2a (2026-12-05): 817 over 84 became 821 over 85, counted: the new test file `tests/share.rs`
+/// (four GPU tests, one `test result:` line: the two importers' dispatches against a host reference, and the line
+/// table and the Slang-error annotation of a shared module). [`GPU_ROUTE_PIN`] moved 830 over 85 to 834 over 86 by the
+/// same four and one. The Gpu suite on the RTX 5090 measures both.
+///
+/// Slice m14.g1inc, fix round 2 of step 2a (2026-12-05): 821 over 85 became 824 over 85, counted: three more tests in
+/// `tests/share.rs` (a `lib` and its importer in one file: the line table and a dispatch; and one test that runs a
+/// scatter store, a barrier kernel and a `gpu_assert!` kernel of an importer through the typed host call). The file
+/// is the same one result line. [`GPU_ROUTE_PIN`] moved 834 over 86 to 837 over 86 by the same three. The Gpu suite on
+/// the RTX 5090 measures the first.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 817,
-    result_lines: 84,
+    passed: 824,
+    result_lines: 85,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -1827,9 +1838,15 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// gained (six GPU tests and a new test file, three unit tests, two doc tests). Counted; the merge gate's `GpuRoute`
 /// run on the RTX 5090 measures it, and the Radeon 890M half is owed. Its fix round added two more tests to
 /// `tests/device_lost.rs`, so 828 over 85 became 830 over 85 (counted).
+///
+/// Slice m14.g1inc, step 2a (2026-12-05): 830 over 85 became 834 over 86, the four tests and the one result line of the
+/// new `tests/share.rs` that the Gpu pin gained. Counted; the `GpuRoute` suite on the RTX 5090 measures it.
+///
+/// The fix round 2 of the same step (2026-12-05) added three tests to `tests/share.rs` (see [`GPU_SUITE_PIN`]): 834 over
+/// 86 became 837 over 86, counted.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 830,
-    result_lines: 85,
+    passed: 837,
+    result_lines: 86,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

@@ -1,0 +1,4 @@
+code: none
+file: include-twice/src/main.rs
+line: 3
+message: [GUST-E0771] a module takes one `include(<path>)` in this stage: a module that shares two modules is not supported yet; include one shared module, or put the items of both in one

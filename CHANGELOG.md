@@ -7,6 +7,16 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m14.g1inc, step 2a, D240; provisional, D344): shared GPU modules within one crate. `#[gpu_module(lib)]` marks a
+  module of shared items with no kernel, and `#[gpu_module(include(crate::path::common))]` makes an importer module whose
+  kernels use them: the Slang is made from both, the Rust output imports the shared items (`use ..::*;`) instead of
+  repeating them, and the line table of an importer names the shared file (the `m14.g1map` table). One `include(..)` per
+  module in this stage; the path starts with `crate` (a `self::` or `super::` path is refused), and the shared items an
+  importer uses must be `pub` or `pub(crate)`. New codes GUST-E0771 (a sharing option this stage does not take) and
+  GUST-E0772 (a `#[kernel]` or `#[variant]` in a `lib` module). A `Uniform<T>` of a shared struct is not supported yet.
+  The two options and the two hidden helper macros `gust::__gust_import!` and `gust::__gust_refused!` (`#[doc(hidden)]`)
+  are provisional. A module with neither option expands exactly as before: every golden, record and artifact is
+  byte-identical.
 - Added (m14.g1map): the line table of a kernel body can name more than one Rust file, so a body that includes a shared
   module can map its Slang lines to several files in compile diagnostics (`#line` directives of the compile copy, on the
   compile and both reflection paths) and in the source map. The macro emits no second file yet: that comes with the

@@ -58,12 +58,14 @@ pub(crate) use arrays::{
 pub(crate) use closures::{closure_binding, closure_function, closure_sites};
 #[cfg(test)]
 pub use kernel::emit_kernel;
-pub(crate) use kernel::emit_kernel_in;
+pub(crate) use kernel::{emit_kernel_files, emit_kernel_in};
 #[cfg(test)]
 pub(crate) use operators::is_pure_place;
 #[cfg(test)]
 pub use records::EmittedKernel;
 pub use records::LineRecord;
+#[cfg(test)]
+pub(crate) use records::same_place;
 pub use statements::local_binding;
 pub(crate) use statements::tuple_pattern;
 pub use types::{ParameterFlavor, parameter_flavor, wrapper_element_type};

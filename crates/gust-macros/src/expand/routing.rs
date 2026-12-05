@@ -140,27 +140,41 @@ pub(crate) struct Tag {
     pub span: Span,
 }
 
-/// What `#[gpu_module(..)]` or `#[gpu_fn(..)]` says: the route tag and the facade path, each of them optional.
+/// What `#[gpu_module(..)]` or `#[gpu_fn(..)]` says: the route tag and the facade path, each of them optional, and
+/// which of the two sharing options (m14.g1inc, provisional by D344) the module takes.
 pub(crate) struct Attribute {
     /// `route = "<tag>"`.
     pub tag: Option<Tag>,
     /// `crate = <path>` (audit S6, D48): where `gust` is, for a crate that has no `::gust` of its own.
     pub krate: Option<syn::Path>,
+    /// `lib`: the module is a shared module that importers include.
+    pub lib: Option<Span>,
+    /// `include(<path>)`: the module imports the shared module at `path`, which starts with `crate`.
+    pub include: Option<syn::Path>,
 }
 
 /// The arguments `#[gpu_module]` takes: `route = "<tag>"` and `crate = <path>`, in either order, each at most once,
-/// with an optional trailing comma.
+/// with an optional trailing comma, and `lib` or `include(<path>)` (one of them, never with each other or with `route`).
 struct Arguments(Attribute);
 
 const ARGUMENTS_TEXT: &str = "`#[gpu_module]` and `#[gpu_fn]` take `route = \"<tag>\"` and `crate = <path>` (for example `crate = ::inner::gust`), \
-                                  each at most once, separated by commas";
+                                  each at most once, separated by commas; `#[gpu_module]` also takes `lib` or `include(<path>)`";
+
+/// The one error of the sharing options (GUST-E0771).
+fn sharing_error(span: Span, message: &str) -> syn::Error {
+    diagnostics::error_at(Code::IncludeUse, span, message)
+}
 
 impl Parse for Arguments {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let mut attribute = Attribute {
             tag: None,
             krate: None,
+            lib: None,
+            include: None,
         };
+        let mut route_span = None;
+        let mut include_span = None;
         while !input.is_empty() {
             if input.peek(syn::Token![crate]) {
                 let keyword: syn::Token![crate] = input.parse()?;
@@ -175,28 +189,49 @@ impl Parse for Arguments {
                 attribute.krate = Some(crate::forward::parse_facade(input, Code::GpuArguments)?);
             } else {
                 let name: syn::Ident = input.parse()?;
-                if name != "route" {
-                    return Err(diagnostics::error_at(
-                        Code::GpuArguments,
-                        name.span(),
-                        format!(
-                            "{ARGUMENTS_TEXT}, in the current Rust-to-Slang subset; `{name}` is not one of them"
-                        ),
-                    ));
+                if name == "lib" {
+                    if attribute.lib.is_some() {
+                        return Err(sharing_error(
+                            name.span(),
+                            "`#[gpu_module(lib)]` takes `lib` at most once",
+                        ));
+                    }
+                    attribute.lib = Some(name.span());
+                } else if name == "include" {
+                    if attribute.include.is_some() {
+                        return Err(sharing_error(
+                            name.span(),
+                            "a module takes one `include(<path>)` in this stage: a module that shares two modules \
+                             is not supported yet; include one shared module, or put the items of both in one",
+                        ));
+                    }
+                    include_span = Some(name.span());
+                    attribute.include = Some(include_path(input)?);
+                } else {
+                    if name != "route" {
+                        return Err(diagnostics::error_at(
+                            Code::GpuArguments,
+                            name.span(),
+                            format!(
+                                "{ARGUMENTS_TEXT}, in the current Rust-to-Slang subset; `{name}` is not one of them"
+                            ),
+                        ));
+                    }
+                    if attribute.tag.is_some() {
+                        return Err(diagnostics::error(
+                            Code::GpuArguments,
+                            name,
+                            "`#[gpu_module]` and `#[gpu_fn]` take `route = \"<tag>\"` at most once",
+                        ));
+                    }
+                    route_span = Some(name.span());
+                    input.parse::<syn::Token![=]>()?;
+                    let literal: syn::LitStr = input.parse()?;
+                    attribute.tag = Some(Tag {
+                        text: literal.value(),
+                        span: literal.span(),
+                    });
                 }
-                if attribute.tag.is_some() {
-                    return Err(diagnostics::error(
-                        Code::GpuArguments,
-                        name,
-                        "`#[gpu_module]` and `#[gpu_fn]` take `route = \"<tag>\"` at most once",
-                    ));
-                }
-                input.parse::<syn::Token![=]>()?;
-                let literal: syn::LitStr = input.parse()?;
-                attribute.tag = Some(Tag {
-                    text: literal.value(),
-                    span: literal.span(),
-                });
             }
             if input.is_empty() {
                 break;
@@ -210,11 +245,77 @@ impl Parse for Arguments {
             }
             input.parse::<syn::Token![,]>()?;
         }
+        if attribute.lib.is_some() {
+            if let Some(span) = include_span {
+                return Err(sharing_error(
+                    span,
+                    "a `lib` module cannot include another module: the shared modules of a crate are one level deep",
+                ));
+            }
+            if let Some(span) = route_span {
+                return Err(sharing_error(
+                    span,
+                    "a `lib` module has no kernel to route: put `route = \"<tag>\"` on the module that includes it",
+                ));
+            }
+        }
         Ok(Self(attribute))
     }
 }
 
-/// The arguments of `#[gpu_module(..)]`; GUST-E0701 for anything but `route = "<tag>"` and `crate = <path>`.
+/// The path of `include(<path>)`: in the same crate, so it starts with `crate` and has plain segments (GUST-E0771). A
+/// path through another crate cannot see the hidden macro of a `lib` module, which is `pub(crate)`.
+fn include_path(input: ParseStream<'_>) -> syn::Result<syn::Path> {
+    let content;
+    let paren = syn::parenthesized!(content in input);
+    let path = syn::Path::parse_mod_style(&content).map_err(|error| {
+        sharing_error(
+            error.span(),
+            &format!("`include(<path>)` needs a path: {error}"),
+        )
+    })?;
+    if !content.is_empty() {
+        return Err(sharing_error(
+            content.span(),
+            "`include(<path>)` takes one path, for example `include(crate::shared::common)`",
+        ));
+    }
+    // A `self::` or `super::` path would be read in two places (the call of the callback sits beside the importer, the
+    // `use <path>::*;` inside it, one level down), so only the path from the crate root names the same module in both.
+    let from_root = path.leading_colon.is_none()
+        && path
+            .segments
+            .first()
+            .is_some_and(|first| first.ident == "crate");
+    if !from_root || path.segments.len() < 2 {
+        return Err(sharing_error(
+            paren.span.join(),
+            "`include(<path>)` names a `lib` module of the same crate by a path that starts with `crate` and ends in the \
+             module's name, for example `include(crate::shared::common)` (a `self::` or `super::` path, and sharing \
+             across crates, are not supported yet)",
+        ));
+    }
+    Ok(path)
+}
+
+/// Whether `arguments` of a module's attribute name `lib` at their top level, even when the arguments as a whole are
+/// refused: the module is then still a shared one, and importers of it must not add errors of their own (D240). `lib`
+/// counts only as the first token of the arguments or of an argument after a top-level comma, so `crate = ::lib::gust,
+/// bogus` is not a `lib` module.
+pub(crate) fn names_lib(arguments: &TokenStream) -> bool {
+    let mut at_start = true;
+    for token in arguments.clone() {
+        match &token {
+            proc_macro2::TokenTree::Ident(ident) if at_start && ident == "lib" => return true,
+            proc_macro2::TokenTree::Punct(punct) if punct.as_char() == ',' => at_start = true,
+            _ => at_start = false,
+        }
+    }
+    false
+}
+
+/// The arguments of `#[gpu_module(..)]`: `route = "<tag>"` and `crate = <path>` (GUST-E0701 for anything else), and the
+/// sharing options `lib` and `include(<path>)` (GUST-E0771).
 pub(crate) fn parse_attribute(arguments: TokenStream) -> syn::Result<Attribute> {
     let Arguments(attribute) = diagnostics::parse2(Code::GpuArguments, arguments)?;
     Ok(attribute)

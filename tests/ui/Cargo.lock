@@ -1286,6 +1286,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "include-twice"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1364,6 +1371,13 @@ dependencies = [
 
 [[package]]
 name = "layout-outside-field"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
+name = "lib-with-kernel"
 version = "0.0.0"
 dependencies = [
  "gust-compute",

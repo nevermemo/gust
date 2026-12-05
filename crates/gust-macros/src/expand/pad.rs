@@ -63,17 +63,77 @@ fn attributes_of(item: &syn::Item) -> &[syn::Attribute] {
 /// constructors to emit beside it (`impl` blocks, empty when nothing is marked). A module with no `#[pad]` comes back
 /// untouched, so no expansion without the attribute changes. Every misuse is GUST-E0219.
 pub(crate) fn apply(
-    mut module: syn::ItemMod,
+    module: syn::ItemMod,
     stage: &dyn StageProfile,
 ) -> syn::Result<(syn::ItemMod, TokenStream)> {
+    apply_in(module, stage, Mode::Plain).map(|(module, constructors, _)| (module, constructors))
+}
+
+/// What the module being padded is, for the shared modules of m14.g1inc (D239).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// A module on its own: a marked struct must be reached by a uniform of the module.
+    Plain,
+    /// A `lib` module: it has no kernel, so no uniform can reach a struct there. Every marked struct is padded, the
+    /// reach check is skipped, and [`apply_in`] names the structs so that the lib's Rust side treats each as a
+    /// constant-buffer struct (the importer's `Uniform<T>` of it needs that layout).
+    Lib,
+    /// An importer: its first `shared` items are the lib's. Those marked structs are padded the same way and keep no
+    /// reach check and no constructor (the lib's own `new` is the one), the importer's own structs behave as in
+    /// [`Mode::Plain`].
+    Importer { shared: usize },
+}
+
+/// [`apply`] in `mode`. The third value is the names of the marked structs of a [`Mode::Lib`] module (empty in the
+/// other modes), which the lib's expansion lays out for a constant buffer.
+pub(crate) fn apply_in(
+    mut module: syn::ItemMod,
+    stage: &dyn StageProfile,
+    mode: Mode,
+) -> syn::Result<(syn::ItemMod, TokenStream, Vec<String>)> {
     let Some((_, items)) = module.content.as_mut() else {
-        return Ok((module, TokenStream::new()));
+        return Ok((module, TokenStream::new(), Vec::new()));
     };
     let marked = marked_structs(items)?;
     if marked.is_empty() {
-        return Ok((module, TokenStream::new()));
+        return Ok((module, TokenStream::new(), Vec::new()));
     }
-    check_reach(stage, items, &marked)?;
+    let shared = match mode {
+        Mode::Plain => 0,
+        Mode::Lib => items.len(),
+        Mode::Importer { shared } => shared,
+    };
+    let own: HashMap<String, (usize, Span)> = marked
+        .iter()
+        .filter(|(_, (index, _))| *index >= shared)
+        .map(|(name, found)| (name.clone(), *found))
+        .collect();
+    if !own.is_empty() {
+        check_reach(stage, items, &own)?;
+    }
+    // A shared `#[pad]` struct is padded for a constant buffer only (D239): an importer that reads it as a storage
+    // element is refused as a plain module is (`pad-storage-only`), at the importer's parameter.
+    if let Mode::Importer { shared } = mode {
+        let mut names: Vec<&String> = marked
+            .iter()
+            .filter(|(_, (index, _))| *index < shared)
+            .map(|(name, _)| name)
+            .collect();
+        names.sort_by_key(|name| marked[*name].0);
+        for name in names {
+            if let Some(parameter) = uniform::storage_use_of(stage, items, name)? {
+                return Err(diagnostics::error(
+                    Code::PadMisuse,
+                    parameter,
+                    format!(
+                        "`{name}` is marked `#[pad]` in the shared module, which pads it for a constant buffer only, \
+                         and this storage buffer element reaches it: a storage struct has no padding insertion; use a \
+                         struct of its own for the buffer, or drop `#[pad]` and order the fields (GUST-E0208)"
+                    ),
+                ));
+            }
+        }
+    }
     check_no_user_constructor(items, &marked)?;
     let mut constructors = TokenStream::new();
     for name in dependency_order(items, &marked) {
@@ -88,9 +148,19 @@ pub(crate) fn apply(
         if let syn::Fields::Named(fields) = &mut item.fields {
             fields.named = padded.fields;
         }
-        constructors.extend(constructor(item, &pads, span));
+        // The shared structs of an importer have the lib's constructor already.
+        if mode == Mode::Lib || index >= shared {
+            constructors.extend(constructor(item, &pads, span));
+        }
     }
-    Ok((module, constructors))
+    let uniform_structs = if mode == Mode::Lib {
+        let mut names: Vec<String> = marked.keys().cloned().collect();
+        names.sort();
+        names
+    } else {
+        Vec::new()
+    };
+    Ok((module, constructors, uniform_structs))
 }
 
 /// The marked structs by name: the index of the struct among the items and the span of its first `#[pad]`. A `#[pad]`

@@ -66,6 +66,8 @@ pub use records::EmittedKernel;
 pub use records::LineRecord;
 #[cfg(test)]
 pub(crate) use records::same_place;
+#[cfg(test)]
+pub(crate) use records::with_span_file;
 pub use statements::local_binding;
 pub(crate) use statements::tuple_pattern;
 pub use types::{ParameterFlavor, parameter_flavor, wrapper_element_type};

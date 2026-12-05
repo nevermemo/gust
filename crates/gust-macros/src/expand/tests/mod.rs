@@ -8,6 +8,7 @@ mod descriptor;
 mod export;
 mod paths;
 mod profile;
+mod shared;
 
 /// The lines on which the identifiers called `name` of `tokens` start, depth first.
 pub(super) fn ident_lines(tokens: TokenStream, name: &str, lines: &mut Vec<usize>) {

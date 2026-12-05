@@ -1293,6 +1293,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "include-name-collision"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
 name = "include-twice"
 version = "0.0.0"
 dependencies = [
@@ -1378,6 +1385,27 @@ dependencies = [
 
 [[package]]
 name = "layout-outside-field"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
+name = "lib-cfg-attribute"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
+name = "lib-dollar-macro"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
+name = "lib-refused-importer"
 version = "0.0.0"
 dependencies = [
  "gust-compute",

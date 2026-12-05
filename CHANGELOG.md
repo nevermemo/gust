@@ -28,10 +28,19 @@ breaks existing code bumps the minor version, and the promise is described in th
   repeating them, and the line table of an importer names the shared file (the `m14.g1map` table). One `include(..)` per
   module in this stage; the path starts with `crate` (a `self::` or `super::` path is refused), and the shared items an
   importer uses must be `pub` or `pub(crate)`. New codes GUST-E0771 (a sharing option this stage does not take) and
-  GUST-E0772 (a `#[kernel]` or `#[variant]` in a `lib` module). A `Uniform<T>` of a shared struct is not supported yet.
+  GUST-E0772 (a `#[kernel]` or `#[variant]` in a `lib` module).
   The two options and the two hidden helper macros `gust::__gust_import!` and `gust::__gust_refused!` (`#[doc(hidden)]`)
   are provisional. A module with neither option expands exactly as before: every golden, record and artifact is
   byte-identical.
+- Added (m14.g1inc, step 2b, D240; provisional, D344): a shared `lib` module is checked as the importers will read it.
+  GUST-E0773 refuses an attribute outside `doc`, the lint levels, `derive`, `repr`, `#[pad]` and `#[differentiable]`
+  (`cfg` and `cfg_attr` included) and a `$` in a `lib` module; GUST-E0774 refuses an importer item with the name of a
+  shared item, at the importer's item. A `#[pad]` struct of a `lib` module is padded and laid out for a constant buffer
+  there, so an importer's `Uniform<T>` of a shared `#[pad]` struct works, and using one as a storage element is
+  GUST-E0219. A `Uniform<T>` of an unmarked shared struct has no compile-time Std140 check (unlike a plain module) and
+  fails only at `create_uniform` at run time: mark it `#[pad]` in the lib. The export record's file of a body is the
+  first entry of the table the descriptor's `source` is made from, and two different files that record to one name no
+  longer share a table entry (the second file's lines are dropped, as those of a file with no safe path are).
 - Changed (m14.prepdbg, D363): a kernel built with `GUST_DEBUG=1` may now be in a prepared batch: `prepare_batch`,
   `encode_prepared`, `submit_prepared` and `PairedBatch` accept it instead of refusing it with `Error::DebugPath`
   (additive, as D355 amended D313). The prepared batch leases the debug buffers once and keeps them until it is

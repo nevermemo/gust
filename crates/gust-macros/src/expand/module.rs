@@ -39,8 +39,6 @@ pub(super) struct SplitBody {
     pub(super) key: String,
     /// What `gust-artifacts/` holds under that key, as this build sees it (m11.psplit-a, D209).
     pub(super) lookup: Lookup,
-    /// The line table of the variant's own text, for the export record.
-    pub(super) lines: Vec<crate::slang::LineRecord>,
     /// The `SourceOrigin` of the variant's own text, whose lines are one or two further down than the base's.
     pub(super) origin: TokenStream,
     /// The variant's own table over every file it names (m14.g1map).
@@ -92,6 +90,7 @@ pub(super) fn expand_validated_with(
     request: &routing::Request<'_>,
     attribution: KernelErrors<'_>,
     shared: Option<&Shared>,
+    constant_buffer: &[String],
 ) -> syn::Result<TokenStream> {
     let mut walking: Option<String> = None;
     expand_kernels(
@@ -104,6 +103,7 @@ pub(super) fn expand_validated_with(
         plan,
         request,
         shared,
+        constant_buffer,
         &mut walking,
     )
     .map_err(|error| match &walking {
@@ -125,6 +125,7 @@ fn expand_kernels(
     plan: &variant::VariantPlan,
     request: &routing::Request<'_>,
     shared: Option<&Shared>,
+    constant_buffer: &[String],
     walking: &mut Option<String>,
 ) -> syn::Result<TokenStream> {
     // What the classifier and the emitter read: the module with every trait path call written as the method call it
@@ -221,8 +222,14 @@ fn expand_kernels(
         .as_ref()
         .expect("validated inline module")
         .1;
-    let uniform_structs = crate::uniform::reach(stage, original_items)?.uniform;
+    // A `lib` module's marked structs count as reached by a uniform: the module has no kernel to reach them, and an
+    // importer's `Uniform<T>` of one needs the constant-buffer layout of the Rust struct it imports (D239).
     let structs_by_name = crate::uniform::module_structs(original_items);
+    let mut uniform_structs = crate::uniform::reach(stage, original_items)?.uniform;
+    uniform_structs.extend(crate::uniform::close_over_fields(
+        constant_buffer.iter().cloned(),
+        &structs_by_name,
+    ));
     for item in items.iter_mut() {
         let syn::Item::Struct(item) = item else {
             continue;
@@ -464,7 +471,6 @@ fn expand_kernels(
                 table: split_table,
                 key,
                 lookup,
-                lines: variant.lines,
                 source: variant.source,
                 binding,
             })
@@ -500,7 +506,9 @@ fn expand_kernels(
             Ok(Some(directory)) => {
                 let parameters =
                     parameter_records(stage, &function.sig.inputs, &structs, &structs_by_name)?;
-                let file = origin_file(reported.as_deref(), manifest_dir, &emitted.lines);
+                // The file and the lines come from the one table the descriptor's `source` is made from, so the record
+                // and the descriptor cannot disagree (N1): no table, no file and no lines.
+                let file = table.as_ref().map(|table| table.files[0].as_str());
                 // Schema 4 for a body that needs a capability or is a variant: the record names the kernel it
                 // belongs to and, by `variant`, which of its bodies it is (M8, D139).
                 let requires_names = body_facts.map_or_else(Vec::new, |body| body.requires.names());
@@ -528,14 +536,12 @@ fn expand_kernels(
                     entry_point: &entry_point,
                     workgroup_size,
                     parameters: &parameters,
-                    file: file.as_deref().unwrap_or_default(),
-                    // The table's lines (renumbered, files with no safe path dropped) whenever there is a table, so the
-                    // record's own-file lines are the descriptor's `source`.
-                    lines: match table.as_ref() {
-                        Some(table) => table.lines.as_slice(),
-                        None if file.is_some() => emitted.lines.as_slice(),
-                        None => &[],
-                    },
+                    file: file.unwrap_or_default(),
+                    // The table's lines (renumbered, files with no safe path dropped), so the record's own-file lines
+                    // are the descriptor's `source`.
+                    lines: table
+                        .as_ref()
+                        .map_or(&[][..], |table| table.lines.as_slice()),
                     files: multi.map_or(&[][..], |table| table.files.as_slice()),
                     shape: record_shape(shape),
                     variant: variant_record,
@@ -570,17 +576,16 @@ fn expand_kernels(
                 if let (Ok(()), Some(split)) = (&written, &split) {
                     let mut split_parameters = parameters.clone();
                     split_parameters.push(artifact::launch_base_parameter(split.binding));
-                    let split_file = origin_file(reported.as_deref(), manifest_dir, &split.lines);
+                    let split_file = split.table.as_ref().map(|table| table.files[0].as_str());
                     let split_multi = split.table.as_ref().filter(|table| table.files.len() > 1);
                     let split_record = artifact::KernelRecord {
                         key: &split.key,
                         parameters: &split_parameters,
-                        file: split_file.as_deref().unwrap_or_default(),
-                        lines: match split.table.as_ref() {
-                            Some(table) => table.lines.as_slice(),
-                            None if split_file.is_some() => split.lines.as_slice(),
-                            None => &[],
-                        },
+                        file: split_file.unwrap_or_default(),
+                        lines: split
+                            .table
+                            .as_ref()
+                            .map_or(&[][..], |table| table.lines.as_slice()),
                         files: split_multi.map_or(&[][..], |table| table.files.as_slice()),
                         // A schema 5 record always names the body's `requires` and `variant`: none, for a plain body.
                         variant: Some(variant_record.unwrap_or(artifact::VariantRecord {

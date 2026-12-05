@@ -344,6 +344,26 @@ fn a_schema_2_record_has_no_source_and_the_sidecar_has_the_call_site() {
     );
 }
 
+/// m14.g1inc: a `par_for!` body is one file's whatever its spans say (it has no shared module), so its record is schema 2
+/// with no file list and its sidecar names the call's file only, even when the spans report another file.
+#[test]
+fn a_par_for_sidecar_stays_single_file_when_the_spans_report_another_file() {
+    let scratch = Scratch::new("single-file");
+    let expansion = crate::slang::with_span_file(
+        |_| "src/elsewhere.rs".to_owned(),
+        || expand(BODY, &scratch, "src/lib.rs", 10, Profile::Other),
+    );
+    assert!(!failed(&expansion), "{expansion}");
+    let record = scratch.read(&scratch.files(".kernel.json")[0]);
+    assert!(record.contains("\"schema\": 2"), "{record}");
+    assert!(!record.contains("\"files\""), "{record}");
+    let sidecar = scratch.read(&scratch.files(".site.json")[0]);
+    assert!(sidecar.contains("\"schema\": 2"), "{sidecar}");
+    assert!(sidecar.contains("\"file\": \"src/lib.rs\""), "{sidecar}");
+    assert!(!sidecar.contains("elsewhere"), "{sidecar}");
+    assert!(!sidecar.contains("\"files\""), "{sidecar}");
+}
+
 /// The Rust lines of a sidecar's line table, sorted and without repeats.
 fn sidecar_rust_lines(sidecar: &str) -> Vec<u32> {
     let lines = sidecar.split("\"lines\"").nth(1).expect(sidecar);

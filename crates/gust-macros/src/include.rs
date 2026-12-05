@@ -66,6 +66,171 @@ fn lib_error(module: &syn::ItemMod) -> Option<syn::Error> {
     })
 }
 
+/// The attributes a `lib` module may carry: the importer reads the lib's tokens as written and cannot run an attribute
+/// that changes them. These are the ones that leave the item as it is, or that GUST itself reads (`derive`, `repr` of an
+/// enum, `#[pad]`, `#[differentiable]`).
+fn lib_attribute_allowed(attribute: &syn::Attribute) -> bool {
+    [
+        "doc",
+        "allow",
+        "warn",
+        "deny",
+        "forbid",
+        "expect",
+        "derive",
+        "repr",
+        "pad",
+        "differentiable",
+    ]
+    .iter()
+    .any(|name| attribute.path().is_ident(name))
+}
+
+/// The first attribute in a `lib` module (on the module, an item, a field, a statement) outside the allowed set.
+struct TransformingAttribute<'ast>(Option<&'ast syn::Attribute>);
+
+impl<'ast> syn::visit::Visit<'ast> for TransformingAttribute<'ast> {
+    fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
+        if self.0.is_none() && !lib_attribute_allowed(attribute) {
+            self.0 = Some(attribute);
+        }
+    }
+}
+
+/// The span of the first `$` among `tokens`, however deep: the lib's tokens travel inside a `macro_rules!` callback, in
+/// which a `$` would be read as a metavariable.
+fn dollar_in(tokens: &TokenStream) -> Option<proc_macro2::Span> {
+    tokens.clone().into_iter().find_map(|tree| match tree {
+        proc_macro2::TokenTree::Punct(punct) if punct.as_char() == '$' => Some(punct.span()),
+        proc_macro2::TokenTree::Group(group) => dollar_in(&group.stream()),
+        _ => None,
+    })
+}
+
+/// `tokens` with every `$` taken out, however deep.
+fn without_dollars(tokens: &TokenStream) -> TokenStream {
+    tokens
+        .clone()
+        .into_iter()
+        .filter_map(|tree| match tree {
+            proc_macro2::TokenTree::Punct(punct) if punct.as_char() == '$' => None,
+            proc_macro2::TokenTree::Group(group) => {
+                let mut inner =
+                    proc_macro2::Group::new(group.delimiter(), without_dollars(&group.stream()));
+                inner.set_span(group.span());
+                Some(proc_macro2::TokenTree::Group(inner))
+            }
+            other => Some(other),
+        })
+        .collect()
+}
+
+/// Whether `item` is an item once its `$` tokens are out: a `$` is then what the parser stopped at.
+fn parses_without_dollar(item: &TokenStream) -> bool {
+    diagnostics::parse2::<syn::Item>(Code::LibTransformed, without_dollars(item)).is_ok()
+}
+
+/// The name in the first `mod <name>` of `tokens` at the top level, when it is there to be read.
+fn module_name_in(tokens: &TokenStream) -> Option<syn::Ident> {
+    let trees: Vec<proc_macro2::TokenTree> = tokens.clone().into_iter().collect();
+    trees.windows(2).find_map(|pair| match pair {
+        [
+            proc_macro2::TokenTree::Ident(keyword),
+            proc_macro2::TokenTree::Ident(name),
+        ] if keyword == "mod" => Some(name.clone()),
+        _ => None,
+    })
+}
+
+/// The error of a `$` at `span` in a `lib` module (GUST-E0773).
+fn dollar_error(span: proc_macro2::Span) -> syn::Error {
+    diagnostics::error_at(
+        Code::LibTransformed,
+        span,
+        "a `$` in a `#[gpu_module(lib)]` module: its tokens are handed to the modules that include it through a \
+         macro, which would read the `$` as its own",
+    )
+}
+
+/// The refusal of a `lib` module an importer could not read as written (GUST-E0773): a `$` in its tokens, or an
+/// attribute outside the allowed set.
+fn transformed_error(module: &syn::ItemMod, item: &TokenStream) -> Option<syn::Error> {
+    if let Some(span) = dollar_in(item) {
+        return Some(dollar_error(span));
+    }
+    let mut seek = TransformingAttribute(None);
+    syn::visit::Visit::visit_item_mod(&mut seek, module);
+    seek.0.map(|attribute| {
+        diagnostics::error(
+            Code::LibTransformed,
+            attribute,
+            "an attribute that can change the item (`cfg`, `cfg_attr` and any other outside `doc`, a lint level, \
+             `derive`, `repr`, `#[pad]` and `#[differentiable]`) in a `#[gpu_module(lib)]` module: the modules that \
+             include it read its tokens as they stand and cannot run it",
+        )
+    })
+}
+
+/// The names an item introduces into its module's scope: a struct, enum, union, constant, static, function, type
+/// alias, trait or module by its identifier, and a `use` by each name it renames (`use a::b as c;`). A plain `use a::b;`
+/// adds `b` as well, in Rust. The validator refuses `use`, a nested `mod`, a macro, a static and a type alias in a GPU
+/// module anyway, so those kinds only choose which code fires first (this one, before the merge, or the validator's):
+/// the check that matters in practice is the struct, enum, constant and function names.
+fn item_names(item: &syn::Item) -> Vec<syn::Ident> {
+    fn renamed(tree: &syn::UseTree, names: &mut Vec<syn::Ident>) {
+        match tree {
+            syn::UseTree::Rename(rename) => names.push(rename.rename.clone()),
+            syn::UseTree::Path(path) => renamed(&path.tree, names),
+            syn::UseTree::Group(group) => group.items.iter().for_each(|tree| renamed(tree, names)),
+            syn::UseTree::Name(_) | syn::UseTree::Glob(_) => {}
+        }
+    }
+    match item {
+        syn::Item::Struct(item) => vec![item.ident.clone()],
+        syn::Item::Enum(item) => vec![item.ident.clone()],
+        syn::Item::Union(item) => vec![item.ident.clone()],
+        syn::Item::Const(item) => vec![item.ident.clone()],
+        syn::Item::Static(item) => vec![item.ident.clone()],
+        syn::Item::Fn(item) => vec![item.sig.ident.clone()],
+        syn::Item::Type(item) => vec![item.ident.clone()],
+        syn::Item::Trait(item) => vec![item.ident.clone()],
+        syn::Item::Mod(item) => vec![item.ident.clone()],
+        syn::Item::Use(item) => {
+            let mut names = Vec::new();
+            renamed(&item.tree, &mut names);
+            names
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The first item of the importer `module` whose name is one of the `shared` items' (GUST-E0774), at the importer's
+/// item. A local item would shadow the glob import of the shared module in rustc (and be ambiguous with it in some
+/// forms, E0659), and the Slang would declare the name twice, so the importer is refused before the two are merged.
+fn collision(shared: &[syn::Item], module: &syn::ItemMod) -> Option<syn::Error> {
+    let taken: std::collections::HashSet<String> = shared
+        .iter()
+        .flat_map(item_names)
+        .map(|name| name.unraw().to_string())
+        .collect();
+    module
+        .content
+        .iter()
+        .flat_map(|(_, items)| items)
+        .flat_map(item_names)
+        .find(|name| taken.contains(&name.unraw().to_string()))
+        .map(|name| {
+            diagnostics::error(
+                Code::NameCollision,
+                &name,
+                format!(
+                    "`{name}` is also an item of the shared module this module includes: a second item of that name \
+                     would shadow the shared one in Rust and declare it twice in the Slang; rename one of them"
+                ),
+            )
+        })
+}
+
 /// The refusal of an importer that the shared-module rules make: a map function in it (GUST-E0771).
 fn importer_error(module: &syn::ItemMod) -> Option<syn::Error> {
     function_with(module, is_map_function).map(|function| {
@@ -144,9 +309,22 @@ pub(crate) fn lib(
             );
             return recover::beside_error(error, item, None);
         }
-        Err(error) => return recover::beside_error(error, item, None),
+        // A `$` is reported when it is what the parser stopped at (the item parses without it), else the parser's own
+        // error stands. The module is still a shared one when its name can be read from its tokens, so its importers
+        // get the callback of a refused module and no second error.
+        Err(error) => {
+            let error = match dollar_in(item) {
+                Some(span) if parses_without_dollar(item) => dollar_error(span),
+                _ => error,
+            };
+            let mut tokens = recover::beside_error(error, item, None);
+            if let Some(name) = module_name_in(item) {
+                tokens.extend(callback(&callback_name(&name), &refused_rule()));
+            }
+            return tokens;
+        }
     };
-    if let Some(error) = lib_error(&module) {
+    if let Some(error) = lib_error(&module).or_else(|| transformed_error(&module, item)) {
         return refused_lib(error, item, module);
     }
     let items: Vec<&syn::Item> = module
@@ -161,7 +339,7 @@ pub(crate) fn lib(
         };
     };
     let name = callback_name(&module.ident);
-    match expand::expand_with_routed(module.clone(), profile, request) {
+    match expand::expand_lib_routed(module.clone(), profile, request) {
         Ok(mut tokens) => {
             tokens.extend(callback(&name, &rule));
             tokens
@@ -301,6 +479,9 @@ pub(crate) fn import(input: TokenStream, profile: expand::Profile) -> TokenStrea
         Ok(options) => (options.tag, options.krate),
         Err(error) => return recovered(error, own),
     };
+    if let Some(error) = collision(&shared, &module) {
+        return recovered(error, own);
+    }
     let shared_module = expand::Shared {
         count: shared.len(),
         path: path.clone(),

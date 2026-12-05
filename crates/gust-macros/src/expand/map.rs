@@ -352,6 +352,7 @@ pub(crate) fn expand_module_in_routed(
         request,
         &prepared.attribution,
         None,
+        &[],
     )
 }
 

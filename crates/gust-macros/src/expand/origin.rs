@@ -32,17 +32,6 @@ pub(super) fn reported_file(kernel: &syn::ItemFn, environment: &Environment) -> 
     (!reported.is_empty() && !reported.starts_with('<')).then_some(reported)
 }
 
-/// The recorded source file of a kernel when its origin is known, which is when [`source_origin`] emits a table: the
-/// export record holds the same file and the same line table as the descriptor. The crate directory comes from the
-/// [`Environment`], like everything else the expansion reads.
-pub(super) fn origin_file(
-    reported: Option<&str>,
-    manifest_dir: Option<&Path>,
-    lines: &[crate::slang::LineRecord],
-) -> Option<String> {
-    known_origin_file(reported?, manifest_dir.and_then(Path::to_str), lines)
-}
-
 /// The file of an origin: [`recorded_path`], unless that is empty or there are no lines to map.
 pub(super) fn known_origin_file(
     reported: &str,
@@ -92,27 +81,39 @@ pub(super) fn file_table(
     lines: &[crate::slang::LineRecord],
 ) -> Option<FileTable> {
     known_origin_file(reported, manifest_dir, lines)?;
+    // The file a number names: the path as reported, and the path as recorded (empty when it has no safe one).
+    let named = |number: u16| match usize::from(number).checked_sub(1) {
+        None => Some(reported),
+        Some(index) => shared.get(index).map(String::as_str),
+    };
     let recorded = |number: u16| {
-        match usize::from(number).checked_sub(1) {
-            None => Some(recorded_path(reported, manifest_dir)),
-            Some(index) => shared
-                .get(index)
-                .map(|path| recorded_path(path, manifest_dir)),
-        }
-        .filter(|path| !path.is_empty())
+        named(number)
+            .map(|path| recorded_path(path, manifest_dir))
+            .filter(|path| !path.is_empty())
+    };
+    // What identifies a file: its normalised reported path, not the name it records to (N2).
+    let identity = |number: u16| {
+        named(number).map(|path| {
+            let path = NormalizedPath::new(path);
+            format!("{}|{}", path.root, path.parts.join("/"))
+        })
     };
     let mut files = vec![recorded(0)?];
+    let mut identities = vec![identity(0)?];
     let mut kept = Vec::with_capacity(lines.len());
     for line in lines {
-        let Some(path) = recorded(line.file) else {
+        let (Some(path), Some(who)) = (recorded(line.file), identity(line.file)) else {
             continue;
         };
-        // Entries are the distinct recorded paths, not the emitter's file numbers: two files that reduce to one
-        // recorded path (a bare file name, say) share an entry, and a shared path equal to the body's own is index 0.
-        let index = match files.iter().position(|known| *known == path) {
+        // Entries are the distinct files, not the emitter's file numbers: a shared path equal to the body's own is
+        // index 0. A second, different file that records to a name already taken (a bare file name, say) loses its
+        // lines, as a file with no safe path does: the table never names a wrong file.
+        let index = match identities.iter().position(|known| *known == who) {
             Some(index) => index,
+            None if files.contains(&path) => continue,
             None => {
                 files.push(path);
+                identities.push(who);
                 files.len() - 1
             }
         };

@@ -533,6 +533,12 @@ codes! {
     /// A `#[kernel]` or `#[variant]` function in a `lib` module: a shared module holds helpers, structs and constants,
     /// never an entry point (m14.g1inc).
     LibKernel = 772 => "GUST-E0772";
+    /// A `lib` module an importer could not read as written: an attribute on the module or on one of its items outside
+    /// `doc`, the lint levels, `derive`, `repr`, `#[pad]` and `#[differentiable]` (`cfg` and `cfg_attr` included), or
+    /// a `$` in its tokens (m14.g1inc).
+    LibTransformed = 773 => "GUST-E0773";
+    /// An item of an importer module with the name of an item of the shared module it includes (m14.g1inc).
+    NameCollision = 774 => "GUST-E0774";
 
     // E08xx: rejections only the emitter makes, after validation passed.
     /// A kernel parameter that is neither a resource nor the dispatch thread.

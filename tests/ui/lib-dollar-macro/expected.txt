@@ -1,0 +1,4 @@
+code: none
+file: lib-dollar-macro/src/main.rs
+line: 7
+message: [GUST-E0773] a `$` in a `#[gpu_module(lib)]` module: its tokens are handed to the modules that include it through a macro, which would read the `$` as its own

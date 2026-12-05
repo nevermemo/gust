@@ -336,6 +336,148 @@ fn an_input_that_does_not_parse_leaves_a_module_not_the_raw_input() {
     assert!(!text.contains("pub fn double"), "{text}");
 }
 
+/// Step 2b: a lib an importer could not read as written is GUST-E0773, once, with the refused callback.
+#[test]
+fn a_transforming_attribute_in_a_lib_is_e0773() {
+    for module in [
+        "pub mod common { #[cfg(test)] pub fn double(v: f32) -> f32 { v * 2.0 } }",
+        "pub mod common { #[cfg_attr(test, inline)] pub fn double(v: f32) -> f32 { v * 2.0 } }",
+        "#[cfg(unix)] pub mod common { pub fn double(v: f32) -> f32 { v * 2.0 } }",
+        "pub mod common { #[some_macro] pub struct A { pub x: f32 } }",
+        "pub mod common { pub struct A { #[cfg(test)] pub x: f32 } }",
+    ] {
+        let tokens = text(&gpu_impl("lib".parse().unwrap(), module.parse().unwrap()));
+        assert_rendered_code(&tokens, Code::LibTransformed);
+        assert!(tokens.contains("__gust_refused !"), "{module}: {tokens}");
+        assert!(!tokens.contains("__gust_import !"), "{module}: {tokens}");
+    }
+}
+
+#[test]
+fn the_attributes_a_lib_may_carry_are_accepted() {
+    let module = "#[allow(dead_code)] pub mod common { \
+                  /// A speed.\n pub const MAX: f32 = 2.0; \
+                  #[derive(Debug, PartialEq)] pub struct A { /// x\n pub x: f32 } \
+                  #[repr(u32)] #[derive(PartialEq, Eq)] pub enum Mode { A, B } \
+                  #[allow(clippy::manual_clamp)] pub fn double(v: f32) -> f32 { v * 2.0 } }";
+    let tokens = text(&gpu_impl("lib".parse().unwrap(), module.parse().unwrap()));
+    assert!(!tokens.contains("compile_error"), "{tokens}");
+    assert!(tokens.contains("__gust_import !"), "{tokens}");
+}
+
+#[test]
+fn a_dollar_in_a_lib_is_e0773() {
+    let module = "pub mod common { pub fn double(v: f32) -> f32 { let x = v; $x } }";
+    let tokens = text(&gpu_impl("lib".parse().unwrap(), module.parse().unwrap()));
+    assert_rendered_code(&tokens, Code::LibTransformed);
+    assert!(!tokens.contains("__gust_import !"), "{tokens}");
+    // A `$` that leaves the module whole is refused as well, with the refused callback.
+    let module = "pub mod common { pub const NAME: &str = \"$\"; pub fn f() { g($); } }";
+    let tokens = text(&gpu_impl("lib".parse().unwrap(), module.parse().unwrap()));
+    assert_rendered_code(&tokens, Code::LibTransformed);
+}
+
+/// A `$` that is not what stopped the parser leaves the parser's own error, and the module is still a shared one: its
+/// importers get the refused callback.
+#[test]
+fn a_dollar_that_is_not_the_cause_leaves_the_parser_error_and_the_refused_callback() {
+    let module = "pub mod common { pub fn f() -> { $ } }";
+    let tokens = text(&gpu_impl("lib".parse().unwrap(), module.parse().unwrap()));
+    assert!(tokens.contains("compile_error"), "{tokens}");
+    assert!(!tokens.contains("GUST-E0773"), "{tokens}");
+    assert!(tokens.contains("__gust_refused"), "{tokens}");
+}
+
+/// An importer item with the name of a shared item is GUST-E0774, at the importer's item, before the two are merged.
+#[test]
+fn an_importer_item_named_like_a_shared_item_is_e0774() {
+    let shared = "pub struct Agent { pub x: f32 } pub const MAX: f32 = 2.0; \
+                  pub fn double(v: f32) -> f32 { v * 2.0 } pub type Real = f32; \
+                  pub use core::cmp::min as least;";
+    for own in [
+        "pub fn double(v: f32) -> f32 { v }",
+        "pub struct Agent { pub y: f32 }",
+        "pub const MAX: f32 = 3.0;",
+        "pub enum Real { A }",
+        "pub use core::cmp::max as least;",
+    ] {
+        let input = format!(
+            "(crate::shared::common) [] {{ {shared} }} pub mod update {{ {own} {KERNEL} }}"
+        );
+        let text = text(&include::import(input.parse().unwrap(), Profile::Other));
+        assert_rendered_code(&text, Code::NameCollision);
+        // The importer goes back beside the import, so rustc adds no missing-name error to it.
+        assert!(
+            text.contains("use crate :: shared :: common :: *"),
+            "{own}: {text}"
+        );
+    }
+}
+
+#[test]
+fn an_importer_with_other_names_than_the_shared_ones_is_accepted() {
+    let shared = "pub struct Agent { pub x: f32 } pub fn double(v: f32) -> f32 { v * 2.0 }";
+    let input = format!(
+        "(crate::shared::common) [] {{ {shared} }} pub mod update {{ pub struct Other {{ pub y: f32 }} {KERNEL} }}"
+    );
+    let text = text(&include::import(input.parse().unwrap(), Profile::Other));
+    assert!(!text.contains("compile_error"), "{text}");
+}
+
+/// D239 in a lib: every `#[pad]` struct is padded and laid out for a constant buffer, with no uniform to reach it, and the
+/// importer pads the same struct without a second constructor.
+#[test]
+fn a_pad_struct_in_a_lib_is_padded_without_a_uniform_and_the_importer_adds_no_constructor() {
+    let shared = "#[pad] pub struct Gain { pub gain: f32 } \
+                  pub fn affine(v: f32, g: f32) -> f32 { v * g }";
+    let lib = format!("pub mod params {{ {shared} }}");
+    let tokens = text(&gpu_impl("lib".parse().unwrap(), lib.parse().unwrap()));
+    assert!(!tokens.contains("compile_error"), "{tokens}");
+    // Padded (`_pad0` to `_pad2`), a constant-buffer struct, and the one constructor.
+    assert!(tokens.contains("_pad2 : f32"), "{tokens}");
+    assert!(tokens.contains("align (16)"), "{tokens}");
+    assert!(tokens.contains("pub const fn new"), "{tokens}");
+    let kernel = "#[kernel(workgroup_size(64, 1, 1))] pub fn run(id: SV_DispatchThreadID, g: Uniform<Gain>, \
+                  mut out: RWStructuredBuffer<f32>) { let i = id.x; if i < out.len() { out[i] = affine(out[i], g.gain); } }";
+    let input = format!("(crate::shared::params) [] {{ {shared} }} pub mod update {{ {kernel} }}");
+    let tokens = text(&include::import(input.parse().unwrap(), Profile::Other));
+    assert!(!tokens.contains("compile_error"), "{tokens}");
+    // The shared struct is imported, not repeated, and has no constructor of the importer's own.
+    assert!(!tokens.contains("pub struct Gain"), "{tokens}");
+    assert!(!tokens.contains("fn new"), "{tokens}");
+    // Its Slang struct is the padded one.
+    assert!(tokens.contains("float _pad2;"), "{tokens}");
+}
+
+/// A shared `#[pad]` struct is padded for a constant buffer only: an importer that uses it as a storage element, directly
+/// or inside a storage struct of its own, is GUST-E0219 at the use, as a plain module's is.
+#[test]
+fn a_shared_pad_struct_as_a_storage_element_is_e0219() {
+    let shared = "#[pad] pub struct Gain { pub gain: f32 }";
+    for (own, element) in [("", "Gain"), ("pub struct Wrap { pub g: Gain } ", "Wrap")] {
+        for buffer in ["StructuredBuffer", "RWStructuredBuffer"] {
+            let kernel = format!(
+                "#[kernel(workgroup_size(64, 1, 1))] pub fn run(id: SV_DispatchThreadID, \
+                 mut out: RWStructuredBuffer<f32>, b: {buffer}<{element}>) {{ \
+                 let i = id.x; if i < out.len() {{ out[i] = 1.0; }} }}"
+            );
+            let input = format!(
+                "(crate::shared::params) [] {{ {shared} }} pub mod update {{ {own}{kernel} }}"
+            );
+            let tokens = text(&include::import(input.parse().unwrap(), Profile::Other));
+            assert_rendered_code(&tokens, Code::PadMisuse);
+        }
+    }
+}
+
+/// The other rules of E0219 still hold in a lib: `#[pad]` on something that is no struct.
+#[test]
+fn a_pad_attribute_on_a_function_of_a_lib_is_still_e0219() {
+    let lib = "pub mod params { #[pad] pub fn f(v: f32) -> f32 { v } }";
+    let tokens = text(&gpu_impl("lib".parse().unwrap(), lib.parse().unwrap()));
+    assert_rendered_code(&tokens, Code::PadMisuse);
+}
+
 /// The place of a span that GUST builds (`Span::call_site()`) is told from a place in the importer's own text.
 #[test]
 fn the_call_site_place_is_told_from_a_true_line() {

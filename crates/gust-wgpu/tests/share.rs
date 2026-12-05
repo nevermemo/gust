@@ -177,6 +177,76 @@ mod same_file {
     }
 }
 
+// A `Uniform<T>` of a shared `#[pad]` struct (step 2b, D239): the lib has no kernel, so no uniform of its own reaches the
+// struct; it is padded and laid out for a constant buffer there all the same, and the importer's kernel reads it.
+mod shared_uniform {
+    use super::gpu_module;
+
+    #[gpu_module(lib)]
+    pub mod params {
+        #[pad]
+        pub struct Gain {
+            pub gain: f32,
+            pub bias: f32,
+        }
+
+        pub fn affine(v: f32, gain: f32, bias: f32) -> f32 {
+            v * gain + bias
+        }
+
+        // Four `f32`: a whole row, nothing to insert, and still a constructor.
+        #[pad]
+        pub struct Inner {
+            pub x: f32,
+            pub y: f32,
+            pub z: f32,
+            pub w: f32,
+        }
+
+        // `a` 0, `_pad0` to `_pad2` 4..16, `inner` 16..32, `b` 32..40, `_pad3` and `_pad4` 40..48: 48 bytes. The nested
+        // offsets are what a wrong layout would move.
+        #[pad]
+        pub struct Outer {
+            pub a: f32,
+            pub inner: Inner,
+            pub b: Vec2,
+        }
+    }
+
+    #[gpu_module(include(crate::shared_uniform::params))]
+    pub mod scale {
+        #[kernel(workgroup_size(64, 1, 1))]
+        pub fn scale_all(
+            id: SV_DispatchThreadID,
+            g: Uniform<Gain>,
+            mut values: RWStructuredBuffer<f32>,
+        ) {
+            let i = id.x;
+            if i < values.len() {
+                values[i] = affine(values[i], g.gain, g.bias);
+            }
+        }
+
+        // Every field of a `#[pad]` struct nested in a `#[pad]` struct, read into the output.
+        #[kernel(workgroup_size(64, 1, 1))]
+        pub fn read_outer(
+            id: SV_DispatchThreadID,
+            u: Uniform<Outer>,
+            mut out: RWStructuredBuffer<f32>,
+        ) {
+            if id.x == 0 {
+                out[0] = u.a;
+                out[1] = u.inner.x;
+                out[2] = u.inner.y;
+                out[3] = u.inner.z;
+                out[4] = u.inner.w;
+                out[5] = u.b.x;
+                out[6] = u.b.y;
+            }
+        }
+    }
+}
+
 /// The 1-based line of the first line of the shared file that holds `needle`.
 fn line_of(needle: &str) -> u32 {
     let index = SHARED_SOURCE
@@ -464,6 +534,59 @@ fn a_lib_and_its_importer_in_one_file_dispatch_equals_the_host_reference() {
         .expect("same-file dispatch");
     let expected: Vec<f32> = input.iter().map(|v| same_file::common::twice(*v)).collect();
     assert_eq!(device.read_typed_buffer(&buffer).unwrap(), expected);
+}
+
+/// S1 of the 2a review: a `Uniform<T>` of a struct of the shared module is built with the lib's own `new`, has the
+/// constant-buffer layout (16 bytes, padding included), and is read by the importer's kernel on the GPU.
+#[test]
+fn a_uniform_of_a_shared_pad_struct_is_read_by_the_importers_kernel() {
+    use gust::Run;
+    use shared_uniform::{params::Gain, scale};
+    let device = device("share uniform");
+    assert_eq!(std::mem::size_of::<Gain>(), 16);
+    let input: Vec<f32> = (0..130).map(|k| k as f32 * 0.5 - 7.0).collect();
+    let buffer = device.create_typed_buffer("values", &input, GpuBufferAccess::ReadWrite);
+    let uniform = device
+        .create_uniform("gain", &Gain::new(2.0, 0.5))
+        .expect("a uniform of the shared struct");
+    device
+        .dispatch_call(&scale::scale_all::call(
+            input.len() as u32,
+            &uniform,
+            &buffer,
+        ))
+        .expect("uniform dispatch");
+    let expected: Vec<f32> = input
+        .iter()
+        .map(|v| shared_uniform::params::affine(*v, 2.0, 0.5))
+        .collect();
+    assert_eq!(device.read_typed_buffer(&buffer).unwrap(), expected);
+}
+
+/// A `#[pad]` struct nested in a `#[pad]` struct of a lib, as an importer's uniform: the nested offsets (16 and 32) hold
+/// on the GPU, and every field reads back as the host wrote it.
+#[test]
+fn a_nested_shared_pad_uniform_is_read_field_by_field_by_the_importers_kernel() {
+    use gust::Run;
+    use gust::math::Vec2;
+    use shared_uniform::{
+        params::{Inner, Outer},
+        scale,
+    };
+    let device = device("share nested uniform");
+    assert_eq!(std::mem::size_of::<Outer>(), 48);
+    let outer = Outer::new(1.0, Inner::new(2.0, 3.0, 4.0, 5.0), Vec2::new(6.0, 7.0));
+    let uniform = device
+        .create_uniform("outer", &outer)
+        .expect("a uniform of the nested shared struct");
+    let out = device.create_typed_buffer("out", &[f32::NAN; 7], GpuBufferAccess::ReadWrite);
+    device
+        .dispatch_call(&scale::read_outer::call(7, &uniform, &out))
+        .expect("nested uniform dispatch");
+    assert_eq!(
+        device.read_typed_buffer(&out).unwrap(),
+        vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+    );
 }
 
 /// A scatter store, a barrier kernel and a `gpu_assert!` kernel in one importer, each started through the typed host

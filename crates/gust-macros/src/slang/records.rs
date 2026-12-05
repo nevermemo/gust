@@ -60,7 +60,7 @@ impl LineTable {
         let Some(own) = &self.own_file else {
             return 0;
         };
-        let file = span.file();
+        let file = span_file(span);
         if !is_real_file(&file) || file == *own {
             return 0;
         }
@@ -90,7 +90,10 @@ impl LineTable {
             return false;
         }
         let call = proc_macro2::Span::call_site();
-        same_place((&span.file(), span.start()), (&call.file(), call.start()))
+        same_place(
+            (&span_file(span), span.start()),
+            (&span_file(call), call.start()),
+        )
     }
 
     /// Open a record at the next line to be written. In an importer a span at the call-site position opens no record
@@ -131,6 +134,43 @@ impl LineTable {
             record.slang_end = end.max(record.slang_start);
         }
     }
+}
+
+/// A test's answer to "which file is this span in".
+#[cfg(test)]
+type SpanFileSeam = std::rc::Rc<dyn Fn(proc_macro2::Span) -> String>;
+
+#[cfg(test)]
+thread_local! {
+    /// The test seam of [`span_file`]: what a unit test says each span's file is, in place of the span's own (a parsed
+    /// string has no second real file). Keyed in the tests by line ranges.
+    static SPAN_FILE: std::cell::RefCell<Option<SpanFileSeam>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The file of `span`: the span's own, and in a unit test the one the seam of [`with_span_file`] gives.
+pub(super) fn span_file(span: proc_macro2::Span) -> String {
+    #[cfg(test)]
+    if let Some(seam) = SPAN_FILE.with(|seam| seam.borrow().clone()) {
+        return seam(span);
+    }
+    span.file()
+}
+
+/// Runs `body` with `seam` as the file of every span the line table asks about, then puts the previous seam back.
+#[cfg(test)]
+pub(crate) fn with_span_file<R>(
+    seam: impl Fn(proc_macro2::Span) -> String + 'static,
+    body: impl FnOnce() -> R,
+) -> R {
+    struct Restore(Option<SpanFileSeam>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SPAN_FILE.with(|seam| *seam.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(SPAN_FILE.with(|cell| cell.replace(Some(std::rc::Rc::new(seam)))));
+    body()
 }
 
 /// Whether two (file, start) places are the same one.

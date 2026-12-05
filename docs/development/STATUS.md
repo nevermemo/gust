@@ -24,7 +24,7 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
 - The 890M halves of the slices tmaw, gsb1, s2f2d, arrlen, wgcmp, pfcm1b, pfcm2, xorrm, wgname, rsuite, rsuite2
   and dbuf, the 890M and browser halves of renderuse, bin1, fmt16 and adsupport, and the 890M halves of indenc,
   assertbatch and indlen (native only: `encode_dispatch_indirect` has no browser form and wasm32 refuses a debug
-  kernel).
+  kernel), and the 890M and browser halves of devlost (D360; the browser half needs an adopted device's loss).
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
   `check-web` on the RTX 5090 (the M13 and M14 closes ran `check-full --skip-web`, D249, D358).
@@ -83,6 +83,7 @@ changed.
 | `gust_wgpu::HeadlessDevice::encode_dispatch_indirect`, `gust_wgpu::Error::IndirectArgsRange` | method, error variant | D354 | 2026-12-04 | indirect compute dispatch into a caller's encoder, native only; args in a `RenderUse::INDIRECT` `GpuVec<u32>` or a `create_indirect_buffer` buffer, at a byte offset; the text of the existing `Error::IndirectArgsLayout` is extended |
 | `gust_wgpu::DebugLaunch`, `gust_wgpu::HeadlessDevice::take_debug_launches` | type, method | D355 | 2026-12-05 | `gpu_assert!` reports per dispatch of a batch; `DebugLaunch` is `#[non_exhaustive]`; existing items change: `Error::DebugBatch` is no longer returned, `WgpuJob::wait` and a `wait_timeout` that returns `Complete` read the reports |
 | (no new item) error order of an indirect dispatch's binding check; text and meaning of `gust_wgpu::Error::IndirectBindingLength` | behaviour | D357 | 2026-12-05 | a binding without `independent_length` is refused first, whatever its length |
+| `gust_wgpu::Error::DeviceLost`, `gust_wgpu::DeviceLostInfo`, `gust_wgpu::HeadlessDevice::lost`, `gust_wgpu::HeadlessDevice::note_device_lost` | error variant, type, methods | D360 | 2026-12-05 | a lost device as a typed error; also changes existing calls on a lost device: `Error::DeviceLost` where `Error::Poll`, a silent `Ok` or a wgpu panic came before; `create_typed_buffer` panics with GUST's text |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

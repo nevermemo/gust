@@ -1742,6 +1742,11 @@ pub(crate) struct GpuSuitePin {
 /// Fix round of m14.devlost (2026-12-05): two more GPU tests in `tests/device_lost.rs` (a readback and a timed upload
 /// right after `destroy`), so 815 over 84 became 817 over 84. Counted, not measured.
 ///
+/// Slice m14.drain (2026-12-05): the pins stay 817 over 84. The slice adds two tests to `tests/debug_assert.rs` (a batch
+/// of eight debug dispatches reports only the failing ones, in order, with one submission; a zero-extent debug dispatch
+/// reports clean through both paths), which is `test = false` and counts in no plain run: the file has 15 tests now and
+/// `DEBUG_GPU_TESTS` names all of them.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.

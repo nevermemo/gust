@@ -840,3 +840,149 @@ fn wait_timeout_reads_the_debug_reports_when_the_job_is_complete() {
         "a later wait reads nothing again"
     );
 }
+
+/// A batch of eight debug dispatches in which only the third and the seventh assert fail: the one read of the batch
+/// hands each dispatch its own buffer's report, in dispatch order and with the batch's number, through `submit_batch`
+/// and through `encode_batch` with the job's `wait`.
+#[test]
+fn a_batch_of_eight_reports_only_its_failing_dispatches_in_order() {
+    const DISPATCHES: usize = 8;
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let inputs: Vec<GpuBuffer<u32>> = (0..DISPATCHES)
+        .map(|dispatch| {
+            let values: Vec<u32> = (0..COUNT)
+                .map(|i| match (dispatch, i) {
+                    (2, 7) => 500,
+                    (6, 3) => 900,
+                    _ => i,
+                })
+                .collect();
+            device.create_typed_buffer("assert input", &values, GpuBufferAccess::ReadOnly)
+        })
+        .collect();
+    let outs: Vec<GpuBuffer<u32>> = (0..DISPATCHES)
+        .map(|_| {
+            device.create_typed_buffer(
+                "assert out",
+                &vec![0u32; COUNT as usize],
+                GpuBufferAccess::ReadWrite,
+            )
+        })
+        .collect();
+    let bindings: Vec<_> = inputs
+        .iter()
+        .zip(&outs)
+        .map(|(input, out)| pair(input, out))
+        .collect();
+    let batch: Vec<_> = bindings
+        .iter()
+        .map(|bindings| {
+            BufferDispatch::new(&assertions::below_hundred::DESCRIPTOR, COUNT, bindings)
+        })
+        .collect();
+    // One read for the whole batch: the copies of the eight debug buffers ride in the batch's own submission and the
+    // read adds none, so `submit_batch` makes one submission in all; through `encode_batch` GUST makes none (the
+    // caller's `queue.submit` is not counted) and the job's `wait` adds none either.
+    let before = device.gust_submissions();
+    device.submit_batch(&batch).unwrap().wait().unwrap();
+    assert_eq!(device.gust_submissions(), before + 1, "submit_batch");
+    let submitted = device.take_debug_launches();
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let before = device.gust_submissions();
+    let job = device.encode_batch(&mut encoder, &batch).unwrap();
+    let index = device.wgpu_queue().submit([encoder.finish()]);
+    job.submitted(&index).wait().unwrap();
+    assert_eq!(
+        device.gust_submissions(),
+        before,
+        "encode_batch and the job's wait"
+    );
+    let encoded = device.take_debug_launches();
+    if !debug_build() {
+        assert!(submitted.is_empty() && encoded.is_empty());
+        return;
+    }
+    for (launches, number) in [(submitted, 0u64), (encoded, 1)] {
+        let dispatches: Vec<usize> = launches.iter().map(|launch| launch.dispatch).collect();
+        assert_eq!(dispatches, (0..DISPATCHES).collect::<Vec<_>>());
+        let dirty: Vec<usize> = launches
+            .iter()
+            .filter(|launch| !launch.report.is_clean())
+            .map(|launch| launch.dispatch)
+            .collect();
+        assert_eq!(dirty, [2, 6], "batch {number}");
+        for launch in &launches {
+            match launch.dispatch {
+                2 => check_launch(
+                    launch,
+                    (number, 2),
+                    "below_hundred",
+                    &[[7, 0, 0]],
+                    "gpu_assert!(input[i] < 100u32);",
+                ),
+                6 => check_launch(
+                    launch,
+                    (number, 6),
+                    "below_hundred",
+                    &[[3, 0, 0]],
+                    "gpu_assert!(input[i] < 100u32);",
+                ),
+                dispatch => {
+                    assert_eq!((launch.batch, launch.dispatch), (number, dispatch));
+                    assert!(launch.report.kernel.ends_with("below_hundred"), "{launch}");
+                }
+            }
+        }
+    }
+}
+
+/// A debug dispatch of extent zero records no pass, so its debug buffer has no copy in a submission and is read through
+/// the separate copy of the read: each path still makes one clean report, with its batch and dispatch, and hands the
+/// lease back to the pool.
+#[test]
+fn a_zero_extent_debug_dispatch_reports_clean_through_both_paths() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let values = input_values();
+    let (input, outs) = buffers(&device, &values, 1);
+    // Independent lengths, so that the buffers need not match an extent of zero.
+    let bindings = [
+        BufferBinding::read_only(&input).independent_length(),
+        BufferBinding::read_write(&outs[0]).independent_length(),
+    ];
+    let batch = [BufferDispatch::new(
+        &assertions::below_hundred::DESCRIPTOR,
+        0,
+        &bindings,
+    )];
+    let outstanding = device.buffer_pool_stats().outstanding;
+    device.submit_batch(&batch).unwrap().wait().unwrap();
+    let submitted = device.take_debug_launches();
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let job = device.encode_batch(&mut encoder, &batch).unwrap();
+    let index = device.wgpu_queue().submit([encoder.finish()]);
+    job.submitted(&index).wait().unwrap();
+    let encoded = device.take_debug_launches();
+    assert_eq!(device.buffer_pool_stats().outstanding, outstanding);
+    assert_eq!(
+        device.read_typed_buffer(&outs[0]).unwrap(),
+        vec![0u32; values.len()],
+        "no element ran"
+    );
+    if !debug_build() {
+        assert!(submitted.is_empty() && encoded.is_empty());
+        return;
+    }
+    for (launches, number) in [(submitted, 0u64), (encoded, 1)] {
+        assert_eq!(launches.len(), 1, "batch {number}");
+        let launch = &launches[0];
+        assert_eq!((launch.batch, launch.dispatch), (number, 0), "{launch}");
+        assert!(launch.report.is_clean(), "{launch}");
+        assert!(launch.report.kernel.ends_with("below_hundred"), "{launch}");
+    }
+}

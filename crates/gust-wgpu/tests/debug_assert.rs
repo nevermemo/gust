@@ -1547,7 +1547,7 @@ mod checks {
             out[i] = 1u32;
         }
         if i < 4u32 {
-            out[i] = out[i] + data[i];
+            out[i] += data[i];
         }
     }
 
@@ -1641,10 +1641,11 @@ fn words(device: &HeadlessDevice, values: &[u32], access: GpuBufferAccess) -> Gp
     device.create_typed_buffer("check words", values, access)
 }
 
-/// The recorded faults of `report`, as (kind, element, args[..2], site text without spaces, line, column).
-fn fault_rows(
-    report: &gust::debug::DebugReport,
-) -> Vec<(gust::debug::FaultKind, [u32; 3], [u32; 2], String, u32, u32)> {
+/// One recorded fault: (kind, element, args[..2], site text without spaces, line, column).
+type FaultRow = (gust::debug::FaultKind, [u32; 3], [u32; 2], String, u32, u32);
+
+/// The recorded faults of `report`, as [`FaultRow`]s.
+fn fault_rows(report: &gust::debug::DebugReport) -> Vec<FaultRow> {
     report
         .faults
         .iter()

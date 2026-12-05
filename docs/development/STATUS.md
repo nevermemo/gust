@@ -85,6 +85,7 @@ changed.
 | `gust_wgpu::DebugLaunch`, `gust_wgpu::HeadlessDevice::take_debug_launches` | type, method | D355 | 2026-12-05 | `gpu_assert!` reports per dispatch of a batch; `DebugLaunch` is `#[non_exhaustive]`; existing items change: `Error::DebugBatch` is no longer returned, `WgpuJob::wait` and a `wait_timeout` that returns `Complete` read the reports |
 | (no new item) error order of an indirect dispatch's binding check; text and meaning of `gust_wgpu::Error::IndirectBindingLength` | behaviour | D357 | 2026-12-05 | a binding without `independent_length` is refused first, whatever its length |
 | `gust_wgpu::Error::DeviceLost`, `gust_wgpu::DeviceLostInfo`, `gust_wgpu::HeadlessDevice::lost`, `gust_wgpu::HeadlessDevice::note_device_lost` | error variant, type, methods | D360 | 2026-12-05 | a lost device as a typed error; also changes existing calls on a lost device: `Error::DeviceLost` where `Error::Poll`, a silent `Ok` or a wgpu panic came before; `create_typed_buffer` panics with GUST's text |
+| `gust::FileLine`, `gust::SourceFiles`, `gust::KernelDescriptor::source_files`, `gust::KernelDescriptor::with_source_files` | types, methods | D362 | 2026-12-05 | a file index in the line table; export record schema 7 for a body from several files; unused by the macro until g1.inc |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

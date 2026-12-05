@@ -687,6 +687,24 @@ fn run_indirect_needs_independent_arguments() {
         Error::IndirectBindingLength { parameter } => assert_eq!(parameter, "active"),
         other => panic!("expected IndirectBindingLength, got {other:?}"),
     }
+    // The refusal does not depend on the length: a several-element buffer is refused the same way.
+    let several = device.create_typed_buffer(
+        "s4 active several",
+        &[pool::Active { count: 0 }, pool::Active { count: 0 }],
+        GpuBufferAccess::ReadWrite,
+    );
+    let integrate = pool::integrate::call(
+        0,
+        &several,
+        Independent(&state.settings),
+        Independent(&state.particles),
+    );
+    let mut graph = StagedGraph::new();
+    graph.run_indirect(&integrate, &state.args);
+    match device.execute_graph(&graph).err().expect("rejected") {
+        Error::IndirectBindingLength { parameter } => assert_eq!(parameter, "active"),
+        other => panic!("expected IndirectBindingLength, got {other:?}"),
+    }
 }
 
 // ---- limits are checked for the whole graph before any node compiles ----

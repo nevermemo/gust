@@ -7,6 +7,11 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed (m14.indlen, D357): a binding of an indirect dispatch (`encode_dispatch_indirect` and the staged graph's
+  `dispatch_indirect` and `run_indirect`) that is not bound with `independent_length()` is
+  `Error::IndirectBindingLength` whatever the buffer's length, after the kernel checks and the binding count and
+  before the binding's kind, layout, device, access and aliasing checks; before, only a one-element buffer was, and
+  any other length was `Error::BufferLength`.
 - Added (m14.hostcost, D356): the `gust-wgpu` example `hostcost` times on the host `encode_batch`, `encode_prepared`,
   `submit_batch` and `submit_prepared` against a plain wgpu pass. No library change.
 - Added (m14.assertbatch, D355): `gpu_assert!` kernels built with `GUST_DEBUG=1` can be any number of the

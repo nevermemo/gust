@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use gust::Access;
+use gust::{Access, ParameterKind};
 
 use super::{Node, NodeId, NodeKind, StagedGraph};
 use crate::{
@@ -96,11 +96,36 @@ impl HeadlessDevice {
     /// independent and non-empty (the host has no element count), none is a read-write binding of `args`, and the
     /// kernel and binding sizes fit the device. The count itself is never checked (D16). Shared by the staged graph
     /// and `encode_dispatch_indirect`.
+    ///
+    /// Order: the kernel checks, the texture and sampler refusal and the binding count come first; then a binding
+    /// that is not independent is `IndirectBindingLength`, whatever its length, before the binding's kind, layout,
+    /// device, access and aliasing checks.
     pub(crate) fn check_indirect_bindings(
         &self,
         dispatch: &BufferDispatch<'_>,
         args: &BufferBinding<'_>,
     ) -> Result<(), Error> {
+        // A binding that is not independent is the mistake whatever its length, so it is refused before the length
+        // check below (which runs against a placeholder count). A kernel with a texture or sampler parameter and a
+        // binding count that does not match the kernel keep their own errors from `validate_persistent_dispatch`.
+        let parameters = crate::validate_kernel(dispatch.kernel)?;
+        let buffers_only = parameters.iter().all(|parameter| {
+            !matches!(
+                parameter.kind,
+                ParameterKind::Texture | ParameterKind::Sampler
+            )
+        });
+        if buffers_only
+            && parameters.len() == dispatch.bindings.len()
+            && let Some((parameter, _)) = parameters
+                .iter()
+                .zip(dispatch.bindings)
+                .find(|(_, binding)| !binding.independent_length)
+        {
+            return Err(Error::IndirectBindingLength {
+                parameter: parameter.name.to_owned(),
+            });
+        }
         let resources = crate::validate_persistent_dispatch(
             self.id,
             dispatch.kernel,
@@ -108,13 +133,6 @@ impl HeadlessDevice {
             1,
             dispatch.bindings,
         )?;
-        for (parameter, binding) in resources.iter().zip(dispatch.bindings) {
-            if !binding.independent_length || binding.len == 0 {
-                return Err(Error::IndirectBindingLength {
-                    parameter: parameter.name.to_owned(),
-                });
-            }
-        }
         // The GPU reads `args` as indirect arguments while the dispatch runs; wgpu rejects a
         // usage scope that also writes it (an uncaptured-error panic, measured in m2.e).
         // Read-only storage use of the same buffer is compatible and stays accepted.

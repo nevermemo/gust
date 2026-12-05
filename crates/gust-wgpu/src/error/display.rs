@@ -184,7 +184,7 @@ impl fmt::Display for Error {
             ),
             Self::IndirectBindingLength { parameter } => write!(
                 formatter,
-                "parameter `{parameter}` of an indirect dispatch must be bound with `independent_length()` and a non-empty buffer; the element count is decided on the GPU",
+                "parameter `{parameter}` of an indirect dispatch must be bound with `independent_length()`; the element count is decided on the GPU",
             ),
             Self::PoolTruncateGrows { len, requested } => write!(
                 formatter,

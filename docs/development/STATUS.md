@@ -22,14 +22,17 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
 - The lock-stage steps of every merge gate that ran with the RTX 5090 as its adapter (the gate output marks them
   `OWED t<n>_lock890m`), and the gallery's GPU part with its browser page (it needs both adapter locks).
 - The 890M halves of the slices tmaw, gsb1, s2f2d, arrlen, wgcmp, pfcm1b, pfcm2, xorrm, wgname, rsuite, rsuite2
-  and dbuf, the 890M and browser halves of renderuse, bin1, fmt16, adsupport, indenc and assertbatch.
+  and dbuf, the 890M and browser halves of renderuse, bin1, fmt16 and adsupport, and the 890M halves of indenc,
+  assertbatch and indlen (native only: `encode_dispatch_indirect` has no browser form and wasm32 refuses a debug
+  kernel).
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
   `check-web` on the RTX 5090 (the M13 close ran `check-full --skip-web`, D249).
 - Local spikes of 2026-12-04, each with its registered rule: autodiff, MLP inference (rule (b)), neuroevolution,
   the sort spike's three rounds (creation order rotated; the three-word pass), render interop (also the browser),
   and the walker step (two signals at 2^20: median at most 4.0 ms, p95 at most 8.0 ms, creation order rotated).
-- Breeze gap G16 (host overhead per batch): a quiet rerun with at least 15 runs.
+- Breeze gap G16 (host overhead per batch): a quiet rerun with at least 15 runs, and the `hostcost` example of D356
+  on the HX370 host (D356 measured the RTX 5090 host only).
 
 ### Provisional public API (D344)
 
@@ -75,10 +78,11 @@ changed.
 | `gust_wgpu::PreparedBatch`, `HeadlessDevice::{prepare_batch, encode_prepared, submit_prepared}`, `gust_wgpu::PairedBatch` (`new`, `encode`, `submit`), `gust::DoubleBuffer` | types, methods | D349 | 2026-12-04 | batch prepared once and run every frame; two halves alternated; ping-pong state |
 | `gust_wgpu::RenderUse` (`NONE`, `VERTEX`, `INDEX`, `INDIRECT`, `contains`, `is_empty`, `BitOr`, `BitOrAssign`), `GpuVec::{from_slice_with_use_on, zeroed_with_use_on, render_use}` | type, consts, methods | D350 | 2026-12-04 | vector bound directly as vertex, index or indirect-draw buffer |
 | `gust_algo::bin` (`BinPlan`: `new`, `len`, `is_empty`, `cells`, `append`, `append_gather_{u32,i32,f32}`), `gust_algo::bin_kernels` (six kernels) | modules, type, methods | D351 | 2026-12-04 | binning by key; order inside a cell unspecified |
-| `gust::texture::Format::{R16Float, Rgba16Float}`, markers `texture::R16Float`, `texture::Rgba16Float` (prelude), `TextureFormat::{quantize, encode, decode}` (provided, sealed trait) | enum variants, types, methods | D352 | 2026-12-04 | 16-bit float textures; stored f16, seen as f32 |
+| `gust::texture::Format::{R16Float, Rgba16Float}`, markers `texture::R16Float`, `texture::Rgba16Float` (prelude), `TextureFormat::{quantize, encode, decode}` (provided, sealed trait) | enum variants, types, methods | D352 | 2026-12-04 | 16-bit float textures; stored f16, seen as f32; also changes existing items: `TextureFormat::BYTES` is the stored texel size (same value for the nine 32-bit formats), `Error::TextureFormat` can also come at compile or precompile, `Error::TextureUse` refuses `R16Float` with `STORAGE` |
 | `#[differentiable]` on a helper of a `#[gpu_module]`; GUST-E0770, GUST-E0818 | attribute, diagnostics | D353 | 2026-12-04 | m15.adsupport: `[Differentiable]`, `[MaxIters(n)]` and float helper marks; no gradient call form yet (SEMANTICS section 22) |
-| `gust_wgpu::HeadlessDevice::encode_dispatch_indirect`, `gust_wgpu::Error::IndirectArgsRange` | method, error variant | D354 | 2026-12-04 | indirect compute dispatch into a caller's encoder, native only; args in a `RenderUse::INDIRECT` `GpuVec<u32>` or a `create_indirect_buffer` buffer, at a byte offset |
-| `gust_wgpu::DebugLaunch`, `gust_wgpu::HeadlessDevice::take_debug_launches` | type, method | D355 | 2026-12-05 | `gpu_assert!` reports per dispatch of a batch; `DebugLaunch` is `#[non_exhaustive]` |
+| `gust_wgpu::HeadlessDevice::encode_dispatch_indirect`, `gust_wgpu::Error::IndirectArgsRange` | method, error variant | D354 | 2026-12-04 | indirect compute dispatch into a caller's encoder, native only; args in a `RenderUse::INDIRECT` `GpuVec<u32>` or a `create_indirect_buffer` buffer, at a byte offset; the text of the existing `Error::IndirectArgsLayout` is extended |
+| `gust_wgpu::DebugLaunch`, `gust_wgpu::HeadlessDevice::take_debug_launches` | type, method | D355 | 2026-12-05 | `gpu_assert!` reports per dispatch of a batch; `DebugLaunch` is `#[non_exhaustive]`; existing items change: `Error::DebugBatch` is no longer returned, `WgpuJob::wait` and a `wait_timeout` that returns `Complete` read the reports |
+| (no new item) error order of an indirect dispatch's binding check; text and meaning of `gust_wgpu::Error::IndirectBindingLength` | behaviour | D357 | 2026-12-05 | a binding without `independent_length` is refused first, whatever its length |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

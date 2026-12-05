@@ -79,7 +79,8 @@ the cost of CPU-equivalent float semantics (D326). The default stays unfused; de
    division marks (D245, D246, D353). Each owes its 890M half (D341).
 3. Done 2026-12-05: Breeze's open gaps unblocked by D344: indirect dispatch into a caller's encoder on the raw tier (landed 2026-12-04, D354), and `gpu_assert!`
    in a frame of several dispatches (landed 2026-12-05, D355); host overhead per batch measured with no change needed
-   (D356: a repeating frame uses `prepare_batch` and `encode_prepared`).
+   on the RTX 5090 host (D356: a repeating frame uses `prepare_batch` and `encode_prepared`; the HX370 rerun is
+   owed).
 4. Done 2026-12-04: M13's close (D249), `check-full` on the RTX 5090 plus lavapipe (D341).
 
 DX20 ownership splits stopped on 2026-12-04 (D337). Merges that change no behaviour are gated together.

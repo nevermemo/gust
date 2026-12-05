@@ -21,7 +21,8 @@ breaks existing code bumps the minor version, and the promise is described in th
   reports in `WgpuJob::wait` (or a `wait_timeout` that returns `Complete`), and a job dropped without it loses them;
   an `EncodedJob` dropped before `submitted` retires its debug buffers. `Error::DebugBatch` is no longer returned (the
   variant stays); the prepared batches, the read-back batches, `encode_dispatch_indirect`, the timed batch and staged
-  graphs still refuse a debug kernel with `Error::DebugPath`. Nothing changes with `GUST_DEBUG` unset.
+  graphs still refuse a debug kernel with `Error::DebugPath`. Nothing changes with `GUST_DEBUG` unset. The items are
+  provisional (D344).
 - Added (m14.indenc, D354): `HeadlessDevice::encode_dispatch_indirect` records one indirect compute dispatch
   of a kernel into the caller's `wgpu::CommandEncoder` (native only), with the workgroup count read on the GPU from three
   `u32` words at a byte offset of a buffer another kernel wrote: a `GpuVec<u32>` created with `RenderUse::INDIRECT`, or a
@@ -47,13 +48,13 @@ breaks existing code bumps the minor version, and the promise is described in th
   `HeadlessDevice::prepare_batch`, `encode_prepared` and `submit_prepared` (`gust_wgpu::PreparedBatch`);
   `gust_wgpu::PairedBatch` alternates two prepared halves, and `gust::DoubleBuffer` holds ping-pong state. GUST's
   checks, pipelines and bind groups are built once; wgpu still records the compute passes each frame. Nothing
-  existing changes.
-- Added (m14.renderuse; D229): `RenderUse` (`NONE`, `VERTEX`, `INDEX`, `INDIRECT`, combined with `|`), and
+  existing changes; the items are provisional (D344).
+- Added (m14.renderuse, D350): `RenderUse` (`NONE`, `VERTEX`, `INDEX`, `INDIRECT`, combined with `|`), and
   `GpuVec::from_slice_with_use_on`, `GpuVec::zeroed_with_use_on` and `GpuVec::render_use`. A vector created with a
   render use can be bound directly as a vertex buffer, an index buffer or the arguments of an indirect draw in a render
   pass of the caller, with no copy; the buffer pool keeps one idle list per usage. Nothing existing changes; the items
   are provisional (D344).
-- Added (m14.fmt16; D232, D345): the 16-bit float texture formats. `gust::texture::Format` gains `R16Float` and
+- Added (m14.fmt16, D352): the 16-bit float texture formats. `gust::texture::Format` gains `R16Float` and
   `Rgba16Float`, with the sealed markers `gust::texture::R16Float` (texel `f32`) and `gust::texture::Rgba16Float` (texel
   `Vec4`), also in the prelude; the sealed `TextureFormat` gains the provided methods `quantize`, `encode` and `decode`.
   A kernel and the host see `f32` lanes and the texture stores `f16`; the CPU twin quantizes on every write and store.
@@ -62,7 +63,8 @@ breaks existing code bumps the minor version, and the promise is described in th
   created with `STORAGE`). A linear `sample` of a 16-bit texture needs `float32-filterable`, as for any float texture.
   `TextureFormat::BYTES` now means the size of one stored texel, which is half of `size_of::<Texel>()` for the two new
   formats. A storage parameter whose format the device cannot bind is refused with `Error::TextureFormat` when the
-  kernel is compiled or precompiled. Nothing existing changes; the items are provisional (D344).
+  kernel is compiled or precompiled. No existing signature changes, and `BYTES` keeps its value for the nine 32-bit
+  formats; the items are provisional (D344).
 - Internal tooling (m14.rsuite, m14.rsuite2; D335, D336): `cargo xtask test --suite GpuRoute` runs the
   `gust-compute-wgpu` tests with the `spirv-route` feature and the route required on a real GPU, with its own pin of
   passed, ignored and result-line counts. It runs only when named: not in the Gpu suite, `--suite Full`, `check-full` or

@@ -1758,11 +1758,19 @@ pub(crate) struct GpuSuitePin {
 /// is the same one result line. [`GPU_ROUTE_PIN`] moved 834 over 86 to 837 over 86 by the same three. The Gpu suite on
 /// the RTX 5090 measures the first.
 ///
+/// Slice m14.g1inc, step 2b (2026-12-05): 824 over 85 became 825 over 85, measured by the Gpu suite on the RTX 5090: the
+/// one new test of `tests/share.rs` (a `Uniform<T>` of a shared `#[pad]` struct read by an importer's kernel), in the
+/// same result line. [`GPU_ROUTE_PIN`] moved 837 over 86 to 838 over 86 by the same one.
+///
+/// Fix round of step 2b (2026-12-05): 825 over 85 became 826 over 85, to be measured by the Gpu suite on the RTX 5090: the
+/// one new test of `tests/share.rs` (a `#[pad]` struct nested in a `#[pad]` struct of a lib, read field by field by an
+/// importer's kernel), in the same result line. [`GPU_ROUTE_PIN`] moved 838 over 86 to 839 over 86 by the same one.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 824,
+    passed: 826,
     result_lines: 85,
 };
 
@@ -1844,8 +1852,14 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///
 /// The fix round 2 of the same step (2026-12-05) added three tests to `tests/share.rs` (see [`GPU_SUITE_PIN`]): 834 over
 /// 86 became 837 over 86, counted.
+///
+/// Step 2b of the same slice (2026-12-05): the one new `tests/share.rs` test (see [`GPU_SUITE_PIN`]) takes it from 837 to
+/// 838 over 86, counted.
+///
+/// Fix round of step 2b (2026-12-05): the one new `tests/share.rs` test (a nested shared `#[pad]` uniform, see
+/// [`GPU_SUITE_PIN`]) takes it from 838 to 839 over 86, counted.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 837,
+    passed: 839,
     result_lines: 86,
 };
 

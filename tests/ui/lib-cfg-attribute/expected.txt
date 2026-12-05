@@ -1,0 +1,4 @@
+code: none
+file: lib-cfg-attribute/src/main.rs
+line: 6
+message: [GUST-E0773] an attribute that can change the item (`cfg`, `cfg_attr` and any other outside `doc`, a lint level, `derive`, `repr`, `#[pad]` and `#[differentiable]`) in a `#[gpu_module(lib)]` module: the modules that include it read its tokens as they stand and cannot run it

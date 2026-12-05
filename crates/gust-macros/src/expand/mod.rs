@@ -189,7 +189,11 @@ pub(crate) fn expand_in_shared(
     request: &routing::Request<'_>,
     shared: Option<&Shared>,
 ) -> syn::Result<TokenStream> {
-    let (module, plan, constructors, attribution) = prepare_user_module(module, environment)?;
+    let mode = shared.map_or(pad::Mode::Plain, |shared| pad::Mode::Importer {
+        shared: shared.count,
+    });
+    let (module, plan, constructors, attribution, _) =
+        prepare_user_module_in(module, environment, mode)?;
     expand_validated_with(
         module,
         environment,
@@ -201,6 +205,33 @@ pub(crate) fn expand_in_shared(
         request,
         &attribution,
         shared,
+        &[],
+    )
+}
+
+/// [`expand_with_routed`] for a `lib` module (m14.g1inc): it has no kernel, so no uniform reaches a `#[pad]` struct of
+/// it, and every marked struct is padded and laid out for a constant buffer (D239) so that an importer's
+/// `Uniform<T>` of it has the layout it needs.
+pub(crate) fn expand_lib_routed(
+    module: syn::ItemMod,
+    profile: Profile,
+    request: &routing::Request<'_>,
+) -> syn::Result<TokenStream> {
+    let environment = Environment::from_process();
+    let (module, plan, constructors, attribution, constant_buffer) =
+        prepare_user_module_in(module, &environment, pad::Mode::Lib)?;
+    expand_validated_with(
+        module,
+        &environment,
+        profile,
+        &GRID,
+        &constructors,
+        Identity::Module,
+        &plan,
+        request,
+        &attribution,
+        None,
+        &constant_buffer,
     )
 }
 
@@ -229,6 +260,25 @@ pub(crate) fn prepare_user_module(
     TokenStream,
     instances::Attribution,
 )> {
+    prepare_user_module_in(module, environment, pad::Mode::Plain).map(
+        |(module, plan, constructors, attribution, _)| (module, plan, constructors, attribution),
+    )
+}
+
+/// [`prepare_user_module`] for a module of a shared kind (`mode`); the last value is the names of the structs of a
+/// `lib` module that are laid out for a constant buffer.
+#[allow(clippy::type_complexity)]
+pub(crate) fn prepare_user_module_in(
+    module: syn::ItemMod,
+    environment: &Environment,
+    mode: pad::Mode,
+) -> syn::Result<(
+    syn::ItemMod,
+    variant::VariantPlan,
+    TokenStream,
+    instances::Attribution,
+    Vec<String>,
+)> {
     let instances::Lowered {
         module,
         kept,
@@ -237,13 +287,13 @@ pub(crate) fn prepare_user_module(
     let attribution = instances::attribution(instances.clone());
     let (module, groups) = columns::lower(module, &*attribution)?;
     let (module, plan) = variant::lower(module)?;
-    let (module, mut constructors) = pad::apply(module, &GRID)?;
+    let (module, mut constructors, constant_buffer) = pad::apply_in(module, &GRID, mode)?;
     crate::validate::limits::check_declared(&module, environment.manifest_dir.as_deref())
         .map_err(|error| groups.annotate_limit(error))?;
     crate::validate::validate_module_in(&GRID, &module)
         .map_err(|error| instances::name_the_instance(error, &module, &instances))?;
     constructors.extend(kept);
-    Ok((module, plan, constructors, attribution))
+    Ok((module, plan, constructors, attribution, constant_buffer))
 }
 
 /// [`expand_in`] for a module that is already validated: the module's items are expanded as they stand, and `extra`
@@ -291,5 +341,6 @@ pub(crate) fn expand_validated_routed(
         request,
         &no_attribution,
         None,
+        &[],
     )
 }

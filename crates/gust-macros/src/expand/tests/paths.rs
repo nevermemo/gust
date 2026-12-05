@@ -452,9 +452,16 @@ fn a_shared_file_with_no_safe_path_loses_its_lines_and_the_others_are_renumbered
 }
 
 #[test]
-fn files_that_record_as_one_path_share_one_entry_and_a_shared_path_equal_to_the_bodys_is_index_0() {
-    // Two absolute paths outside the crate both record as their file name; the reader refuses a duplicate path.
-    let lines = [record(3, 12, 0), record(4, 30, 1), record(5, 40, 2)];
+fn a_second_file_that_records_to_a_taken_name_loses_its_lines_and_a_shared_path_equal_to_the_bodys_is_index_0()
+ {
+    // Two different absolute paths outside the crate both record as their file name; the reader refuses a duplicate
+    // path, and an entry that stood for two files would name a wrong one (N2): the second file's lines are dropped.
+    let lines = [
+        record(3, 12, 0),
+        record(4, 30, 1),
+        record(5, 40, 2),
+        record(6, 31, 1),
+    ];
     let shared = [
         "/elsewhere/a/shared.rs".to_owned(),
         "/elsewhere/b/shared.rs".to_owned(),
@@ -463,7 +470,22 @@ fn files_that_record_as_one_path_share_one_entry_and_a_shared_path_equal_to_the_
     assert_eq!(table.files, ["src/lib.rs", "shared.rs"]);
     assert_eq!(
         table.lines,
-        [record(3, 12, 0), record(4, 30, 1), record(5, 40, 1)]
+        [record(3, 12, 0), record(4, 30, 1), record(6, 31, 1)]
+    );
+    // The same file spelled two ways (a `.` and a doubled separator) is one file.
+    let respelled = [
+        "/elsewhere/a/shared.rs".to_owned(),
+        "/elsewhere/./a//shared.rs".to_owned(),
+    ];
+    let table = file_table("/repo/src/lib.rs", REPO, &respelled, &lines).unwrap();
+    assert_eq!(
+        table.lines,
+        [
+            record(3, 12, 0),
+            record(4, 30, 1),
+            record(5, 40, 1),
+            record(6, 31, 1)
+        ]
     );
     // A shared file that is the body's own path maps to index 0, and the origin's own-file lines include its lines.
     let same = ["/repo/src/lib.rs".to_owned()];

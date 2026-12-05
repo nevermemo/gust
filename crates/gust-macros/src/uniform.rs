@@ -112,7 +112,7 @@ fn reached_struct_name(
 }
 
 /// `roots` and every module struct reachable from them through fields.
-fn close_over_fields(
+pub(crate) fn close_over_fields(
     roots: impl IntoIterator<Item = String>,
     structs: &HashMap<String, &syn::ItemStruct>,
 ) -> HashSet<String> {
@@ -159,6 +159,25 @@ pub(crate) fn reach(stage: &dyn StageProfile, items: &[syn::Item]) -> syn::Resul
         uniform: close_over_fields(roots(true), &structs),
         storage: close_over_fields(roots(false), &structs),
     })
+}
+
+/// The type of the first storage parameter of a kernel (`StructuredBuffer<..>`, `RWStructuredBuffer<..>`) whose element
+/// is the struct `name` or holds it through fields: where a module uses `name` as a storage element. `None` when no
+/// kernel does.
+pub(crate) fn storage_use_of<'a>(
+    stage: &dyn StageProfile,
+    items: &'a [syn::Item],
+    name: &str,
+) -> syn::Result<Option<&'a syn::Type>> {
+    let structs = module_structs(items);
+    Ok(kernel_resources(stage, items)?
+        .into_iter()
+        .filter(|resource| resource.flavor != ParameterFlavor::Uniform)
+        .find(|resource| {
+            reached_struct_name(resource.element, &structs)
+                .is_some_and(|root| close_over_fields([root], &structs).contains(name))
+        })
+        .map(|resource| resource.parameter))
 }
 
 /// E0206, E0207 and E0205: the shape of the uniform parameters and of the structs they reach.

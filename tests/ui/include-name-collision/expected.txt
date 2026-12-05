@@ -1,0 +1,4 @@
+code: none
+file: include-name-collision/src/main.rs
+line: 15
+message: [GUST-E0774] `twice` is also an item of the shared module this module includes: a second item of that name would shadow the shared one in Rust and declare it twice in the Slang; rename one of them

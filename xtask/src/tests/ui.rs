@@ -1903,7 +1903,7 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
 /// The fixture crates under tests/ui, by name. `discover_cases` takes whatever directories exist, so
 /// deleting a fixture (with its `members` entry) would leave `check-ui` green; this list is the pin.
 /// Adding or removing a fixture changes it deliberately, in the same change as the fixture.
-const PINNED_FIXTURES: [&str; 370] = [
+const PINNED_FIXTURES: [&str; 374] = [
     "array-barrier",
     "array-buffer-len",
     "array-const-len",
@@ -2052,6 +2052,7 @@ const PINNED_FIXTURES: [&str; 370] = [
     "gpupod-missing",
     "gpupod-present",
     "headless-cpu-kernel",
+    "include-name-collision",
     "include-twice",
     "item-gpu-fn-on-mod",
     "item-gpu-module-on-fn",
@@ -2062,6 +2063,9 @@ const PINNED_FIXTURES: [&str; 370] = [
     "labelled-break-in-barrier-kernel",
     "layout-outside-element",
     "layout-outside-field",
+    "lib-cfg-attribute",
+    "lib-dollar-macro",
+    "lib-refused-importer",
     "lib-with-kernel",
     "limits-at-floor",
     "limits-invocations",

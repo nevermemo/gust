@@ -395,7 +395,7 @@ impl HeadlessDevice {
         }
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|error| Error::Poll(error.to_string()))?;
+            .map_err(|error| self.poll_failed(&error))?;
 
         let mut writable_buffers = Vec::with_capacity(completions.len());
         for (readback, completion) in readback_buffers.iter().flatten().zip(completions) {
@@ -539,7 +539,7 @@ impl HeadlessDevice {
         }
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|error| Error::Poll(error.to_string()))?;
+            .map_err(|error| self.poll_failed(&error))?;
 
         let mut writable_buffers = Vec::with_capacity(completions.len());
         for (readback, completion) in readback_buffers.iter().flatten().zip(completions) {
@@ -571,7 +571,7 @@ impl HeadlessDevice {
                 submission_index: Some(submission),
                 timeout: None,
             })
-            .map_err(|error| Error::Poll(error.to_string()))?;
+            .map_err(|error| self.poll_failed(&error))?;
         Ok(())
     }
 

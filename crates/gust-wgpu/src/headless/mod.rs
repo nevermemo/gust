@@ -3,10 +3,13 @@ use crate::ShaderChecks;
 mod accessors;
 mod adapter;
 mod adopt;
+mod lost;
 mod open;
 
 pub(crate) use adapter::*;
 pub use adopt::DeviceRequest;
+pub use lost::DeviceLostInfo;
+pub(crate) use lost::LostSlot;
 
 use crate::LazyTimestampProfiler;
 #[cfg(all(feature = "spirv-route", not(target_arch = "wasm32")))]
@@ -95,6 +98,9 @@ pub struct HeadlessDevice {
     /// What the `GUST_DEBUG=1` dispatches of this device reported, oldest first
     /// (`HeadlessDevice::take_debug_launches`), and how many debug batches it has run.
     pub(crate) debug: crate::debug::DebugState,
+    /// The loss of the device, once known (`HeadlessDevice::lost`): written by the device-lost callback GUST installs
+    /// on a device it opens, or by `note_device_lost` on an adopted one.
+    pub(crate) lost: LostSlot,
     /// The route each kernel's pipeline was built from, in build order (`HeadlessDevice::route_events`).
     #[cfg(all(feature = "spirv-route", not(target_arch = "wasm32")))]
     pub(crate) route_events: Mutex<Vec<RouteEvent>>,

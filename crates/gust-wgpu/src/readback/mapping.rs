@@ -1,5 +1,5 @@
 use crate::completion::Completion;
-use crate::{Error, pod_vec_from_bytes};
+use crate::{Error, LostSlot, pod_vec_from_bytes};
 use gust::GpuPod;
 use std::future::Future;
 use std::marker::PhantomData;
@@ -16,6 +16,8 @@ pub(crate) struct PendingMapping {
 pub(crate) struct TypedReadback<T> {
     pub(crate) mapping: Option<PendingMapping>,
     pub(crate) element: PhantomData<fn() -> T>,
+    /// The device's record of its loss: a failed poll of this readback is `Error::DeviceLost` when it is set.
+    pub(crate) lost: LostSlot,
 }
 
 impl<T: GpuPod> TypedReadback<T> {
@@ -28,17 +30,24 @@ impl<T: GpuPod> TypedReadback<T> {
         if self.mapping.is_some() {
             device
                 .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|error| Error::Poll(error.to_string()))?;
+                .map_err(|error| self.lost.poll_error(device, &error))?;
         }
         Ok(())
     }
 
-    /// Await the mapping (`MappingReady`), copy the bytes out and unmap.
+    /// Await the mapping (`MappingReady`), copy the bytes out and unmap. A failed poll is `Error::DeviceLost` when the
+    /// device's loss is recorded after one more poll, else `Error::Poll`.
     pub(crate) async fn finish(self, device: &wgpu::Device) -> Result<Vec<T>, Error> {
         let Some(PendingMapping { readback, mapped }) = self.mapping else {
             return Ok(Vec::new());
         };
-        MappingReady { device, mapped }.await?;
+        let lost = self.lost;
+        MappingReady { device, mapped }
+            .await
+            .map_err(|error| match error {
+                Error::Poll(text) => lost.refine(device, text),
+                other => other,
+            })?;
         let view = readback
             .get_mapped_range(..)
             .map_err(|error| Error::Map(error.to_string()))?;

@@ -108,10 +108,34 @@ impl HeadlessDevice {
     /// - **Waits are shared.** GUST's blocking calls wait for every submission on the queue, so a GUST readback also
     ///   waits for the renderer's frames in flight, and your callbacks can run inside a GUST call.
     /// - **Errors are shared.** An error scope you have open on the same thread also catches the errors of GUST's
-    ///   infallible paths. GUST installs no uncaptured-error handler and no device-lost callback; yours stay in force
+    ///   infallible paths. GUST installs no uncaptured-error handler and, on native, no device-lost callback; yours stay in force
     ///   (with a handler that does not panic, `create_typed_buffer` no longer panics: use the `try_` forms).
     /// - GUST never calls `destroy`: dropping the `HeadlessDevice` leaves your clone alive. Your `destroy`, and a
     ///   device loss, end both users.
+    /// - **A lost device is `Error::Poll` unless you forward the loss (native).** wgpu-core keeps one device-lost
+    ///   callback per device and a second one replaces the first with no way to see it, so GUST sets none on a native
+    ///   adopted device. Set yours and forward it with [`note_device_lost`](Self::note_device_lost); GUST's calls then
+    ///   return [`Error::DeviceLost`] with the reason and message. Without it they keep returning [`Error::Poll`] (and
+    ///   the calls GUST cannot guard, such as `create_typed_buffer`'s wgpu allocation, panic in wgpu), and
+    ///   [`lost`](Self::lost) stays `None`. A loss that no device poll has seen yet is `Poll` either way. On `wasm32`
+    ///   the browser backend appends callbacks and replaces none, so `adopt` installs GUST's own there and forwarding
+    ///   is not needed; that path is unverified at run time until a `check-web` run, which is owed:
+    ///
+    ///   ```no_run
+    ///   # use std::sync::Arc;
+    ///   # use gust_wgpu::{DeviceOptions, HeadlessDevice, wgpu};
+    ///   # fn adopt_and_forward(adapter: &wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue)
+    ///   #     -> Result<Arc<HeadlessDevice>, gust_wgpu::Error> {
+    ///   let gust = Arc::new(HeadlessDevice::adopt(adapter, device.clone(), queue, &[])?);
+    ///   let forward = Arc::downgrade(&gust);
+    ///   device.set_device_lost_callback(move |reason, message| {
+    ///       if let Some(gust) = forward.upgrade() {
+    ///           gust.note_device_lost(reason, message);
+    ///       }
+    ///   });
+    ///   # Ok(gust)
+    ///   # }
+    ///   ```
     /// - **wasm32:** the page creates its instance, canvas surface, adapter and device, then adopts with an empty
     ///   capability set and calls [`set_default_device`](crate::set_default_device) with an `Rc`.
     /// - The name `HeadlessDevice` stays: GUST itself never touches a window.
@@ -147,7 +171,12 @@ impl HeadlessDevice {
                 });
             }
         }
-        Ok(Self::finish(adapter, device, queue, capabilities))
+        // On `wasm32` GUST's recording callback goes on too: the browser backend appends callbacks, so it replaces none
+        // of the caller's. Native adoption installs nothing (wgpu-core would replace the caller's).
+        let adopted = Self::finish(adapter, device, queue, capabilities);
+        #[cfg(target_arch = "wasm32")]
+        adopted.install_lost_callback();
+        Ok(adopted)
     }
 }
 

@@ -96,7 +96,10 @@ impl HeadlessDevice {
         Ok(self.encoded_job(true).submitted(&submission))
     }
 
+    /// The checks of `encode_prepared` and `submit_prepared`: a recorded loss ([`Error::DeviceLost`]), then the
+    /// batch's own device.
     fn check_prepared(&self, batch: &PreparedBatch) -> Result<(), Error> {
+        self.check_not_lost()?;
         if batch.device_id == self.id {
             Ok(())
         } else {

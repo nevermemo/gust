@@ -120,6 +120,7 @@ impl HeadlessDevice {
     ) -> Result<GraphOutput, Error> {
         let started = Instant::now();
         graph.validate(self)?;
+        self.check_not_lost()?;
 
         // A timed run on an adapter with timestamp queries stamps the first and last pass. They are not known while
         // encoding (a zero-element dispatch has no pass), so every dispatch node is prepared first, and only then is

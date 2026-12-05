@@ -336,6 +336,7 @@ impl<'device> EncodedJob<'device> {
             device: &self.device.device,
             submission: Some(index.clone()),
             debug: Mutex::new(self.debug.map(PendingDebug::handed_over)),
+            lost: &self.device.lost,
             #[cfg(target_arch = "wasm32")]
             done,
         }
@@ -347,6 +348,7 @@ impl<'device> EncodedJob<'device> {
             device: &self.device.device,
             submission: None,
             debug: Mutex::new(self.debug.map(PendingDebug::handed_over)),
+            lost: &self.device.lost,
             #[cfg(target_arch = "wasm32")]
             done: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }

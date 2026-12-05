@@ -94,6 +94,9 @@ impl HeadlessDevice {
         indirect: bool,
         slot: Option<&BindGroupSlot>,
     ) -> Result<Vec<PreparedDispatch>, Error> {
+        // Every launch preparation (`dispatch`, `submit_batch`, `encode_batch`, the read-back forms, a staged graph's
+        // nodes and the indirect dispatch) starts here: a recorded loss is `DeviceLost` before any other check.
+        self.check_not_lost()?;
         let validated = dispatches
             .iter()
             .map(|dispatch| {

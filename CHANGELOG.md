@@ -7,6 +7,18 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m14.devlost, D360; provisional, D344): a lost device is a GUST diagnostic. `Error::DeviceLost { reason, message }`,
+  `gust_wgpu::DeviceLostInfo`, `HeadlessDevice::lost` and `HeadlessDevice::note_device_lost` are new. A device GUST
+  opens records its loss (a device-lost callback installed at open); the launch, `submit_batch`, `encode_batch`,
+  prepared-batch, buffer creation, upload (`write_typed_buffer`, `write_uniform`), `execute_graph`, `read_typed_buffer`
+  and `try_create_typed_buffer` calls then return `DeviceLost` before any wgpu call. The waits of jobs, timed batches,
+  graphs, timestamp reads, one-shot dispatches, the pool reclaim and the typed readback poll once after a failure and
+  return it when the loss is recorded (readbacks of `GpuVec`, pooled buffers and textures, and batch frames keep
+  `Poll`/`Map`). `create_typed_buffer` cannot return an error: on a lost device it panics with GUST's text (with empty
+  `values` that panic is new). An adopted device gets no callback from GUST on native: forward yours with
+  `note_device_lost`, or its failures stay `Error::Poll`. A loss that no device poll has seen yet, or that a concurrent
+  poll has taken but not yet run, still reads as `Poll` (a readback can then fail as `Map`). The browser path is
+  unverified until a `check-web` run (owed). Nothing else changes.
 - Changed (m14.indlen, D357): a binding of an indirect dispatch (`encode_dispatch_indirect` and the staged graph's
   `dispatch_indirect` and `run_indirect`) that is not bound with `independent_length()` is
   `Error::IndirectBindingLength` whatever the buffer's length, after the kernel checks and the binding count and

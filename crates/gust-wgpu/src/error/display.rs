@@ -245,6 +245,12 @@ impl fmt::Display for Error {
                 "`with_limits` may only lower limits: `{limit}` is {requested}, which is better than the {device} the device was opened with",
             ),
             Self::Poll(error) => write!(formatter, "GPU synchronization failed: {error}"),
+            Self::DeviceLost { reason, message } if message.is_empty() => {
+                write!(formatter, "the GPU device was lost ({reason:?})")
+            }
+            Self::DeviceLost { reason, message } => {
+                write!(formatter, "the GPU device was lost ({reason:?}): {message}")
+            }
             Self::Map(error) => write!(formatter, "GPU readback failed: {error}"),
             Self::WouldBlock(what) => write!(
                 formatter,

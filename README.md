@@ -148,7 +148,8 @@ The debug build (D240, `docs/SEMANTICS.md` section 20). `GUST_DEBUG=1` in the en
 `gpu_assert!(condition);` statements of a kernel body on: the kernel gets one hidden storage buffer, a failed assert
 records its site and the failing element in it and the invocation carries on, and `HeadlessDevice::take_debug_reports`
 returns what a dispatch recorded (the text starts with `GUST-R0003`). It needs debug assertions (a crate without them
-fails to compile when it has an assert), runs a kernel as one blocking dispatch on a native device, and is refused with
+fails to compile when it has an assert), runs a kernel as any dispatch of `submit_batch`, `dispatch_batch` and
+`encode_batch` on a native device (the remaining launch paths refuse it), and is refused with
 `GUST_EXPORT_DIR` (GUST-E0763). Unset, `gpu_assert!` emits nothing to the shader and is `assert!` on the CPU twin.
 
 Capabilities (D138). `GUST_PROFILE` may name capabilities after its target, `<target>(+<capability>)*`, for example

@@ -1367,7 +1367,7 @@ Decision: T10.
 ### GUST-E0701 `#[gpu_module]` and `#[gpu_fn]` take `route = "<tag>"` and `crate = <path>`
 
 The attribute has two options, each at most once and in either order: `route = "<tag>"` (build-time routing: GUST-E0748, GUST-E0749) and `crate = <path>`, where `gust` is for a crate that reaches it through another crate's `pub use gust;` (the path starts with `::` or `crate::`, has plain segments only and no generic arguments). Anything else, a repeated option and a malformed path included, is this error.
-Reached through `#[gpu_module]`, and through a `#[gpu_fn(..)]` with arguments inside a `#[gpu_module]` module (it takes none: the module's own `route` and `crate` apply, m14.mapw1). A malformed `crate(..);` clause of `par_for!` is GUST-E0719 instead.
+Reached through `#[gpu_module]`, and through a `#[gpu_fn(..)]` with arguments inside a `#[gpu_module]` module (it takes none: the module's own `route` and `crate` apply, m14.mapw1). A malformed `crate(..);` clause of `par_for!` is GUST-E0719 instead. The provisional options `lib` and `include(<path>)` of a module (shared modules, m14.g1inc) are accepted, and their own mistakes are GUST-E0771.
 Rejected: `#[gpu_module(debug)] mod shaders { ... }`, `#[gpu_module(route = 5)]`, `#[gpu_module(route = "a", "b")]`, `#[gpu_module(route = "a", route = "b")]`, `#[gpu_module(crate = inner::gust)]`, `#[gpu_module(crate = ::inner::gust, crate = ::inner::gust)]`. Also rejected: `#[gpu_module] mod m { #[gpu_fn(route = "x")] pub fn f(x: f32) -> f32 { x } }`.
 Write instead: `#[gpu_module] mod shaders { ... }`, `#[gpu_module(route = "physics")] mod shaders { ... }` with the tag declared in `Cargo.toml`, or `#[gpu_module(crate = ::inner::gust)] mod shaders { ... }`.
 Decision: D02, D65, D48.
@@ -1852,6 +1852,25 @@ Reached through `#[gpu_module]`.
 Rejected: `#[differentiable] #[kernel] fn run(..)`, `#[differentiable]` on a method of an `impl` block or on a `struct`, `#[differentiable(forward)] fn f(..)`, `#[differentiable] fn f<T: Copy>(a: T) -> T`.
 Write instead: a concrete helper function, `#[differentiable] pub fn loss(w: f32, x: f32) -> f32 { .. }`, called from the kernel.
 Decision: D345.
+
+### GUST-E0771 a shared-module option that this stage does not take
+
+`#[gpu_module(lib)]` and `#[gpu_module(include(<path>))]` (m14.g1inc, provisional, D344) share code between modules of one crate: a `lib` module has the shared items and no kernel, and an importer `include`s it. In this stage an importer takes exactly one `include(..)`, and the path names a `lib` module of the same crate: it starts with `crate` and has at least two segments (a module and the `lib` module in it). A `self::` or `super::` path is refused: the path is resolved where the importer is written, and the glob import is made one module down, so a relative path would name two different modules. The options are refused when `lib` is repeated or comes with `include(..)` or `route = ".."` (a `lib` module is expanded once, where it is written, and is the same for every importer), when a module has a second `include(..)`, when the path is empty, malformed, starts with `::`, `self` or `super`, or names another crate (sharing across crates is not supported yet), and when either goes on a `#[gpu_fn]` function instead of a module. A `#[gpu_fn]` map function inside a `lib` or an importer is refused with this code too (a map function is not shared in this stage).
+The items of a `lib` module that an importer uses must be `pub` (or `pub(crate)`): the importer sees them through a glob import, and a private item is not visible. Limits of this stage: a `Uniform<T>` of a struct that is declared in a `lib` module is not supported yet, and two items with one name in the `lib` and the importer are not diagnosed by the macro (slangc fails when the artifact is built). Two mistakes that are rustc's, not this code's: an `include(crate::x)` where `x` is no `lib` module (or does not exist) is reported by rustc as an unresolved macro, "cannot find macro `__gust_lib_x`" (the hidden callback that a `lib` module leaves, named after the module), at the path of the `include`; and when the `lib` module itself is refused (any GUST code, GUST-E0772 included) its importers go back as written beside `use <path>::*;`, with no error of their own, so rustc may report follow-on errors (a missing item, a missing function) at the uses of what the expansion would have made. The one GUST error of the `lib` module comes first and is the one to fix.
+Reached through `#[gpu_module]` and `#[gpu_fn]`.
+Rejected: `#[gpu_module(lib, lib)]`, `#[gpu_module(lib, include(crate::a::b))]`, `#[gpu_module(include(crate::a::b), include(crate::a::c))]`, `#[gpu_module(include(a::b))]`, `#[gpu_module(include(self::b))]`, `#[gpu_module(include(super::b))]`, `#[gpu_module(include(::other::b))]`, `#[gpu_module(include(crate))]`, `#[gpu_fn(lib)] fn f(x: f32) -> f32 { x }`.
+Fixtures: `tests/ui/include-twice`.
+Write instead: one `include(crate::path::common)` per importer module (a second shared module waits for a later stage), with the `lib` module in the same crate, or `#[gpu_module(include(crate::path::common), route = "tag")]` to route the importer.
+Decision: D240, D344.
+
+### GUST-E0772 a `lib` module holds no kernel
+
+A `#[gpu_module(lib)]` module (m14.g1inc, provisional, D344) holds helpers, structs and constants that importers share, never an entry point: a `#[kernel]` or `#[variant]` function in it is refused, with or without `instances(..)`. The entry point goes in the module that includes the `lib`.
+Reached through `#[gpu_module]`.
+Rejected: `#[gpu_module(lib)] pub mod common { #[kernel(workgroup_size(64, 1, 1))] pub fn run(..) { .. } }`.
+Fixtures: `tests/ui/lib-with-kernel`.
+Write instead: keep the helper in the `lib` module and put the `#[kernel]` function in an importer, `#[gpu_module(include(crate::common))]`.
+Decision: D240, D344.
 
 ### GUST-R0003 assertion failed (run time)
 

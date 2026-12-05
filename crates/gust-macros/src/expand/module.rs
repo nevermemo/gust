@@ -91,6 +91,7 @@ pub(super) fn expand_validated_with(
     plan: &variant::VariantPlan,
     request: &routing::Request<'_>,
     attribution: KernelErrors<'_>,
+    shared: Option<&Shared>,
 ) -> syn::Result<TokenStream> {
     let mut walking: Option<String> = None;
     expand_kernels(
@@ -102,6 +103,7 @@ pub(super) fn expand_validated_with(
         identity,
         plan,
         request,
+        shared,
         &mut walking,
     )
     .map_err(|error| match &walking {
@@ -122,12 +124,21 @@ fn expand_kernels(
     identity: Identity,
     plan: &variant::VariantPlan,
     request: &routing::Request<'_>,
+    shared: Option<&Shared>,
     walking: &mut Option<String>,
 ) -> syn::Result<TokenStream> {
     // What the classifier and the emitter read: the module with every trait path call written as the method call it
     // lowers to (slice m9.g1). The twin and the typecheck item keep the tokens as the user wrote them.
     let original_module =
         crate::validate::traits::desugar(&module)?.unwrap_or_else(|| module.clone());
+    // An importer (m14.g1inc): the shared items stay in `original_module` for the Slang and the line records, and
+    // leave the Rust output, which imports the shared module instead, so rustc sees them once, in their own file.
+    if let Some(shared) = shared {
+        let (_, items) = module.content.as_mut().expect("validated inline module");
+        items.drain(..shared.count);
+        let path = &shared.path;
+        items.insert(0, syn::parse_quote! { use #path::*; });
+    }
     let module_name = module.ident.to_string();
     let manifest_dir = environment.manifest_dir.as_deref();
     // The crate's declarations (`[package.metadata.gust]`): read in every build, a CPU build included, because the
@@ -332,11 +343,12 @@ fn expand_kernels(
             ReflectionKind::Compute => options.workgroup_size,
             ReflectionKind::Fragment => stage.options().default_workgroup,
         };
-        let emitted = crate::slang::emit_kernel_in(
+        let emitted = crate::slang::emit_kernel_files(
             stage,
             &original_module,
             original_kernel,
             KernelOptions { workgroup_size },
+            shared.is_some(),
         )?;
         // The shape the profile gives the kernel: the descriptor's `shape`, and the export record's when it is not
         // `grid` (mx.k).
@@ -412,11 +424,12 @@ fn expand_kernels(
             let facts = parameter_facts(stage, &function.sig.inputs)?;
             let binding = u32::try_from(facts.iter().filter(|fact| fact.binding.is_some()).count())
                 .expect("a kernel has fewer than 2^32 parameters");
-            let variant = crate::slang::emit_kernel_in(
+            let variant = crate::slang::emit_kernel_files(
                 &GRID_SPLIT,
                 &original_module,
                 original_kernel,
                 KernelOptions { workgroup_size },
+                shared.is_some(),
             )?;
             // The binding the descriptor names is the one the emitter wrote: a mismatch would be a variant the
             // runtime's reflection check refuses at run time, so it is a build error here (an internal one: no

@@ -261,6 +261,9 @@ pub use gpu_struct::GpuStruct;
 #[doc(hidden)]
 pub use gpu_struct::Sealed as __GpuStructSealed;
 pub use gust_macros::{GpuEnum, GpuStruct, gpu_batch, gpu_fn, gpu_module, gpu_task, par_for};
+// The calls a `#[gpu_module(lib)]` module's hidden callback macro makes (m14.g1inc, provisional); not for direct use.
+#[doc(hidden)]
+pub use gust_macros::{__gust_import, __gust_refused};
 pub use job::{Device, Job, JobStatus};
 pub use reflect::{
     PodCrossCheck, ReflectedField, ReflectedResource, ReflectedType, ReflectedTypeKind, Reflection,

@@ -19,7 +19,7 @@ pub struct EmittedKernel {
     pub source: String,
     pub lines: Vec<LineRecord>,
     /// The reported path of each file other than the kernel's own that `lines` names (file number 1 is `files[0]`),
-    /// empty for a body written in one file, which is every body until a module can include a shared one.
+    /// empty for a body written in one file, which is every body but an importer's (`emit_kernel_files`, `shared`).
     pub files: Vec<String>,
     /// The `gpu_assert!` sites of a kernel emitted with `GUST_DEBUG=1`, indexed by the number the shader reports; empty
     /// otherwise.
@@ -29,15 +29,51 @@ pub struct EmittedKernel {
 /// Records which Rust line each emitted statement, helper and struct came from.
 /// It only observes `output` and never changes what is written. Spans without a
 /// location (line 0) are skipped, so a table can be empty.
-#[derive(Default)]
 pub(super) struct LineTable {
     pub(super) records: Vec<LineRecord>,
+    /// The reported path of each file other than the kernel's own that a record names (file number 1 is `files[0]`).
+    pub(super) files: Vec<String>,
+    /// The kernel's own file as the spans of its tokens report it, when the body may name other files (an importer of a
+    /// shared module, m14.g1inc). `None` records every line in file 0, as a body from one file always did.
+    own_file: Option<String>,
     /// Bytes of `output` already counted, and the newlines among them.
     scanned: usize,
     newlines: u32,
 }
 
 impl LineTable {
+    /// An empty table. `own_file` is the file of the kernel's own tokens when the module holds items of another file;
+    /// a span of another real file is then recorded under its own file number. With `None`, or with an own file that
+    /// is not a real one (the fallback spans of a unit test), every record is in file 0.
+    pub(super) fn new(own_file: Option<String>) -> Self {
+        Self {
+            records: Vec::new(),
+            files: Vec::new(),
+            own_file: own_file.filter(|file| is_real_file(file)),
+            scanned: 0,
+            newlines: 0,
+        }
+    }
+
+    /// The file number of `span`: 0 for the kernel's own file, else its place in `files` plus one.
+    fn file_number(&mut self, span: proc_macro2::Span) -> u16 {
+        let Some(own) = &self.own_file else {
+            return 0;
+        };
+        let file = span.file();
+        if !is_real_file(&file) || file == *own {
+            return 0;
+        }
+        let index = match self.files.iter().position(|known| *known == file) {
+            Some(index) => index,
+            None => {
+                self.files.push(file);
+                self.files.len() - 1
+            }
+        };
+        u16::try_from(index + 1).expect("a body names fewer than 2^16 files")
+    }
+
     /// The line the next write to `output` lands on.
     fn next_line(&mut self, output: &str) -> u32 {
         let fresh = &output.as_bytes()[self.scanned..];
@@ -46,17 +82,34 @@ impl LineTable {
         self.newlines + 1
     }
 
-    /// Open a record at the next line to be written.
+    /// Whether `span` is the call-site position of the expansion, in a table of an importer. The statements GUST builds
+    /// itself carry `Span::call_site()`, and an importer is expanded through the callback of its `lib` module, so its
+    /// call site is the attribute of the `lib` module: a line of the shared file, which is no line of the importer.
+    fn is_call_site(&self, span: proc_macro2::Span) -> bool {
+        if self.own_file.is_none() {
+            return false;
+        }
+        let call = proc_macro2::Span::call_site();
+        same_place((&span.file(), span.start()), (&call.file(), call.start()))
+    }
+
+    /// Open a record at the next line to be written. In an importer a span at the call-site position opens no record
+    /// (the lines it covers belong to the construct around them), so that no record names a line that is not the
+    /// importer's own.
     pub(super) fn begin(&mut self, output: &str, span: proc_macro2::Span) -> Option<usize> {
+        if self.is_call_site(span) {
+            return None;
+        }
         let start = self.next_line(output);
         let rust_line = u32::try_from(span.start().line)
             .ok()
             .filter(|line| *line > 0)?;
+        let file = self.file_number(span);
         self.records.push(LineRecord {
             slang_start: start,
             slang_end: start,
             rust_line,
-            file: 0,
+            file,
         });
         Some(self.records.len() - 1)
     }
@@ -78,4 +131,18 @@ impl LineTable {
             record.slang_end = end.max(record.slang_start);
         }
     }
+}
+
+/// Whether two (file, start) places are the same one.
+pub(crate) fn same_place(
+    first: (&str, proc_macro2::LineColumn),
+    second: (&str, proc_macro2::LineColumn),
+) -> bool {
+    first.0 == second.0 && first.1 == second.1
+}
+
+/// Whether a span's file is a real one: the fallback spans of a synthesized token stream report an empty name or one in
+/// angle brackets, as [`crate::expand`]'s `reported_file` also treats them.
+fn is_real_file(file: &str) -> bool {
+    !file.is_empty() && !file.starts_with('<')
 }

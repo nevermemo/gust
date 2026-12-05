@@ -351,6 +351,7 @@ pub(crate) fn expand_module_in_routed(
         &prepared.plan,
         request,
         &prepared.attribution,
+        None,
     )
 }
 

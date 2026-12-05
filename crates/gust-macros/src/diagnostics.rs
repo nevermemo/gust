@@ -521,6 +521,16 @@ codes! {
     /// enum, a trait, an `impl` block or a constant, with arguments, or on a generic helper.
     DifferentiablePlacement = 770 => "GUST-E0770";
 
+    // E0771: shared modules, `#[gpu_module(lib)]` and `#[gpu_module(include(..))]` (m14.g1inc, D240; provisional, D344).
+    /// A `lib` or `include(<path>)` option that is not one of the forms: a second `include` on one module, a `lib` that
+    /// includes another module or carries a `route`, an `include` path that does not start with `crate` (a `self` or
+    /// `super` path is refused in this stage), a `#[gpu_fn]` function in a `lib` or importer module, or either option
+    /// on a `#[gpu_fn]` function.
+    IncludeUse = 771 => "GUST-E0771";
+    /// A `#[kernel]` or `#[variant]` function in a `lib` module: a shared module holds helpers, structs and constants,
+    /// never an entry point (m14.g1inc).
+    LibKernel = 772 => "GUST-E0772";
+
     // E08xx: rejections only the emitter makes, after validation passed.
     /// A kernel parameter that is neither a resource nor the dispatch thread.
     EntryPointParameter = 801 => "GUST-E0801";
@@ -1559,6 +1569,7 @@ mod tests {
             || file.ends_with("src/tests/closures.rs")
             || file.ends_with("src/tests/gpu_assert.rs")
             || file.ends_with("src/tests/differentiable.rs")
+            || file.ends_with("src/tests/include.rs")
             || file.ends_with("src/tests/recovery.rs")
             || file.ends_with("src/tests/cpu_twin.rs")
             || file.ends_with("src/tests/typed_host_api.rs")

@@ -91,7 +91,7 @@ pub(crate) fn facade_in_arguments(arguments: &TokenStream) -> Option<syn::Path> 
 
 /// The module as the user wrote it, made safe to hand to rustc without the macro, or
 /// `None` when it has no inline content to recover.
-fn recovered_module(mut module: syn::ItemMod) -> Option<syn::ItemMod> {
+pub(crate) fn recovered_module(mut module: syn::ItemMod) -> Option<syn::ItemMod> {
     let (_, items) = module.content.as_mut()?;
     for item in items.iter_mut() {
         if let syn::Item::Fn(function) = item

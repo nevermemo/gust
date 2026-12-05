@@ -36,6 +36,7 @@ mod forward;
 mod fusion;
 mod gpu_enum;
 mod gpu_struct;
+mod include;
 mod manifest;
 mod math_types;
 mod mul_impls;
@@ -220,6 +221,9 @@ mod capture_tests;
 #[path = "tests/column_group.rs"]
 mod column_group_tests;
 #[cfg(test)]
+#[path = "tests/include.rs"]
+mod include_tests;
+#[cfg(test)]
 #[path = "tests/task.rs"]
 mod task_tests;
 
@@ -229,7 +233,14 @@ mod task_tests;
 /// host-side handles and descriptors. A free scalar function takes [`gpu_fn`] instead (D237); `#[gpu_module]` on
 /// anything but an inline module is GUST-E0702.
 ///
-/// Two optional arguments, in either order and each at most once (anything else is GUST-E0701): `route = "<tag>"`
+/// Sharing code between modules of one crate (m14.g1inc, provisional): `#[gpu_module(lib)] pub mod common { .. }` is a
+/// shared module with no kernel, expanded once, and `#[gpu_module(include(crate::path::common))] mod update { .. }`
+/// uses its items in the Slang of its own kernels and imports them for Rust (`use crate::path::common::*;`). The
+/// importer sees only what the `lib` module made `pub` or `pub(crate)`. A module takes one `include(..)`, a path from
+/// the crate root (`crate::..`), and `lib` goes alone (GUST-E0771 for the rest); a `#[kernel]` or `#[variant]` in a
+/// `lib` module is GUST-E0772.
+///
+/// The other optional arguments, in either order and each at most once (anything else is GUST-E0701): `route = "<tag>"`
 /// (build-time routing) and `crate = <path>`. The expansion names the facade as `::gust`, which only a crate with a
 /// direct dependency on `gust-compute` named `gust` has; a crate that reaches it through another crate's
 /// `pub use gust;` says where with `#[gpu_module(crate = ::inner::gust)]` (the path starts with `::` or `crate::`). A
@@ -263,9 +274,31 @@ pub fn gpu_fn(attribute: TokenStream, item: TokenStream) -> TokenStream {
     gpu_entry(Form::Function, attribute, item)
 }
 
+/// The call the callback macro of a `#[gpu_module(lib)]` module makes for an importer (`#[gpu_module(include(..))]`):
+/// the importer's expansion over the shared items and its own. Not for direct use; it has no stability promise.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __gust_import(input: TokenStream) -> TokenStream {
+    // A second place that reads the build profile (D44, R1-9), for an importer: `gpu_entry` reads it for a module and a
+    // function, this macro for the importer's expansion, and everything below takes it as an argument.
+    let value = std::env::var("GUST_PROFILE").ok();
+    let profile = expand::Profile::from_value(value.as_deref());
+    include::import(input.into(), profile).into()
+}
+
+/// The call the callback macro of a `#[gpu_module(lib)]` module makes for an importer when the `lib` module itself was
+/// refused: the importer goes back as written, with no error of its own. Not for direct use; it has no stability
+/// promise.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __gust_refused(input: TokenStream) -> TokenStream {
+    include::refused(input.into()).into()
+}
+
 /// The shared body of the two attribute macros.
 fn gpu_entry(form: Form, attribute: TokenStream, item: TokenStream) -> TokenStream {
-    // The one place that reads the build profile (D44, R1-9): everything below takes it as an argument, so tests
+    // The place that reads the build profile for `#[gpu_module]` and `#[gpu_fn]` (D44, R1-9; `__gust_import` reads it
+    // for an importer, the other macros below for theirs): everything below takes it as an argument, so tests
     // never set an environment variable. `gust`'s build script validates the value; the macro only asks whether it
     // is exactly `cpu`. The expansion also emits `option_env!("GUST_PROFILE")`, which is what makes rustc track this
     // read: `std::env::var` alone is not tracked.
@@ -554,8 +587,9 @@ pub(crate) fn gpu_impl_with(
 
 /// [`gpu_impl_with`] with the place the route variables are read from (the process for the macro, M8, D66). The
 /// arguments `#[gpu_module]` and `#[gpu_fn]` take are `route = "<tag>"` and `crate = <path>` (audit S6); anything else
-/// is GUST-E0701. With a `crate` the whole output, errors and the user's own code beside them included, goes through
-/// [`forward::forward_crate`].
+/// is GUST-E0701. A `#[gpu_module]` also takes the sharing options `lib` and `include(<path>)` (m14.g1inc,
+/// provisional, D344): a mistake in them, or either of them on a `#[gpu_fn]` function, is GUST-E0771. With a `crate`
+/// the whole output, errors and the user's own code beside them included, goes through [`forward::forward_crate`].
 pub(crate) fn gpu_impl_routed(
     form: Form,
     attribute: proc_macro2::TokenStream,
@@ -565,20 +599,43 @@ pub(crate) fn gpu_impl_routed(
 ) -> proc_macro2::TokenStream {
     // `syn` words the parse failure itself; the code is added in front.
     let parsed = diagnostics::parse2::<syn::Item>(Code::ItemNotModule, item.clone());
-    let (tag, krate) = if attribute.is_empty() {
-        (None, None)
+    let (tag, krate, lib, include) = if attribute.is_empty() {
+        (None, None, None, None)
     } else {
         match expand::routing::parse_attribute(attribute.clone()) {
-            Ok(attribute) => (attribute.tag, attribute.krate),
+            Ok(attribute) => (
+                attribute.tag,
+                attribute.krate,
+                attribute.lib,
+                attribute.include,
+            ),
             Err(error) => {
-                let module = match parsed {
-                    Ok(syn::Item::Mod(module)) => Some(without_nested_gpu(module)),
-                    _ => None,
+                // A function that names `lib` gets the words of a function, not those of a module's combination.
+                let error = match (form, attribute.clone().into_iter().next()) {
+                    (Form::Function, Some(first)) if expand::routing::names_lib(&attribute) => {
+                        diagnostics::error_at(
+                            Code::IncludeUse,
+                            first.span(),
+                            "`lib` and `include(<path>)` go on a `#[gpu_module]` module, not on a `#[gpu_fn]` function",
+                        )
+                    }
+                    _ => error,
+                };
+                // A module whose arguments name `lib` is still a shared module: it leaves the callback of a refused
+                // one, so that its importers add no error of their own.
+                let shared = form == Form::Module && expand::routing::names_lib(&attribute);
+                let recovered = if shared {
+                    include::refused_lib_arguments(error, &item, parsed)
+                } else {
+                    let module = match parsed {
+                        Ok(syn::Item::Mod(module)) => Some(without_nested_gpu(module)),
+                        _ => None,
+                    };
+                    recover::beside_error(error, &item, module)
                 };
                 // The arguments as a whole are refused, but a well-formed `crate = <path>` among them still says
                 // where the facade is: the recovered code (its prelude import and `GpuPod` stand-ins name
                 // `::gust::`) is forwarded to it as the expansion would be.
-                let recovered = recover::beside_error(error, &item, module);
                 return match recover::facade_in_arguments(&attribute) {
                     Some(path) => forward::forward_crate(recovered, &path),
                     None => recovered,
@@ -587,7 +644,29 @@ pub(crate) fn gpu_impl_routed(
         }
     };
     let request = expand::routing::Request { tag, variables };
-    let expansion = expand_item(form, parsed, &item, profile, &request);
+    // The sharing options (m14.g1inc) belong to a module: `lib` makes the module a shared one, `include(..)` makes it an
+    // importer of one. A `#[gpu_fn]` function takes neither.
+    let expansion = match (form, lib, include) {
+        (Form::Function, None, None) | (Form::Module, None, None) => {
+            expand_item(form, parsed, &item, profile, &request)
+        }
+        (Form::Function, lib, include) => {
+            // At the option that was written: `lib`, or the path of `include(..)`.
+            let message = "`lib` and `include(<path>)` go on a `#[gpu_module]` module, not on a `#[gpu_fn]` function";
+            let error = match (lib, include) {
+                (Some(span), _) => diagnostics::error_at(Code::IncludeUse, span, message),
+                (None, Some(path)) => diagnostics::error(Code::IncludeUse, &path, message),
+                (None, None) => {
+                    unreachable!("the arm above takes a function with no sharing option")
+                }
+            };
+            recover::beside_error(error, &item, None)
+        }
+        (Form::Module, Some(_), _) => include::lib(parsed, &item, profile, &request),
+        (Form::Module, None, Some(path)) => {
+            include::include(parsed, &item, &path, request.tag.as_ref(), krate.as_ref())
+        }
+    };
     match krate {
         Some(path) => forward::forward_crate(expansion, &path),
         None => expansion,

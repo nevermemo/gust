@@ -7,6 +7,12 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed (m14.prepdbg, D363): a kernel built with `GUST_DEBUG=1` may now be in a prepared batch: `prepare_batch`,
+  `encode_prepared`, `submit_prepared` and `PairedBatch` accept it instead of refusing it with `Error::DebugPath`
+  (additive, as D355 amended D313). The prepared batch leases the debug buffers once and keeps them until it is
+  dropped; each frame resets the headers inside its own commands and reports its own faults, with a batch number per
+  frame (`DebugLaunch`). `submit_prepared` blocks and reads, as `submit_batch` does; `encode_prepared` reads at the
+  job's `wait`. No public item or signature changes; nothing changes with `GUST_DEBUG` unset.
 - Added (m14.g1map): the line table of a kernel body can name more than one Rust file, so a body that includes a shared
   module can map its Slang lines to several files in compile diagnostics (`#line` directives of the compile copy, on the
   compile and both reflection paths) and in the source map. The macro emits no second file yet: that comes with the
@@ -38,12 +44,6 @@ breaks existing code bumps the minor version, and the promise is described in th
   launch made in that state panics inside wgpu (`map_async` on an already invalid staging buffer); a concurrent poll
   that has taken the callback but not yet run it can also leave a failed wait as `Poll`. The browser path is
   unverified until a `check-web` run (owed). Nothing else changes.
-- Changed (m14.prepdbg): a kernel built with `GUST_DEBUG=1` may now be in a prepared batch: `prepare_batch`,
-  `encode_prepared`, `submit_prepared` and `PairedBatch` accept it instead of refusing it with `Error::DebugPath`
-  (additive, as D355 amended D313). The prepared batch leases the debug buffers once and keeps them until it is
-  dropped; each frame resets the headers inside its own commands and reports its own faults, with a batch number per
-  frame (`DebugLaunch`). `submit_prepared` blocks and reads, as `submit_batch` does; `encode_prepared` reads at the
-  job's `wait`. No public item or signature changes; nothing changes with `GUST_DEBUG` unset.
 - Changed (m14.indlen, D357): a binding of an indirect dispatch (`encode_dispatch_indirect` and the staged graph's
   `dispatch_indirect` and `run_indirect`) that is not bound with `independent_length()` is
   `Error::IndirectBindingLength` whatever the buffer's length, after the kernel checks and the binding count and

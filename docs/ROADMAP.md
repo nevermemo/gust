@@ -93,7 +93,7 @@ the cost of CPU-equivalent float semantics (D326). The default stays unfused; de
    modules (landed 2026-12-05 and 2026-12-06, D364, D366, D367), then their documentation (the guide's chapter 3, "Sharing code between modules", with a compiled example).
 4. Done 2026-12-06: `gpu_log!` (D238, D240): the macro and host halves (D369), the cost measurement and its documentation (D370, one cursor kept), and the CPU twin's sink (D371).
 
-Done 2026-12-06: zero-divisor checks in helpers, closures and methods (D373). Next (D372, owner proxy, 2026-12-06): a plan and spike only for Breeze gap G13 (parallel CPU dispatch for routed kernels); pf.w3gap if its precondition holds. Gate time and the debug read path were measured and dropped the same day (D372).
+Done 2026-12-06: zero-divisor checks in helpers, closures and methods (D373). Next (D372, owner proxy, 2026-12-06): a plan and spike only for Breeze gap G13 (parallel CPU dispatch for routed kernels); pf.w3gap closed UNDECIDED after its one repeat window (D374). Gate time and the debug read path were measured and dropped the same day (D372).
 
 Open questions to the owner, not blocking: what milestone follows M14 (D372 left it to the owner); whether kernels that GUST generates (`par_for!`, `gpu_task!`, `gpu_batch!`, `#[map]`) are instrumented or refused under `GUST_DEBUG` instead of carrying `debug = "off"` (D373, Q4).
 

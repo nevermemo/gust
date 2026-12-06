@@ -1808,6 +1808,9 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       planned. A never-failing GPU observation test of the fused emission is in slice m14.tmaw, with the browser
       run of a tuple `map_async` that D319 owes. Next speed question: the W3 degree-64 remainder (pf.w3gap),
       planned as an untimed check and then a zero-code timed reading after the pfcm2 series (proxy ruling).
+    - pf.w3gap T1 closed UNDECIDED (D374, 5090 half): two windows of three seeds. The degree-64 ratio, the
+      SPIR-V route over hand WGSL with the checks off on both, was 0.86 to 0.89 in all six runs. The degree-16
+      ratio was 0.94 to 0.99, so it was not level in either window. BENCHMARKS is unchanged; T2 is not planned.
     - m14.gsb1 merged (D327): `--skip-bench` and `--only-bench` split the Unit suite's four `bench/` steps from
       the rest, so the merge gate can run them on its second CPU chain. Opus review: merge after fixes; one fix
       round. The bench half alone took about 150 to 260 s in the lane.

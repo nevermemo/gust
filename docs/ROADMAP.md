@@ -93,8 +93,9 @@ the cost of CPU-equivalent float semantics (D326). The default stays unfused; de
    modules (landed 2026-12-05 and 2026-12-06, D364, D366, D367), then their documentation (the guide's chapter 3, "Sharing code between modules", with a compiled example).
 4. Done 2026-12-06: `gpu_log!` (D238, D240): the macro and host halves (D369), the cost measurement and its documentation (D370, one cursor kept), and the CPU twin's sink (D371).
 
-Open questions to the owner, none blocking: which speed work comes next, what milestone follows M14, and whether
-Breeze gap G13 is wanted.
+Next (D372, owner proxy, 2026-12-06): a plan, then a spike, for index and zero-divisor checks in helpers, closures and methods (D365); a plan and spike only for Breeze gap G13 (parallel CPU dispatch for routed kernels); pf.w3gap if its precondition holds. Gate time and the debug read path were measured and dropped the same day (D372).
+
+Open question to the owner, not blocking: what milestone follows M14 (D372 left it to the owner).
 
 DX20 ownership splits stopped on 2026-12-04 (D337). Merges that change no behaviour are gated together.
 

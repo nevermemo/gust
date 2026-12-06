@@ -226,7 +226,7 @@ impl fmt::Display for DebugLogLine {
 pub struct DebugReport {
     /// The kernel's `module::name`.
     pub kernel: String,
-    /// The number of failed asserts, including those past the buffer's capacity.
+    /// The number of failed checks (asserts, index and divisor checks), including those past the buffer's capacity.
     pub attempts: u32,
     /// The recorded failures, ordered by site and element (the GPU records them in no fixed order).
     pub faults: Vec<DebugFault>,
@@ -256,11 +256,14 @@ impl fmt::Display for DebugReport {
         if self.is_clean() {
             write!(out, "no fault recorded")?;
         } else {
-            // An assert-only report keeps its wording; any other fault makes it "fault(s)".
-            let word = if self
-                .faults
-                .iter()
-                .all(|fault| fault.kind == FaultKind::Assert)
+            // "assertion failure(s)" only when every counted failure is provably an assert: none was dropped (the counter
+            // equals the records kept) and every record is an assert. A dropped fault may be an index or divisor fault,
+            // and a dropped record's kind is unknown, so a report with drops says "fault(s)" (D365).
+            let word = if self.attempts as usize == self.faults.len()
+                && self
+                    .faults
+                    .iter()
+                    .all(|fault| fault.kind == FaultKind::Assert)
             {
                 "assertion failure(s)"
             } else {
@@ -450,7 +453,8 @@ pub fn decode_with_logs(
                 words: [words[at + 4], words[at + 5], words[at + 6], words[at + 7]],
             });
         }
-        logs.sort_by_key(|line| (line.element, line.site.id, line.words));
+        // Equal keys mean identical lines (the site follows from its id), so an unstable sort gives the same list.
+        logs.sort_unstable_by_key(|line| (line.element, line.site.id, line.words));
     }
     Ok(DebugReport {
         kernel: kernel.to_owned(),
@@ -1001,10 +1005,7 @@ mod tests {
         let report = decode_with_logs("m::k", &INFO, LOG_SITES, &words).unwrap();
         let text = report.to_string();
         let lines: Vec<&str> = text.lines().collect();
-        assert!(
-            lines[0].starts_with("m::k: 20 assertion failure(s)"),
-            "{text}"
-        );
+        assert!(lines[0].starts_with("m::k: 20 fault(s)"), "{text}");
         let fault_end = lines
             .iter()
             .position(|line| line.contains("R0005"))
@@ -1055,11 +1056,45 @@ mod tests {
         words[3] = COUNTER_LIMIT;
         let report = decode("m::k", &INFO, &words).unwrap();
         assert_eq!(report.attempts, COUNTER_LIMIT);
-        assert!(
-            report
-                .to_string()
-                .contains("at least 2147483648 assertion failure(s)")
-        );
+        assert!(report.to_string().contains("at least 2147483648 fault(s)"));
+    }
+
+    #[test]
+    fn the_headline_says_assertion_failures_only_when_every_failure_is_provably_an_assert() {
+        // Full buffer of assert records, `attempts` counted.
+        let asserts = |attempts: u32, recorded: usize| {
+            let mut words = initial_words();
+            words[3] = attempts;
+            for slot in 0..recorded {
+                words[HEADER_WORDS + slot * FAULT_WORDS + 1] = slot as u32;
+            }
+            decode("m::k", &INFO, &words).unwrap().to_string()
+        };
+        // No drop, all asserts: the old wording, singular count or many.
+        assert!(asserts(1, 1).starts_with("m::k: 1 assertion failure(s)"));
+        assert!(asserts(16, 16).starts_with("m::k: 16 assertion failure(s)"));
+        // Dropped faults of unknown kind: a record that was not kept may be an index or divisor fault.
+        let text = asserts(80, 16);
+        assert!(text.starts_with("m::k: 80 fault(s)"), "{text}");
+        assert!(!text.contains("assertion failure(s)"), "{text}");
+        assert!(text.contains("GUST-R0005 faults dropped: 64 (capacity 16)"));
+        // The logs::mixed shape: 16 recorded asserts, 40 more attempts (index faults) dropped.
+        assert!(asserts(56, 16).starts_with("m::k: 56 fault(s)"));
+        // A recorded index fault with no drop was already "fault(s)".
+        let mut mixed = initial_words();
+        mixed[3] = 2;
+        mixed[8..16].copy_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0]);
+        mixed[16..24].copy_from_slice(&[1, 2, 0, 0, 1, 9, 4, 0]);
+        let text = decode("m::k", &INFO, &mixed).unwrap().to_string();
+        assert!(text.starts_with("m::k: 2 fault(s)"), "{text}");
+        // Log lines never change the headline.
+        let mut with_logs = initial_words_with_logs();
+        with_logs[3] = 1;
+        with_logs[4] = 3;
+        let text = decode_with_logs("m::k", &INFO, LOG_SITES, &with_logs)
+            .unwrap()
+            .to_string();
+        assert!(text.starts_with("m::k: 1 assertion failure(s)"), "{text}");
     }
 
     #[test]

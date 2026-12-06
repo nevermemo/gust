@@ -288,6 +288,58 @@ fn a_log_argument_cannot_hold_a_barrier_a_subgroup_call_or_an_exit() {
 }
 
 #[test]
+fn a_log_argument_cannot_hold_a_subgroup_call() {
+    // The barrier and uniformity rules read the syntax tree; the argument runs only under the switch (D369).
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        for argument in [
+            "subgroup_all(id.x < 4u32)",
+            "{ if subgroup_any(id.x < 1u32) { 1u32 } else { 2u32 } }",
+        ] {
+            let source = format!(
+                "mod m {{ #[kernel(requires(subgroups))] pub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<uint>) {{ if id.x < 8u32 {{ gpu_log!(\"{{u}}\", {argument}); }} out[id.x] = 1u32; }} }}"
+            );
+            assert_rejected(&source, Code::GpuLogForm);
+        }
+    }
+}
+
+#[test]
+fn a_log_argument_cannot_break_or_continue_out_of_the_statement() {
+    // A jump that leaves the argument would skip the rest of the loop only under the switch: refused, switch on and off.
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        for argument in [
+            "{ if k == 1u32 { continue; } k }",
+            "{ if k == 1u32 { break; } k }",
+        ] {
+            let body = format!("for k in 0u32..4u32 {{ gpu_log!(\"{{u}}\", {argument}); }}");
+            let error = translate(&kernel_with(&body)).expect_err(&body);
+            assert_code(&error, Code::GpuLogForm);
+        }
+    }
+}
+
+#[test]
+fn a_name_used_as_the_format_is_refused() {
+    // The format is one string literal: a constant or any other name has no text for the host to hold (E0775).
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        for body in [
+            "gpu_log!(FORMAT, id.x);",
+            "gpu_log!(FORMAT);",
+            "gpu_log!(m::FORMAT, id.x);",
+        ] {
+            let source = format!(
+                "mod m {{ const FORMAT: u32 = 1u32;\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {{\n    {body}\n    out[id.x] = 1u32;\n}}\n}}"
+            );
+            let error = translate(&source).expect_err(body);
+            assert_code(&error, Code::GpuLogForm);
+        }
+    }
+}
+
+#[test]
 fn gpu_log_stands_in_a_kernel_body_only() {
     let helper = "mod m {\nfn note(x: u32) {\n    gpu_log!(\"{u}\", x);\n}\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    note(id.x);\n    out[id.x] = 1u32;\n}\n}";
     let method = "mod m {\npub struct S { pub n: u32 }\nimpl S { fn note(&self) { gpu_log!(\"{u}\", self.n); } }\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    let s = S { n: id.x };\n    s.note();\n    out[id.x] = 1u32;\n}\n}";

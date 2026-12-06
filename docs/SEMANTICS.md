@@ -2564,6 +2564,70 @@ code around that loop, so it leaves the condition. A loop or a labelled block wr
 own jumps, and a closure, an `async` block or a nested item keeps its own `return`; the condition is then judged by the
 emitter's check like any other (a block that holds them is GUST-E0811).
 
+**`gpu_log!` (m14.g4log, steps 2a to 2c, D369; provisional, D344).** `gpu_log!("cell {u} at {f2}", cell, position);` is a
+statement of a kernel body that records one formatted line under `GUST_DEBUG=1` and runs on, like `gpu_assert!`
+(D238, D240: a bounded `printf`-style log read back by the host).
+
+- **Where it is allowed.** In the body of a grid (`compute`) kernel, anywhere a statement may stand, an `if` or a `for`
+  included. In a helper function, a method, a closure, or the generated kernel of a `par_for!`, a `gpu_task!` or a stage
+  of a `gpu_batch!` it is GUST-E0776, with the switch on or off (a helper is emitted before the debug declarations, so a
+  log there would have no buffer; D240 says an explicit request is never silently skipped). In a `pixel` kernel the
+  shape classifier refuses the kernel first, as GUST-E0723, in both builds. A kernel with a `gpu_log!` and nothing else
+  is a debug kernel under the switch, also with `debug = "off"` (the option removes only the automatic checks), and it
+  counts against the eight storage buffers (GUST-E0762, whose text names removing the macro) and is refused in export
+  mode (GUST-E0763).
+- **The form.** One string literal, then one argument for each hole. The holes are `{u}`, `{i}`, `{f}` and `{x}` (one word
+  each: `uint(e)`, `asuint(int(e))`, `asuint(float(e))`, and `uint(e)` shown in hexadecimal) and the vectors `{u2}`,
+  `{u3}`, `{u4}`, `{i2}`, `{i4}`, `{f2}`, `{f3}`, `{f4}` (that many words; there is no `{i3}`, `gust::math` has no `IVec3`).
+  `{{` and `}}` are braces. A line carries at most four argument words in all. The macro sees no types, so the letter
+  names the conversion; a letter that does not fit the argument is a value conversion, and one that slangc cannot make
+  is slangc's error. A malformed form (no format, a format that is a name or `concat!`, a bad hole, a count that does not
+  match, more than four words) and an argument that calls a barrier or subgroup operation or leaves itself with
+  `return`, `break` or `continue` are GUST-E0775, with the switch on or off. The arguments are ordinary expressions of the
+  kernel, judged as a `gpu_assert!` condition is (an index or a divisor in one is a check site of the switch-on build).
+- **Switch unset: nothing.** No Slang, binding or table line; the kernel is byte for byte the kernel without the statement.
+- **Switch on: record, then run unchanged.** The line is one record of 8 words: the log site, the element (`x`, `y`, `z`)
+  and the four argument words. A kernel with a `gpu_log!` leases a larger debug buffer than a plain debug kernel: after
+  the 16 fault records it holds 4096 log records (32,904 words, 131,616 bytes, against 136 words) and its own cursor in
+  header word 4, so a log never pushes a fault out of its records or the other way round. The first 4096 lines by
+  atomic arrival are kept and every line is counted, with no early-out and no approximate count: the cursor stops at
+  2^31 as the fault cursor does. The GPU gives no order of arrival; "the first lines" is never claimed.
+- **What the host gets.** `DebugReport::logs` (`DebugLogLine`: the site, the element and the four words, with `text()`
+  formatting by the hole letters: `{u}` decimal, `{i}` as an `i32`, `{f}` as an `f32`, `{x}` as `{:#x}`, a vector as
+  `(a, b, ..)`), `DebugReport::log_attempts` (the lines counted, 0 without a log) and `has_logs()`. `is_clean()` stays
+  about faults only. The lines of one dispatch are sorted by element, then site, then argument words, never in GPU order, and
+  the report prints each as `<file>:<line>:<column>: element (x, y, z): <text>` after the fault lines. A dispatch that
+  logged more than 4096 lines ends its report with `GUST-R0004 log lines dropped: N (capacity 4096)`, N being the
+  attempts minus the lines kept (`at least N` when the cursor reached its limit). `DebugReport` is `#[non_exhaustive]`
+  since this change, which breaks a downstream struct literal or exhaustive pattern. `decode_with_logs` reads a buffer
+  with a log region and the kernel's log sites (`KernelDescriptor::debug_logs`); a buffer whose log region is missing or
+  shorter than its header claims, or a record that names a site the kernel does not have, is a decode error, never an
+  empty report.
+- **Fault overflow.** The fault records past the 16 kept are counted and reported as `GUST-R0005 faults dropped: N
+  (capacity 16)` (it replaced "(N more not recorded)", which had no code); `at least N` at the limit. The headline of a
+  report says "assertion failure(s)" only when no fault was dropped and every recorded fault is an assert (a dropped
+  fault may have been an index or a divisor fault, and its kind is not recorded); any other report says "fault(s)".
+- **The cost.** A log lease is a 131,616-byte buffer, which the pool rounds up to its 262,144-byte class, and every
+  frame of a batch with a log lease creates one unpooled staging buffer of the leases' bytes (131,616 bytes for each log
+  lease) for the read-back, where a plain debug lease is 544 bytes. Measured on the RTX 5090 at 2^20 elements
+  (`bench/graph-overhead`, `debug_cost log`, hardware timestamps, repeated runs): a kernel with 13 automatic sites that
+  never fire takes 258 us for a batch of eight dispatches; the same kernel with one `gpu_log!` per element (one cursor,
+  every invocation adds to it, 4096 lines kept) takes 670 us, 2.6 times as long (2.0 times for one dispatch); with the
+  log reached by one invocation in 64 it takes 349 us, 1.37 times (1.2 times for one dispatch). The host read of a log
+  lease adds to that. At 256 elements it is about 80 to 130 us per log dispatch whatever the line count. At 2^20
+  elements, in a prepared batch of eight, it is about 0.4 to 0.7 ms per log dispatch (the figure moved between runs by
+  more than the 10 % first seen), with a line from every invocation and with one in 64 alike once the decode sort is
+  unstable (before that change one in 64 cost about 0.9 to 1 ms). The measured cause is the host decode of the 4096
+  kept lines (`decode_with_logs` alone: about 0.33 ms at 2^20 elements, 0.01 ms or less at 256), not the kernel; the
+  decode, the copy and the map are not otherwise separated. See the decision row.
+- **On the twin.** `gpu_log!` is a call on the host: it evaluates its arguments and, in this slice, records nothing (its
+  sink is a later step, design note 2d). Because it is a call, **the host twin always evaluates the arguments of a
+  `gpu_log!`, while the GPU evaluates them only when the build has `GUST_DEBUG=1`** (with the switch off the statement
+  emits nothing, the arguments included). An argument with a side effect (an atomic call, say) therefore differs
+  between the twin and the GPU, and between the two GPU builds, the way a `gpu_assert!` condition does (above). The
+  validator does not refuse it yet; D39 allows a documented difference, and this is that documentation. Write the effect
+  as a statement before the log and log the value it left.
+
 ## 21. Column groups (m14.c1, D314)
 
 ### Accepted

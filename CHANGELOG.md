@@ -7,6 +7,22 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m14.g4log, steps 2a to 2c, D369, D238, D240; provisional, D344): `gpu_log!("cell {u} at {f2}", cell, position);`, a
+  bounded `printf`-style line recorded from a kernel under `GUST_DEBUG=1` (holes `{u}` `{i}` `{f}` `{x}` and the vectors
+  `{u2}` to `{f4}`, at most four argument words, 4096 lines per dispatch; nothing is emitted with the switch unset). New
+  codes GUST-E0775 (malformed `gpu_log!`) and GUST-E0776 (`gpu_log!` outside a kernel body), and the run-time texts
+  GUST-R0004 (log lines dropped past 4096) and GUST-R0005 (faults dropped past the 16 records; it replaces "(N more not
+  recorded)"). New public items: `gpu_log!` (in the prelude), `gust::debug::{DebugLogLine, DebugLogSite, LOG_CAPACITY,
+  LOG_WORDS, LOG_BUFFER_WORDS, LOG_ARGUMENT_WORDS, header_with_logs, initial_words_with_logs, decode_with_logs}`,
+  `KernelDescriptor::debug_logs`, and the `DebugReport` fields `logs` and `log_attempts` with `has_logs()`. Changed:
+  `DebugReport` is now `#[non_exhaustive]`, which breaks downstream code that builds it with a struct literal or
+  matches it exhaustively; its headline says "assertion failure(s)" only when no fault was dropped and every recorded
+  fault is an assert, otherwise "fault(s)" (a dropped fault may be an index or a divisor fault). Known cost: a log
+  lease takes a 256 KiB pool class for the 131,616 bytes (about 129 KiB) it needs, and each frame creates an unpooled
+  staging buffer of that size for each log lease; reading a log dispatch costs the host about 0.1 ms at 256 elements and
+  0.4 to 0.7 ms at 2^20 elements (mostly the decode of 4096 lines). The host twin evaluates the arguments of a `gpu_log!` always and records nothing yet; the
+  GPU evaluates them only under the switch, so an argument with a side effect is not portable
+  (`docs/SEMANTICS.md` section 20).
 - Changed (m14.e0765, D368, D240; provisional, D344): under `GUST_DEBUG=1` a `pixel` kernel with an automatic check site
   (an index into a storage buffer other than the write of its output at its own index, which is in bounds by
   construction; any divisor that is not a literal, since the macro sees no types: in a grid kernel a float division is

@@ -86,7 +86,8 @@ An error inside a shared helper is reported once, at the line of the shared file
 `slangc` finds in the Slang emitted for a shared line names the shared file and that line. Any edit of the library
 recompiles its crate. An edit that changes the code changes the content key of every kernel of every importer, even one
 that does not call the edited helper. An edit that only adds a comment, and moves no line, keeps the keys. Under `GUST_DEBUG=1` an
-importer's own kernel records its asserts and checks, but a library's helpers are not instrumented
+importer's own kernel records its asserts and checks, but a library's helpers are not instrumented, and a `gpu_log!`
+(a formatted line recorded from a kernel) in one is refused with GUST-E0776
 ([SEMANTICS](https://github.com/nevermemo/gust/blob/main/docs/SEMANTICS.md) section 20).
 [DIAGNOSTICS](https://github.com/nevermemo/gust/blob/main/docs/DIAGNOSTICS.md) has the entries for GUST-E0771 to
 GUST-E0774.

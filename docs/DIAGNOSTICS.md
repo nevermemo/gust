@@ -1830,19 +1830,19 @@ Decision: D240.
 
 ### GUST-E0762 no binding left for the debug buffer
 
-`GUST_DEBUG=1` adds one storage buffer, `__gust_debug`, to a kernel that has a `gpu_assert!` or an index or a divisor to check (GUST-R0001, GUST-R0002; m14.g3fault). A kernel that already has the portable limit's eight storage buffers (`max_storage_buffers_per_shader_stage`) has no binding left for it. The switch off adds nothing and the same kernel builds.
+`GUST_DEBUG=1` adds one storage buffer, `__gust_debug`, to a kernel that has a `gpu_assert!`, a `gpu_log!` or an index or a divisor to check (GUST-R0001, GUST-R0002; m14.g3fault). A kernel that already has the portable limit's eight storage buffers (`max_storage_buffers_per_shader_stage`) has no binding left for it. The switch off adds nothing and the same kernel builds.
 Reached through `#[gpu_module]`, with `GUST_DEBUG=1`.
-Rejected: a kernel with eight storage buffer parameters and a `gpu_assert!`, or an indexed access of a buffer, under `GUST_DEBUG=1`.
+Rejected: a kernel with eight storage buffer parameters and a `gpu_assert!`, a `gpu_log!`, or an indexed access of a buffer, under `GUST_DEBUG=1`.
 Fixtures: `tests/ui/gpu-assert-budget` (built with `GUST_DEBUG=1`, see its `env.txt`). Inside an instance of a generic kernel the error ends in the instance's name, its generic kernel and its type map (D315, m14.g3a2); a kernel written by hand keeps the plain text.
-Write instead: pass fewer buffers to the kernel for the debug run, build without `GUST_DEBUG`, or, for a kernel with no assert, add `debug = "off"` to its `#[kernel(..)]` (the text names it).
+Write instead: pass fewer buffers to the kernel for the debug run, remove the `gpu_assert!` or `gpu_log!`, build without `GUST_DEBUG`, or, for a kernel with no assert and no log, add `debug = "off"` to its `#[kernel(..)]` (the text names it).
 Decision: D240.
 
 ### GUST-E0763 `GUST_DEBUG=1` with an export record
 
-`GUST_DEBUG=1` together with `GUST_EXPORT_DIR` (`cargo gust` export mode) for a kernel that has a `gpu_assert!`. The export record has no layout for the hidden debug buffer yet, and a record that left the buffer out would describe a kernel the device cannot run. Since m14.g3fault the kernels that need the buffer are those with a `gpu_assert!` and those with an index or a divisor that `GUST_DEBUG=1` checks; a kernel with `debug = "off"` and no assert exports as it always did.
+`GUST_DEBUG=1` together with `GUST_EXPORT_DIR` (`cargo gust` export mode) for a kernel that has a `gpu_assert!` or a `gpu_log!`. The export record has no layout for the hidden debug buffer yet, and a record that left the buffer out would describe a kernel the device cannot run. Since m14.g3fault the kernels that need the buffer are those with a `gpu_assert!` and those with an index or a divisor that `GUST_DEBUG=1` checks; a kernel with `debug = "off"` and no assert exports as it always did.
 Reached through `#[gpu_module]`, with `GUST_DEBUG=1` and `GUST_EXPORT_DIR`.
-Rejected: a kernel with `gpu_assert!` expanded in export mode under `GUST_DEBUG=1`.
-Write instead: export without `GUST_DEBUG`; add `debug = "off"` to a kernel with no assert; run the debug build through the macro's own descriptor.
+Rejected: a kernel with `gpu_assert!` or `gpu_log!` expanded in export mode under `GUST_DEBUG=1`.
+Write instead: export without `GUST_DEBUG`; add `debug = "off"` to a kernel with no assert and no log; run the debug build through the macro's own descriptor.
 Decision: D240.
 
 ### GUST-E0764 malformed `debug` option of `#[kernel]`
@@ -1915,9 +1915,9 @@ Decision: D240, D344, D366.
 
 ### GUST-E0775 malformed `gpu_log!`
 
-A `gpu_log!` (m14.g4log, provisional, D344) whose form is wrong, with `GUST_DEBUG=1` on or off. The form is one string literal and then one argument per placeholder: `gpu_log!("cell {u} at {f2}", cell, position);`. The placeholders are `{u}`, `{i}`, `{f}` and `{x}` (one word each: unsigned, signed, float, and unsigned shown in hexadecimal) and `{u2}`, `{u3}`, `{u4}`, `{i2}`, `{i4}`, `{f2}`, `{f3}`, `{f4}` (a vector, that many words); `{{` and `}}` are braces. The macro sees no types, so the letter names the conversion of the argument; a letter that does not fit the argument is a conversion Slang may refuse. A line carries at most four argument words in all. There is no `{i3}`: `gust::math` has no `IVec3` yet, so no argument could have its type. The arguments run only when `GUST_DEBUG=1` is on, so one that calls `workgroup_barrier` or a subgroup operation, or that leaves itself with `return`, `break` or `continue`, is refused for the reason a `gpu_assert!` condition is (GUST-E0760).
+A `gpu_log!` (m14.g4log, provisional, D344) whose form is wrong, with `GUST_DEBUG=1` on or off. The form is one string literal and then one argument per placeholder: `gpu_log!("cell {u} at {f2}", cell, position);`. The placeholders are `{u}`, `{i}`, `{f}` and `{x}` (one word each: unsigned, signed, float, and unsigned shown in hexadecimal) and `{u2}`, `{u3}`, `{u4}`, `{i2}`, `{i4}`, `{f2}`, `{f3}`, `{f4}` (a vector, that many words); `{{` and `}}` are braces. The macro sees no types, so the letter names the conversion of the argument; a letter that does not fit the argument is a conversion Slang may refuse. A line carries at most four argument words in all. There is no `{i3}`: `gust::math` has no `IVec3` yet, so no argument could have its type. The arguments run only when `GUST_DEBUG=1` is on, so one that calls `workgroup_barrier` or a subgroup operation, or that leaves itself with `return`, `break` or `continue`, is refused for the reason a `gpu_assert!` condition is (GUST-E0760), but with this code (GUST-E0775), in both builds.
 Reached through `#[gpu_module]`.
-Rejected: `gpu_log!();`, `gpu_log!(name);`, `gpu_log!(concat!("a", "b"));`, `gpu_log!("{}", x);`, `gpu_log!("{u:x}", x);`, `gpu_log!("{q}", x);`, `gpu_log!("{i3}", v);`, `gpu_log!("{", x);`, `gpu_log!("{u} {u}", x);` (one argument short), `gpu_log!("{u}", a, b);` (one too many), `gpu_log!("{u4} {u}", a, b);` (five words), `gpu_log!("{u}", subgroup_add(x));`.
+Rejected: `gpu_log!();`, `gpu_log!(name);` and `gpu_log!(FORMAT, x);` (the format must be a string literal, not a constant), `gpu_log!(concat!("a", "b"));`, `gpu_log!("{}", x);`, `gpu_log!("{u:x}", x);`, `gpu_log!("{q}", x);`, `gpu_log!("{i3}", v);`, `gpu_log!("{", x);`, `gpu_log!("{u} {u}", x);` (one argument short), `gpu_log!("{u}", a, b);` (one too many), `gpu_log!("{u4} {u}", a, b);` (five words), `gpu_log!("{u}", subgroup_add(x));`.
 Fixtures: `tests/ui/gpu-log-form`.
 Write instead: a format with the placeholders above and one argument for each, at most four words. An argument is a `u32`, `i32`, `f32` or `bool` (one word), or a `UVec2`, `UVec3`, `UVec4`, `IVec2`, `IVec4`, `Vec2`, `Vec3` or `Vec4`. A hole and an argument of different widths (`{u2}` given a scalar) are not GUST-E0775: the host twin does not compile, with rustc's own trait-bound error at the argument (`tests/ui/gpu-log-width`).
 Decision: D240, D344.
@@ -1933,7 +1933,7 @@ Decision: D240, D344.
 
 ### GUST-R0003 assertion failed (run time)
 
-Not a macro code: the text of a failed `gpu_assert!` that a `GUST_DEBUG=1` dispatch recorded and the host decoded (`gust::debug::DebugFault`): the line `GUST-R0003 assertion failed: <condition> at <file>:<line>:<column>, element (x, y, z)`, the condition between backticks. The file is the kernel module's recorded path, the position is the assert's own (counted from 1), and the element is the dispatch-thread id of the invocation that failed it. The invocation carries on (record, then run unchanged), a launch records at most 16 failures and counts the rest (`DebugReport::attempts`), and the order of the recorded ones is by element, not the order the GPU ran them. `HeadlessDevice::take_debug_reports` returns the reports.
+Not a macro code: the text of a failed `gpu_assert!` that a `GUST_DEBUG=1` dispatch recorded and the host decoded (`gust::debug::DebugFault`): the line `GUST-R0003 assertion failed: <condition> at <file>:<line>:<column>, element (x, y, z)`, the condition between backticks. The file is the kernel module's recorded path, the position is the assert's own (counted from 1), and the element is the dispatch-thread id of the invocation that failed it. The invocation carries on (record, then run unchanged), a launch records at most 16 failures and counts the rest (`DebugReport::attempts`), and the recorded ones are ordered by site, then element, not in the order the GPU ran them. `HeadlessDevice::take_debug_reports` returns the reports.
 Decision: D240.
 
 ### GUST-R0001 index out of bounds (run time)
@@ -1945,6 +1945,16 @@ Decision: D240.
 
 Not a macro code: the text of an integer `/`, `%`, `/=`, `%=` or `rem_euclid` in a kernel's own body whose divisor was zero (a component of a vector divisor counts), recorded by a `GUST_DEBUG=1` dispatch (m14.g3fault, provisional, D344): `GUST-R0002 zero divisor: `<expression>` at <file>:<line>:<column>, element (x, y, z)`; `DebugFault::kind` is `FaultKind::ZeroDivisor`. A literal divisor is not checked, a float division is not a fault, and `i32::MIN / -1` is not checked. The division runs on as the GPU runs it. The helper, closure, method and generated-kernel limitations of GUST-R0001 hold here too, and so does its `pixel` kernel rule (GUST-E0765 under the switch unless the kernel says `debug = "off"`).
 Decision: D240.
+
+### GUST-R0004 log lines dropped (run time)
+
+Not a macro code: the last line of the report of a `GUST_DEBUG=1` dispatch that logged more lines than its buffer holds (m14.g4log, provisional, D344): `GUST-R0004 log lines dropped: N (capacity 4096)`. A kernel with a `gpu_log!` has a log region of 4096 lines per dispatch; the first 4096 by arrival on the GPU are kept (`DebugReport::logs`) and every attempt is counted (`DebugReport::log_attempts`), so `N` is the attempts minus the lines kept. When the counter reached its limit (2^31) the text reads `at least N`, because the count stopped. Which lines were kept is by arrival, not by element, so a program that must see a given element's line logs from fewer elements (one `if` on the element id). The report prints the kept lines sorted by element, then site, then values. `decode_with_logs` returns the report; `HeadlessDevice::take_debug_reports` carries it to the host. A dropped line is never silent (D240).
+Decision: D240, D369.
+
+### GUST-R0005 faults dropped (run time)
+
+Not a macro code: the line of the report of a `GUST_DEBUG=1` dispatch whose faults (asserts, index faults and zero divisors) outnumbered the 16 records of its buffer (m14.g4log, provisional, D344): `GUST-R0005 faults dropped: N (capacity 16)`, `N` being the attempts minus the records kept (`at least N` at the counter limit). It replaced the text "(N more not recorded)", which had no code. The kind of a dropped fault is not recorded, so a report with a dropped fault says "fault(s)" in its headline, not "assertion failure(s)", even when every kept record is an assert. Logs have their own records and cursor and cannot push a fault out (GUST-R0004 is their remainder).
+Decision: D240, D369.
 
 ### A `GUST_DEBUG=1` build without debug assertions (rustc, not a macro code)
 

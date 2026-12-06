@@ -89,6 +89,7 @@ changed.
 | `#[gpu_module(lib)]`, `#[gpu_module(include(crate::path))]`, hidden `gust::__gust_import!` and `gust::__gust_refused!`; GUST-E0771, GUST-E0772 | attribute options, hidden macros, diagnostics | D364 | 2026-12-05 | shared GPU modules within one crate, step 2a; E0773, E0774 and uniforms of shared structs follow in step 2b |
 | GUST-E0773, GUST-E0774; `#[pad]` structs of a `lib` module usable as an importer's `Uniform<T>` | diagnostics, layout rule | D366 | 2026-12-05 | shared GPU modules within one crate, step 2b; `check-share` and the R1, R2, R5 pins follow in step 2c |
 | `gust::debug::FaultKind`; `gust::debug::DebugFault` `#[non_exhaustive]` with `kind` and `args` (changed); `#[kernel(.., debug = "off")]`; GUST-E0764; run-time texts GUST-R0001, GUST-R0002 | enum, changed struct, attribute option, diagnostic, texts | D365 | 2026-12-05 | index and zero-divisor checks under `GUST_DEBUG`; the one existing item changed in place rather than added beside (`DebugFault`, D313) |
+| GUST-E0765 (a pixel kernel with an automatic check site under `GUST_DEBUG=1`) | diagnostic | D368 | 2026-12-06 | restores D240 for pixel kernels; the own-index output write is not a site |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

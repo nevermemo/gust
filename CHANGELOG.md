@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Changed (m14.e0765, D240; provisional, D344): under `GUST_DEBUG=1` a `pixel` kernel with an automatic check site
+- Changed (m14.e0765, D368, D240; provisional, D344): under `GUST_DEBUG=1` a `pixel` kernel with an automatic check site
   (an index into a storage buffer other than the write of its output at its own index, which is in bounds by
   construction; any divisor that is not a literal, since the macro sees no types: in a grid kernel a float division is
   wrapped but never records a fault) is now the compile error GUST-E0765 naming `debug = "off"`, instead of building silently

@@ -1861,7 +1861,7 @@ Reached through `#[gpu_module]`, with `GUST_DEBUG=1`.
 Rejected: `#[kernel(shape = pixel)] fn paint(id: SV_DispatchThreadID, input: StructuredBuffer<f32>, mut out: RWStructuredBuffer<f32>) { out[id.x] = input[id.x]; }` under `GUST_DEBUG=1` (the read of `input`), and a pixel kernel with `out[i] = a / width` for a `width` that is not a literal.
 Fixtures: `tests/ui/debug-pixel-checks` (built with `GUST_DEBUG=1`, see its `env.txt`); the guide's pixel listing in chapter 4 shows the option on a kernel that divides by a width.
 Write instead: `#[kernel(shape = pixel, debug = "off")]` (the text names it), or build without `GUST_DEBUG`.
-Decision: D240, D365.
+Decision: D240, D368.
 
 ### GUST-E0770 `#[differentiable]` on something that is not a plain helper
 

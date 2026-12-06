@@ -809,6 +809,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "debug-pixel-checks"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
 name = "debug-without-assertions"
 version = "0.0.0"
 dependencies = [

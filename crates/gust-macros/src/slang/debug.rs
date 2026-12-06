@@ -291,12 +291,38 @@ pub(crate) fn debug_off(attrs: &[syn::Attribute]) -> bool {
 /// mirrors the emitter's own tests (`is_literal_operand`), but the final word is the emitter's: the kernel is emitted
 /// again without checks when its emission found no site (`emit_kernel_in`). A closure is not entered: its body is emitted
 /// outside the debug scope and is not instrumented.
-pub(super) fn count_checks(block: &syn::Block, resources: &[String]) -> usize {
+///
+/// `pixel` is `Some((own index, read-write storage resources))` for a pixel kernel and `None` for a compute kernel.
+/// In a pixel kernel the one write the shape requires (D120), `out[own] = value` for a read-write buffer `out` and
+/// `own` the own index in the spelling the shape classifier accepts (`validate::classify::own_index`, the classifier's
+/// own recognition), is not a site: it is in bounds by construction, because the host refuses a pixel read-write output
+/// whose length is not exactly the call's element count (D127), so there is no check to skip and D240 ("never a silent
+/// skip") holds. Every other index of a storage buffer, and every divisor that is not a literal (a float division
+/// included: the macro sees no types), is still a site.
+pub(super) fn count_checks(
+    block: &syn::Block,
+    resources: &[String],
+    pixel: Option<(&crate::validate::classify::Own, &[String])>,
+) -> usize {
     struct Count<'a> {
         found: usize,
         resources: &'a [String],
+        pixel: Option<(&'a crate::validate::classify::Own, &'a [String])>,
     }
     impl<'ast> Visit<'ast> for Count<'_> {
+        fn visit_expr_assign(&mut self, item: &'ast syn::ExprAssign) {
+            if let (Some((own, outputs)), syn::Expr::Index(target)) =
+                (self.pixel, crate::names::peel_expr(&item.left))
+                && base_resource(&target.expr).is_some_and(|name| outputs.contains(&name))
+                && own.is(&target.index)
+            {
+                // The own-index write of a pixel kernel: its index and its value are still visited.
+                self.visit_expr(&target.index);
+                self.visit_expr(&item.right);
+                return;
+            }
+            syn::visit::visit_expr_assign(self, item);
+        }
         fn visit_expr_index(&mut self, item: &'ast syn::ExprIndex) {
             if base_resource(&item.expr).is_some_and(|name| self.resources.contains(&name)) {
                 self.found += 1;
@@ -331,6 +357,7 @@ pub(super) fn count_checks(block: &syn::Block, resources: &[String]) -> usize {
     let mut count = Count {
         found: 0,
         resources,
+        pixel,
     };
     count.visit_block(block);
     count.found

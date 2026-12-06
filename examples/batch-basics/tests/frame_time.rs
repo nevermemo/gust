@@ -281,7 +281,12 @@ fn twin_frame_time_is_none_and_the_frames_are_unchanged() {
 
 /// The element count at which one frame of the heavy batch takes at least this long on the device: the checks are
 /// sized by measurement, and say so.
-const MIN_SPAN: Duration = Duration::from_millis(2);
+const MIN_SPAN: Duration = Duration::from_millis(4);
+
+/// Frames run after the first one and before the measured ones, so the pipelines and the clocks are warm.
+const WARM_FRAMES: usize = 4;
+/// Frames whose median sizes the checks.
+const CALIBRATION_FRAMES: usize = 8;
 
 fn calibrate(device: &Arc<HeadlessDevice>) -> u32 {
     let mut n = 1_u32 << 16;
@@ -289,10 +294,19 @@ fn calibrate(device: &Arc<HeadlessDevice>) -> u32 {
         let (mut batch, h) = build_gpu(device, n, FrameTiming::Frame).unwrap();
         let x = data(n, 3);
         let (_ticket, time, _s) = frame(&mut batch, &h, Some(&x), true);
-        // A second frame, after the first one has been through the pipelines.
         drop(time);
-        let (_ticket, time, _s) = frame(&mut batch, &h, None, true);
-        let span = spans_of(vec![time.unwrap()])[0];
+        // The median of several warm frames: one frame is not steady. A merge gate once calibrated on a frame three
+        // times slower than the frames that followed (other work on the device, or clocks not yet up), which sized the
+        // checks too small.
+        let mut spans = Vec::new();
+        for k in 0..WARM_FRAMES + CALIBRATION_FRAMES {
+            let (_ticket, time, _s) = frame(&mut batch, &h, None, true);
+            let span = spans_of(vec![time.unwrap()])[0];
+            if k >= WARM_FRAMES {
+                spans.push(span);
+            }
+        }
+        let span = median(spans);
         if span >= MIN_SPAN || n >= 1 << 22 {
             println!("calibrated: {n} elements, one frame {span:?}");
             return n;
@@ -301,11 +315,42 @@ fn calibrate(device: &Arc<HeadlessDevice>) -> u32 {
     }
 }
 
+/// How many times a depth is measured again, with twice the elements, when its 1x frames came out too short to order.
+const C1_RETRIES: usize = 2;
+
 /// 30 frames of each of two batches, alternately, with `depth` frames in flight: every frame is timed, every time
 /// resolves, and the median of the 8x frames is at least twice that of the 1x frames.
 macro_rules! define_c1 {
-    ($check:ident, $build:ident, $depth:expr) => {
+    ($check:ident, $measure:ident, $build:ident, $depth:expr) => {
         fn $check(device: &Arc<HeadlessDevice>, n: u32) {
+            let mut n = n;
+            let mut attempt = 0;
+            loop {
+                let (ms, mb) = $measure(device, n);
+                // The 1x frames were faster than the calibration said: measure again with more
+                // elements, a bounded number of times. The checks below run on the final measurement only.
+                if ms < Duration::from_millis(1) && attempt < C1_RETRIES {
+                    attempt += 1;
+                    n *= 2;
+                    println!(
+                        "depth {}: retry {attempt} with {n} elements (1x median {ms:?}, 8x {mb:?})",
+                        $depth
+                    );
+                    continue;
+                }
+                assert!(
+                    ms >= Duration::from_millis(1),
+                    "the 1x frames are too short to order ({ms:?}); the calibration found {n} elements"
+                );
+                assert!(
+                    mb >= 2 * ms,
+                    "the 8x frames ({mb:?}) must take at least twice the 1x frames ({ms:?})"
+                );
+                return;
+            }
+        }
+
+        fn $measure(device: &Arc<HeadlessDevice>, n: u32) -> (Duration, Duration) {
             let (mut small, hs) = $build(device, n, FrameTiming::Frame).unwrap();
             let (mut big, hb) = $build(device, 8 * n, FrameTiming::Frame).unwrap();
             let info = small.frame_timing().expect("this adapter has timestamps");
@@ -347,20 +392,13 @@ macro_rules! define_c1 {
             );
             let (ms, mb) = (median(small_spans), median(big_spans));
             println!("depth {}: median span 1x {ms:?}, 8x {mb:?}", $depth);
-            assert!(
-                ms >= Duration::from_millis(1),
-                "the 1x frames are too short to order ({ms:?}); the calibration found {n} elements"
-            );
-            assert!(
-                mb >= 2 * ms,
-                "the 8x frames ({mb:?}) must take at least twice the 1x frames ({ms:?})"
-            );
+            (ms, mb)
         }
     };
 }
 
-define_c1!(c1_depth2, build_gpu2, 2);
-define_c1!(c1_depth4, build_gpu4, 4);
+define_c1!(c1_depth2, c1_measure2, build_gpu2, 2);
+define_c1!(c1_depth4, c1_measure4, build_gpu4, 4);
 
 #[test]
 #[ignore = "example validation runs only in full verification"]

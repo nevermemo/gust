@@ -90,7 +90,7 @@ the cost of CPU-equivalent float semantics (D326). The default stays unfused; de
 2. Done 2026-12-05: index and zero-divisor checks under `GUST_DEBUG` (D238, D240, D242 group (3); D365), on by
    default under the switch (D359); helpers, closures and methods are a later stage after a spike.
 3. Sharing GPU code across crates (D238, D240): a file index in the line table (done 2026-12-05, D362), then shared
-   modules (steps 2a and 2b landed 2026-12-05, D364, D366; step 2c next), then their documentation.
+   modules (landed 2026-12-05 and 2026-12-06, D364, D366, D367), then their documentation (g1.doc next).
 4. `gpu_log!` (D238, D240).
 
 Open questions to the owner, none blocking: which speed work comes next, what milestone follows M14, and whether

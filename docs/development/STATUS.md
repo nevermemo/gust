@@ -25,7 +25,7 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   and dbuf, the 890M and browser halves of renderuse, bin1, fmt16 and adsupport, and the 890M halves of indenc,
   assertbatch and indlen (native only: `encode_dispatch_indirect` has no browser form and wasm32 refuses a debug
   kernel), the 890M and browser halves of devlost (D360; the browser half needs an adopted device's loss), and the
-  890M halves of drain (D361), prepdbg (D363), g1inc steps 2a (D364) and 2b (D366) and g3fault (D365).
+  890M halves of drain (D361), prepdbg (D363), g1inc steps 2a (D364), 2b (D366) and 2c (D367) and g3fault (D365).
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
   `check-web` on the RTX 5090 (the M13 and M14 closes ran `check-full --skip-web`, D249, D358).

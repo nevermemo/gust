@@ -1,0 +1,6 @@
+# Keys matched against the one error of `cargo check --message-format json` (see barrier-in-helper/expected.txt). A macro
+# error is a `compile_error!` and has no rustc code, so `code: none`; the line is the kernel's signature.
+code: none
+file: debug-pixel-checks/src/main.rs
+line: 8
+message: [GUST-E0765] `GUST_DEBUG=1` cannot instrument a pixel kernel

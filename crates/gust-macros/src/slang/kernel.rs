@@ -299,9 +299,13 @@ fn emit_kernel_with(
 
     let mut binding = 0_u32;
     let mut resources = Vec::new();
+    // The read-write storage buffers among them: the outputs a pixel kernel writes at its own index.
+    let mut writable: Vec<String> = Vec::new();
     // The texture parameters, by emitted name, in parameter order.
     let mut textures: Vec<String> = Vec::new();
     let mut invocation = None;
+    // The invocation parameter as written, for the own-index recognition of a pixel kernel's checks.
+    let mut invocation_written = String::new();
     // The ids derived from the dispatch-thread id (name, whether it is the group id), in parameter order.
     let mut derived_ids: Vec<(String, bool)> = Vec::new();
     // The `Workgroup<[T; N]>` parameters (name, Slang element type, length), for the guards of the SPIR-V route.
@@ -312,7 +316,10 @@ fn emit_kernel_with(
         let name = emit_ident(rust_ident);
         let flavor = parameter_flavor_in(stage, ty);
         match flavor {
-            ParameterFlavor::Invocation => invocation = Some(name),
+            ParameterFlavor::Invocation => {
+                invocation = Some(name);
+                invocation_written.clone_from(&rust_name);
+            }
             ParameterFlavor::LocalId => derived_ids.push((name, false)),
             ParameterFlavor::GroupId => derived_ids.push((name, true)),
             ParameterFlavor::Workgroup => {
@@ -352,6 +359,9 @@ fn emit_kernel_with(
                     "[[vk::binding({binding}, 0)]] {wrapper}<{element_type}> {name};",
                 )
                 .unwrap();
+                if flavor == ParameterFlavor::StorageReadWrite {
+                    writable.push(name.clone());
+                }
                 resources.push(name);
                 binding += 1;
             }
@@ -448,13 +458,38 @@ fn emit_kernel_with(
     // `debug = "off"`, a site for an automatic check (an index into a storage buffer, a division whose divisor is not a
     // literal). The checks live in the kernel's own body: helpers, methods and closures are emitted outside the scope.
     //
-    // A pixel kernel is not instrumented (fix round gf_h, coordinator ruling D2): it has no debug buffer, so under the
-    // switch it builds as it does without it.
+    // A pixel kernel has no debug buffer, so it cannot be instrumented. Under the switch one with an automatic check site
+    // is GUST-E0765 naming `debug = "off"`, never a silent skip (m14.e0765, D240); with the option it builds as a plain
+    // kernel. The one write of its output at its own index (D120) is not a site: it is in bounds by construction, since
+    // the host refuses a pixel read-write output whose length is not exactly the call's element count (D127), so there
+    // is no check to skip. The exemption is decided in `debug::count_checks` (its `pixel` argument: the own index of `classify::own_index` and the read-write buffers).
     let asserts = super::debug::count_asserts(&kernel.block);
     let is_compute = stage.slang_stage() == "compute";
-    let automatic_wanted =
-        automatic_allowed && is_compute && !super::debug::debug_off(&kernel.attrs);
-    let automatic = automatic_wanted && super::debug::count_checks(&kernel.block, &resources) > 0;
+    let debug_off = super::debug::debug_off(&kernel.attrs);
+    // A pixel kernel with a `gpu_assert!` keeps its refusal below (GUST-E0761; the shape classifier refuses it first).
+    let pixel_checks = !is_compute
+        && asserts == 0
+        && automatic_allowed
+        && !debug_off
+        && super::debug::switch_on()
+        && {
+            // The own index as the shape classifier recognises it (one definition, `classify::own_index`).
+            let own = crate::validate::classify::own_index(kernel, &invocation_written);
+            super::debug::count_checks(&kernel.block, &resources, Some((&own, &writable))) > 0
+        };
+    if pixel_checks {
+        return Err(diagnostics::error(
+            Code::DebugPixelChecks,
+            &kernel.sig,
+            "`GUST_DEBUG=1` cannot instrument a pixel kernel (it has no debug buffer), and this kernel has an index into a \
+             storage buffer (other than the write of its output at its own index) or a division by a value that is not \
+             a literal (a float division included) to check: add `debug = \"off\"` to this kernel's `#[kernel(..)]` (it \
+             then builds as a plain kernel without automatic checks) or build without `GUST_DEBUG`",
+        ));
+    }
+    let automatic_wanted = automatic_allowed && is_compute && !debug_off;
+    let automatic =
+        automatic_wanted && super::debug::count_checks(&kernel.block, &resources, None) > 0;
     let debug_scope = if (asserts > 0 || automatic) && super::debug::switch_on() {
         if !is_compute {
             return Err(diagnostics::error(

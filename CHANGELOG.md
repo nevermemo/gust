@@ -7,6 +7,12 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed (m14.e0765, D240; provisional, D344): under `GUST_DEBUG=1` a `pixel` kernel with an automatic check site
+  (an index into a storage buffer other than the write of its output at its own index, which is in bounds by
+  construction; any divisor that is not a literal, since the macro sees no types: in a grid kernel a float division is
+  wrapped but never records a fault) is now the compile error GUST-E0765 naming `debug = "off"`, instead of building silently
+  uninstrumented; with `debug = "off"` it builds as a plain kernel, and a pixel kernel with no site is the kernel of the
+  build without the switch. With the switch unset nothing changes.
 - Changed (m14.g3fault, D365; provisional, D344): `gust::debug::DebugFault` is now `#[non_exhaustive]` and gains the fields
   `kind: FaultKind` and `args: [u32; 2]`, which breaks downstream code that builds it with a struct literal or matches
   it exhaustively; `DebugReport`'s clean text is now "no fault recorded" (it was "no assertion failed"), and its

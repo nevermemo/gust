@@ -634,18 +634,386 @@ fn a_malformed_debug_option_is_refused_with_the_switch_on_and_off() {
     }
 }
 
+/// The full text of GUST-E0765 (without its code): pinned, because it is what tells a user the way out.
+const E0765_TEXT: &str = "`GUST_DEBUG=1` cannot instrument a pixel kernel (it has no debug buffer), and this kernel has an index into a storage buffer (other than the write of its output at its own index) or a division by a value that is not a literal (a float division included) to check: add `debug = \"off\"` to this kernel's `#[kernel(..)]` (it then builds as a plain kernel without automatic checks) or build without `GUST_DEBUG`";
+
+/// Asserts that `error` is GUST-E0765 with its full text.
+fn assert_pixel_checks_error(error: &syn::Error, what: &str) {
+    assert_code(error, Code::DebugPixelChecks);
+    assert!(error.to_string().contains(E0765_TEXT), "{what}: {error}");
+}
+
+/// The parameters of the pixel kernels of the tests below: one input and one output.
+const PIXEL_PARAMS: &str =
+    "id: SV_DispatchThreadID, input: StructuredBuffer<f32>, mut out: RWStructuredBuffer<f32>";
+/// Two outputs and no input.
+const TWO_OUTPUTS: &str = "id: SV_DispatchThreadID, mut out: RWStructuredBuffer<f32>, mut second: RWStructuredBuffer<f32>";
+/// A vector output.
+const VECTOR_OUTPUT: &str = "id: SV_DispatchThreadID, mut tint: RWStructuredBuffer<Vec2>";
+
+/// Pixel kernels (parameters, body) that have no check site under the switch: the write of every output at the own
+/// index in each spelling the classifier accepts, and literal divisors only.
+const PIXEL_PLAIN: [(&str, &str); 10] = [
+    (PIXEL_PARAMS, "out[id.x] = 1.0f32;"),
+    (PIXEL_PARAMS, "out[id.global_id().x] = 1.0f32;"),
+    (PIXEL_PARAMS, "out[(id.x)] = 1.0f32;"),
+    (PIXEL_PARAMS, "let i = id.x; out[i] = 1.0f32;"),
+    (PIXEL_PARAMS, "let i: u32 = id.x; out[i] = 1.0f32;"),
+    (
+        PIXEL_PARAMS,
+        "let i = id.x; out[i] = 4.0f32 / 2.0f32; let k = i / 8u32; let m = i % 4u32;",
+    ),
+    (PIXEL_PARAMS, "if id.x < out.len() { out[id.x] = 1.0f32; }"),
+    (TWO_OUTPUTS, "out[id.x] = 1.0f32; second[id.x] = 2.0f32;"),
+    (
+        PIXEL_PARAMS,
+        "let c = id.x < 4u32; if c { out[id.x] = 1.0f32; } else { out[id.x] = 2.0f32; }",
+    ),
+    (VECTOR_OUTPUT, "tint[id.x] = Vec2::new(1.0f32, 2.0f32);"),
+];
+
+/// Pixel kernels (parameters, body) with an index of a storage buffer that is not the write of an output at the own
+/// index: each is GUST-E0765 under the switch. Some are kernels the shape classifier refuses first, so they are driven
+/// through the emitter.
+const PIXEL_INDEX_SITES: [(&str, &str); 12] = [
+    // An input read: any other buffer.
+    (PIXEL_PARAMS, "out[id.x] = input[id.x];"),
+    // A read of the input at a literal index is still a site.
+    (PIXEL_PARAMS, "out[id.x] = 1.0f32; let n = input[0u32];"),
+    // A read of the output buffer.
+    (PIXEL_PARAMS, "out[id.x] = 1.0f32; let v = out[id.x];"),
+    (PIXEL_PARAMS, "out[id.x] = out[id.x] * 2.0f32;"),
+    // A compound write and a component write are not the write the shape requires.
+    (PIXEL_PARAMS, "out[id.x] += 1.0f32;"),
+    (VECTOR_OUTPUT, "tint[id.x].x = 1.0f32;"),
+    // An output index that is not the own index.
+    (PIXEL_PARAMS, "out[id.x + 1u32] = 1.0f32;"),
+    // A `mut` alias is not the own index.
+    (PIXEL_PARAMS, "let mut i = id.x; out[i] = 1.0f32;"),
+    // An alias whose name is bound again, and a second alias.
+    (
+        PIXEL_PARAMS,
+        "let i = id.x; { let i = 0u32; out[i] = 1.0f32; }",
+    ),
+    (PIXEL_PARAMS, "let i = id.x; let j = id.x; out[j] = 1.0f32;"),
+    // The write of one output is exempt, the read of the other is not.
+    (TWO_OUTPUTS, "out[id.x] = 1.0f32; second[id.x] = out[id.x];"),
+    // A write to a buffer that is not the kernel's output.
+    (PIXEL_PARAMS, "out[id.x] = 1.0f32; let n = input[id.x];"),
+];
+
+/// Pixel kernels (parameters, body) with a divisor that is not a literal: each is GUST-E0765 under the switch.
+const PIXEL_DIVISOR_SITES: [(&str, &str); 5] = [
+    // An integer divisor and a float one: the macro sees no types, so both are sites.
+    (
+        PIXEL_PARAMS,
+        "let w = id.x + 1u32; out[id.x] = 1.0f32; let k = id.x / w;",
+    ),
+    (
+        PIXEL_PARAMS,
+        "let w = 2.0f32 * 3.0f32; out[id.x] = 1.0f32 / w;",
+    ),
+    (
+        PIXEL_PARAMS,
+        "let w = id.x + 1u32; out[id.x] = 1.0f32; let m = id.x % w;",
+    ),
+    (
+        PIXEL_PARAMS,
+        "let w = id.x + 1u32; out[id.x] = 1.0f32; let m = id.x.rem_euclid(w);",
+    ),
+    (
+        PIXEL_PARAMS,
+        "let mut c = id.x; let w = id.x + 1u32; c /= w; out[id.x] = 1.0f32;",
+    ),
+];
+
 #[test]
-fn a_pixel_kernel_is_not_instrumented_and_builds_under_the_switch() {
-    // Ruling D2 of the fix round: a pixel kernel has no debug buffer, so an index into a storage buffer and a variable
-    // integer divisor leave it without sites and without an error (GUST-E0765 is gone).
-    let body = "let k = id.x / (id.x + 1u32); out[id.x] = input[k];";
-    for switch in [false, true] {
-        let _forced = crate::slang::debug::force_switch(switch);
-        let text = expanded_pixel_kernel(body);
-        assert!(!text.contains("GUST-E07"), "switch {switch}: {text}");
-        assert!(!text.contains("compile_error"), "switch {switch}: {text}");
-        assert!(!text.contains("__gust_debug"), "switch {switch}: {text}");
+fn a_plain_pixel_kernel_is_the_same_kernel_under_the_switch() {
+    // Owner proxy ruling (m14.e0765): the write of the output at the own index, which D120 requires of a pixel kernel,
+    // is not a check site (it is in bounds by construction: the host refuses a pixel output whose length is not exactly
+    // the call's element count, D127). A kernel with that write and literal divisors only is the kernel without the
+    // switch, byte for byte, in every spelling of the own index the classifier accepts.
+    for (params, body) in PIXEL_PLAIN {
+        let off = {
+            let _off = crate::slang::debug::force_switch(false);
+            emit_pixel_with("#[kernel]", params, body)
+                .unwrap_or_else(|error| panic!("{body}: {error}"))
+        };
+        let on = {
+            let _on = crate::slang::debug::force_switch(true);
+            emit_pixel_with("#[kernel]", params, body)
+                .unwrap_or_else(|error| panic!("{body}: {error}"))
+        };
+        assert_eq!(on.source, off.source, "{body}");
+        assert!(on.sites.is_empty(), "{body}: {:?}", on.sites);
+        assert!(!on.source.contains("__gust_debug"), "{body}");
+        // The whole expansion, the shape classifier included: the pin takes the kernel (the own index the exemption
+        // follows is the classifier's own, `classify::own_index`), and nothing of the debug build is in it.
+        let _on = crate::slang::debug::force_switch(true);
+        let text = expand_pixel_with("shape = pixel", params, body);
+        assert!(!text.contains("GUST-E0"), "{body}: {text}");
+        assert!(!text.contains("compile_error"), "{body}: {text}");
+        assert!(!text.contains("__gust_debug"), "{body}: {text}");
     }
+}
+
+#[test]
+fn a_pixel_kernel_with_another_storage_index_is_refused_under_the_switch() {
+    let _on = crate::slang::debug::force_switch(true);
+    for (params, body) in PIXEL_INDEX_SITES {
+        let Err(error) = emit_pixel_with("#[kernel]", params, body) else {
+            panic!("{body}: a pixel kernel has no debug buffer");
+        };
+        assert_pixel_checks_error(&error, body);
+    }
+    // Through the whole expansion the error is the one compile error of the module. The check is loose on purpose: the
+    // expansion is a token string, so it pins the code and that the text names the option (its quotes are escaped
+    // there); the exact text is pinned through the emitter above.
+    let text = expanded_pixel_kernel("out[id.x] = input[id.x];");
+    assert_rendered_code(&text, Code::DebugPixelChecks);
+    assert!(text.contains("debug = "), "{text}");
+}
+
+#[test]
+fn a_pixel_kernel_with_a_divisor_that_is_not_a_literal_is_refused_under_the_switch() {
+    let _on = crate::slang::debug::force_switch(true);
+    for (params, body) in PIXEL_DIVISOR_SITES {
+        let Err(error) = emit_pixel_with("#[kernel]", params, body) else {
+            panic!("{body}: a pixel kernel has no debug buffer");
+        };
+        assert_pixel_checks_error(&error, body);
+    }
+}
+
+#[test]
+fn a_pixel_kernel_with_checks_builds_plain_with_debug_off() {
+    let _on = crate::slang::debug::force_switch(true);
+    for (params, body) in PIXEL_INDEX_SITES.into_iter().chain(PIXEL_DIVISOR_SITES) {
+        let off = emit_pixel_with("#[kernel(debug = \"off\")]", params, body)
+            .unwrap_or_else(|error| panic!("{body}: {error}"));
+        assert!(off.sites.is_empty(), "{body}: {:?}", off.sites);
+        for helper in ["__gust_debug", "__gust_chk", "__gust_zchk"] {
+            assert!(!off.source.contains(helper), "{body}:\n{}", off.source);
+        }
+        // It is the kernel of the build without the switch, byte for byte.
+        let _unset = crate::slang::debug::force_switch(false);
+        let plain = emit_pixel_with("#[kernel(debug = \"off\")]", params, body)
+            .unwrap_or_else(|error| panic!("{body}: {error}"));
+        assert_eq!(off.source, plain.source, "{body}");
+    }
+    // The expansion too, the shape pin and the option together.
+    let text = expand_pixel(
+        "out[id.x] = input[id.x] / input[id.x + 1u32];",
+        ", debug = \"off\"",
+    );
+    assert!(!text.contains("GUST-E0"), "{text}");
+    assert!(!text.contains("compile_error"), "{text}");
+    assert!(!text.contains("__gust_debug"), "{text}");
+}
+
+#[test]
+fn the_guide_listing_of_a_pixel_kernel_with_a_divisor_needs_debug_off() {
+    // The listing of crates/gust-wgpu/src/guide/04-running-kernels-3.md (a position divided by a width): E0765 without
+    // the option, a plain kernel with it. Keep the two in step.
+    let body = "let i = id.x; let width = image.width(); out[i] = ((i % width) as f32 + 0.5f32) / (width as f32);";
+    let source = |attribute: &str| {
+        format!(
+            "mod m {{ {attribute} pub fn column(id: SV_DispatchThreadID, image: Texture2D<f32>, mut out: RWStructuredBuffer<f32>) {{ {body} }} }}"
+        )
+    };
+    let _on = crate::slang::debug::force_switch(true);
+    let text = crate::gpu_impl_with(
+        proc_macro2::TokenStream::new(),
+        source("#[kernel(shape = pixel)]").parse().unwrap(),
+        crate::expand::Profile::Other,
+    )
+    .to_string();
+    assert_rendered_code(&text, Code::DebugPixelChecks);
+    let text = crate::gpu_impl_with(
+        proc_macro2::TokenStream::new(),
+        source("#[kernel(shape = pixel, debug = \"off\")]")
+            .parse()
+            .unwrap(),
+        crate::expand::Profile::Other,
+    )
+    .to_string();
+    assert!(!text.contains("GUST-E0"), "{text}");
+    assert!(!text.contains("compile_error"), "{text}");
+}
+
+#[test]
+fn a_pixel_kernel_with_the_switch_unset_has_no_error() {
+    let _off = crate::slang::debug::force_switch(false);
+    for body in [
+        "let k = id.x / (id.x + 1u32); out[id.x] = input[k];",
+        "out[id.x + 1u32] = 1.0f32 / (input[0u32]);",
+    ] {
+        // The second body is a kernel the shape classifier refuses (a write at another index), so only the emitter
+        // takes it; the first goes through the whole expansion too.
+        if body.starts_with("let k") {
+            let text = expanded_pixel_kernel(body);
+            assert!(!text.contains("GUST-E07"), "{text}");
+            assert!(!text.contains("compile_error"), "{text}");
+            assert!(!text.contains("__gust_debug"), "{text}");
+        }
+        let emitted = emit_pixel("#[kernel]", body).unwrap_or_else(|error| panic!("{error}"));
+        assert!(emitted.sites.is_empty(), "{:?}", emitted.sites);
+    }
+}
+
+#[test]
+fn a_pixel_kernel_is_judged_the_same_on_every_route_and_every_pass_of_the_emitter() {
+    // The SPIR-V route's guards change the text of a division and an index, not the decision; the emitter's second pass
+    // (`automatic_allowed = false`, used for a compute kernel whose first pass found no site) never runs for a pixel
+    // kernel, so the error comes from the first pass either way. The decision is the macro's, so a CPU-target build
+    // (the same expansion with the CPU profile) gets it too: the switch is a compile-time switch.
+    let _on = crate::slang::debug::force_switch(true);
+    for route in [false, true] {
+        let _route = crate::slang::guards::Forced::new(route);
+        let Err(error) = emit_pixel("#[kernel]", "out[id.x] = input[id.x];") else {
+            panic!("route {route}: a pixel kernel has no debug buffer");
+        };
+        assert_pixel_checks_error(&error, &format!("route {route}"));
+        let plain = emit_pixel("#[kernel]", "out[id.x] = 1.0f32;")
+            .unwrap_or_else(|error| panic!("route {route}: {error}"));
+        assert!(plain.sites.is_empty(), "route {route}");
+        let off = emit_pixel("#[kernel(debug = \"off\")]", "out[id.x] = input[id.x];")
+            .unwrap_or_else(|error| panic!("route {route}: {error}"));
+        assert!(off.sites.is_empty(), "route {route}");
+    }
+    // CPU-target build, through the whole expansion.
+    for profile in [crate::expand::Profile::Other, crate::expand::Profile::Cpu] {
+        let source = "mod shade { #[kernel(shape = pixel)] pub fn paint(id: SV_DispatchThreadID, input: StructuredBuffer<f32>, mut out: RWStructuredBuffer<f32>) { out[id.x] = input[id.x]; } }";
+        let text = crate::gpu_impl_with(
+            proc_macro2::TokenStream::new(),
+            source.parse().unwrap(),
+            profile,
+        )
+        .to_string();
+        assert_rendered_code(&text, Code::DebugPixelChecks);
+    }
+}
+
+/// The expansion of a pixel kernel `paint` with `body` and `extra` after `shape = pixel` in its attribute.
+fn expand_pixel(body: &str, extra: &str) -> String {
+    expand_pixel_with(&format!("shape = pixel{extra}"), PIXEL_PARAMS, body)
+}
+
+/// The expansion of a kernel `paint` with the options `options` of its `#[kernel(..)]`, `params` and `body`.
+fn expand_pixel_with(options: &str, params: &str, body: &str) -> String {
+    let source =
+        format!("mod shade {{ #[kernel({options})] pub fn paint({params}) {{ {body} }} }}");
+    let item: proc_macro2::TokenStream = source.parse().unwrap();
+    crate::gpu_impl_with(
+        proc_macro2::TokenStream::new(),
+        item,
+        crate::expand::Profile::Other,
+    )
+    .to_string()
+}
+
+/// A pixel kernel `paint` with `attribute` and `body`, emitted with the pixel profile handed to the emitter directly
+/// (the way the pixel tests of `profile.rs` drive the stage).
+fn emit_pixel(attribute: &str, body: &str) -> syn::Result<crate::slang::EmittedKernel> {
+    emit_pixel_with(attribute, PIXEL_PARAMS, body)
+}
+
+/// [`emit_pixel`] with the parameters `params`.
+fn emit_pixel_with(
+    attribute: &str,
+    params: &str,
+    body: &str,
+) -> syn::Result<crate::slang::EmittedKernel> {
+    let source = format!("mod m {{ {attribute} pub fn paint({params}) {{ {body} }} }}");
+    emit_pixel_module(&source, "paint")
+}
+
+/// The kernel `name` of the module `source`, emitted with the pixel profile.
+fn emit_pixel_module(source: &str, name: &str) -> syn::Result<crate::slang::EmittedKernel> {
+    let module: syn::ItemMod = crate::diagnostics::testing::parse_str(source)?;
+    emit_pixel_lowered(&module, name)
+}
+
+#[test]
+fn every_variant_of_a_pixel_kernel_is_judged_like_the_kernel() {
+    // The variants of a kernel share its `shape` and its `debug = "off"` (`variant::lowered_attribute`), so a pixel
+    // kernel and each of its bodies are refused under the switch for the same reason, and a `debug = "off"` on the
+    // kernel makes every body a plain kernel.
+    let module = |attribute: &str| {
+        format!(
+            "mod shade {{
+    {attribute}
+    pub fn paint({PIXEL_PARAMS}) {{ out[id.x] = input[id.x]; }}
+    #[variant(of = paint, requires(subgroups))]
+    pub fn paint_subgroups({PIXEL_PARAMS}) {{ out[id.x] = input[id.x]; }}
+}}"
+        )
+    };
+    let _on = crate::slang::debug::force_switch(true);
+    let emit_each = |source: &str| -> Vec<(String, syn::Result<crate::slang::EmittedKernel>)> {
+        let parsed: syn::ItemMod = crate::diagnostics::testing::parse_str(source).unwrap();
+        let (lowered, _plan) = crate::expand::variant::lower(parsed).unwrap();
+        let names: Vec<String> = lowered
+            .content
+            .as_ref()
+            .unwrap()
+            .1
+            .iter()
+            .filter_map(|item| match item {
+                syn::Item::Fn(function) if kernel_options(function).ok().flatten().is_some() => {
+                    Some(function.sig.ident.to_string())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        names
+            .into_iter()
+            .map(|name| {
+                let emitted = emit_pixel_lowered(&lowered, &name);
+                (name, emitted)
+            })
+            .collect()
+    };
+    for (name, emitted) in emit_each(&module("#[kernel(shape = pixel)]")) {
+        let Err(error) = emitted else {
+            panic!("{name}: a pixel body has no debug buffer");
+        };
+        assert_pixel_checks_error(&error, &name);
+    }
+    for (name, emitted) in emit_each(&module("#[kernel(shape = pixel, debug = \"off\")]")) {
+        let emitted = emitted.unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(emitted.sites.is_empty(), "{name}");
+        assert!(!emitted.source.contains("__gust_debug"), "{name}");
+    }
+}
+
+/// The kernel `name` of an already lowered module, emitted with the pixel profile.
+fn emit_pixel_lowered(
+    module: &syn::ItemMod,
+    name: &str,
+) -> syn::Result<crate::slang::EmittedKernel> {
+    use crate::{
+        expand::KernelOptions,
+        profile::{PIXEL, StageProfile},
+        slang::emit_kernel_in,
+    };
+    crate::validate::validate_module(module)?;
+    let function = module
+        .content
+        .as_ref()
+        .unwrap()
+        .1
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Fn(function) if function.sig.ident == name => Some(function),
+            _ => None,
+        })
+        .unwrap();
+    let options = KernelOptions {
+        workgroup_size: PIXEL.options().default_workgroup,
+    };
+    emit_kernel_in(&PIXEL, module, function, options)
 }
 
 #[test]

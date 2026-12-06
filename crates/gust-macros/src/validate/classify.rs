@@ -150,39 +150,7 @@ pub(crate) fn classify(
     }
 
     // The own index.
-    let mut alias = None;
-    if let Some((first, rest)) = scan.aliases.split_first() {
-        for second in rest {
-            found.exclude(
-                Why::OwnIndexAlias,
-                &second.statement,
-                "is a second alias of the own index",
-            );
-        }
-        let bound_again = scan
-            .bindings
-            .iter()
-            .filter(|(name, _)| *name == first.name)
-            .nth(1);
-        if first.mutable {
-            found.exclude(
-                Why::OwnIndexAlias,
-                &first.statement,
-                "is a `mut` alias of the own index",
-            );
-        } else if let Some((_, binding)) = bound_again {
-            found.exclude(
-                Why::OwnIndexAlias,
-                binding,
-                &format!(
-                    "binds `{}` again, and it is the alias of the own index",
-                    first.name
-                ),
-            );
-        } else {
-            alias = Some(first.name.clone());
-        }
-    }
+    let alias = resolve_alias(&scan, &mut found);
     let own = Own {
         id: scan.id.clone(),
         alias,
@@ -253,6 +221,69 @@ pub(crate) fn classify(
     Classification {
         shapes,
         exclusions: found.exclusions,
+    }
+}
+
+/// The alias of the own index the body spells, if the classifier accepts one: the first `let i = <own>;` of the body,
+/// when it is immutable, is the only one and its name is bound nowhere else. Every other case is recorded in `found` as
+/// an exclusion of `pixel` (a second alias, a `mut` alias, a name bound again) and has no alias.
+fn resolve_alias(scan: &BodyScan, found: &mut Found) -> Option<String> {
+    let (first, rest) = scan.aliases.split_first()?;
+    for second in rest {
+        found.exclude(
+            Why::OwnIndexAlias,
+            &second.statement,
+            "is a second alias of the own index",
+        );
+    }
+    let bound_again = scan
+        .bindings
+        .iter()
+        .filter(|(name, _)| *name == first.name)
+        .nth(1);
+    if first.mutable {
+        found.exclude(
+            Why::OwnIndexAlias,
+            &first.statement,
+            "is a `mut` alias of the own index",
+        );
+        None
+    } else if let Some((_, binding)) = bound_again {
+        found.exclude(
+            Why::OwnIndexAlias,
+            binding,
+            &format!(
+                "binds `{}` again, and it is the alias of the own index",
+                first.name
+            ),
+        );
+        None
+    } else {
+        Some(first.name.clone())
+    }
+}
+
+/// The own index of the kernel `function` whose invocation parameter is `id`, as the classifier recognises it: the
+/// spellings `id.x` and `id.global_id().x` and the one alias [`resolve_alias`] accepts. The classifier and the macro's
+/// automatic checks (`slang/debug.rs`, the write of a pixel kernel's output at its own index is no check site) both use
+/// it, so they agree by construction. A body with any problem of the alias (a second alias, a `mut` alias, a name bound
+/// again) has no alias here, whatever the classifier does with the first one.
+pub(crate) fn own_index(function: &syn::ItemFn, id: &str) -> Own {
+    let mut scan = BodyScan {
+        id: id.to_owned(),
+        ..BodyScan::default()
+    };
+    scan.visit_block(&function.block);
+    let mut found = Found::default();
+    let alias = resolve_alias(&scan, &mut found);
+    let alias = if found.exclusions.is_empty() {
+        alias
+    } else {
+        None
+    };
+    Own {
+        id: id.to_owned(),
+        alias,
     }
 }
 
@@ -436,7 +467,7 @@ fn is_compound(op: &syn::BinOp) -> bool {
 }
 
 /// The element index of the own-index spellings the kernel uses.
-struct Own {
+pub(crate) struct Own {
     /// The name of the invocation parameter.
     id: String,
     /// The one immutable `let i = id.x;` the classifier accepted, if any.
@@ -444,7 +475,8 @@ struct Own {
 }
 
 impl Own {
-    fn is(&self, expression: &syn::Expr) -> bool {
+    /// Whether `expression` is the own index.
+    pub(crate) fn is(&self, expression: &syn::Expr) -> bool {
         is_direct_own(expression, &self.id)
             || self
                 .alias

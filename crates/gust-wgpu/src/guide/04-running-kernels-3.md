@@ -82,7 +82,26 @@ Under `GUST_DEBUG=1` a kernel needs no assert to be a debug kernel (m14.g3fault,
 storage buffer past its length is a GUST-R0001 line and an integer division by zero is a GUST-R0002 line
 (`DebugFault::kind` tells the three apart: `FaultKind::Assert`, `Index`, `ZeroDivisor`). The access or division still
 runs as the GPU runs it. Only the kernel's own body is checked, not a helper, a closure or a method. A kernel that must
-not be checked takes `#[kernel(.., debug = "off")]`.
+not be checked takes `#[kernel(.., debug = "off")]`. Any divisor that is not a literal counts as a check (the macro sees
+no types): in a grid kernel a float division is wrapped like the others but never records a fault.
+
+A `pixel` kernel has no debug buffer, so under `GUST_DEBUG=1` it cannot be checked, and one with a check site is the
+compile error GUST-E0765 that names `debug = "off"`; it is never skipped silently. The one write of the output at the
+kernel's own index that the shape requires is not a site (it is in bounds by construction: the host refuses a pixel
+output whose length is not exactly the call's element count). Any other index of a storage buffer, a read of an input
+included, and any divisor that is not a literal, floats included, is a site. A pixel kernel that divides a position by a
+resolution therefore says so:
+
+```text
+#[kernel(shape = pixel, debug = "off")]
+pub fn column(id: SV_DispatchThreadID, image: Texture2D<f32>, mut out: RWStructuredBuffer<f32>) {
+    let i = id.x;
+    let width = image.width();
+    out[i] = ((i % width) as f32 + 0.5f32) / (width as f32);
+}
+```
+
+E0765 is reported in a CPU-target build too: `GUST_DEBUG` is a compile-time switch of the macro.
 
 The list comes out in the order the reports were read (when `submit_batch` returns, or at the wait of a job), so two jobs
 waited in the opposite order of their `encode_batch` calls list in that opposite order; `batch` numbers follow the

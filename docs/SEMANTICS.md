@@ -2512,8 +2512,14 @@ the switch unset nothing changes: no Slang, no binding, every golden and record 
   has no kernel and writes no debug facts. `GUST_DEBUG=1` with an export is still GUST-E0763.
 - The kernels that `par_for!`, `gpu_task!`, `gpu_batch!` and `#[map]` generate carry `debug = "off"` and are not
   instrumented. A kernel with a `gpu_assert!` keeps the assert's own check either way.
-- A `pixel` kernel is not instrumented: it has no debug buffer, so under the switch it builds as it does without it, with
-  no site and no error. A `gpu_assert!` in a `pixel` kernel is refused as before (GUST-E0723, section 20 above).
+- A `pixel` kernel cannot be instrumented: it has no debug buffer. Under the switch a `pixel` kernel with at least one
+  check site is GUST-E0765, naming `debug = "off"` (D240: never a silent skip); with the option it builds as a plain
+  kernel, and one with no site builds as the kernel of the build without the switch. The write of the output at the
+  kernel's own index, which the shape requires (D120), is not a site: it is in bounds by construction, because the host
+  refuses a pixel read-write output whose length is not exactly the call's element count (D127). Every other index of
+  a storage buffer, and any divisor that is not a literal (the macro sees no types: in a grid kernel a float
+  division is wrapped but never records a fault), is a site. The error is raised in a CPU-target build too (a compile-time switch). A
+  `gpu_assert!` in a `pixel` kernel is refused as before (GUST-E0723, section 20 above).
 - Not checked either: an index into a local, a workgroup or a uniform array, and the inner index of `buf[i][j]`. A
   `buf[i] = [e; N]` over the repeat limit checks `i` once for each of the `N` stores, so one site can record up to `N`
   faults of one element.

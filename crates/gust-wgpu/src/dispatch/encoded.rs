@@ -12,9 +12,9 @@ use crate::{
 use crate::{BufferDispatch, Error, HeadlessDevice, PassTimestamps, PreparedDispatch, WgpuJob};
 #[cfg(not(target_arch = "wasm32"))]
 use gust::{Access, GpuPod, ScalarKind, TypeLayoutKind};
-use std::sync::Mutex;
 #[cfg(target_arch = "wasm32")]
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 /// The label of every pass `encode_batch` records.
 const BATCH_PASS_LABEL: &str = "GUST typed batched pass";
@@ -180,16 +180,25 @@ impl HeadlessDevice {
     /// `dispatch.element_count` and the extent are ignored; every binding must be bound with
     /// [`independent_length`](BufferBinding::independent_length) and be non-empty. A binding without it is
     /// [`Error::IndirectBindingLength`] whatever its length, as in a staged graph. It is reported after the
-    /// kernel checks, the texture and sampler refusal and the binding count ([`Error::BindingCount`],
-    /// [`Error::DebugPath`]), and before every other binding check (kind, layout, device, access, aliasing between
+    /// kernel checks, the texture and sampler refusal and the binding count ([`Error::BindingCount`]), and before every other binding check (kind, layout, device, access, aliasing between
     /// bindings); an empty independent binding is
     /// [`Error::IndependentLengthEmpty`]. A `pixel` kernel has no indirect form, no binding may be a
     /// read-write binding of `args` ([`Error::AliasedBinding`]: wgpu refuses a usage scope that writes the buffer
     /// the GPU reads as arguments; read-only use is fine) and `args` must be this device's
     /// ([`Error::ForeignPersistentBuffer`]). The kernel and binding limits are checked as for a call, except the
-    /// workgroup count. A kernel built with `GUST_DEBUG=1` is refused ([`Error::DebugPath`]; unlike
-    /// [`encode_batch`](Self::encode_batch), this call binds no debug buffer), and a kernel with a
-    /// texture or sampler parameter is not supported, as in a staged graph.
+    /// workgroup count. A kernel with a texture or sampler parameter is not supported, as in a staged graph.
+    ///
+    /// # Kernels built with `GUST_DEBUG=1`
+    ///
+    /// A kernel with a `gpu_assert!` or automatic checks (`KernelDescriptor::debug`) is supported (m15.dbg2a). Pass its
+    /// bindings **without** the hidden debug buffer, as for every other path: the call leases a pooled buffer, binds it
+    /// as the hidden last parameter, records the indirect pass and then one copy of the buffer, and the buffer travels
+    /// with the returned [`EncodedJob`] exactly as an [`encode_batch`](Self::encode_batch) batch's does (the reports are
+    /// read when the job of your submission is waited for; a job dropped without `wait` loses them; dropping the
+    /// `EncodedJob` before [`submitted`](EncodedJob::submitted) retires the buffer). The report is
+    /// of the whole dispatch: its element ids are the invocation ids the GPU ran, whatever count the arguments buffer
+    /// held, and its dispatch index is 0. The cost is one copy at the call (one per debug dispatch, here one) and one mapping at the wait. In a wasm32
+    /// build this call does not exist.
     ///
     /// # The count is not checked
     ///
@@ -218,6 +227,9 @@ impl HeadlessDevice {
         render::refuse_indirect(dispatch.kernel)?;
         let args = BufferBinding::new(args, Access::ReadOnly);
         self.check_indirect_args(&args, args_offset)?;
+        if dispatch.kernel.debug.is_some() {
+            return self.encode_debug_indirect(encoder, dispatch, &args, args_offset);
+        }
         self.check_indirect_bindings(dispatch, &args)?;
         // The count is irrelevant to the pipeline and the bind group: a nonzero placeholder, as in a staged graph.
         let placeholder = BufferDispatch::new(dispatch.kernel, 1, dispatch.bindings);
@@ -226,6 +238,37 @@ impl HeadlessDevice {
             encode_indirect_pass(encoder, one, &args, args_offset, INDIRECT_PASS_LABEL, None);
         }
         Ok(self.encoded_job(!prepared.is_empty()))
+    }
+
+    /// [`encode_dispatch_indirect`](Self::encode_dispatch_indirect) for a kernel built with `GUST_DEBUG=1`: the debug
+    /// buffer is leased and bound as the hidden last parameter (independent length, as the others are), the indirect
+    /// pass is recorded, then the copy of the buffer, and the buffer travels with the returned job like an
+    /// `encode_batch`'s. Every check of the plain form runs on the extended bindings before anything is recorded, so an
+    /// `Err` leaves the encoder as it was and gives the lease back.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn encode_debug_indirect<'device>(
+        &'device self,
+        encoder: &mut wgpu::CommandEncoder,
+        dispatch: &BufferDispatch<'_>,
+        args: &BufferBinding<'_>,
+        args_offset: u64,
+    ) -> Result<EncodedJob<'device>, Error> {
+        let set = self.lease_debug_set(std::slice::from_ref(dispatch), false)?;
+        let prepared = {
+            let extended = set.extended_bindings(std::slice::from_ref(dispatch));
+            let bindings = extended[0].as_deref().expect("a debug kernel has a lease");
+            let full = BufferDispatch::new(dispatch.kernel, 1, bindings)
+                .with_samplers(dispatch.samplers());
+            self.check_indirect_bindings(&full, args)?;
+            self.prepare_indirect(&full, &BindGroupSlot::default())?
+        };
+        let mut pending = self.debug_frame(Arc::new(set));
+        for one in &prepared {
+            encode_indirect_pass(encoder, one, args, args_offset, INDIRECT_PASS_LABEL, None);
+        }
+        // The caller submits this encoder (`EncodedJob`), so the copy recorded after the pass runs with it.
+        pending.record_copies(encoder);
+        Ok(self.encoded_job(!prepared.is_empty()).with_debug(pending))
     }
 
     /// The arguments buffer's own checks of `encode_dispatch_indirect`: this device's, the `INDIRECT` usage and a

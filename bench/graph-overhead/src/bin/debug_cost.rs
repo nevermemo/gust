@@ -19,8 +19,8 @@
 //! Two clocks, apart:
 //!
 //! - kernel time: hardware timestamps around one compute pass of raw wgpu, built from the WGSL GUST compiles for the
-//!   kernel with the kernel's own bindings (the debug buffer included), one dispatch or eight in the pass. A timed
-//!   batch refuses a debug kernel (`Error::DebugPath`), so GUST's own timed path cannot be used for the debug arm.
+//!   kernel with the kernel's own bindings (the debug buffer included), one dispatch or eight in the pass. The
+//!   measurement predates timed debug batches and stays on raw wgpu, so both arms are timed the same way.
 //! - host time: the wall time of `submit_batch(..).wait()` plus taking the reports, through GUST, for the debug
 //!   kernel and for the plain one. The difference of the two is what the debug buffer costs the host per call (lease,
 //!   header write, copy, map, read and decode), and it is read at 256 elements so that the kernel is not the point. A

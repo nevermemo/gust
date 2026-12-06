@@ -17,8 +17,9 @@ mod common;
 use gust::cpu::CpuDevice;
 use gust::{DoubleBuffer, Extent};
 use gust_wgpu::{
-    BufferBinding, BufferDispatch, DebugLaunch, Error, GpuBuffer, GpuBufferAccess, GpuVec,
-    HeadlessDevice, PairedBatch, PreparedBatch, RenderUse, StagedGraph, WgpuJob,
+    BufferBinding, BufferDispatch, DebugLaunch, EncodedRead, Error, GpuBuffer, GpuBufferAccess,
+    GpuVec, HeadlessDevice, PairedBatch, PendingRead, PreparedBatch, RenderUse, StagedGraph,
+    WgpuJob,
 };
 
 #[gust::gpu_module]
@@ -647,56 +648,23 @@ fn take_debug_reports_keeps_its_behaviour_for_a_single_dispatch() {
 }
 
 /// The launch paths that still cannot bind the debug buffer name it, each with the error it had before batches. (The
-/// prepared batch is no longer one of them: m14.prepdbg, the tests below.)
+/// prepared batch is no longer one of them: m14.prepdbg. Neither are the read-back batches, the indirect encoding and
+/// the timed batch: m15.dbg2a, the tests below. What is left is the staged graph.)
 #[test]
 fn the_launch_paths_that_cannot_bind_the_debug_buffer_still_name_it() {
     let handle = common::device_handle();
     let device: &HeadlessDevice = &handle;
     let values = input_values();
     let (input, outs) = buffers(device, &values, 1);
-    let bindings = pair(&input, &outs[0]);
-    let dispatch = BufferDispatch::new(&assertions::below_thousand::DESCRIPTOR, COUNT, &bindings);
-    let timed = device.dispatch_batch_timed(&[dispatch]);
-    let submitted_read = device.submit_batch_read(&[dispatch], &[], &outs[0]);
-    let mut encoder = device
-        .wgpu_device()
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    let encoded_read = device.encode_batch_read(&mut encoder, &[dispatch], &[], &outs[0]);
     let call = assertions::below_thousand::call(COUNT, &input, &outs[0]);
     let mut graph = StagedGraph::new();
     graph.run(&call);
     let staged = device.execute_graph(&graph);
-    // An indirect dispatch: every binding independent, and a three-word arguments buffer.
-    let args = GpuVec::<u32>::zeroed_with_use_on(&handle, 3, RenderUse::INDIRECT).unwrap();
-    let indirect_bindings = [
-        BufferBinding::read_only(&input).independent_length(),
-        BufferBinding::read_write(&outs[0]).independent_length(),
-    ];
-    let indirect = device.encode_dispatch_indirect(
-        &mut encoder,
-        &BufferDispatch::new(
-            &assertions::below_thousand::DESCRIPTOR,
-            1,
-            &indirect_bindings,
-        ),
-        args.as_buffer(),
-        0,
-    );
     if !debug_build() {
-        assert!(timed.is_ok());
-        assert!(submitted_read.is_ok());
-        assert!(encoded_read.is_ok());
         assert!(staged.is_ok());
-        assert!(indirect.is_ok());
         return;
     }
-    for (path, error) in [
-        ("dispatch_batch_timed", timed.err()),
-        ("submit_batch_read", submitted_read.err()),
-        ("encode_batch_read", encoded_read.err()),
-        ("execute_graph", staged.err()),
-        ("encode_dispatch_indirect", indirect.err()),
-    ] {
+    for (path, error) in [("execute_graph", staged.err())] {
         match error {
             Some(error @ Error::DebugPath { .. }) => {
                 let Error::DebugPath { kernel } = &error else {
@@ -708,10 +676,563 @@ fn the_launch_paths_that_cannot_bind_the_debug_buffer_still_name_it() {
                     error.to_string().contains("debug = \"off\""),
                     "{path}: {error}"
                 );
+                // And the paths that work now.
+                let text = error.to_string();
+                for supported in [
+                    "dispatch_batch_timed",
+                    "encode_dispatch_indirect",
+                    "submit_batch_read",
+                    "encode_batch_read",
+                ] {
+                    assert!(text.contains(supported), "{path}: {text}");
+                }
             }
             other => panic!("{path}: expected DebugPath, got {other:?}"),
         }
     }
+}
+
+// Read-back batches, the indirect encoding and the timed batch with debug kernels (slice m15.dbg2a).
+
+/// The failing elements of `below_hundred` as the report names them.
+fn failing_elements() -> Vec<[u32; 3]> {
+    FAILING.map(|element| [element, 0, 0]).to_vec()
+}
+
+/// What `below_hundred` and `below_thousand` write for `input_values()`.
+fn written_values() -> Vec<u32> {
+    input_values().iter().map(|value| value + 1).collect()
+}
+
+/// The report of one dispatch of `below_hundred` over `input_values()` at `batch`: its planted faults, or nothing
+/// without the switch.
+fn check_one_report(device: &HeadlessDevice, batch: u64, what: &str) {
+    let launches = device.take_debug_launches();
+    if !debug_build() {
+        assert!(launches.is_empty(), "{what}: {launches:?}");
+        return;
+    }
+    assert_eq!(launches.len(), 1, "{what}: {launches:?}");
+    eprintln!("debug_assert {what}: {}", launches[0]);
+    check_launch(
+        &launches[0],
+        (batch, 0),
+        "below_hundred",
+        &failing_elements(),
+        "gpu_assert!(input[i] < 100u32);",
+    );
+}
+
+/// An indirect dispatch of a debug kernel with a planted fault reports it at the job's wait, with the dispatch index and
+/// the batch number, and the values are what a plain indirect dispatch writes. A second, clean one is the next batch.
+#[test]
+fn an_indirect_dispatch_reports_its_planted_fault_at_the_jobs_wait() {
+    let handle = common::device_handle();
+    let device: &HeadlessDevice = &handle;
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let values = input_values();
+    let (input, outs) = buffers(device, &values, 2);
+    let args = GpuVec::<u32>::from_slice_with_use_on(&handle, &[COUNT, 1, 1], RenderUse::INDIRECT)
+        .unwrap();
+    let before = device.buffer_pool_stats();
+    for (run, (kernel, out)) in [
+        (&assertions::below_hundred::DESCRIPTOR, &outs[0]),
+        (&assertions::below_thousand::DESCRIPTOR, &outs[1]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bindings = [
+            BufferBinding::read_only(&input).independent_length(),
+            BufferBinding::read_write(out).independent_length(),
+        ];
+        let mut encoder = device
+            .wgpu_device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let job = device
+            .encode_dispatch_indirect(
+                &mut encoder,
+                &BufferDispatch::new(kernel, 1, &bindings),
+                args.as_buffer(),
+                0,
+            )
+            .unwrap();
+        if debug_build() {
+            assert_eq!(
+                device.buffer_pool_stats().outstanding,
+                before.outstanding + 1,
+                "the job holds the lease"
+            );
+        }
+        let index = device.wgpu_queue().submit([encoder.finish()]);
+        let job = job.submitted(&index);
+        assert!(
+            device.take_debug_launches().is_empty(),
+            "nothing is read before the wait"
+        );
+        job.wait().unwrap();
+        drop(job);
+        assert_eq!(device.read_typed_buffer(out).unwrap(), written_values());
+        if run == 0 {
+            check_one_report(device, 0, "indirect");
+        } else {
+            let launches = device.take_debug_launches();
+            if debug_build() {
+                assert_eq!(launches.len(), 1);
+                assert_eq!((launches[0].batch, launches[0].dispatch), (1, 0));
+                assert!(launches[0].report.is_clean(), "{}", launches[0]);
+            } else {
+                assert!(launches.is_empty());
+            }
+        }
+    }
+    let after = device.buffer_pool_stats();
+    assert_eq!(after.outstanding, before.outstanding, "{after:?}");
+    assert_eq!(after.retired, before.retired, "{after:?}");
+}
+
+/// A debug kernel whose bindings are wrong still has the error of a plain indirect dispatch, and the lease it took goes
+/// back to the pool.
+#[test]
+fn a_refused_indirect_debug_dispatch_gives_its_lease_back() {
+    let handle = common::device_handle();
+    let device: &HeadlessDevice = &handle;
+    let values = input_values();
+    let (input, outs) = buffers(device, &values, 1);
+    let args = GpuVec::<u32>::from_slice_with_use_on(&handle, &[COUNT, 1, 1], RenderUse::INDIRECT)
+        .unwrap();
+    // The bindings are not independent: the dispatch is refused whatever the kernel.
+    let bindings = pair(&input, &outs[0]);
+    let before = device.buffer_pool_stats();
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let refused = device.encode_dispatch_indirect(
+        &mut encoder,
+        &BufferDispatch::new(&assertions::below_hundred::DESCRIPTOR, 1, &bindings),
+        args.as_buffer(),
+        0,
+    );
+    assert!(
+        matches!(refused, Err(Error::IndirectBindingLength { .. })),
+        "{:?}",
+        refused.err()
+    );
+    let after = device.buffer_pool_stats();
+    assert_eq!(after.outstanding, before.outstanding, "{after:?}");
+    assert_eq!(after.retired, before.retired, "{after:?}");
+    assert!(device.take_debug_launches().is_empty());
+    // The refusal took no batch number: a good call after it is batch 0.
+    let good = [
+        BufferBinding::read_only(&input).independent_length(),
+        BufferBinding::read_write(&outs[0]).independent_length(),
+    ];
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let job = device
+        .encode_dispatch_indirect(
+            &mut encoder,
+            &BufferDispatch::new(&assertions::below_hundred::DESCRIPTOR, 1, &good),
+            args.as_buffer(),
+            0,
+        )
+        .unwrap();
+    let index = device.wgpu_queue().submit([encoder.finish()]);
+    job.submitted(&index).wait().unwrap();
+    check_one_report(device, 0, "indirect after a refusal");
+}
+
+/// A `submit_batch_read` of a debug batch that is refused after its lease was taken (its `read` buffer is not
+/// readable) gives the lease back, takes no batch number and leaves no report.
+#[test]
+fn a_refused_debug_read_back_gives_its_lease_back_and_takes_no_batch_number() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let values = input_values();
+    let (input, outs) = buffers(&device, &values, 1);
+    let bindings = pair(&input, &outs[0]);
+    let batch = [BufferDispatch::new(
+        &assertions::below_hundred::DESCRIPTOR,
+        COUNT,
+        &bindings,
+    )];
+    let before = device.buffer_pool_stats();
+    // `input` was created read-only: it cannot be read back.
+    let refused = device.submit_batch_read(&batch, &[], &input);
+    assert!(
+        matches!(refused, Err(Error::PersistentBufferNotReadable)),
+        "{:?}",
+        refused.err()
+    );
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let refused = device.encode_batch_read(&mut encoder, &batch, &[], &input);
+    assert!(
+        matches!(refused, Err(Error::PersistentBufferNotReadable)),
+        "{:?}",
+        refused.err()
+    );
+    let after = device.buffer_pool_stats();
+    assert_eq!(after.outstanding, before.outstanding, "{after:?}");
+    assert_eq!(after.retired, before.retired, "{after:?}");
+    assert!(device.take_debug_launches().is_empty());
+    let pending = device.submit_batch_read(&batch, &[], &outs[0]).unwrap();
+    assert_eq!(pending.wait(&device).unwrap(), written_values());
+    check_one_report(&device, 0, "read-back after a refusal");
+}
+
+/// `submit_batch_read` of a batch with a debug kernel returns the values and keeps the report, through `wait` and
+/// through `finish`; a batch with no debug kernel makes no report.
+#[test]
+fn submit_batch_read_returns_the_values_and_the_report_through_wait_and_finish() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let values = input_values();
+    let (input, outs) = buffers(&device, &values, 1);
+    let bindings = pair(&input, &outs[0]);
+    let batch = [BufferDispatch::new(
+        &assertions::below_hundred::DESCRIPTOR,
+        COUNT,
+        &bindings,
+    )];
+    let before = device.buffer_pool_stats();
+    let pending = device.submit_batch_read(&batch, &[], &outs[0]).unwrap();
+    assert!(
+        device.take_debug_launches().is_empty(),
+        "nothing is read before wait"
+    );
+    assert_eq!(pending.wait(&device).unwrap(), written_values());
+    check_one_report(&device, 0, "submit_batch_read wait");
+    let pending = device.submit_batch_read(&batch, &[], &outs[0]).unwrap();
+    assert_eq!(
+        common::drive(pending.finish(&device)).unwrap(),
+        written_values()
+    );
+    check_one_report(&device, 1, "submit_batch_read finish");
+    let after = device.buffer_pool_stats();
+    assert_eq!(after.outstanding, before.outstanding, "{after:?}");
+    assert_eq!(after.retired, before.retired, "{after:?}");
+    // No debug kernel, no report, whatever the switch.
+    let plain = [BufferDispatch::new(
+        &assertions::add_one::DESCRIPTOR,
+        COUNT,
+        &bindings,
+    )];
+    let pending = device.submit_batch_read(&plain, &[], &outs[0]).unwrap();
+    assert_eq!(pending.wait(&device).unwrap(), written_values());
+    assert!(device.take_debug_launches().is_empty());
+}
+
+/// `encode_batch_read` of a batch with a debug kernel: the report is read by `wait` and by `finish` of the
+/// `PendingRead` that `submitted` makes, after the values.
+#[test]
+fn encode_batch_read_returns_the_values_and_the_report_through_wait_and_finish() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let values = input_values();
+    let (input, outs) = buffers(&device, &values, 1);
+    let bindings = pair(&input, &outs[0]);
+    let batch = [BufferDispatch::new(
+        &assertions::below_hundred::DESCRIPTOR,
+        COUNT,
+        &bindings,
+    )];
+    let before = device.buffer_pool_stats();
+    for (run, use_finish) in [false, true].into_iter().enumerate() {
+        let mut encoder = device
+            .wgpu_device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let encoded = device
+            .encode_batch_read(&mut encoder, &batch, &[], &outs[0])
+            .unwrap();
+        let index = device.wgpu_queue().submit([encoder.finish()]);
+        let pending = encoded.submitted(&index);
+        assert!(device.take_debug_launches().is_empty());
+        let got = if use_finish {
+            common::drive(pending.finish(&device)).unwrap()
+        } else {
+            pending.wait(&device).unwrap()
+        };
+        assert_eq!(got, written_values());
+        check_one_report(&device, run as u64, "encode_batch_read");
+    }
+    let after = device.buffer_pool_stats();
+    assert_eq!(after.outstanding, before.outstanding, "{after:?}");
+    assert_eq!(after.retired, before.retired, "{after:?}");
+}
+
+/// An `EncodedRead` dropped before `submitted` retires its debug lease with its staging buffer: the caller's encoder
+/// still copies into both. It makes no report.
+#[test]
+fn an_encoded_read_dropped_before_submitted_retires_its_debug_buffers() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let values = input_values();
+    let (input, outs) = buffers(&device, &values, 1);
+    let bindings = pair(&input, &outs[0]);
+    let before = device.buffer_pool_stats();
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let encoded = device
+        .encode_batch_read(
+            &mut encoder,
+            &[BufferDispatch::new(
+                &assertions::below_hundred::DESCRIPTOR,
+                COUNT,
+                &bindings,
+            )],
+            &[],
+            &outs[0],
+        )
+        .unwrap();
+    drop(encoded);
+    let after = device.buffer_pool_stats();
+    // The staging buffer is retired in a build without the switch too; the debug lease only with it.
+    let retired = if debug_build() { 2 } else { 1 };
+    assert_eq!(after.retired, before.retired + retired, "{after:?}");
+    assert_eq!(after.outstanding, before.outstanding, "{after:?}");
+    // The encoder is still valid and may be submitted: the batch runs, nothing is read.
+    device.wgpu_queue().submit([encoder.finish()]);
+    device
+        .wgpu_device()
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    assert!(device.take_debug_launches().is_empty());
+}
+
+/// A `PendingRead` dropped unread discards the values and loses the reports, and its leases go back to the pool.
+#[test]
+fn a_pending_read_dropped_unread_returns_its_debug_buffers() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let values = input_values();
+    let (input, outs) = buffers(&device, &values, 1);
+    let bindings = pair(&input, &outs[0]);
+    let before = device.buffer_pool_stats();
+    let pending = device
+        .submit_batch_read(
+            &[BufferDispatch::new(
+                &assertions::below_hundred::DESCRIPTOR,
+                COUNT,
+                &bindings,
+            )],
+            &[],
+            &outs[0],
+        )
+        .unwrap();
+    if debug_build() {
+        assert!(
+            device.buffer_pool_stats().outstanding > before.outstanding,
+            "the read holds the leases"
+        );
+    }
+    drop(pending);
+    // The staging buffer is recycled by its mapping's callback, which runs at a poll.
+    device
+        .wgpu_device()
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    let after = device.buffer_pool_stats();
+    assert_eq!(after.outstanding, before.outstanding, "{after:?}");
+    assert_eq!(
+        after.retired, before.retired,
+        "a submitted read is not retired"
+    );
+    assert!(
+        device.take_debug_launches().is_empty(),
+        "a dropped read loses its reports"
+    );
+}
+
+/// `dispatch_batch_timed` of a debug batch reports, and gives `gpu_elapsed` of the instrumented passes where the
+/// adapter has timestamp queries.
+#[test]
+fn dispatch_batch_timed_reports_and_gives_a_gpu_time() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let values = input_values();
+    let (input, outs) = buffers(&device, &values, 1);
+    let bindings = pair(&input, &outs[0]);
+    let before = device.buffer_pool_stats();
+    let timing = device
+        .dispatch_batch_timed(&[BufferDispatch::new(
+            &assertions::below_hundred::DESCRIPTOR,
+            COUNT,
+            &bindings,
+        )])
+        .unwrap();
+    eprintln!("debug_assert timed: {timing:?}");
+    assert_eq!(
+        device.read_typed_buffer(&outs[0]).unwrap(),
+        written_values()
+    );
+    if device
+        .wgpu_device()
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY)
+    {
+        assert!(timing.gpu_elapsed.is_some(), "{timing:?}");
+    }
+    check_one_report(&device, 0, "timed");
+    let after = device.buffer_pool_stats();
+    assert_eq!(after.outstanding, before.outstanding, "{after:?}");
+    // A batch that runs nothing (a zero extent) still reads its (clean) report. Independent lengths, so that the buffers
+    // need not match an extent of zero.
+    let independent = [
+        BufferBinding::read_only(&input).independent_length(),
+        BufferBinding::read_write(&outs[0]).independent_length(),
+    ];
+    let empty = device
+        .dispatch_batch_timed(&[BufferDispatch::new(
+            &assertions::below_thousand::DESCRIPTOR,
+            0,
+            &independent,
+        )])
+        .unwrap();
+    assert!(empty.gpu_elapsed.is_none());
+    let launches = device.take_debug_launches();
+    assert_eq!(launches.len(), usize::from(debug_build()), "{launches:?}");
+    assert!(launches.iter().all(|launch| launch.report.is_clean()));
+}
+
+/// The device keeps at most 4096 untaken reports and drops the oldest of an earlier batch, never one of the batch being
+/// read: one batch of more dispatches keeps them all, and several batches that are never taken keep the newest 4096 and
+/// count the rest.
+#[test]
+fn the_report_list_keeps_4096_and_counts_the_dropped() {
+    const LIMIT: usize = 4096;
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let values = input_values();
+    let (input, outs) = buffers(&device, &values, 1);
+    let bindings = pair(&input, &outs[0]);
+    let dispatch = BufferDispatch::new(&assertions::below_hundred::DESCRIPTOR, COUNT, &bindings);
+    assert_eq!(device.debug_reports_dropped(), 0);
+    if !debug_build() {
+        device.submit_batch(&[dispatch]).unwrap().wait().unwrap();
+        assert!(device.take_debug_launches().is_empty());
+        assert_eq!(device.debug_reports_dropped(), 0);
+        return;
+    }
+    // One batch longer than the limit: nothing of it is dropped.
+    let long = vec![dispatch; LIMIT + 104];
+    device.submit_batch(&long).unwrap().wait().unwrap();
+    assert_eq!(device.debug_reports_dropped(), 0);
+    let kept = device.take_debug_launches();
+    assert_eq!(kept.len(), LIMIT + 104);
+    assert!(kept.iter().all(|launch| launch.batch == 0));
+    assert!(
+        kept.iter()
+            .enumerate()
+            .all(|(at, launch)| launch.dispatch == at)
+    );
+    // Five batches of 1000, none taken: 5000 reports, the oldest 904 dropped.
+    let thousand = vec![dispatch; 1000];
+    for _ in 0..5 {
+        device.submit_batch(&thousand).unwrap().wait().unwrap();
+    }
+    assert_eq!(device.debug_reports_dropped(), 904);
+    let kept = device.take_debug_launches();
+    assert_eq!(kept.len(), LIMIT);
+    assert_eq!(
+        (kept[0].batch, kept[0].dispatch),
+        (1, 904),
+        "the oldest 904 of the first batch went"
+    );
+    let last = kept.last().unwrap();
+    assert_eq!((last.batch, last.dispatch), (5, 999));
+    assert!(
+        kept.windows(2)
+            .all(|pair| { (pair[0].batch, pair[0].dispatch) < (pair[1].batch, pair[1].dispatch) })
+    );
+    // The count only rises, and an empty list drops nothing.
+    device.submit_batch(&[dispatch]).unwrap().wait().unwrap();
+    assert_eq!(device.take_debug_launches().len(), 1);
+    assert_eq!(device.debug_reports_dropped(), 904);
+    // Older reports exist and the new batch alone passes the limit: every older one goes, the whole new batch stays and
+    // the list ends longer than the limit.
+    device
+        .submit_batch(&vec![dispatch; 100])
+        .unwrap()
+        .wait()
+        .unwrap();
+    let long = vec![dispatch; LIMIT + 50];
+    device.submit_batch(&long).unwrap().wait().unwrap();
+    assert_eq!(device.debug_reports_dropped(), 904 + 100);
+    let kept = device.take_debug_launches();
+    assert_eq!(kept.len(), LIMIT + 50);
+    assert!(kept.iter().all(|launch| launch.batch == kept[0].batch));
+}
+
+/// Two threads that read a long batch each at the same moment on one device: the list is one batch after the other, never
+/// mixed, the batch read last is whole, and the earlier one lost its oldest reports to the limit.
+#[test]
+fn two_batches_read_at_once_keep_the_report_list_whole() {
+    const LIMIT: usize = 4096;
+    const EACH: usize = 3000;
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    if !debug_build() {
+        return;
+    }
+    let values = input_values();
+    let (input, outs) = buffers(&device, &values, 2);
+    let first = pair(&input, &outs[0]);
+    let second = pair(&input, &outs[1]);
+    std::thread::scope(|scope| {
+        for bindings in [&first, &second] {
+            let device = &device;
+            scope.spawn(move || {
+                let dispatch =
+                    BufferDispatch::new(&assertions::below_thousand::DESCRIPTOR, COUNT, bindings);
+                device
+                    .submit_batch(&vec![dispatch; EACH])
+                    .unwrap()
+                    .wait()
+                    .unwrap();
+            });
+        }
+    });
+    let dropped = 2 * EACH - LIMIT;
+    assert_eq!(device.debug_reports_dropped(), dropped as u64);
+    let kept = device.take_debug_launches();
+    assert_eq!(kept.len(), LIMIT);
+    // One batch is whole, the other is the newest of its reports, and they are not mixed.
+    let split = kept.partition_point(|launch| launch.batch == kept[0].batch);
+    let (older, newer) = kept.split_at(split);
+    assert_eq!(
+        older.len(),
+        EACH - dropped,
+        "the earlier batch lost its oldest"
+    );
+    assert_eq!(newer.len(), EACH, "the later batch is whole");
+    assert!(newer.iter().all(|launch| launch.batch == newer[0].batch));
+    assert!(older.iter().all(|launch| launch.batch == older[0].batch));
+    assert_eq!(older[0].dispatch, dropped);
+    assert!(
+        newer
+            .iter()
+            .enumerate()
+            .all(|(at, launch)| launch.dispatch == at)
+    );
+}
+
+/// The values that carry a debug read keep their auto traits (ruling 3.6 of the m15 plan): they hold no borrow and no
+/// handle that is not `Send + Sync`, and the future of `PendingRead::finish` is still `Send`. Compile-time only.
+#[test]
+fn the_read_back_values_keep_their_auto_traits() {
+    fn send_and_sync<T: Send + Sync>() {}
+    fn send<T: Send>(_: &T) {}
+    send_and_sync::<PendingRead<u32>>();
+    send_and_sync::<EncodedRead<u32>>();
+    send_and_sync::<<HeadlessDevice as gust::batch::BatchDevice>::Submission>();
+    fn finish_is_send(read: PendingRead<u32>, device: &HeadlessDevice) {
+        send(&read.finish(device));
+    }
+    let _ = finish_is_send;
 }
 
 /// An `EncodedJob` dropped before the caller's submission retires its debug buffers: the caller's encoder still binds

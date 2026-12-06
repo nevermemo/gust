@@ -27,6 +27,13 @@
 //!   second arm does the same through a prepared batch (`encode_prepared`, the caller's submission, a wait and the
 //!   reports), printed as the "prepared" rows.
 //!
+//! `debug_cost log` (m14.g4log2c, kill rule 2 of `gpu_log!`, D369; run it with `GUST_DEBUG=1` only) measures
+//! the log arms instead of the rows above: (b) is `update` (checks that never fire), (c) is `update_log` (the same body and
+//! one `gpu_log!` per element, one cursor), and the guard is `update_rare` (the same body and a log that one invocation in
+//! 64 reaches). It prints the ratios of (c) and of the guard to (b) at 2^20 elements (kernel time, one dispatch and a
+//! batch of eight), the verdict of the rule, and the host time of each arm against `update_plain` at 256 and 2^20
+//! elements, whose difference at 256 is the read cost of a log frame. The arm (c2) is not built.
+//!
 //! The program asserts no time. It prints the adapter and the backend, and asserts that every output of the debug kernel equals
 //! the plain kernel's, and that no assert fired in any run.
 
@@ -114,6 +121,114 @@ mod agents {
     ) {
         let i = id.x;
         if i < out.len() {
+            let a = input[i];
+            let m = cells.len();
+            let j = (a.state ^ (i * 2654435761u32)) % m;
+            let c1 = cells[j];
+            let k = (j + c1 * 7u32 + 13u32) & (m - 1u32);
+            let c2 = cells[k];
+            let l = (k * 3u32 + c2) & (m - 1u32);
+            let c3 = cells[l];
+            let n = (l + c3 * 5u32 + 1u32) & (m - 1u32);
+            let c4 = cells[n];
+            let p = (n * 11u32 + c4) & (m - 1u32);
+            let c5 = cells[p];
+            let r = (p + c5 * 3u32 + i) & (m - 1u32);
+            let c6 = cells[r];
+            let b = input[(i + 1u32) % out.len()];
+            let q = (a.state >> 3u32) / c2;
+            let q2 = (b.state >> 5u32) / c6;
+            let w = (q & 255u32) as f32 * 0.00390625;
+            let ax = (w - 0.5) * 0.2 + c1 as f32 * 0.001;
+            let ay = (0.5 - w) * 0.15 - c3 as f32 * 0.0005;
+            let vx = (a.vx + ax * 0.016) * 0.999;
+            let vy = (a.vy + ay * 0.016) * 0.999;
+            let speed2 = vx * vx + vy * vy;
+            let drag = 1.0 - speed2 * 0.01;
+            let nvx = vx * drag;
+            let nvy = vy * drag;
+            let speed = speed2.sqrt();
+            out[i] = Agent {
+                x: a.x + nvx * 0.016,
+                y: a.y + nvy * 0.016,
+                vx: nvx,
+                vy: nvy,
+                energy: a.energy * 0.9995
+                    + speed * 0.0005
+                    + w * 0.001
+                    + (q2 & 15u32) as f32 * 0.00001,
+                state: (a.state * 1664525u32 + 1013904223u32) ^ (q << 5u32) ^ (c4 + c5),
+            };
+        }
+    }
+
+    /// Arm (c) of kill rule 2 of m14.g4log: the body of `update` and one `gpu_log!` per element, so one atomic add on one
+    /// log cursor from every invocation. With the switch off it is `update` (the log emits nothing).
+    #[kernel(workgroup_size(256, 1, 1))]
+    pub fn update_log(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<Agent>,
+        cells: StructuredBuffer<u32>,
+        mut out: RWStructuredBuffer<Agent>,
+    ) {
+        let i = id.x;
+        if i < out.len() {
+            gpu_log!("agent {u}", i);
+            let a = input[i];
+            let m = cells.len();
+            let j = (a.state ^ (i * 2654435761u32)) % m;
+            let c1 = cells[j];
+            let k = (j + c1 * 7u32 + 13u32) & (m - 1u32);
+            let c2 = cells[k];
+            let l = (k * 3u32 + c2) & (m - 1u32);
+            let c3 = cells[l];
+            let n = (l + c3 * 5u32 + 1u32) & (m - 1u32);
+            let c4 = cells[n];
+            let p = (n * 11u32 + c4) & (m - 1u32);
+            let c5 = cells[p];
+            let r = (p + c5 * 3u32 + i) & (m - 1u32);
+            let c6 = cells[r];
+            let b = input[(i + 1u32) % out.len()];
+            let q = (a.state >> 3u32) / c2;
+            let q2 = (b.state >> 5u32) / c6;
+            let w = (q & 255u32) as f32 * 0.00390625;
+            let ax = (w - 0.5) * 0.2 + c1 as f32 * 0.001;
+            let ay = (0.5 - w) * 0.15 - c3 as f32 * 0.0005;
+            let vx = (a.vx + ax * 0.016) * 0.999;
+            let vy = (a.vy + ay * 0.016) * 0.999;
+            let speed2 = vx * vx + vy * vy;
+            let drag = 1.0 - speed2 * 0.01;
+            let nvx = vx * drag;
+            let nvy = vy * drag;
+            let speed = speed2.sqrt();
+            out[i] = Agent {
+                x: a.x + nvx * 0.016,
+                y: a.y + nvy * 0.016,
+                vx: nvx,
+                vy: nvy,
+                energy: a.energy * 0.9995
+                    + speed * 0.0005
+                    + w * 0.001
+                    + (q2 & 15u32) as f32 * 0.00001,
+                state: (a.state * 1664525u32 + 1013904223u32) ^ (q << 5u32) ^ (c4 + c5),
+            };
+        }
+    }
+
+    /// The guard of the design (not D240's, D369): the body of `update` with its thirteen automatic sites and a log site that one
+    /// invocation in 64 reaches.
+    #[kernel(workgroup_size(256, 1, 1))]
+    pub fn update_rare(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<Agent>,
+        cells: StructuredBuffer<u32>,
+        mut out: RWStructuredBuffer<Agent>,
+    ) {
+        let i = id.x;
+        if i < out.len() {
+            if (i & 63u32) == 0u32 {
+                gpu_log!("agent {u}", i);
+            }
             let a = input[i];
             let m = cells.len();
             let j = (a.state ^ (i * 2654435761u32)) % m;
@@ -340,6 +455,19 @@ fn raw_kernel(
     buffers: &[&wgpu::Buffer],
     invocations: u32,
 ) -> RawKernel {
+    raw_kernels(device, kernel, &[buffers.to_vec()], invocations)
+        .pop()
+        .expect("one set of buffers, one kernel")
+}
+
+/// One pipeline of `kernel` and one bind group for each set of buffers: the kernels of a batch that share the program
+/// and differ in their buffers (the log arms give each dispatch a debug buffer of its own, as GUST's leases do).
+fn raw_kernels(
+    device: &HeadlessDevice,
+    kernel: &KernelDescriptor,
+    sets: &[Vec<&wgpu::Buffer>],
+    invocations: u32,
+) -> Vec<RawKernel> {
     let compiled =
         gust::reflect::compile_reflected(kernel, gust::slang::Target::Wgsl).expect("compile");
     let wgsl = std::str::from_utf8(&compiled.artifact)
@@ -351,7 +479,9 @@ fn raw_kernel(
         .iter()
         .filter(|parameter| parameter.binding.is_some())
         .collect();
-    assert_eq!(params.len(), buffers.len(), "one buffer per binding");
+    for buffers in sets {
+        assert_eq!(params.len(), buffers.len(), "one buffer per binding");
+    }
     let layout_entries: Vec<wgpu::BindGroupLayoutEntry> = params
         .iter()
         .map(|parameter| wgpu::BindGroupLayoutEntry {
@@ -388,24 +518,28 @@ fn raw_kernel(
         compilation_options: Default::default(),
         cache: None,
     });
-    let entries: Vec<wgpu::BindGroupEntry> = params
-        .iter()
-        .zip(buffers)
-        .map(|(parameter, buffer)| wgpu::BindGroupEntry {
-            binding: parameter.binding.unwrap().binding,
-            resource: buffer.as_entire_binding(),
+    sets.iter()
+        .map(|buffers| {
+            let entries: Vec<wgpu::BindGroupEntry> = params
+                .iter()
+                .zip(buffers)
+                .map(|(parameter, buffer)| wgpu::BindGroupEntry {
+                    binding: parameter.binding.unwrap().binding,
+                    resource: buffer.as_entire_binding(),
+                })
+                .collect();
+            let bind_group = gpu.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ds3 bind group"),
+                layout: &bind_group_layout,
+                entries: &entries,
+            });
+            RawKernel {
+                pipeline: pipeline.clone(),
+                bind_group,
+                groups: invocations.div_ceil(kernel.workgroup_size[0]),
+            }
         })
-        .collect();
-    let bind_group = gpu.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("ds3 bind group"),
-        layout: &bind_group_layout,
-        entries: &entries,
-    });
-    RawKernel {
-        pipeline,
-        bind_group,
-        groups: invocations.div_ceil(kernel.workgroup_size[0]),
-    }
+        .collect()
 }
 
 /// One submission of `dispatches` dispatches of `kernel` in one compute pass, and its time in microseconds: the
@@ -436,6 +570,54 @@ fn run_raw(
             pass.dispatch_workgroups(kernel.groups, 1, 1);
         }
     }
+    finish_raw(device, stamps, encoder, started)
+}
+
+/// One submission of the dispatches of `kernels` in one compute pass (each with its own bind group), as [`run_raw`] times
+/// it. Before the submission each buffer of `resets` gets the header of a log lease (the cursors back to zero), written
+/// through the queue, so it is ordered before the pass and outside its timestamps.
+fn run_raw_set(
+    device: &HeadlessDevice,
+    stamps: Option<&Stamps>,
+    kernels: &[RawKernel],
+    resets: &[&wgpu::Buffer],
+) -> f64 {
+    let started = Instant::now();
+    let header: Vec<u8> = gust::debug::header_with_logs()
+        .iter()
+        .flat_map(|word| word.to_ne_bytes())
+        .collect();
+    for buffer in resets {
+        device.wgpu_queue().write_buffer(buffer, 0, &header);
+    }
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("ds3 log pass"),
+            timestamp_writes: stamps.map(|stamps| wgpu::ComputePassTimestampWrites {
+                query_set: &stamps.query,
+                beginning_of_pass_write_index: Some(0),
+                end_of_pass_write_index: Some(1),
+            }),
+        });
+        for kernel in kernels {
+            pass.set_pipeline(&kernel.pipeline);
+            pass.set_bind_group(0, &kernel.bind_group, &[]);
+            pass.dispatch_workgroups(kernel.groups, 1, 1);
+        }
+    }
+    finish_raw(device, stamps, encoder, started)
+}
+
+/// Resolves the timestamps of a finished pass, submits it and returns its time in microseconds.
+fn finish_raw(
+    device: &HeadlessDevice,
+    stamps: Option<&Stamps>,
+    mut encoder: wgpu::CommandEncoder,
+    started: Instant,
+) -> f64 {
     if let Some(stamps) = stamps {
         encoder.resolve_query_set(&stamps.query, 0..2, &stamps.resolve, 0);
         encoder.copy_buffer_to_buffer(&stamps.resolve, 0, &stamps.readback, 0, 16);
@@ -687,6 +869,412 @@ fn staged_rows(
     );
 }
 
+// --- the log arms of kill rule 2 (m14.g4log2c) ---
+
+/// The buffers the log arms add to a [`Rig`]: an output for each log kernel and, for the raw runs, one log-sized debug
+/// buffer per dispatch of the widest batch (a GUST lease gives each dispatch its own, so each dispatch fills its own 4096
+/// records).
+struct LogRig {
+    out_log: GpuBuffer<Agent>,
+    out_rare: GpuBuffer<Agent>,
+    debug_log: Vec<GpuBuffer<u32>>,
+    debug_rare: Vec<GpuBuffer<u32>>,
+}
+
+impl LogRig {
+    fn new(device: &HeadlessDevice, n: usize) -> Self {
+        let agents = make_agents(n);
+        let words = gust::debug::initial_words_with_logs();
+        let debugs = |label: &str| -> Vec<GpuBuffer<u32>> {
+            (0..BATCH)
+                .map(|_| device.create_typed_buffer(label, &words, GpuBufferAccess::ReadWrite))
+                .collect()
+        };
+        Self {
+            out_log: device.create_typed_buffer("ds3 out log", &agents, GpuBufferAccess::ReadWrite),
+            out_rare: device.create_typed_buffer(
+                "ds3 out rare",
+                &agents,
+                GpuBufferAccess::ReadWrite,
+            ),
+            debug_log: debugs("ds3 raw log debug"),
+            debug_rare: debugs("ds3 raw rare debug"),
+        }
+    }
+}
+
+/// The raw kernels of a log arm, one per dispatch of a batch, each with its own debug buffer.
+fn raw_log_arm(
+    device: &HeadlessDevice,
+    rig: &Rig,
+    descriptor: &KernelDescriptor,
+    out: &GpuBuffer<Agent>,
+    debugs: &[GpuBuffer<u32>],
+) -> Vec<RawKernel> {
+    let sets: Vec<Vec<&wgpu::Buffer>> = debugs
+        .iter()
+        .map(|debug| {
+            vec![
+                rig.input.as_wgpu_buffer(),
+                rig.cells.as_wgpu_buffer(),
+                out.as_wgpu_buffer(),
+                debug.as_wgpu_buffer(),
+            ]
+        })
+        .collect();
+    raw_kernels(device, descriptor, &sets, rig.n as u32)
+}
+
+/// What a raw run of a log kernel left in `debug`: decoded through `decode_with_logs`, no fault, `attempts` lines counted
+/// and the first `LOG_CAPACITY` kept.
+fn check_raw_log(
+    device: &HeadlessDevice,
+    descriptor: &KernelDescriptor,
+    debug: &GpuBuffer<u32>,
+    attempts: u32,
+) {
+    let words = device.read_typed_buffer(debug).expect("read");
+    let report = gust::debug::decode_with_logs(
+        "raw log",
+        descriptor
+            .debug
+            .expect("a debug build carries its debug facts"),
+        descriptor.debug_logs,
+        &words,
+    )
+    .expect("the raw log buffer decodes");
+    assert!(report.is_clean(), "the raw log buffer shows a fault");
+    assert_eq!(report.log_attempts, attempts, "the log cursor");
+    assert_eq!(
+        report.logs.len(),
+        attempts.min(gust::debug::LOG_CAPACITY) as usize,
+        "the kept lines"
+    );
+}
+
+/// One dispatch through GUST: a clean report with `attempts` lines counted and the first `LOG_CAPACITY` kept. Returns the
+/// report's text for the first line, for the log.
+fn check_gust_log(device: &HeadlessDevice, dispatch: BufferDispatch<'_>, attempts: u32) -> String {
+    device
+        .submit_batch(&[dispatch])
+        .expect("batch")
+        .wait()
+        .expect("wait");
+    let reports = device.take_debug_reports();
+    assert_eq!(reports.len(), 1, "one report");
+    let report = &reports[0];
+    assert!(report.is_clean(), "a fault: {report}");
+    assert_eq!(report.log_attempts, attempts, "the log cursor");
+    assert_eq!(
+        report.logs.len(),
+        attempts.min(gust::debug::LOG_CAPACITY) as usize,
+        "the kept lines"
+    );
+    report
+        .logs
+        .first()
+        .map_or_else(|| "(no line)".to_owned(), ToString::to_string)
+}
+
+/// Prints the ratio of an arm to its base: the medians, the p90s and the range over the repeats.
+fn compare(label: &str, base: &Series, arm: &Series) -> f64 {
+    let ratio = arm.median() / base.median();
+    let repeats: Vec<f64> = arm
+        .repeat_medians()
+        .iter()
+        .zip(base.repeat_medians())
+        .map(|(arm, base)| arm / base)
+        .collect();
+    println!(
+        "    {label}: ratio of medians {ratio:.3}, of p90s {:.3}, per-repeat medians {:.3} .. {:.3}",
+        arm.p90() / base.p90(),
+        repeats.iter().copied().fold(f64::INFINITY, f64::min),
+        repeats.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+    );
+    ratio
+}
+
+/// `debug_cost log`: arms (b), (c) and the guard of kill rule 2 of m14.g4log (D369), at 2^20 elements for the
+/// kernel time and at 256 and 2^20 for the host time. The kernel-time order is the registered one: (c) against (b) first,
+/// then the guard. The host rows of the 256-element rig run before them (one rig after the other), so they precede (c).
+/// (c2) is not built here.
+fn log_main(device: &HeadlessDevice, debug_build: bool) {
+    let log = &agents::update_log::DESCRIPTOR;
+    let rare = &agents::update_rare::DESCRIPTOR;
+    assert!(
+        debug_build && !log.debug_logs.is_empty() && !rare.debug_logs.is_empty(),
+        "the log arms need a build with GUST_DEBUG=1 (the logs emit nothing without it)"
+    );
+    println!(
+        "sites: update {} automatic; update_log {} automatic and {} log; update_rare {} automatic and {} log",
+        agents::update::DESCRIPTOR
+            .debug
+            .map_or(0, |facts| facts.sites.len()),
+        log.debug.map_or(0, |facts| facts.sites.len()),
+        log.debug_logs.len(),
+        rare.debug.map_or(0, |facts| facts.sites.len()),
+        rare.debug_logs.len()
+    );
+    println!(
+        "lease of a log kernel: {} words ({} bytes); of a plain debug kernel: {} words ({} bytes)",
+        gust::debug::LOG_BUFFER_WORDS,
+        gust::debug::LOG_BUFFER_WORDS * 4,
+        gust::debug::BUFFER_WORDS,
+        gust::debug::BUFFER_WORDS * 4
+    );
+    let stamps = Stamps::new(device);
+    println!(
+        "kernel time: {}; {WARM_UP} warm-up and {TIMED} timed rounds, {REPEATS} repeats, the two arms of a pair in alternating order; batch arm = {BATCH} dispatches; each raw log dispatch has a debug buffer of its own, header rewritten before the submission",
+        if stamps.is_some() {
+            "hardware timestamps around one raw compute pass"
+        } else {
+            "host wall time of a raw submission and its wait (no timestamp queries)"
+        }
+    );
+    let big = 1usize << 20;
+    let rigs: Vec<Rig> = [256, big].iter().map(|&n| Rig::new(device, n)).collect();
+    {
+        let plain = rigs.last().expect("a rig").raw_plain(device);
+        for _ in 0..CLOCK_RAMP {
+            run_raw(device, stamps.as_ref(), &plain, 1);
+        }
+    }
+    for rig in &rigs {
+        let n = rig.n;
+        let extra = LogRig::new(device, n);
+        let expect_log = n as u32;
+        let expect_rare = (n / 64) as u32;
+        let bind_debug = [
+            BufferBinding::read_only(&rig.input),
+            BufferBinding::read_only(&rig.cells).independent_length(),
+            BufferBinding::read_write(&rig.out_debug),
+        ];
+        let bind_plain = [
+            BufferBinding::read_only(&rig.input),
+            BufferBinding::read_only(&rig.cells).independent_length(),
+            BufferBinding::read_write(&rig.out_plain),
+        ];
+        let bind_log = [
+            BufferBinding::read_only(&rig.input),
+            BufferBinding::read_only(&rig.cells).independent_length(),
+            BufferBinding::read_write(&extra.out_log),
+        ];
+        let bind_rare = [
+            BufferBinding::read_only(&rig.input),
+            BufferBinding::read_only(&rig.cells).independent_length(),
+            BufferBinding::read_write(&extra.out_rare),
+        ];
+        let one_debug = BufferDispatch::new(&agents::update::DESCRIPTOR, n as u32, &bind_debug);
+        let one_plain =
+            BufferDispatch::new(&agents::update_plain::DESCRIPTOR, n as u32, &bind_plain);
+        let one_log = BufferDispatch::new(log, n as u32, &bind_log);
+        let one_rare = BufferDispatch::new(rare, n as u32, &bind_rare);
+
+        // Exactness: the log kernels' outputs are the plain kernel's, through GUST and through raw wgpu; nothing faulted;
+        // the cursors counted what they should and 4096 lines (or all of them) were kept.
+        gust_wall(device, &[one_plain], false);
+        gust_wall(device, &[one_debug], true);
+        let reference = device.read_typed_buffer(&rig.out_plain).expect("read");
+        assert!(
+            reference != make_agents(n),
+            "n = {n}: the kernel changed nothing"
+        );
+        let sample = check_gust_log(device, one_log, expect_log);
+        check_gust_log(device, one_rare, expect_rare);
+        println!(
+            "\nn = {n}: through GUST update_log counted {expect_log} lines and kept {}, update_rare counted {expect_rare}; first line of update_log: {sample}",
+            expect_log.min(gust::debug::LOG_CAPACITY)
+        );
+        assert!(device.read_typed_buffer(&rig.out_debug).expect("read") == reference);
+        assert!(device.read_typed_buffer(&extra.out_log).expect("read") == reference);
+        assert!(device.read_typed_buffer(&extra.out_rare).expect("read") == reference);
+        let log_kernels = raw_log_arm(device, rig, log, &extra.out_log, &extra.debug_log);
+        let rare_kernels = raw_log_arm(device, rig, rare, &extra.out_rare, &extra.debug_rare);
+        let log_resets: Vec<&wgpu::Buffer> = extra
+            .debug_log
+            .iter()
+            .map(|buffer| buffer.as_wgpu_buffer())
+            .collect();
+        let rare_resets: Vec<&wgpu::Buffer> = extra
+            .debug_rare
+            .iter()
+            .map(|buffer| buffer.as_wgpu_buffer())
+            .collect();
+        run_raw_set(device, stamps.as_ref(), &log_kernels, &log_resets);
+        run_raw_set(device, stamps.as_ref(), &rare_kernels, &rare_resets);
+        for buffer in &extra.debug_log {
+            check_raw_log(device, log, buffer, expect_log);
+        }
+        for buffer in &extra.debug_rare {
+            check_raw_log(device, rare, buffer, expect_rare);
+        }
+        assert!(device.read_typed_buffer(&extra.out_log).expect("read") == reference);
+        assert!(device.read_typed_buffer(&extra.out_rare).expect("read") == reference);
+        println!(
+            "n = {n}: raw batches of {BATCH}: every debug buffer holds a clean report with the right cursor; outputs equal the plain kernel's"
+        );
+
+        // Host decode alone: `decode_with_logs` on the buffers the raw runs left (the same bytes a lease holds), timed on
+        // the CPU, so the cost of the decode and its sort is apart from the map and the copy.
+        for (name, descriptor, buffer) in [
+            ("update_log", log, &extra.debug_log[0]),
+            ("update_rare", rare, &extra.debug_rare[0]),
+        ] {
+            let words = device.read_typed_buffer(buffer).expect("read");
+            let mut times: Vec<f64> = (0..200)
+                .map(|_| {
+                    let started = Instant::now();
+                    let report = gust::debug::decode_with_logs(
+                        "decode timing",
+                        descriptor.debug.expect("debug facts"),
+                        descriptor.debug_logs,
+                        &words,
+                    )
+                    .expect("decodes");
+                    std::hint::black_box(&report);
+                    started.elapsed().as_secs_f64() * 1e6
+                })
+                .collect();
+            println!(
+                "decode n={n} {name}: decode_with_logs alone, median {:.2} us, p90 {:.2} us over 200 calls",
+                median_of(&mut times),
+                p90(&times)
+            );
+        }
+
+        // Kernel time, only at 2^20 elements (the rule's setting). (c) first, then the guard.
+        if n == big {
+            let raw_b = rig.raw_debug(device, true);
+            for &(dispatches, label) in &[(BATCH, "8 dispatches"), (1, "1 dispatch")] {
+                let (b, c) = paired(
+                    || run_raw(device, stamps.as_ref(), &raw_b, dispatches),
+                    || {
+                        run_raw_set(
+                            device,
+                            stamps.as_ref(),
+                            &log_kernels[..dispatches],
+                            &log_resets[..dispatches],
+                        )
+                    },
+                );
+                line(&format!("kernel n={n} {label}, (b) update"), &b);
+                line(&format!("kernel n={n} {label}, (c) update_log"), &c);
+                let ratio = compare("(c) / (b)", &b, &c);
+                if dispatches == BATCH {
+                    println!(
+                        "RULE (kill rule 2) at 2^20, batch of 8: (c) / (b) = {ratio:.3}; threshold 4: {}",
+                        if ratio > 4.0 {
+                            "ABOVE, stop and report: the (c2) arm is the coordinator's call"
+                        } else {
+                            "at or below, so the rule is decided without (c2), which is not built"
+                        }
+                    );
+                }
+            }
+            for &(dispatches, label) in &[(BATCH, "8 dispatches"), (1, "1 dispatch")] {
+                let (b, g) = paired(
+                    || run_raw(device, stamps.as_ref(), &raw_b, dispatches),
+                    || {
+                        run_raw_set(
+                            device,
+                            stamps.as_ref(),
+                            &rare_kernels[..dispatches],
+                            &rare_resets[..dispatches],
+                        )
+                    },
+                );
+                line(&format!("kernel n={n} {label}, (b) update"), &b);
+                line(
+                    &format!("kernel n={n} {label}, guard update_rare (1 in 64)"),
+                    &g,
+                );
+                let ratio = compare("guard / (b)", &b, &g);
+                if dispatches == BATCH {
+                    println!(
+                        "GUARD at 2^20, batch of 8: update_rare / (b) = {ratio:.3}; limit 1.5: {}",
+                        if ratio <= 1.5 { "held" } else { "NOT held" }
+                    );
+                }
+            }
+        }
+
+        // Host time through GUST and through a prepared batch, each arm against the plain kernel.
+        let arms: [(&str, BufferDispatch<'_>); 3] = [
+            ("update", one_debug),
+            ("update_log", one_log),
+            ("update_rare", one_rare),
+        ];
+        let eight_plain = [one_plain; BATCH];
+        let mut read_cost = [[0.0f64; 3]; 2];
+        // The same per dispatch for the batch of eight: [wall, prepared][arm].
+        let mut read_cost8 = [[0.0f64; 3]; 2];
+        for (count, label) in [(1usize, "batch of 1"), (BATCH, "batch of 8")] {
+            for (index, (name, dispatch)) in arms.into_iter().enumerate() {
+                let eight = [dispatch; BATCH];
+                let (arm_slice, plain_slice) = (&eight[..count], &eight_plain[..count]);
+                let (arm, plain) = paired(
+                    || gust_wall(device, arm_slice, true),
+                    || gust_wall(device, plain_slice, false),
+                );
+                line(&format!("wall n={n} {label}, {name}"), &arm);
+                line(&format!("wall n={n} {label}, update_plain"), &plain);
+                let call = arm.median() - plain.median();
+                println!(
+                    "    {name} minus update_plain (medians) {call:.2} us per call, {:.2} us per dispatch",
+                    call / count as f64
+                );
+                if count == 1 {
+                    read_cost[0][index] = call;
+                } else {
+                    read_cost8[0][index] = call / count as f64;
+                }
+                let prepared_arm = device.prepare_batch(arm_slice).expect("prepare");
+                let prepared_plain = device.prepare_batch(plain_slice).expect("prepare");
+                let (arm, plain) = paired(
+                    || prepared_wall(device, &prepared_arm, true),
+                    || prepared_wall(device, &prepared_plain, false),
+                );
+                line(&format!("prepared n={n} {label}, {name}"), &arm);
+                line(&format!("prepared n={n} {label}, update_plain"), &plain);
+                let call = arm.median() - plain.median();
+                println!(
+                    "    prepared {name} minus update_plain (medians) {call:.2} us per call, {:.2} us per dispatch",
+                    call / count as f64
+                );
+                if count == 1 {
+                    read_cost[1][index] = call;
+                } else {
+                    read_cost8[1][index] = call / count as f64;
+                }
+            }
+        }
+        println!(
+            "READ COST per dispatch of a batch of 8 at n={n} (arm minus plain, us): wall update {:.2}, update_log {:.2}, update_rare {:.2}; prepared update {:.2}, update_log {:.2}, update_rare {:.2}",
+            read_cost8[0][0],
+            read_cost8[0][1],
+            read_cost8[0][2],
+            read_cost8[1][0],
+            read_cost8[1][1],
+            read_cost8[1][2]
+        );
+        println!(
+            "READ COST of a log frame at n={n}, batch of 1 (D363: 150.8 us per call for a no-log batch of 1): update minus plain {:.2} us, update_log minus plain {:.2} us, so the log lease adds {:.2} us per call; prepared: update minus plain {:.2} us, update_log minus plain {:.2} us, adds {:.2} us; update_rare minus plain {:.2} us (prepared {:.2} us)",
+            read_cost[0][0],
+            read_cost[0][1],
+            read_cost[0][1] - read_cost[0][0],
+            read_cost[1][0],
+            read_cost[1][1],
+            read_cost[1][1] - read_cost[1][0],
+            read_cost[0][2],
+            read_cost[1][2]
+        );
+        println!("stage rows of update_log (the first column below is update_log):");
+        staged_rows(device, n, one_log, one_plain, true);
+        println!("stage rows of update_rare (the first column below is update_rare):");
+        staged_rows(device, n, one_rare, one_plain, true);
+    }
+}
+
 fn main() {
     let device = HeadlessDevice::new().expect("an adapter");
     let info = device.adapter_info();
@@ -701,6 +1289,10 @@ fn main() {
         debug_build,
         cfg!(debug_assertions)
     );
+    if std::env::args().nth(1).as_deref() == Some("log") {
+        log_main(&device, debug_build);
+        return;
+    }
     assert!(agents::update_plain::DESCRIPTOR.debug.is_none());
     println!(
         "automatic check sites in update: {}",
@@ -732,7 +1324,7 @@ fn main() {
 
     let rigs: Vec<Rig> = SIZES.iter().map(|&n| Rig::new(&device, n)).collect();
 
-    // The clocks leave idle (extra to the protocol: declared in the note).
+    // The clocks leave idle (extra to the protocol, D369).
     {
         let rig = rigs.last().expect("a rig");
         let plain = rig.raw_plain(&device);

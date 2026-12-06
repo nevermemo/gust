@@ -117,7 +117,9 @@ pub(super) fn capture_items(
              error. A replay reproduces the twin's order, not the GPU's schedule: for a race-free kernel without \
              atomics that equals the GPU's result; with atomics or an order-dependent result it is one member of the \
              allowed set, not the history the GPU had. It runs the twin's body, which for a kernel with variants is \
-             the portable variant, not necessarily the body the GPU ran. A read-only buffer can be captured only on a \
+             the portable variant, not necessarily the body the GPU ran. It opens no log scope, so a `gpu_log!` in \
+             the body records nothing during a replay (the capture keeps its CPU device private, so a report could \
+             not be reached). A read-only buffer can be captured only on a \
              device opened with capture-capable allocation (`DeviceOptions::with_capture`). Textures and samplers are \
              not supported yet."
         ),

@@ -12,6 +12,12 @@ use super::*;
 /// the stage (`scatter_stage`, from the kernel's `__gust_scatter_stage` marker, empty when no `let` names the stage),
 /// so that a repeated slot panics with both.
 ///
+/// `logs` is true when the portable body (the one this twin runs) has `gpu_log!` sites in a `GUST_DEBUG=1` build: the
+/// loop then runs inside a log scope (`::gust::cpu::log_scope`, with the portable body's table
+/// `__GUST_TWIN_LOGS_<kernel>`) whose element is set per invocation, and the twin's lines are read with
+/// `CpuDevice::take_debug_reports`. With `logs` false the expansion has no scope and no per-invocation call. The caller
+/// builds both forms and keeps one once every body of the kernel is known.
+///
 /// Nothing is emitted for `cpu = "unsupported"`. A uniform parameter is read by copy (`::gust::cpu::read_uniform`) and
 /// passed as `::gust::Uniform(copy)` (D57). Locals take the user's parameter names (the validator reserves `__gust_`,
 /// so they cannot collide with `__gust_call` and `__gust_id`).
@@ -25,6 +31,7 @@ pub(super) fn cpu_twin_items(
     cpu: CpuTwin,
     profile: Profile,
     scatter_stage: &str,
+    logs: bool,
 ) -> syn::Result<TokenStream> {
     if cpu == CpuTwin::Unsupported {
         return capture::no_twin_items(stage, kernel, inputs, profile);
@@ -229,6 +236,20 @@ pub(super) fn cpu_twin_items(
             ))
         }
     };
+    // A kernel with a `gpu_log!` built with `GUST_DEBUG=1` (the only build that has log sites, `logs`) opens a scope around
+    // its loop that sets the element of each invocation; the guard hands the twin's report to the device when it drops
+    // (m14.g4log, step 2d). Every other kernel expands to the tokens it always did.
+    // The scope's table is the portable body's log sites, a constant of the module that `expand_kernels` emits when it
+    // keeps this form of the twin: the twin runs that body, and the build-selected body's descriptor may be a variant's.
+    let table = format_ident!("__GUST_TWIN_LOGS_{}", kernel);
+    let (scope, at) = if logs {
+        (
+            quote!(let __gust_log = ::gust::cpu::log_scope(self, __gust_call.kernel(), #table);),
+            quote!(__gust_log.at(__gust_id);),
+        )
+    } else {
+        (TokenStream::new(), TokenStream::new())
+    };
     let twin = quote! {
         #gate
         impl #run_trait for ::gust::cpu::CpuDevice {
@@ -240,7 +261,9 @@ pub(super) fn cpu_twin_items(
                 let [#(#names),*] = *__gust_call.bindings();
                 #sampler_binding
                 #(#acquisitions)*
+                #scope
                 for __gust_id in #invocations {
+                    #at
                     #typecheck(#(#arguments),*);
                 }
                 ::core::result::Result::Ok(::gust::cpu::CpuJob::complete())

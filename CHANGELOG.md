@@ -20,9 +20,15 @@ breaks existing code bumps the minor version, and the promise is described in th
   fault is an assert, otherwise "fault(s)" (a dropped fault may be an index or a divisor fault). Known cost: a log
   lease takes a 256 KiB pool class for the 131,616 bytes (about 129 KiB) it needs, and each frame creates an unpooled
   staging buffer of that size for each log lease; reading a log dispatch costs the host about 0.1 ms at 256 elements and
-  0.4 to 0.7 ms at 2^20 elements (mostly the decode of 4096 lines). The host twin evaluates the arguments of a `gpu_log!` always and records nothing yet; the
+  0.4 to 0.7 ms at 2^20 elements (mostly the decode of 4096 lines). The host twin evaluates the arguments of a `gpu_log!` always; the
   GPU evaluates them only under the switch, so an argument with a side effect is not portable
   (`docs/SEMANTICS.md` section 20).
+- Added (m14.g4log, step 2d, D369, D240; provisional, D344): the CPU twin of a kernel with a `gpu_log!` records its lines under
+  `GUST_DEBUG=1` in a bounded sink (the same 4096-line capacity, drop count and GUST-R0004 text as the GPU's), read with
+  `CpuDevice::take_debug_reports()` as the GPU's are with `HeadlessDevice::take_debug_reports()`; for a race-free kernel
+  with up to 4096 lines the GPU's and the twin's lines are equal in text and order. New public items:
+  `CpuDevice::take_debug_reports` and `CpuDevice::debug_reports_dropped` (the process keeps at most 256 twin reports,
+  oldest dropped). With the switch unset the twin is unchanged (`docs/SEMANTICS.md` section 20).
 - Changed (m14.e0765, D368, D240; provisional, D344): under `GUST_DEBUG=1` a `pixel` kernel with an automatic check site
   (an index into a storage buffer other than the write of its output at its own index, which is in bounds by
   construction; any divisor that is not a literal, since the macro sees no types: in a grid kernel a float division is

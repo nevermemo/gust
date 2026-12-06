@@ -24,6 +24,9 @@
 //!
 //! A kernel with a `gpu_log!` uses [`header_with_logs`] in place of [`header`], and [`decode_with_logs`], which takes the
 //! kernel's log sites, in place of [`decode`].
+//!
+//! The CPU twin of a kernel with a `gpu_log!` keeps the same lines in a sink of the same bound when the build has
+//! `GUST_DEBUG=1` (m14.g4log, step 2d): see [`crate::cpu::CpuDevice::take_debug_reports`].
 
 use core::fmt;
 
@@ -42,7 +45,7 @@ pub const COUNTER_LIMIT: u32 = 1 << 31;
 /// The number of words of one log record: the site, the element (x, y, z) and four argument words (provisional, D344).
 pub const LOG_WORDS: usize = 8;
 /// The log capacity a host writes into word 2 for a kernel with a `gpu_log!`: the first this many lines (by arrival on the
-/// GPU) are kept, the rest are counted (provisional, D344).
+/// GPU; in element order on the sequential CPU twin) are kept, the rest are counted (provisional, D344).
 pub const LOG_CAPACITY: u32 = 4096;
 /// The size of the whole buffer of a kernel with a `gpu_log!`, in words: the fault buffer and [`LOG_CAPACITY`] log records
 /// (provisional, D344).
@@ -233,8 +236,9 @@ pub struct DebugReport {
     /// The number of `gpu_log!` lines the kernel tried to record, including those past [`LOG_CAPACITY`]; 0 for a kernel
     /// without a log. The cursor stops counting at [`COUNTER_LIMIT`] (provisional, D344).
     pub log_attempts: u32,
-    /// The recorded log lines of this dispatch: the first [`LOG_CAPACITY`] by arrival on the GPU, sorted by element, then
-    /// site, then argument words (never in GPU order). Provisional, D344.
+    /// The recorded log lines of this dispatch: the first [`LOG_CAPACITY`] by arrival on the GPU (the first
+    /// [`LOG_CAPACITY`] in element order on the CPU twin), sorted by element, then site, then argument words (never in GPU
+    /// order). Provisional, D344.
     pub logs: Vec<DebugLogLine>,
 }
 
@@ -737,17 +741,242 @@ log_lanes!(4: crate::math::UVec4, crate::math::IVec4, crate::math::Vec4);
 #[doc(hidden)]
 pub fn __log_lanes<const N: usize, T: LogLanes<N> + ?Sized>(_value: &T) {}
 
+/// One recorded line of the twin's sink: the index of its site in the kernel's table, the element and the four words.
+struct TwinRecord {
+    site: usize,
+    element: [u32; 3],
+    words: [u32; LOG_ARGUMENT_WORDS],
+}
+
+/// The open log scope of one twin launch on this thread: the kernel's log table and the bounded sink (m14.g4log, 2d).
+struct TwinFrame {
+    sites: &'static [DebugLogSite],
+    kernel: String,
+    /// The first [`LOG_CAPACITY`] lines in element order (the twin is sequential).
+    records: Vec<TwinRecord>,
+    /// The lines tried, as the device's log cursor counts them: it stops at [`COUNTER_LIMIT`].
+    attempts: u32,
+}
+
+thread_local! {
+    /// The open scopes of this thread, innermost last. A twin kernel body runs on the thread that launched it, and a
+    /// `gpu_log!` never runs on a worker thread (GUST-E0776 for the generated map kernel), so nothing is shared.
+    static TWIN_FRAMES: std::cell::RefCell<Vec<TwinFrame>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The element (dispatch-thread id) of the invocation the innermost scope is running.
+    static TWIN_ELEMENT: std::cell::Cell<[u32; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
+
+/// The log scope of one twin launch of a kernel with `gpu_log!` sites, built with `GUST_DEBUG=1` (provisional, D344): the
+/// `#[gpu_module]` macro opens it with [`cpu::log_scope`](crate::cpu::log_scope) before the loop over the invocations, sets
+/// the current element with [`at`](Self::at) at the start of each one, and drops it after the loop. Dropping closes the
+/// scope and keeps its [`DebugReport`] on the device ([`CpuDevice::take_debug_reports`](crate::cpu::CpuDevice::take_debug_reports)),
+/// also when the kernel body panicked, with the lines logged before the panic. Support surface, not covered by the
+/// stability promise.
+#[doc(hidden)]
+pub struct TwinLogScope {
+    device: u32,
+    /// The number of scopes open on this thread before this one.
+    depth: usize,
+    /// The element of the scope this one was opened inside (or 0): restored on drop, so an outer scope's lines go on
+    /// belonging to its own invocation.
+    outer_element: [u32; 3],
+    /// The frame lives in this thread's storage: the guard stays on its thread (`!Send`, `!Sync`).
+    thread: std::marker::PhantomData<*const ()>,
+}
+
+/// The number of scopes open in the whole process. `__twin_log` reads it before touching its thread's storage, so a
+/// `gpu_log!` that runs with no scope open anywhere (the switch unset, host code) costs one relaxed load.
+static OPEN_SCOPES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl TwinLogScope {
+    /// Opens the scope of a launch of `kernel` whose twin runs the body with the log sites `sites` (the portable body's,
+    /// which is not necessarily the body the build selected for the GPU).
+    pub(crate) fn open(
+        device: u32,
+        kernel: &crate::KernelDescriptor,
+        sites: &'static [DebugLogSite],
+    ) -> Self {
+        let frame = TwinFrame {
+            sites,
+            kernel: kernel.qualified_name().to_string(),
+            records: Vec::new(),
+            attempts: 0,
+        };
+        let depth = TWIN_FRAMES.with(|frames| {
+            let mut frames = frames.borrow_mut();
+            frames.push(frame);
+            frames.len() - 1
+        });
+        OPEN_SCOPES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self {
+            device,
+            depth,
+            outer_element: TWIN_ELEMENT.with(std::cell::Cell::get),
+            thread: std::marker::PhantomData,
+        }
+    }
+
+    /// Sets the element the next `gpu_log!` lines belong to: the dispatch-thread id of the invocation about to run.
+    #[inline]
+    pub fn at(&self, id: crate::UVec3) {
+        TWIN_ELEMENT.with(|element| element.set([id.x, id.y, id.z]));
+    }
+}
+
+impl Drop for TwinLogScope {
+    fn drop(&mut self) {
+        // A scope opened after this one and never closed (leaked) goes with it; the thread's storage may already be gone
+        // at thread exit, and then there is nothing to report.
+        OPEN_SCOPES.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        let _ = TWIN_ELEMENT.try_with(|element| element.set(self.outer_element));
+        let frame = TWIN_FRAMES
+            .try_with(|frames| {
+                let mut frames = frames.borrow_mut();
+                if frames.len() <= self.depth {
+                    return None;
+                }
+                frames.truncate(self.depth + 1);
+                frames.pop()
+            })
+            .ok()
+            .flatten();
+        let Some(frame) = frame else { return };
+        let mut logs: Vec<DebugLogLine> = frame
+            .records
+            .iter()
+            .map(|record| DebugLogLine {
+                site: frame.sites[record.site],
+                element: record.element,
+                words: record.words,
+            })
+            .collect();
+        // The device's order: element, then site, then values.
+        logs.sort_unstable_by_key(|line| (line.element, line.site.id, line.words));
+        crate::cpu::keep_report(
+            self.device,
+            DebugReport {
+                kernel: frame.kernel,
+                attempts: 0,
+                faults: Vec::new(),
+                log_attempts: frame.attempts,
+                logs,
+            },
+        );
+    }
+}
+
+/// One lane as the device's conversion of a hole turns it into a word: `{u}` and `{x}` are `uint(e)`, `{i}` is
+/// `asuint(int(e))` and `{f}` is `asuint(float(e))`. A float that does not fit the integer is a D39 edge case.
+fn lane_word(kind: LogKind, lane: LogLane) -> u32 {
+    match (kind, lane) {
+        (LogKind::Unsigned | LogKind::Hex | LogKind::Signed, LogLane::U(value)) => value,
+        (LogKind::Unsigned | LogKind::Hex | LogKind::Signed, LogLane::I(value)) => value as u32,
+        (LogKind::Unsigned | LogKind::Hex, LogLane::F(value)) => value as u32,
+        (LogKind::Signed, LogLane::F(value)) => (value as i32) as u32,
+        (LogKind::Float, LogLane::U(value)) => (value as f32).to_bits(),
+        (LogKind::Float, LogLane::I(value)) => (value as f32).to_bits(),
+        (LogKind::Float, LogLane::F(value)) => value.to_bits(),
+    }
+}
+
+/// The twin's record of one line: the argument words after the conversion of each hole, 0 past the format's holes.
+fn twin_words(
+    format: &str,
+    arguments: &[&dyn LogArg],
+) -> Result<[u32; LOG_ARGUMENT_WORDS], String> {
+    let pieces = parse_log_format(format)?;
+    let mut words = [0u32; LOG_ARGUMENT_WORDS];
+    let mut next = 0;
+    let mut argument = arguments.iter();
+    for piece in &pieces {
+        let LogPiece::Hole(hole) = piece else {
+            continue;
+        };
+        let value = argument
+            .next()
+            .ok_or_else(|| format!("the format `{format}` has more holes than arguments"))?;
+        for lane in 0..usize::from(hole.lanes) {
+            if lane >= value.lane_count() || next >= LOG_ARGUMENT_WORDS {
+                return Err(format!(
+                    "the format `{format}` takes more words than its arguments give"
+                ));
+            }
+            words[next] = lane_word(hole.kind, value.lane(lane));
+            next += 1;
+        }
+    }
+    Ok(words)
+}
+
 /// The sink of a `gpu_log!` on the host: the macro's expansion calls it with the site and the arguments (by reference,
-/// each evaluated once, as `assert!` evaluates its condition). It does nothing in this slice; the twin's bounded sink is a
-/// later one (design note 2d). Support surface, not covered by the stability promise.
+/// each evaluated once, as `assert!` evaluates its condition). With a [`TwinLogScope`] open on this thread (the twin of a
+/// kernel with a `gpu_log!`, built with `GUST_DEBUG=1`) it records the line in the scope's bounded sink: the site is the
+/// one of the kernel's table at this `line` and `column` (the `file` is the user's file, the table's is the recorded
+/// one, so it is not compared), the element is the one [`TwinLogScope::at`] set, and the words are converted by the
+/// hole letters as the device converts them. With no scope open (host code, the switch unset) it does nothing, as
+/// `assert!` outside a kernel does nothing special. Support surface, not covered by the stability promise.
+///
+/// With no scope open anywhere in the process it costs one relaxed load of a counter and nothing else (it is still a call:
+/// the arguments are evaluated, see `docs/SEMANTICS.md` section 20).
+///
+/// # Panics
+///
+/// With a scope open, when `line` and `column` are no site of the table the scope was given. The table is the log sites of
+/// the body the twin runs (the portable body), built from the same source positions as the `line!()` and `column!()` the
+/// macro passes, so a validated kernel does not reach this: the panic guards a state that should be unreachable, and a
+/// line is never skipped silently.
 #[doc(hidden)]
 pub fn __twin_log(
-    _file: &'static str,
-    _line: u32,
-    _column: u32,
+    file: &'static str,
+    line: u32,
+    column: u32,
     _format: &str,
-    _arguments: &[&dyn LogArg],
+    arguments: &[&dyn LogArg],
 ) {
+    if OPEN_SCOPES.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        return;
+    }
+    let failure = TWIN_FRAMES.with(|frames| {
+        let mut frames = frames.borrow_mut();
+        let frame = frames.last_mut()?;
+        let Some(site) = frame
+            .sites
+            .iter()
+            .position(|site| site.line == line && site.column == column)
+        else {
+            return Some(format!(
+                "`gpu_log!` at {file}:{line}:{column} is not one of the {} log sites of the body the twin of {} runs: the twin \
+                 finds a site by its line and column, and this one is in no table",
+                frame.sites.len(),
+                frame.kernel
+            ));
+        };
+        // The device's cursor: it stops at the limit, and counts every line below it, kept or not.
+        if frame.attempts >= COUNTER_LIMIT {
+            return None;
+        }
+        frame.attempts += 1;
+        if frame.records.len() >= LOG_CAPACITY as usize {
+            return None;
+        }
+        match twin_words(frame.sites[site].format, arguments) {
+            Ok(words) => {
+                frame.records.push(TwinRecord {
+                    site,
+                    element: TWIN_ELEMENT.with(std::cell::Cell::get),
+                    words,
+                });
+                None
+            }
+            Err(message) => Some(format!(
+                "`gpu_log!` at {file}:{line}:{column} in {}: {message}",
+                frame.kernel
+            )),
+        }
+    });
+    if let Some(message) = failure {
+        panic!("{message}");
+    }
 }
 
 /// `gpu_log!("cell {u} at {f2}", cell, position)`: a bounded `printf`-style log line from inside a `#[gpu_module]` kernel
@@ -756,8 +985,10 @@ pub fn __twin_log(
 /// The format is one string literal with the holes `{u} {i} {f} {x}` (one word each) and `{u2} {u3} {u4} {i2} {i4} {f2}
 /// {f3} {f4}` (a vector, that many words), `{{` and `}}` for braces, and at most four argument words in all. On the GPU,
 /// built with `GUST_DEBUG=1`, the line is recorded with the element that logged it and the host reads it after the
-/// dispatch; built without `GUST_DEBUG` the macro emits nothing to the shader. On the host it calls a sink that does
-/// nothing yet. A malformed format is GUST-E0775 and a `gpu_log!` outside a kernel body is GUST-E0776.
+/// dispatch; built without `GUST_DEBUG` the macro emits nothing to the shader. On the host it calls a sink: with
+/// `GUST_DEBUG=1` the CPU twin of a kernel with a `gpu_log!` records the lines in a bounded sink that
+/// [`CpuDevice::take_debug_reports`](crate::cpu::CpuDevice::take_debug_reports) reads; anywhere else (the switch unset,
+/// host code) the sink does nothing. A malformed format is GUST-E0775 and a `gpu_log!` outside a kernel body is GUST-E0776.
 #[macro_export]
 macro_rules! gpu_log {
     ($format:literal $(, $argument:expr)* $(,)?) => {
@@ -1420,8 +1651,8 @@ mod tests {
         );
     }
 
-    // The twin of a logging kernel is the kernel without the log in this slice: `__twin_log` is a no-op (the bounded
-    // sink is design note step 2d).
+    // A real kernel with a `gpu_log!`. Without `GUST_DEBUG=1` at build time its twin is the kernel without the log; with
+    // it the twin keeps the lines in the bounded sink (design note step 2d).
     #[gust::gpu_module]
     mod logging {
         /// Copies `input + 1` to `out`, logging each input.
@@ -1440,6 +1671,7 @@ mod tests {
     #[test]
     fn the_twin_of_a_logging_kernel_is_the_kernel_without_the_log() {
         use crate::cpu::CpuDevice;
+        let _serial = sink_lock();
         let cpu = CpuDevice::new();
         let values: Vec<u32> = (0..8).collect();
         let input = cpu.buffer(&values);
@@ -1447,5 +1679,302 @@ mod tests {
         logging::log_copy::dispatch(&cpu, values.len() as u32, &input, &out).unwrap();
         let expected: Vec<u32> = values.iter().map(|value| value + 1).collect();
         assert_eq!(out.read(), expected);
+        let reports = cpu.take_debug_reports();
+        if option_env!("GUST_DEBUG") != Some("1") {
+            // The switch is unset: no scope was opened, so nothing was recorded (kill rule 4).
+            assert!(reports.is_empty(), "{reports:?}");
+            return;
+        }
+        // The switch is on: one report for the launch, a line per element with the site found by line and column.
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        let report = &reports[0];
+        assert_eq!(report.log_attempts, 8);
+        assert!(report.is_clean());
+        for (element, line) in report.logs.iter().enumerate() {
+            assert_eq!(line.element, [element as u32, 0, 0]);
+            assert_eq!(line.text(), format!("input {element} at {element}"));
+        }
+        assert_eq!(report.logs.len(), 8);
+        assert!(cpu.take_debug_reports().is_empty(), "the list was emptied");
+    }
+
+    // The sink itself, driven by hand: a scope opened with a descriptor that has a log table, `__twin_log` called with
+    // the line and column of a site of that table (the macro passes `line!()` and `column!()`).
+    const LOGS: &[DebugLogSite] = &[
+        DebugLogSite::__new(0, "src/k.rs", 10, 5, "u {u} i {i} f {f} x {x}"),
+        DebugLogSite::__new(1, "src/k.rs", 11, 5, "v {f2} {u2}"),
+        DebugLogSite::__new(2, "src/k.rs", 12, 5, "n {u}"),
+        DebugLogSite::__new(3, "src/k.rs", 13, 5, "{u} {i} {f} {u}"),
+    ];
+
+    /// The log table of a body the build selected for the GPU that is not the one the twin runs (a `#[variant]` body): its
+    /// sites are elsewhere in the file, and it has two sites fewer. The kernel's descriptor carries it; the twin's scope
+    /// must read the table it is given and not this one (m14.g4log step 2d, the variant fix).
+    const VARIANT_LOGS: &[DebugLogSite] = &[
+        DebugLogSite::__new(0, "src/k.rs", 90, 9, "other {u}"),
+        DebugLogSite::__new(1, "src/k.rs", 91, 9, "other {u2}"),
+    ];
+
+    fn log_kernel() -> crate::KernelDescriptor {
+        crate::KernelDescriptor::new("m", "k", "k", [1, 1, 1], &[], "")
+            .with_debug_logs(VARIANT_LOGS)
+    }
+
+    /// `gpu_log!` at site `index` of [`LOGS`], as the macro's expansion calls the sink.
+    fn log_at(index: usize, arguments: &[&dyn LogArg]) {
+        let site = &LOGS[index];
+        __twin_log(
+            "src/user.rs",
+            site.line,
+            site.column,
+            site.format,
+            arguments,
+        );
+    }
+
+    fn element(x: u32) -> crate::UVec3 {
+        crate::UVec3 { x, y: 0, z: 0 }
+    }
+
+    /// The tests that open scopes share the process-wide store of finished reports, which is bounded: one at a time.
+    fn sink_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn one_report(cpu: &crate::cpu::CpuDevice) -> DebugReport {
+        let mut reports = cpu.take_debug_reports();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        reports.remove(0)
+    }
+
+    #[test]
+    fn the_sink_converts_each_hole_as_the_device_does_and_finds_the_site_by_line_and_column() {
+        use crate::math::{UVec2, Vec2};
+        let _serial = sink_lock();
+        let cpu = crate::cpu::CpuDevice::new();
+        {
+            let scope = crate::cpu::log_scope(&cpu, &log_kernel(), LOGS);
+            scope.at(element(3));
+            log_at(0, &[&7u32, &-3i32, &1.5f32, &255u32]);
+            log_at(1, &[&Vec2 { x: 1.5, y: -2.0 }, &UVec2 { x: 4, y: 5 }]);
+            // A hole of another type is a value conversion: `uint(2.9)`, `asuint(int(-2.9))`, `asuint(float(7u))`, and
+            // `uint(-1)` (the bits of the integer).
+            log_at(3, &[&2.9f32, &-2.9f32, &7u32, &-1i32]);
+        }
+        let report = one_report(&cpu);
+        assert_eq!(report.kernel, "m::k");
+        assert_eq!((report.attempts, report.log_attempts), (0, 3));
+        assert!(report.is_clean() && report.has_logs());
+        let rows: Vec<(u32, String)> = report
+            .logs
+            .iter()
+            .map(|line| (line.site.id, line.text()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (0, "u 7 i -3 f 1.5 x 0xff".to_owned()),
+                (1, "v (1.5, -2) (4, 5)".to_owned()),
+                (3, format!("2 -2 7 {}", u32::MAX)),
+            ]
+        );
+        assert!(report.logs.iter().all(|line| line.element == [3, 0, 0]));
+        // The site is the table's, with its recorded file, not the `file!()` the macro passed.
+        assert_eq!(report.logs[0].site, LOGS[0]);
+        assert_eq!(
+            report.logs[0].to_string(),
+            "src/k.rs:10:5: element (3, 0, 0): u 7 i -3 f 1.5 x 0xff"
+        );
+    }
+
+    #[test]
+    fn the_sink_keeps_the_first_4096_in_element_order_and_counts_the_rest_as_the_device_does() {
+        let _serial = sink_lock();
+        let cpu = crate::cpu::CpuDevice::new();
+        {
+            let scope = crate::cpu::log_scope(&cpu, &log_kernel(), LOGS);
+            for id in 0..5000u32 {
+                scope.at(element(id));
+                log_at(2, &[&id]);
+            }
+        }
+        let report = one_report(&cpu);
+        assert_eq!(report.log_attempts, 5000);
+        assert_eq!(report.logs.len(), LOG_CAPACITY as usize);
+        for (index, line) in report.logs.iter().enumerate() {
+            assert_eq!(line.element, [index as u32, 0, 0]);
+            assert_eq!(line.text(), format!("n {index}"));
+        }
+        let text = report.to_string();
+        assert!(
+            text.ends_with("\n  GUST-R0004 log lines dropped: 904 (capacity 4096)"),
+            "{}",
+            &text[text.len() - 120..]
+        );
+        assert!(text.starts_with("m::k: no fault recorded"), "{text}");
+        // The same counts as the device's decode gives for a full buffer of the same size.
+        let mut words = initial_words_with_logs();
+        words[4] = 5000;
+        for slot in 0..LOG_CAPACITY as usize {
+            let at = HEADER_WORDS + FAULT_CAPACITY as usize * FAULT_WORDS + slot * LOG_WORDS;
+            words[at..at + 8].copy_from_slice(&[2, slot as u32, 0, 0, slot as u32, 0, 0, 0]);
+        }
+        let info = DebugInfo {
+            binding: 0,
+            sites: &[],
+        };
+        let decoded = decode_with_logs("m::k", &info, LOGS, &words).unwrap();
+        assert_eq!(
+            decoded, report,
+            "the twin's report is the device's decode of the same lines"
+        );
+    }
+
+    #[test]
+    fn the_sink_sorts_by_element_then_site_then_values_whatever_the_order_written() {
+        let _serial = sink_lock();
+        let cpu = crate::cpu::CpuDevice::new();
+        {
+            let scope = crate::cpu::log_scope(&cpu, &log_kernel(), LOGS);
+            for id in [2u32, 0, 1] {
+                scope.at(element(id));
+                log_at(2, &[&(100 - id)]);
+                log_at(0, &[&id, &0i32, &0.0f32, &0u32]);
+                for value in [5u32, 3, 4] {
+                    log_at(2, &[&value]);
+                }
+            }
+        }
+        let report = one_report(&cpu);
+        assert_eq!(report.log_attempts, 15);
+        let keys: Vec<([u32; 3], u32, [u32; 4])> = report
+            .logs
+            .iter()
+            .map(|line| (line.element, line.site.id, line.words))
+            .collect();
+        let mut sorted = keys.clone();
+        sorted.sort();
+        assert_eq!(keys, sorted);
+        // One element's lines: site 0, then site 2 by ascending value (3, 4, 5, and 100 - id).
+        let first: Vec<String> = report.logs[..5].iter().map(DebugLogLine::text).collect();
+        assert_eq!(first, ["u 0 i 0 f 0 x 0x0", "n 3", "n 4", "n 5", "n 100"]);
+    }
+
+    #[test]
+    fn with_no_scope_open_a_log_does_nothing_and_a_scope_of_the_next_launch_starts_empty() {
+        let _serial = sink_lock();
+        let cpu = crate::cpu::CpuDevice::new();
+        // Host code calling the body directly: no scope, no record, no panic, whatever the site.
+        __twin_log("src/user.rs", 999, 1, "{u}", &[&1u32]);
+        log_at(2, &[&1u32]);
+        assert!(cpu.take_debug_reports().is_empty());
+        {
+            let _scope = crate::cpu::log_scope(&cpu, &log_kernel(), LOGS);
+        }
+        let report = one_report(&cpu);
+        assert_eq!((report.log_attempts, report.logs.len()), (0, 0));
+        assert!(!report.has_logs() && report.is_clean());
+        // A line logged after the scope closed is outside every scope again.
+        log_at(2, &[&1u32]);
+        assert!(cpu.take_debug_reports().is_empty());
+    }
+
+    #[test]
+    fn a_line_that_is_no_site_of_the_kernel_panics_naming_it_and_the_scope_still_reports() {
+        let _serial = sink_lock();
+        let cpu = crate::cpu::CpuDevice::new();
+        let panic = std::panic::catch_unwind(|| {
+            let scope = crate::cpu::log_scope(&cpu, &log_kernel(), LOGS);
+            scope.at(element(1));
+            log_at(2, &[&1u32]);
+            __twin_log("src/user.rs", 77, 3, "{u}", &[&1u32]);
+        })
+        .expect_err("an unknown site panics");
+        let text = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(text.contains("src/user.rs:77:3"), "{text}");
+        assert!(text.contains("m::k"), "{text}");
+        // The scope closed on the unwind and kept the line logged before it.
+        let report = one_report(&cpu);
+        assert_eq!((report.log_attempts, report.logs.len()), (1, 1));
+        // The frame is gone: the thread has no scope open any more.
+        log_at(2, &[&1u32]);
+        assert!(cpu.take_debug_reports().is_empty());
+    }
+
+    #[test]
+    fn a_kernel_that_panics_after_logging_keeps_its_lines() {
+        let _serial = sink_lock();
+        let cpu = crate::cpu::CpuDevice::new();
+        let outcome = std::panic::catch_unwind(|| {
+            let scope = crate::cpu::log_scope(&cpu, &log_kernel(), LOGS);
+            for id in 0..3u32 {
+                scope.at(element(id));
+                log_at(2, &[&id]);
+            }
+            panic!("the kernel's own assert");
+        });
+        assert!(outcome.is_err());
+        let report = one_report(&cpu);
+        assert_eq!((report.log_attempts, report.logs.len()), (3, 3));
+    }
+
+    #[test]
+    fn nested_scopes_keep_their_own_lines_and_devices_their_own_reports() {
+        let _serial = sink_lock();
+        let (outer_device, inner_device) =
+            (crate::cpu::CpuDevice::new(), crate::cpu::CpuDevice::new());
+        {
+            let outer = crate::cpu::log_scope(&outer_device, &log_kernel(), LOGS);
+            outer.at(element(1));
+            log_at(2, &[&10u32]);
+            {
+                let inner = crate::cpu::log_scope(&inner_device, &log_kernel(), LOGS);
+                inner.at(element(7));
+                log_at(2, &[&70u32]);
+            }
+            // The inner scope closed: the outer one's element is back, with no `at` call in between.
+            log_at(2, &[&20u32]);
+        }
+        let outer = one_report(&outer_device);
+        let inner = one_report(&inner_device);
+        assert!(outer.logs.iter().all(|line| line.element == [1, 0, 0]));
+        let texts = |report: &DebugReport| -> Vec<String> {
+            report.logs.iter().map(DebugLogLine::text).collect()
+        };
+        assert_eq!(texts(&outer), ["n 10", "n 20"]);
+        assert_eq!(texts(&inner), ["n 70"]);
+        assert_eq!(inner.logs[0].element, [7, 0, 0]);
+    }
+
+    #[test]
+    fn the_store_is_per_device_oldest_first_and_bounded_with_the_drops_counted() {
+        let _serial = sink_lock();
+        let (busy, quiet) = (crate::cpu::CpuDevice::new(), crate::cpu::CpuDevice::new());
+        let launch = |cpu: &crate::cpu::CpuDevice, value: u32| {
+            let scope = crate::cpu::log_scope(cpu, &log_kernel(), LOGS);
+            scope.at(element(value));
+            log_at(2, &[&value]);
+        };
+        launch(&quiet, 9000);
+        for value in 0..300u32 {
+            launch(&busy, value);
+        }
+        // 301 launches into a store of 256: the 45 oldest are gone, the quiet device's among them.
+        assert_eq!(quiet.debug_reports_dropped(), 1);
+        assert!(quiet.take_debug_reports().is_empty());
+        assert_eq!(busy.debug_reports_dropped(), 44);
+        let kept = busy.take_debug_reports();
+        assert_eq!(kept.len(), 256);
+        assert_eq!(
+            kept[0].logs[0].text(),
+            "n 44",
+            "oldest first, the oldest 44 dropped"
+        );
+        assert_eq!(kept[255].logs[0].text(), "n 299");
+        assert!(busy.take_debug_reports().is_empty());
+        // The count stays after a take: it says how many were lost since the device was made.
+        assert_eq!(busy.debug_reports_dropped(), 44);
     }
 }

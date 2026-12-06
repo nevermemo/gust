@@ -13,6 +13,9 @@ breaks existing code bumps the minor version, and the promise is described in th
   wrapped but never records a fault) is now the compile error GUST-E0765 naming `debug = "off"`, instead of building silently
   uninstrumented; with `debug = "off"` it builds as a plain kernel, and a pixel kernel with no site is the kernel of the
   build without the switch. With the switch unset nothing changes.
+- Documented (m14.g1doc, D364, D366, D367; provisional, D344): chapter 3 of the `gust` guide has a section "Sharing code
+  between modules" for `#[gpu_module(lib)]` and `#[gpu_module(include(..))]` (GUST-E0771 to GUST-E0774), with a compiled
+  example.
 - Changed (m14.g3fault, D365; provisional, D344): `gust::debug::DebugFault` is now `#[non_exhaustive]` and gains the fields
   `kind: FaultKind` and `args: [u32; 2]`, which breaks downstream code that builds it with a struct literal or matches
   it exhaustively; `DebugReport`'s clean text is now "no fault recorded" (it was "no assertion failed"), and its

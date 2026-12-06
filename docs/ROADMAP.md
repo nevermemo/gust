@@ -91,7 +91,7 @@ the cost of CPU-equivalent float semantics (D326). The default stays unfused; de
    default under the switch (D359); helpers, closures and methods are a later stage after a spike.
 3. Done 2026-12-06: sharing GPU code across crates (D238, D240): a file index in the line table (done 2026-12-05, D362), then shared
    modules (landed 2026-12-05 and 2026-12-06, D364, D366, D367), then their documentation (the guide's chapter 3, "Sharing code between modules", with a compiled example).
-4. `gpu_log!` (D238, D240).
+4. `gpu_log!` (D238, D240): the macro and host halves landed 2026-12-06 (D369); the cost measurement and its documentation (2c) and the CPU twin's sink (2d) next.
 
 Open questions to the owner, none blocking: which speed work comes next, what milestone follows M14, and whether
 Breeze gap G13 is wanted.

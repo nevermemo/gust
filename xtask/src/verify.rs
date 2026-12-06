@@ -1025,13 +1025,15 @@ pub(crate) const RELEASE_LEDGER_TESTS: [&str; 6] = [
 /// The clippy call for `crates/gust-wgpu/tests/debug_assert.rs`. The file is declared `test = false` in the crate's
 /// manifest (so the plain Gpu step never builds it with the switch off, m14.g3a1), and `--all-targets` selects only
 /// targets with `test = true`; this call names it, so the workspace clippy call before it does not leave it unlinted.
-pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 9] = [
+pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 11] = [
     "clippy",
     "--locked",
     "-p",
     "gust-compute-wgpu",
     "--test",
     "debug_assert",
+    "--test",
+    "debug_log",
     "--",
     "-D",
     "warnings",

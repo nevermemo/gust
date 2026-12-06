@@ -10,15 +10,20 @@
 //! | --- | --- |
 //! | 0 | layout version ([`VERSION`]) |
 //! | 1 | fault capacity `F` |
-//! | 2 | log capacity `L` (0 in this slice) |
+//! | 2 | log capacity `L`: [`LOG_CAPACITY`] for a kernel with a `gpu_log!`, 0 (no log region) for any other |
 //! | 3 | fault cursor: the number of attempts to record a fault (it may exceed `F`) |
-//! | 4 | log cursor (unused here) |
+//! | 4 | log cursor: the number of attempts to record a log line (it may exceed `L`) |
 //! | 5 to 7 | reserved |
 //! | 8 and after | `F` fault records of 8 words: site, x, y, z, kind ([`FaultKind`]), two argument words, one reserved |
+//! | after the faults | `L` log records of 8 words: site, x, y, z, four argument words ([`LOG_WORDS`]) |
 //!
 //! The kind is 0 for an assert, 1 for an index out of bounds (arguments: the index and the length) and 2 for a zero
 //! divisor. The semantics are in `docs/SEMANTICS.md`; the report texts are the diagnostics `GUST-R0001`, `GUST-R0002` and
-//! `GUST-R0003`.
+//! `GUST-R0003`, plus `GUST-R0005` (faults dropped past the fault capacity) and `GUST-R0004` (log lines dropped past
+//! [`LOG_CAPACITY`]).
+//!
+//! A kernel with a `gpu_log!` uses [`header_with_logs`] in place of [`header`], and [`decode_with_logs`], which takes the
+//! kernel's log sites, in place of [`decode`].
 
 use core::fmt;
 
@@ -34,6 +39,14 @@ pub const FAULT_CAPACITY: u32 = 16;
 pub const BUFFER_WORDS: usize = HEADER_WORDS + FAULT_CAPACITY as usize * FAULT_WORDS;
 /// The counters stop counting past this value, so a counter never wraps.
 pub const COUNTER_LIMIT: u32 = 1 << 31;
+/// The number of words of one log record: the site, the element (x, y, z) and four argument words (provisional, D344).
+pub const LOG_WORDS: usize = 8;
+/// The log capacity a host writes into word 2 for a kernel with a `gpu_log!`: the first this many lines (by arrival on the
+/// GPU) are kept, the rest are counted (provisional, D344).
+pub const LOG_CAPACITY: u32 = 4096;
+/// The size of the whole buffer of a kernel with a `gpu_log!`, in words: the fault buffer and [`LOG_CAPACITY`] log records
+/// (provisional, D344).
+pub const LOG_BUFFER_WORDS: usize = BUFFER_WORDS + LOG_CAPACITY as usize * LOG_WORDS;
 
 /// One `gpu_assert!` site of a kernel: where the assert is written and what it asserts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,8 +144,85 @@ impl fmt::Display for DebugFault {
     }
 }
 
-/// What one debug dispatch reported.
+/// One recorded `gpu_log!` line: its site, the element that logged it and the argument words (provisional, D344).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DebugLogLine {
+    /// The log site (its format string and where it is written).
+    pub site: DebugLogSite,
+    /// The dispatch-thread id (`x`, `y`, `z`) of the invocation that logged it.
+    pub element: [u32; 3],
+    /// The four argument words of the record, after the conversion of each hole; the words past the format's holes are 0.
+    pub words: [u32; LOG_ARGUMENT_WORDS],
+}
+
+impl DebugLogLine {
+    /// The line's text: the format with each hole replaced by its argument (`{u}` in decimal, `{i}` as an `i32`, `{f}` as an
+    /// `f32`, `{x}` as `{:#x}`; a vector as `(a, b, ..)`).
+    pub fn text(&self) -> String {
+        let Ok(pieces) = parse_log_format(self.site.format) else {
+            return self.site.format.to_owned();
+        };
+        let mut text = String::new();
+        let mut next = 0;
+        for piece in &pieces {
+            match piece {
+                LogPiece::Text(literal) => text.push_str(literal),
+                LogPiece::Hole(hole) => {
+                    let lanes = usize::from(hole.lanes);
+                    let Some(words) = self.words.get(next..next + lanes) else {
+                        text.push('?');
+                        continue;
+                    };
+                    next += lanes;
+                    let shown: Vec<String> = words
+                        .iter()
+                        .map(|word| show_word(hole.kind, *word))
+                        .collect();
+                    if lanes == 1 {
+                        text.push_str(&shown[0]);
+                    } else {
+                        text.push('(');
+                        text.push_str(&shown.join(", "));
+                        text.push(')');
+                    }
+                }
+            }
+        }
+        text
+    }
+}
+
+/// One argument word as its hole's letter shows it.
+fn show_word(kind: LogKind, word: u32) -> String {
+    match kind {
+        LogKind::Unsigned => word.to_string(),
+        LogKind::Signed => (word as i32).to_string(),
+        LogKind::Float => f32::from_bits(word).to_string(),
+        LogKind::Hex => format!("{word:#x}"),
+    }
+}
+
+impl fmt::Display for DebugLogLine {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (site, element) = (&self.site, self.element);
+        write!(
+            out,
+            "{}:{}:{}: element ({}, {}, {}): {}",
+            site.file,
+            site.line,
+            site.column,
+            element[0],
+            element[1],
+            element[2],
+            self.text()
+        )
+    }
+}
+
+/// What one debug dispatch reported (`#[non_exhaustive]` since the log lines: provisional, D344).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DebugReport {
     /// The kernel's `module::name`.
     pub kernel: String,
@@ -140,12 +230,23 @@ pub struct DebugReport {
     pub attempts: u32,
     /// The recorded failures, ordered by site and element (the GPU records them in no fixed order).
     pub faults: Vec<DebugFault>,
+    /// The number of `gpu_log!` lines the kernel tried to record, including those past [`LOG_CAPACITY`]; 0 for a kernel
+    /// without a log. The cursor stops counting at [`COUNTER_LIMIT`] (provisional, D344).
+    pub log_attempts: u32,
+    /// The recorded log lines of this dispatch: the first [`LOG_CAPACITY`] by arrival on the GPU, sorted by element, then
+    /// site, then argument words (never in GPU order). Provisional, D344.
+    pub logs: Vec<DebugLogLine>,
 }
 
 impl DebugReport {
-    /// True when no check failed: no assert, index or divisor.
+    /// True when no check failed: no assert, index or divisor. Log lines do not count: see [`has_logs`](Self::has_logs).
     pub fn is_clean(&self) -> bool {
         self.attempts == 0 && self.faults.is_empty()
+    }
+
+    /// True when the dispatch logged at least one line, recorded or dropped (provisional, D344).
+    pub fn has_logs(&self) -> bool {
+        self.log_attempts > 0 || !self.logs.is_empty()
     }
 }
 
@@ -153,36 +254,58 @@ impl fmt::Display for DebugReport {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(out, "{}: ", self.kernel)?;
         if self.is_clean() {
-            return write!(out, "no fault recorded");
-        }
-        // An assert-only report keeps its wording; any other fault makes it "fault(s)".
-        let word = if self
-            .faults
-            .iter()
-            .all(|fault| fault.kind == FaultKind::Assert)
-        {
-            "assertion failure(s)"
+            write!(out, "no fault recorded")?;
         } else {
-            "fault(s)"
-        };
-        // The cursor stops counting at `COUNTER_LIMIT`: past it the number is a floor, not a count.
-        if self.attempts >= COUNTER_LIMIT {
-            write!(out, "at least {COUNTER_LIMIT} {word}")?;
-        } else {
-            write!(out, "{} {word}", self.attempts)?;
+            // An assert-only report keeps its wording; any other fault makes it "fault(s)".
+            let word = if self
+                .faults
+                .iter()
+                .all(|fault| fault.kind == FaultKind::Assert)
+            {
+                "assertion failure(s)"
+            } else {
+                "fault(s)"
+            };
+            // The cursor stops counting at `COUNTER_LIMIT`: past it the number is a floor, not a count.
+            if self.attempts >= COUNTER_LIMIT {
+                write!(out, "at least {COUNTER_LIMIT} {word}")?;
+            } else {
+                write!(out, "{} {word}", self.attempts)?;
+            }
+            for fault in &self.faults {
+                write!(out, "\n  {fault}")?;
+            }
+            if let Some(dropped) = dropped(self.attempts, self.faults.len()) {
+                write!(
+                    out,
+                    "\n  GUST-R0005 faults dropped: {dropped} (capacity {FAULT_CAPACITY})"
+                )?;
+            }
         }
-        for fault in &self.faults {
-            write!(out, "\n  {fault}")?;
+        for line in &self.logs {
+            write!(out, "\n  {line}")?;
         }
-        if (self.faults.len() as u64) < u64::from(self.attempts) {
+        if let Some(dropped) = dropped(self.log_attempts, self.logs.len()) {
             write!(
                 out,
-                "\n  ({} more not recorded)",
-                u64::from(self.attempts) - self.faults.len() as u64
+                "\n  GUST-R0004 log lines dropped: {dropped} (capacity {LOG_CAPACITY})"
             )?;
         }
         Ok(())
     }
+}
+
+/// The remainder text of a counter that went past the records kept: `N`, or `at least N` when the counter stopped at its
+/// limit (then it is a floor); `None` when nothing was dropped.
+fn dropped(attempts: u32, kept: usize) -> Option<String> {
+    let remainder = u64::from(attempts)
+        .checked_sub(kept as u64)
+        .filter(|n| *n > 0)?;
+    Some(if attempts >= COUNTER_LIMIT {
+        format!("at least {remainder}")
+    } else {
+        remainder.to_string()
+    })
 }
 
 /// The header words a host writes before the dispatch; the fault records start zeroed.
@@ -197,8 +320,34 @@ pub fn initial_words() -> Vec<u32> {
     words
 }
 
-/// Decodes the buffer a dispatch of `kernel` left behind, or says why it cannot be read.
+/// The header words a host writes before the dispatch of a kernel with a `gpu_log!`: [`header`] with the log capacity in
+/// word 2 (provisional, D344).
+pub const fn header_with_logs() -> [u32; HEADER_WORDS] {
+    [VERSION, FAULT_CAPACITY, LOG_CAPACITY, 0, 0, 0, 0, 0]
+}
+
+/// The initial contents of the whole buffer of a kernel with a `gpu_log!`: [`LOG_BUFFER_WORDS`] words, the header of
+/// [`header_with_logs`] and zeros (provisional, D344).
+pub fn initial_words_with_logs() -> Vec<u32> {
+    let mut words = vec![0u32; LOG_BUFFER_WORDS];
+    words[..HEADER_WORDS].copy_from_slice(&header_with_logs());
+    words
+}
+
+/// Decodes the buffer a dispatch of `kernel` left behind, or says why it cannot be read. A kernel with a `gpu_log!` is
+/// decoded with [`decode_with_logs`], which also knows its log sites.
 pub fn decode(kernel: &str, info: &DebugInfo, words: &[u32]) -> Result<DebugReport, String> {
+    decode_with_logs(kernel, info, &[], words)
+}
+
+/// [`decode`] for a kernel whose descriptor lists `log_sites` (`KernelDescriptor::debug_logs`): the buffer's log region,
+/// when its header has one, is read too (provisional, D344). A log record naming a site not in `log_sites` is an error.
+pub fn decode_with_logs(
+    kernel: &str,
+    info: &DebugInfo,
+    log_sites: &[DebugLogSite],
+    words: &[u32],
+) -> Result<DebugReport, String> {
     if words.len() < HEADER_WORDS {
         return Err(format!(
             "the debug buffer of {kernel} has {} words, fewer than its {HEADER_WORDS}-word header",
@@ -250,10 +399,65 @@ pub fn decode(kernel: &str, info: &DebugInfo, words: &[u32]) -> Result<DebugRepo
         });
     }
     faults.sort_by_key(|fault| (fault.site.id, fault.element));
+    // The log region follows the fault records; word 2 says how many records it holds (0: none).
+    let log_capacity = words[2] as usize;
+    let log_attempts = words[4];
+    // A kernel with log sites must have been given the log buffer, and a buffer with no log region cannot have counted a
+    // log line: either way the host leased the wrong buffer or the GPU wrote where it should not, never a clean report.
+    if log_capacity == 0 && !log_sites.is_empty() {
+        return Err(format!(
+            "the debug buffer of {kernel} has no log region but the kernel has {} log sites",
+            log_sites.len()
+        ));
+    }
+    if log_capacity == 0 && log_attempts > 0 {
+        return Err(format!(
+            "the debug buffer of {kernel} has no log region but its log cursor reads {log_attempts}"
+        ));
+    }
+    let mut logs = Vec::new();
+    if log_capacity > 0 {
+        let log_start = needed;
+        let log_end = log_capacity
+            .checked_mul(LOG_WORDS)
+            .and_then(|records| records.checked_add(log_start))
+            .ok_or_else(|| {
+                format!("the debug buffer of {kernel} claims log capacity {log_capacity}")
+            })?;
+        if words.len() < log_end {
+            return Err(format!(
+                "the debug buffer of {kernel} has {} words but its header claims {log_end}",
+                words.len()
+            ));
+        }
+        let kept = (log_attempts as usize).min(log_capacity);
+        logs.reserve(kept);
+        for slot in 0..kept {
+            let at = log_start + slot * LOG_WORDS;
+            let id = words[at];
+            let site = log_sites
+                .iter()
+                .find(|site| site.id == id)
+                .copied()
+                .ok_or_else(|| {
+                    format!(
+                        "the debug buffer of {kernel} names log site {id}, which it does not have"
+                    )
+                })?;
+            logs.push(DebugLogLine {
+                site,
+                element: [words[at + 1], words[at + 2], words[at + 3]],
+                words: [words[at + 4], words[at + 5], words[at + 6], words[at + 7]],
+            });
+        }
+        logs.sort_by_key(|line| (line.element, line.site.id, line.words));
+    }
     Ok(DebugReport {
         kernel: kernel.to_owned(),
         attempts,
         faults,
+        log_attempts,
+        logs,
     })
 }
 
@@ -267,6 +471,299 @@ pub fn decode(kernel: &str, info: &DebugInfo, words: &[u32]) -> Result<DebugRepo
 macro_rules! gpu_assert {
     ($($condition:tt)*) => {
         ::core::assert!($($condition)*)
+    };
+}
+
+/// The most argument words one `gpu_log!` line carries (D240: "log records of 4 words"; provisional, D344).
+pub const LOG_ARGUMENT_WORDS: usize = 4;
+
+/// One `gpu_log!` site of a kernel: where the log is written and its format string (provisional, D344). The sites are a
+/// table of their own, numbered from 0 in source order, apart from the [`DebugSite`]s of the asserts and the automatic
+/// checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DebugLogSite {
+    /// The number the shader reports for this site (its index in `KernelDescriptor::debug_logs`).
+    pub id: u32,
+    /// The file that holds the log, as the module's origin records it.
+    pub file: &'static str,
+    /// The line of the log, counted from 1.
+    pub line: u32,
+    /// The column of the log, counted from 1.
+    pub column: u32,
+    /// The format string as written (the literal's value, braces and all).
+    pub format: &'static str,
+}
+
+impl DebugLogSite {
+    /// The constructor the `#[gpu_module]` macro calls (the struct is `#[non_exhaustive]`). Support surface, not covered
+    /// by the stability promise.
+    #[doc(hidden)]
+    pub const fn __new(
+        id: u32,
+        file: &'static str,
+        line: u32,
+        column: u32,
+        format: &'static str,
+    ) -> Self {
+        Self {
+            id,
+            file,
+            line,
+            column,
+            format,
+        }
+    }
+}
+
+/// What a `{..}` hole of a `gpu_log!` format converts its argument to (provisional, D344). Support surface for the
+/// host's reading of the log, not covered by the stability promise.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LogKind {
+    /// `{u}`: an unsigned integer, shown in decimal.
+    Unsigned,
+    /// `{i}`: a signed integer, the word's bits read as `i32`.
+    Signed,
+    /// `{f}`: a float, the word's bits read as `f32`.
+    Float,
+    /// `{x}`: an unsigned integer shown as `{:#x}`.
+    Hex,
+}
+
+/// One hole of a `gpu_log!` format: its conversion and its width in words (provisional, D344). Support surface.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LogHole {
+    /// What the argument is converted to.
+    pub kind: LogKind,
+    /// The number of words the hole takes: 1 for a scalar, 2 to 4 for a vector.
+    pub lanes: u8,
+}
+
+/// A piece of a parsed `gpu_log!` format (provisional, D344). Support surface.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LogPiece {
+    /// Literal text, with `{{` and `}}` already folded to `{` and `}`.
+    Text(String),
+    /// A hole.
+    Hole(LogHole),
+}
+
+/// Parses a `gpu_log!` format string: text with `{{` and `}}` for braces and holes `{u} {i} {f} {x}` (one word each) and
+/// `{u2} {u3} {u4} {i2} {i4} {f2} {f3} {f4}` (that many words). There is no three-word signed vector type yet
+/// (`gust::math` has no `IVec3`), so `{i3}` is refused. The `#[gpu_module]` macro keeps its own copy of this grammar (it
+/// cannot call this crate); both are tested against one table of formats. Support surface.
+#[doc(hidden)]
+pub fn parse_log_format(format: &str) -> Result<Vec<LogPiece>, String> {
+    let bytes = format.as_bytes();
+    let mut pieces = Vec::new();
+    let mut text = String::new();
+    let (mut i, mut start) = (0, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' | b'}' if bytes.get(i + 1) == Some(&bytes[i]) => {
+                text.push_str(&format[start..=i]);
+                i += 2;
+                start = i;
+            }
+            b'{' => {
+                text.push_str(&format[start..i]);
+                let Some(length) = format[i + 1..].find('}') else {
+                    return Err("a `{` that is never closed: write `{{` for a brace".to_owned());
+                };
+                let hole = parse_log_hole(&format[i + 1..i + 1 + length])?;
+                if !text.is_empty() {
+                    pieces.push(LogPiece::Text(std::mem::take(&mut text)));
+                }
+                pieces.push(LogPiece::Hole(hole));
+                i += length + 2;
+                start = i;
+            }
+            b'}' => return Err("a lone `}`: write `}}` for a brace".to_owned()),
+            _ => i += 1,
+        }
+    }
+    text.push_str(&format[start..]);
+    if !text.is_empty() {
+        pieces.push(LogPiece::Text(text));
+    }
+    Ok(pieces)
+}
+
+fn parse_log_hole(code: &str) -> Result<LogHole, String> {
+    let kind = match code.as_bytes().first() {
+        Some(b'u') => LogKind::Unsigned,
+        Some(b'i') => LogKind::Signed,
+        Some(b'f') => LogKind::Float,
+        Some(b'x') => LogKind::Hex,
+        _ => {
+            return Err(format!(
+                "`{{{code}}}` is not a log placeholder: use u, i, f or x, with a width of 2 to 4 for a vector (`{{f3}}`)"
+            ));
+        }
+    };
+    let lanes = match &code[1..] {
+        "" => 1,
+        "2" => 2,
+        "3" => 3,
+        "4" => 4,
+        _ => {
+            return Err(format!(
+                "`{{{code}}}` is not a log placeholder: the width is 2, 3 or 4, and nothing else follows the letter"
+            ));
+        }
+    };
+    if kind == LogKind::Hex && lanes != 1 {
+        return Err(format!(
+            "`{{{code}}}`: `x` takes one word (`{{x}}`), not a vector"
+        ));
+    }
+    if kind == LogKind::Signed && lanes == 3 {
+        return Err(
+            "`{i3}`: there is no three-word signed vector type yet (`gust::math` has no `IVec3`)"
+                .to_owned(),
+        );
+    }
+    Ok(LogHole { kind, lanes })
+}
+
+/// The number of argument words the holes of `pieces` take. Support surface.
+#[doc(hidden)]
+pub fn log_words(pieces: &[LogPiece]) -> usize {
+    pieces
+        .iter()
+        .map(|piece| match piece {
+            LogPiece::Hole(hole) => usize::from(hole.lanes),
+            LogPiece::Text(_) => 0,
+        })
+        .sum()
+}
+
+/// One lane of a `gpu_log!` argument, as the twin reads it (support surface for the twin sink).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LogLane {
+    /// A `u32` lane.
+    U(u32),
+    /// An `i32` lane.
+    I(i32),
+    /// An `f32` lane.
+    F(f32),
+}
+
+/// The values a `gpu_log!` argument may have: `u32`, `i32`, `f32` and the vectors of the `gust::math` types
+/// (support surface, not covered by the stability promise).
+#[doc(hidden)]
+pub trait LogArg {
+    /// The number of lanes: 1 for a scalar.
+    fn lane_count(&self) -> usize;
+    /// Lane `index`, which must be below [`lane_count`](Self::lane_count).
+    fn lane(&self, index: usize) -> LogLane;
+}
+
+macro_rules! log_arg_scalar {
+    ($ty:ty, $lane:ident) => {
+        impl LogArg for $ty {
+            fn lane_count(&self) -> usize {
+                1
+            }
+            fn lane(&self, _index: usize) -> LogLane {
+                LogLane::$lane(*self)
+            }
+        }
+    };
+}
+
+macro_rules! log_arg_vector {
+    ($ty:ty, $lane:ident; $($field:ident),+) => {
+        impl LogArg for $ty {
+            fn lane_count(&self) -> usize {
+                [$(stringify!($field)),+].len()
+            }
+            fn lane(&self, index: usize) -> LogLane {
+                [$(LogLane::$lane(self.$field)),+][index]
+            }
+        }
+    };
+}
+
+/// A `bool` argument is the lane 0 or 1 (`{u}`).
+impl LogArg for bool {
+    fn lane_count(&self) -> usize {
+        1
+    }
+    fn lane(&self, _index: usize) -> LogLane {
+        LogLane::U(u32::from(*self))
+    }
+}
+
+log_arg_scalar!(u32, U);
+log_arg_scalar!(i32, I);
+log_arg_scalar!(f32, F);
+log_arg_vector!(crate::math::UVec2, U; x, y);
+log_arg_vector!(crate::math::UVec3, U; x, y, z);
+log_arg_vector!(crate::math::UVec4, U; x, y, z, w);
+log_arg_vector!(crate::math::IVec2, I; x, y);
+log_arg_vector!(crate::math::IVec4, I; x, y, z, w);
+log_arg_vector!(crate::math::Vec2, F; x, y);
+log_arg_vector!(crate::math::Vec3, F; x, y, z);
+log_arg_vector!(crate::math::Vec4, F; x, y, z, w);
+
+/// The types a `gpu_log!` hole of `N` words takes (support surface). The `#[gpu_module]` macro keeps a never-run call of
+/// [`__log_lanes`] beside each log in the host twin, so a hole and an argument of different widths do not compile. It is
+/// a trait bound, not a constant, so that `cargo check` sees the error too.
+#[doc(hidden)]
+pub trait LogLanes<const N: usize> {}
+
+macro_rules! log_lanes {
+    ($lanes:literal: $($ty:ty),+) => { $(impl LogLanes<$lanes> for $ty {})+ };
+}
+
+log_lanes!(1: u32, i32, f32, bool);
+log_lanes!(2: crate::math::UVec2, crate::math::IVec2, crate::math::Vec2);
+log_lanes!(3: crate::math::UVec3, crate::math::Vec3);
+log_lanes!(4: crate::math::UVec4, crate::math::IVec4, crate::math::Vec4);
+
+/// Never run: its call only asks the compiler whether `T` has `N` lanes (support surface).
+#[doc(hidden)]
+pub fn __log_lanes<const N: usize, T: LogLanes<N> + ?Sized>(_value: &T) {}
+
+/// The sink of a `gpu_log!` on the host: the macro's expansion calls it with the site and the arguments (by reference,
+/// each evaluated once, as `assert!` evaluates its condition). It does nothing in this slice; the twin's bounded sink is a
+/// later one (design note 2d). Support surface, not covered by the stability promise.
+#[doc(hidden)]
+pub fn __twin_log(
+    _file: &'static str,
+    _line: u32,
+    _column: u32,
+    _format: &str,
+    _arguments: &[&dyn LogArg],
+) {
+}
+
+/// `gpu_log!("cell {u} at {f2}", cell, position)`: a bounded `printf`-style log line from inside a `#[gpu_module]` kernel
+/// (provisional, D344).
+///
+/// The format is one string literal with the holes `{u} {i} {f} {x}` (one word each) and `{u2} {u3} {u4} {i2} {i4} {f2}
+/// {f3} {f4}` (a vector, that many words), `{{` and `}}` for braces, and at most four argument words in all. On the GPU,
+/// built with `GUST_DEBUG=1`, the line is recorded with the element that logged it and the host reads it after the
+/// dispatch; built without `GUST_DEBUG` the macro emits nothing to the shader. On the host it calls a sink that does
+/// nothing yet. A malformed format is GUST-E0775 and a `gpu_log!` outside a kernel body is GUST-E0776.
+#[macro_export]
+macro_rules! gpu_log {
+    ($format:literal $(, $argument:expr)* $(,)?) => {
+        $crate::debug::__twin_log(
+            ::core::file!(),
+            ::core::line!(),
+            ::core::column!(),
+            $format,
+            &[$(&$argument as &dyn $crate::debug::LogArg),*],
+        )
     };
 }
 
@@ -330,7 +827,226 @@ mod tests {
         assert_eq!(report.attempts, 20);
         assert_eq!(report.faults.len(), 16);
         assert_eq!(report.faults[0].element[0], 85);
-        assert!(report.to_string().contains("(4 more not recorded)"));
+        assert!(
+            report
+                .to_string()
+                .contains("GUST-R0005 faults dropped: 4 (capacity 16)")
+        );
+    }
+
+    #[test]
+    fn a_fault_counter_at_its_limit_says_at_least_in_the_dropped_line() {
+        let mut words = initial_words();
+        words[3] = COUNTER_LIMIT;
+        let text = decode("m::k", &INFO, &words).unwrap().to_string();
+        assert!(
+            text.contains(&format!(
+                "GUST-R0005 faults dropped: at least {} (capacity 16)",
+                u64::from(COUNTER_LIMIT) - u64::from(FAULT_CAPACITY)
+            )),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_plain_buffer_is_what_it_was_before_logs_existed() {
+        // Kill rule 1 of m14.g4log: a debug kernel without a log keeps its lease size and its header, word for word.
+        assert_eq!(BUFFER_WORDS, 136);
+        assert_eq!(initial_words().len(), 136);
+        assert_eq!(header(), [1, 16, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(initial_words()[..HEADER_WORDS], header());
+        assert!(
+            initial_words()[HEADER_WORDS..]
+                .iter()
+                .all(|word| *word == 0)
+        );
+        // A plain buffer decodes with no log region, whatever decoder is used.
+        let report = decode("m::k", &INFO, &initial_words()).unwrap();
+        assert!(!report.has_logs() && report.logs.is_empty() && report.log_attempts == 0);
+    }
+
+    const LOG_SITES: &[DebugLogSite] = &[
+        DebugLogSite::__new(0, "src/k.rs", 10, 5, "u {u} i {i} f {f} x {x}"),
+        DebugLogSite::__new(1, "src/k.rs", 11, 5, "p {f2} q {u2}"),
+        DebugLogSite::__new(2, "src/k.rs", 12, 5, "plain {{}}"),
+    ];
+
+    /// The initial log buffer with `records` written (site, element, four words each) and the cursor at `attempts`.
+    fn log_buffer(attempts: u32, records: &[[u32; 8]]) -> Vec<u32> {
+        let mut words = initial_words_with_logs();
+        words[4] = attempts;
+        let start = HEADER_WORDS + FAULT_CAPACITY as usize * FAULT_WORDS;
+        for (slot, record) in records.iter().enumerate() {
+            let at = start + slot * LOG_WORDS;
+            words[at..at + LOG_WORDS].copy_from_slice(record);
+        }
+        words
+    }
+
+    #[test]
+    fn the_log_buffer_has_its_own_size_and_header() {
+        assert_eq!(LOG_BUFFER_WORDS, 8 + 16 * 8 + 4096 * 8);
+        assert_eq!(LOG_BUFFER_WORDS, 32_904);
+        assert_eq!(initial_words_with_logs().len(), LOG_BUFFER_WORDS);
+        assert_eq!(header_with_logs(), [1, 16, 4096, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            initial_words_with_logs()[..HEADER_WORDS],
+            header_with_logs()
+        );
+        assert_eq!(LOG_WORDS, 8);
+        // The two headers differ only in word 2.
+        let (plain, logs) = (header(), header_with_logs());
+        for word in 0..HEADER_WORDS {
+            assert_eq!(plain[word] == logs[word], word != 2, "word {word}");
+        }
+        let report =
+            decode_with_logs("m::k", &INFO, LOG_SITES, &initial_words_with_logs()).unwrap();
+        assert!(report.is_clean() && !report.has_logs());
+        assert_eq!(report.to_string(), "m::k: no fault recorded");
+    }
+
+    #[test]
+    fn log_lines_print_each_letter_and_a_vector() {
+        let one = log_buffer(1, &[[0, 3, 0, 0, 7, (-3i32) as u32, 1.5f32.to_bits(), 255]]);
+        let report = decode_with_logs("m::k", &INFO, LOG_SITES, &one).unwrap();
+        assert_eq!(report.log_attempts, 1);
+        assert_eq!(report.logs[0].text(), "u 7 i -3 f 1.5 x 0xff");
+        assert_eq!(
+            report.logs[0].to_string(),
+            "src/k.rs:10:5: element (3, 0, 0): u 7 i -3 f 1.5 x 0xff"
+        );
+        assert!(report.is_clean() && report.has_logs());
+        assert_eq!(
+            report.to_string(),
+            "m::k: no fault recorded\n  src/k.rs:10:5: element (3, 0, 0): u 7 i -3 f 1.5 x 0xff"
+        );
+        let vectors = log_buffer(
+            2,
+            &[
+                [1, 0, 1, 0, 1.5f32.to_bits(), (-2.0f32).to_bits(), 4, 5],
+                [2, 0, 0, 0, 0, 0, 0, 0],
+            ],
+        );
+        let report = decode_with_logs("m::k", &INFO, LOG_SITES, &vectors).unwrap();
+        // Sorted by element: (0,0,0) before (0,1,0).
+        assert_eq!(report.logs[0].text(), "plain {}");
+        assert_eq!(report.logs[1].text(), "p (1.5, -2) q (4, 5)");
+    }
+
+    #[test]
+    fn log_lines_are_sorted_by_element_then_site_then_values() {
+        let records = [
+            [1, 2, 0, 0, 0, 0, 0, 0],
+            [0, 1, 0, 0, 9, 0, 0, 0],
+            [0, 1, 0, 0, 3, 0, 0, 0],
+            [2, 1, 0, 0, 0, 0, 0, 0],
+            [0, 0, 5, 0, 0, 0, 0, 0],
+            [0, 0, 0, 7, 0, 0, 0, 0],
+        ];
+        let report = decode_with_logs("m::k", &INFO, LOG_SITES, &log_buffer(6, &records)).unwrap();
+        let order: Vec<([u32; 3], u32, u32)> = report
+            .logs
+            .iter()
+            .map(|line| (line.element, line.site.id, line.words[0]))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ([0, 0, 7], 0, 0),
+                ([0, 5, 0], 0, 0),
+                ([1, 0, 0], 0, 3),
+                ([1, 0, 0], 0, 9),
+                ([1, 0, 0], 2, 0),
+                ([2, 0, 0], 1, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn log_lines_past_the_capacity_are_counted_and_named_in_r0004() {
+        // The cursor counted 5000 attempts; the buffer holds the first 4096 records.
+        let mut words = log_buffer(5000, &[]);
+        let start = HEADER_WORDS + FAULT_CAPACITY as usize * FAULT_WORDS;
+        for slot in 0..LOG_CAPACITY as usize {
+            words[start + slot * LOG_WORDS + 4] = slot as u32;
+        }
+        let report = decode_with_logs("m::k", &INFO, LOG_SITES, &words).unwrap();
+        assert_eq!(report.logs.len(), 4096);
+        assert_eq!(report.log_attempts, 5000);
+        let text = report.to_string();
+        assert!(
+            text.ends_with("\n  GUST-R0004 log lines dropped: 904 (capacity 4096)"),
+            "{}",
+            &text[text.len() - 80..]
+        );
+        // At the limit of the counter the number is a floor.
+        let limit = log_buffer(COUNTER_LIMIT, &[]);
+        let text = decode_with_logs("m::k", &INFO, LOG_SITES, &limit)
+            .unwrap()
+            .to_string();
+        assert!(
+            text.ends_with("GUST-R0004 log lines dropped: at least 2147479552 (capacity 4096)"),
+            "{}",
+            &text[text.len() - 80..]
+        );
+        // Exactly the capacity drops nothing.
+        let full = decode_with_logs("m::k", &INFO, LOG_SITES, &log_buffer(4096, &[])).unwrap();
+        assert!(!full.to_string().contains("R0004"));
+    }
+
+    #[test]
+    fn faults_and_logs_print_in_that_order_and_each_remainder_names_its_own_code() {
+        let mut words = log_buffer(2, &[[0, 4, 0, 0, 1, 0, 0, 0], [0, 5, 0, 0, 2, 0, 0, 0]]);
+        words[3] = 20;
+        let report = decode_with_logs("m::k", &INFO, LOG_SITES, &words).unwrap();
+        let text = report.to_string();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[0].starts_with("m::k: 20 assertion failure(s)"),
+            "{text}"
+        );
+        let fault_end = lines
+            .iter()
+            .position(|line| line.contains("R0005"))
+            .expect("the fault remainder");
+        assert!(lines[fault_end].contains("GUST-R0005 faults dropped: 4 (capacity 16)"));
+        assert!(
+            lines[fault_end + 1].contains("element (4, 0, 0): u 1"),
+            "{text}"
+        );
+        assert!(!text.contains("R0004"), "two lines in 4096 drop nothing");
+        assert!(!report.is_clean() && report.has_logs());
+    }
+
+    #[test]
+    fn a_bad_log_buffer_is_an_error_not_a_panic() {
+        // A record naming a log site the kernel does not have.
+        let words = log_buffer(1, &[[9, 0, 0, 0, 0, 0, 0, 0]]);
+        let error = decode_with_logs("m::k", &INFO, LOG_SITES, &words).unwrap_err();
+        assert!(error.contains("log site 9"), "{error}");
+        // Without a table the same buffer names no site it knows.
+        assert!(decode("m::k", &INFO, &log_buffer(1, &[[0; 8]])).is_err());
+        // A header that claims more log records than the buffer holds.
+        let short = &initial_words_with_logs()[..BUFFER_WORDS + 8];
+        let error = decode_with_logs("m::k", &INFO, LOG_SITES, short).unwrap_err();
+        assert!(error.contains("header claims"), "{error}");
+        let mut absurd = initial_words_with_logs();
+        absurd[2] = u32::MAX;
+        assert!(decode_with_logs("m::k", &INFO, LOG_SITES, &absurd).is_err());
+        // A kernel with log sites decoded from a buffer that has no log region (the plain buffer was leased by mistake).
+        let error = decode_with_logs("m::k", &INFO, LOG_SITES, &initial_words()).unwrap_err();
+        assert!(
+            error.contains("no log region but the kernel has 3 log sites"),
+            "{error}"
+        );
+        // A buffer with no log region whose log cursor counted anyway.
+        let mut counted = initial_words();
+        counted[4] = 2;
+        let error = decode("m::k", &INFO, &counted).unwrap_err();
+        assert!(
+            error.contains("no log region but its log cursor reads 2"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -472,5 +1188,229 @@ mod tests {
         assert!(text.contains("100u32"), "{text}");
         // The same input without the assert is no panic.
         assert_eq!(run(&failing, false)[5], 101);
+    }
+
+    // The log format grammar (m14.g4log, provisional, D344). The macro crate keeps its own copy of the parser and asserts
+    // this same table (`LOG_FORMAT_TABLE` in `gust-macros/src/slang/debug.rs`): change neither alone.
+    // `Some(summary)` is the parse (`T(text)` and `H(hole)`), `None` is a refused format.
+    const LOG_FORMAT_TABLE: &[(&str, Option<&str>)] = &[
+        ("", Some("")),
+        ("plain", Some("T(plain)")),
+        ("cell {u} at {f2}", Some("T(cell ),H(u),T( at ),H(f2)")),
+        ("{{}}", Some("T({})")),
+        ("a{{b}}c{x}", Some("T(a{b}c),H(x)")),
+        ("{u}{i}{f}{x}", Some("H(u),H(i),H(f),H(x)")),
+        ("{u2}{u3}{u4}", Some("H(u2),H(u3),H(u4)")),
+        ("{i2}{i4}", Some("H(i2),H(i4)")),
+        ("{f2}{f3}{f4}", Some("H(f2),H(f3),H(f4)")),
+        ("caf\u{e9} {u}", Some("T(caf\u{e9} ),H(u)")),
+        ("{}", None),
+        ("{0}", None),
+        ("{name}", None),
+        ("{u:x}", None),
+        ("{q}", None),
+        ("{x2}", None),
+        ("{i3}", None),
+        ("{u1}", None),
+        ("{f5}", None),
+        ("{U}", None),
+        ("{ u}", None),
+        ("{", None),
+        ("}", None),
+        ("{u", None),
+        ("{{{", None),
+        ("a}b", None),
+    ];
+
+    /// The summary of a parse, as the table spells it.
+    fn summary(pieces: &[LogPiece]) -> String {
+        pieces
+            .iter()
+            .map(|piece| match piece {
+                LogPiece::Text(text) => format!("T({text})"),
+                LogPiece::Hole(hole) => {
+                    let letter = match hole.kind {
+                        LogKind::Unsigned => "u",
+                        LogKind::Signed => "i",
+                        LogKind::Float => "f",
+                        LogKind::Hex => "x",
+                    };
+                    if hole.lanes == 1 {
+                        format!("H({letter})")
+                    } else {
+                        format!("H({letter}{})", hole.lanes)
+                    }
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    #[test]
+    fn the_log_format_table_parses_as_written() {
+        for (format, wanted) in LOG_FORMAT_TABLE {
+            let parsed = parse_log_format(format);
+            match wanted {
+                Some(wanted) => assert_eq!(
+                    summary(&parsed.unwrap_or_else(|error| panic!("{format:?}: {error}"))),
+                    *wanted,
+                    "{format:?}"
+                ),
+                None => assert!(parsed.is_err(), "{format:?} was accepted"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_bool_argument_is_one_unsigned_lane_and_every_type_has_its_width_for_the_twin_check() {
+        use crate::math::{IVec2, IVec4, UVec2, UVec3, UVec4, Vec2, Vec3, Vec4};
+        assert_eq!(true.lane(0), LogLane::U(1));
+        assert_eq!(false.lane(0), LogLane::U(0));
+        // The calls the `#[gpu_module]` macro keeps in the twin: each type at its own width compiles (a width that is not
+        // the type's is a trait-bound error, pinned by the `gpu-log-width` ui fixture).
+        __log_lanes::<1, _>(&1u32);
+        __log_lanes::<1, _>(&-1i32);
+        __log_lanes::<1, _>(&1.5f32);
+        __log_lanes::<1, _>(&true);
+        __log_lanes::<2, _>(&UVec2 { x: 1, y: 2 });
+        __log_lanes::<2, _>(&IVec2 { x: 1, y: 2 });
+        __log_lanes::<2, _>(&Vec2 { x: 1.0, y: 2.0 });
+        __log_lanes::<3, _>(&UVec3 { x: 1, y: 2, z: 3 });
+        __log_lanes::<3, _>(&Vec3 {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        });
+        __log_lanes::<4, _>(&UVec4 {
+            x: 1,
+            y: 2,
+            z: 3,
+            w: 4,
+        });
+        __log_lanes::<4, _>(&IVec4 {
+            x: 1,
+            y: 2,
+            z: 3,
+            w: 4,
+        });
+        __log_lanes::<4, _>(&Vec4 {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+            w: 4.0,
+        });
+    }
+
+    #[test]
+    fn a_signed_three_vector_is_refused_with_the_reason() {
+        let error = parse_log_format("{i3}").unwrap_err();
+        assert!(error.contains("IVec3"), "{error}");
+    }
+
+    #[test]
+    fn the_words_of_a_format_are_the_sum_of_its_holes() {
+        let words = |format: &str| log_words(&parse_log_format(format).unwrap());
+        assert_eq!(words("no holes {{}}"), 0);
+        assert_eq!(words("{u} {i} {f} {x}"), 4);
+        assert_eq!(words("{u2}{f2}"), 4);
+        assert_eq!(words("{u4}{u}"), 5);
+        assert!(words("{u4}{u}") > LOG_ARGUMENT_WORDS);
+    }
+
+    #[test]
+    fn every_log_argument_type_reports_its_lanes() {
+        use crate::math::{IVec2, IVec4, UVec2, UVec3, UVec4, Vec2, Vec3, Vec4};
+        let lanes = |value: &dyn LogArg| -> Vec<LogLane> {
+            (0..value.lane_count())
+                .map(|lane| value.lane(lane))
+                .collect()
+        };
+        assert_eq!(lanes(&7u32), [LogLane::U(7)]);
+        assert_eq!(lanes(&-3i32), [LogLane::I(-3)]);
+        assert_eq!(lanes(&1.5f32), [LogLane::F(1.5)]);
+        assert_eq!(lanes(&UVec2 { x: 1, y: 2 }), [LogLane::U(1), LogLane::U(2)]);
+        assert_eq!(lanes(&UVec3 { x: 1, y: 2, z: 3 }).len(), 3);
+        assert_eq!(
+            lanes(&UVec4 {
+                x: 1,
+                y: 2,
+                z: 3,
+                w: 4
+            })[3],
+            LogLane::U(4)
+        );
+        assert_eq!(lanes(&IVec2 { x: -1, y: 2 })[0], LogLane::I(-1));
+        assert_eq!(
+            lanes(&IVec4 {
+                x: 1,
+                y: 2,
+                z: 3,
+                w: -4
+            })[3],
+            LogLane::I(-4)
+        );
+        assert_eq!(lanes(&Vec2 { x: 0.5, y: 1.5 })[1], LogLane::F(1.5));
+        assert_eq!(
+            lanes(&Vec3 {
+                x: 0.5,
+                y: 1.5,
+                z: 2.5
+            })
+            .len(),
+            3
+        );
+        assert_eq!(
+            lanes(&Vec4 {
+                x: 0.0,
+                y: 1.0,
+                z: 2.0,
+                w: 3.0
+            })
+            .len(),
+            4
+        );
+    }
+
+    #[test]
+    fn the_log_macro_compiles_in_each_shape_and_does_nothing_on_the_host() {
+        let (cell, position) = (3u32, crate::math::Vec2 { x: 1.0, y: 2.0 });
+        crate::gpu_log!("plain");
+        crate::gpu_log!("{u}", cell);
+        crate::gpu_log!("cell {u} at {f2}", cell, position,);
+        crate::gpu_log!("{u} {i} {f} {x}", 1u32, -2i32, 0.5f32, cell + 1);
+        let site = DebugLogSite::__new(0, "src/k.rs", 3, 5, "{u}");
+        assert_eq!(
+            (site.id, site.line, site.column, site.format),
+            (0, 3, 5, "{u}")
+        );
+    }
+
+    // The twin of a logging kernel is the kernel without the log in this slice: `__twin_log` is a no-op (the bounded
+    // sink is design note step 2d).
+    #[gust::gpu_module]
+    mod logging {
+        /// Copies `input + 1` to `out`, logging each input.
+        #[kernel(workgroup_size(1, 1, 1))]
+        pub fn log_copy(
+            id: SV_DispatchThreadID,
+            input: StructuredBuffer<uint>,
+            mut out: RWStructuredBuffer<uint>,
+        ) {
+            let i = id.x;
+            gpu_log!("input {u} at {u}", input[i], i);
+            out[i] = input[i] + 1u32;
+        }
+    }
+
+    #[test]
+    fn the_twin_of_a_logging_kernel_is_the_kernel_without_the_log() {
+        use crate::cpu::CpuDevice;
+        let cpu = CpuDevice::new();
+        let values: Vec<u32> = (0..8).collect();
+        let input = cpu.buffer(&values);
+        let out = cpu.buffer(&vec![0u32; values.len()]);
+        logging::log_copy::dispatch(&cpu, values.len() as u32, &input, &out).unwrap();
+        let expected: Vec<u32> = values.iter().map(|value| value + 1).collect();
+        assert_eq!(out.read(), expected);
     }
 }

@@ -1,10 +1,12 @@
-//! The lowering of `gpu_assert!` (slice m14.g3a1, D240).
+//! The lowering of `gpu_assert!` (slice m14.g3a1, D240) and of `gpu_log!` (slice m14.g4log, D344).
 //!
-//! The switch is `GUST_DEBUG=1`, read at expansion. With it off a `gpu_assert!` statement emits nothing, so the Slang
-//! of a kernel is the Slang of the same kernel without the assert. With it on, a kernel that has at least one assert
-//! declares one more buffer, `__gust_debug`, after its own bindings, and a helper that records a failed assert in it.
-//! Each assert lowers to a closed `if` that calls the helper with its site number and the dispatch-thread id, and the
-//! invocation carries on (record, then run unchanged).
+//! The switch is `GUST_DEBUG=1`, read at expansion. With it off a `gpu_assert!` or `gpu_log!` statement emits nothing, so
+//! the Slang of a kernel is the Slang of the same kernel without it. With it on, a kernel that has at least one assert
+//! or log declares one more buffer, `__gust_debug`, after its own bindings, and a helper that records a failed assert in
+//! it. Each assert lowers to a closed `if` that calls the helper with its site number and the dispatch-thread id, and the
+//! invocation carries on (record, then run unchanged). Each log lowers to one call of a second helper,
+//! `__gust_debug_log`, with its site number (numbered apart from the fault sites), the dispatch-thread id and four
+//! argument words converted by the holes of its format; the helper exists only in a kernel that has a log.
 
 use std::{cell::RefCell, fmt::Write as _};
 
@@ -20,6 +22,229 @@ pub(crate) const DEBUG_BUFFER: &str = "__gust_debug";
 const FAULT_HELPER: &str = "__gust_debug_fault";
 /// The Slang helper that records a fault of any kind (m14.g3fault): site, kind, element and two argument words.
 const RECORD_HELPER: &str = "__gust_debug_record";
+/// The Slang helper that records one `gpu_log!` line (m14.g4log): site, element and four argument words.
+const LOG_HELPER: &str = "__gust_debug_log";
+/// The most argument words one `gpu_log!` line carries (`gust::debug::LOG_ARGUMENT_WORDS`).
+pub(crate) const LOG_ARGUMENT_WORDS: usize = 4;
+
+/// One `gpu_log!` site of a debug kernel: where it is written and its format string, in a table of its own numbered from 0
+/// in the order the emitter meets the logs (m14.g4log). The file is the module's, added by the expander.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogSite {
+    /// Counted from 1.
+    pub line: u32,
+    /// Counted from 1.
+    pub column: u32,
+    /// The format string as written (the literal's value).
+    pub format: String,
+}
+
+/// What a `{..}` hole of a `gpu_log!` format converts its argument to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LogKind {
+    /// `{u}`.
+    Unsigned,
+    /// `{i}`.
+    Signed,
+    /// `{f}`.
+    Float,
+    /// `{x}`.
+    Hex,
+}
+
+/// One hole of a format: its conversion and its width in words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LogHole {
+    pub(crate) kind: LogKind,
+    pub(crate) lanes: u8,
+}
+
+/// A piece of a parsed format.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LogPiece {
+    /// Literal text, `{{` and `}}` already folded.
+    Text(String),
+    /// A hole.
+    Hole(LogHole),
+}
+
+/// Parses a `gpu_log!` format: text with `{{` and `}}`, and the holes `{u} {i} {f} {x}` (one word) and `{u2} {u3} {u4}
+/// {i2} {i4} {f2} {f3} {f4}` (that many words). This is a copy of `gust::debug::parse_log_format`, which this crate cannot
+/// call (gust depends on it); both are asserted against one table of formats (`LOG_FORMAT_TABLE` in the tests of each), so
+/// change neither alone.
+pub(crate) fn parse_log_format(format: &str) -> Result<Vec<LogPiece>, String> {
+    let bytes = format.as_bytes();
+    let mut pieces = Vec::new();
+    let mut text = String::new();
+    let (mut i, mut start) = (0, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' | b'}' if bytes.get(i + 1) == Some(&bytes[i]) => {
+                text.push_str(&format[start..=i]);
+                i += 2;
+                start = i;
+            }
+            b'{' => {
+                text.push_str(&format[start..i]);
+                let Some(length) = format[i + 1..].find('}') else {
+                    return Err("a `{` that is never closed: write `{{` for a brace".to_owned());
+                };
+                let hole = parse_log_hole(&format[i + 1..i + 1 + length])?;
+                if !text.is_empty() {
+                    pieces.push(LogPiece::Text(std::mem::take(&mut text)));
+                }
+                pieces.push(LogPiece::Hole(hole));
+                i += length + 2;
+                start = i;
+            }
+            b'}' => return Err("a lone `}`: write `}}` for a brace".to_owned()),
+            _ => i += 1,
+        }
+    }
+    text.push_str(&format[start..]);
+    if !text.is_empty() {
+        pieces.push(LogPiece::Text(text));
+    }
+    Ok(pieces)
+}
+
+fn parse_log_hole(code: &str) -> Result<LogHole, String> {
+    let kind = match code.as_bytes().first() {
+        Some(b'u') => LogKind::Unsigned,
+        Some(b'i') => LogKind::Signed,
+        Some(b'f') => LogKind::Float,
+        Some(b'x') => LogKind::Hex,
+        _ => {
+            return Err(format!(
+                "`{{{code}}}` is not a log placeholder: use u, i, f or x, with a width of 2 to 4 for a vector (`{{f3}}`)"
+            ));
+        }
+    };
+    let lanes = match &code[1..] {
+        "" => 1,
+        "2" => 2,
+        "3" => 3,
+        "4" => 4,
+        _ => {
+            return Err(format!(
+                "`{{{code}}}` is not a log placeholder: the width is 2, 3 or 4, and nothing else follows the letter"
+            ));
+        }
+    };
+    if kind == LogKind::Hex && lanes != 1 {
+        return Err(format!(
+            "`{{{code}}}`: `x` takes one word (`{{x}}`), not a vector"
+        ));
+    }
+    if kind == LogKind::Signed && lanes == 3 {
+        return Err(
+            "`{i3}`: there is no three-word signed vector type yet (`gust::math` has no `IVec3`)"
+                .to_owned(),
+        );
+    }
+    Ok(LogHole { kind, lanes })
+}
+
+/// A `gpu_log!` that parsed: its format, the pieces of the format and its arguments, in order.
+pub(crate) struct LogCall {
+    pub(crate) format: syn::LitStr,
+    pub(crate) pieces: Vec<LogPiece>,
+    pub(crate) arguments: Vec<syn::Expr>,
+}
+
+impl LogCall {
+    /// The holes of the format, in order.
+    pub(crate) fn holes(&self) -> impl Iterator<Item = LogHole> + '_ {
+        self.pieces.iter().filter_map(|piece| match piece {
+            LogPiece::Hole(hole) => Some(*hole),
+            LogPiece::Text(_) => None,
+        })
+    }
+}
+
+/// Whether `mac` is a `gpu_log!`, written bare or by a path ending in its name (`gust::gpu_log!`).
+pub(crate) fn is_log(mac: &syn::Macro) -> bool {
+    mac.path
+        .segments
+        .last()
+        .is_some_and(|segment| segment.ident == "gpu_log")
+}
+
+/// The format and the arguments of a `gpu_log!`, or GUST-E0775: one string literal, then one expression per hole, at most
+/// [`LOG_ARGUMENT_WORDS`] words in all. The arguments' own rules (a barrier call, an escaping jump) are the validator's.
+pub(crate) fn parse_log(mac: &syn::Macro) -> syn::Result<LogCall> {
+    fn form(span: impl quote::ToTokens, message: impl std::fmt::Display) -> syn::Error {
+        diagnostics::error(Code::GpuLogForm, span, message)
+    }
+    let items = mac
+        .parse_body_with(syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated)
+        .map_err(|error| {
+            form(
+                mac,
+                format!(
+                    "`gpu_log!` takes a format string and then its arguments, separated by commas: \
+                     `gpu_log!(\"cell {{u}}\", cell);` ({error})"
+                ),
+            )
+        })?;
+    let mut items = items.into_iter();
+    let Some(first) = items.next() else {
+        return Err(form(
+            mac,
+            "`gpu_log!` needs a format string: `gpu_log!(\"cell {u}\", cell);`".to_owned(),
+        ));
+    };
+    let mut literal = &first;
+    while let syn::Expr::Group(group) = literal {
+        literal = &group.expr;
+    }
+    let syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(format),
+        ..
+    }) = literal
+    else {
+        return Err(form(
+            &first,
+            "the format of `gpu_log!` is one string literal, read at compile time: a name, `concat!` or any other \
+             expression is not"
+                .to_owned(),
+        ));
+    };
+    let format = format.clone();
+    let pieces = parse_log_format(&format.value()).map_err(|reason| {
+        form(
+            &format,
+            format!("the format of `gpu_log!` is not valid: {reason}"),
+        )
+    })?;
+    let call = LogCall {
+        format,
+        pieces,
+        arguments: items.collect(),
+    };
+    let words: usize = call.holes().map(|hole| usize::from(hole.lanes)).sum();
+    if words > LOG_ARGUMENT_WORDS {
+        return Err(form(
+            &call.format,
+            format!(
+                "a `gpu_log!` line carries at most {LOG_ARGUMENT_WORDS} argument words and this format takes {words}: \
+                 split it into two logs"
+            ),
+        ));
+    }
+    let holes = call.holes().count();
+    if holes != call.arguments.len() {
+        return Err(form(
+            mac,
+            format!(
+                "the format of `gpu_log!` has {holes} placeholder(s) and the call has {} argument(s): one argument for \
+                 each placeholder",
+                call.arguments.len()
+            ),
+        ));
+    }
+    Ok(call)
+}
 
 /// What a site of a debug kernel checks (m14.g3fault). The record's word 4 carries the kind (`gust::debug::FaultKind`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,6 +430,7 @@ struct Scope {
     automatic: bool,
     paused: usize,
     sites: Vec<AssertSite>,
+    log_sites: Vec<LogSite>,
 }
 
 /// Open while a debug kernel's statements are emitted.
@@ -219,16 +445,17 @@ impl DebugScope {
                 automatic,
                 paused: 0,
                 sites: Vec::new(),
+                log_sites: Vec::new(),
             });
         });
         Self
     }
 
-    /// The sites found, closing the scope.
-    pub(super) fn finish(self) -> Vec<AssertSite> {
+    /// The fault sites and the log sites found, closing the scope.
+    pub(super) fn finish(self) -> (Vec<AssertSite>, Vec<LogSite>) {
         SCOPE
             .with(|scope| scope.borrow_mut().take())
-            .map(|scope| scope.sites)
+            .map(|scope| (scope.sites, scope.log_sites))
             .unwrap_or_default()
     }
 }
@@ -246,6 +473,22 @@ pub(super) fn count_asserts(block: &syn::Block) -> usize {
     impl<'ast> Visit<'ast> for Count {
         fn visit_stmt_macro(&mut self, item: &'ast syn::StmtMacro) {
             if is_assert(&item.mac) {
+                self.0 += 1;
+            }
+        }
+    }
+    let mut count = Count::default();
+    count.visit_block(block);
+    count.0
+}
+
+/// The number of `gpu_log!` statements in `block`.
+pub(super) fn count_logs(block: &syn::Block) -> usize {
+    #[derive(Default)]
+    struct Count(usize);
+    impl<'ast> Visit<'ast> for Count {
+        fn visit_stmt_macro(&mut self, item: &'ast syn::StmtMacro) {
+            if is_log(&item.mac) {
                 self.0 += 1;
             }
         }
@@ -297,6 +540,17 @@ pub(super) fn count_checks(block: &syn::Block, resources: &[String]) -> usize {
         resources: &'a [String],
     }
     impl<'ast> Visit<'ast> for Count<'_> {
+        /// The arguments of a `gpu_log!` are kernel expressions the emitter checks, so they count (m14.g4log). The
+        /// condition of a `gpu_assert!` stays unvisited, as before.
+        fn visit_stmt_macro(&mut self, item: &'ast syn::StmtMacro) {
+            if is_log(&item.mac)
+                && let Ok(call) = parse_log(&item.mac)
+            {
+                for argument in &call.arguments {
+                    self.visit_expr(argument);
+                }
+            }
+        }
         fn visit_expr_index(&mut self, item: &'ast syn::ExprIndex) {
             if base_resource(&item.expr).is_some_and(|name| self.resources.contains(&name)) {
                 self.found += 1;
@@ -436,7 +690,11 @@ pub(super) fn without_checks<T>(emit: impl FnOnce() -> T) -> T {
 /// Every access is atomic. The cursor counts attempts and stops at 2^31, so it never wraps; a record is written only
 /// when its slot is inside the capacity the host put in word 1 of the header. Word 4 of a record is its kind (0 assert,
 /// 1 index, 2 zero divisor), words 5 and 6 the index and the length of an index fault.
-pub(super) fn declarations(binding: u32) -> String {
+///
+/// With `with_logs` the text ends with the helper of `gpu_log!` (m14.g4log): its own cursor (word 4), its own capacity
+/// (word 2, written by the host, 0 meaning no log region) and its records after the fault records, 8 words each: site,
+/// element, four argument words. Without it the text is what it was before logs existed, byte for byte.
+pub(crate) fn declarations(binding: u32, with_logs: bool) -> String {
     let mut text = String::new();
     writeln!(
         text,
@@ -512,7 +770,110 @@ pub(super) fn declarations(binding: u32) -> String {
         .unwrap();
     }
     writeln!(text).unwrap();
+    if with_logs {
+        writeln!(
+            text,
+            "void {LOG_HELPER}(uint site, uint3 element, uint4 words)"
+        )
+        .unwrap();
+        writeln!(text, "{{").unwrap();
+        writeln!(text, "    if ({DEBUG_BUFFER}[4].load() >= 2147483648u)").unwrap();
+        writeln!(text, "    {{").unwrap();
+        writeln!(text, "        return;").unwrap();
+        writeln!(text, "    }}").unwrap();
+        writeln!(text, "    uint slot = {DEBUG_BUFFER}[4].add(1u);").unwrap();
+        writeln!(text, "    if (slot < {DEBUG_BUFFER}[2].load())").unwrap();
+        writeln!(text, "    {{").unwrap();
+        writeln!(
+            text,
+            "        uint at = 8u + {DEBUG_BUFFER}[1].load() * 8u + slot * 8u;"
+        )
+        .unwrap();
+        writeln!(text, "        {DEBUG_BUFFER}[at].store(site);").unwrap();
+        for (offset, word) in [
+            (1, "element.x"),
+            (2, "element.y"),
+            (3, "element.z"),
+            (4, "words.x"),
+            (5, "words.y"),
+            (6, "words.z"),
+            (7, "words.w"),
+        ] {
+            writeln!(
+                text,
+                "        {DEBUG_BUFFER}[at + {offset}u].store({word});"
+            )
+            .unwrap();
+        }
+        writeln!(text, "    }}").unwrap();
+        writeln!(text, "}}").unwrap();
+        writeln!(text).unwrap();
+    }
     text
+}
+
+/// The Slang of one argument word group of a `gpu_log!`: the value converted by the hole's letter, as `uint`, `uint2`, ...
+/// (a `{i}` or `{f}` keeps its bits through `asuint`).
+fn log_conversion(hole: LogHole, argument: &str) -> String {
+    let width = |base: &str| {
+        if hole.lanes == 1 {
+            base.to_owned()
+        } else {
+            format!("{base}{}", hole.lanes)
+        }
+    };
+    match hole.kind {
+        LogKind::Unsigned | LogKind::Hex => format!("{}({argument})", width("uint")),
+        LogKind::Signed => format!("asuint({}({argument}))", width("int")),
+        LogKind::Float => format!("asuint({}({argument}))", width("float")),
+    }
+}
+
+/// Emits one `gpu_log!` statement: nothing when no debug scope is open (the switch is off), else one call of the log helper
+/// with the site number, the dispatch-thread id and the four argument words (the converted arguments in order, then `0u`
+/// for the rest). The arguments are ordinary kernel expressions, emitted once, in order; the log's site is numbered after
+/// the sites its arguments have.
+pub(super) fn emit_log(
+    output: &mut String,
+    _table: &mut LineTable,
+    item: &syn::StmtMacro,
+    indent: usize,
+) -> syn::Result<()> {
+    let call = parse_log(&item.mac)?;
+    if !SCOPE.with(|scope| scope.borrow().is_some()) {
+        return Ok(());
+    }
+    let mut words = Vec::new();
+    for (hole, argument) in call.holes().zip(&call.arguments) {
+        let text = emit_expression(argument)?;
+        words.push(log_conversion(hole, &text));
+    }
+    let used: usize = call.holes().map(|hole| usize::from(hole.lanes)).sum();
+    words.extend((used..LOG_ARGUMENT_WORDS).map(|_| "0u".to_owned()));
+    let start = item.span().start();
+    let (id, invocation) = SCOPE.with(|scope| {
+        let mut scope = scope.borrow_mut();
+        let scope = scope.as_mut().expect("checked open above");
+        scope.log_sites.push(LogSite {
+            line: start.line as u32,
+            column: start.column as u32 + 1,
+            format: call.format.value(),
+        });
+        (scope.log_sites.len() - 1, scope.invocation.clone())
+    });
+    let padding = "    ".repeat(indent);
+    writeln!(
+        output,
+        "{padding}{LOG_HELPER}({id}u, {invocation}, uint4({}));",
+        words.join(", ")
+    )
+    .unwrap();
+    Ok(())
+}
+
+/// Whether `statement` is a `gpu_log!`.
+pub(super) fn is_log_stmt(statement: &syn::Stmt) -> bool {
+    matches!(statement, syn::Stmt::Macro(item) if is_log(&item.mac))
 }
 
 /// Emits one `gpu_assert!` statement: nothing when no debug scope is open (the switch is off), else the closed `if`.

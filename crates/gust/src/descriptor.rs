@@ -161,6 +161,11 @@ pub struct KernelDescriptor {
     /// other kernel and for every descriptor built by hand ([`KernelDescriptor::new`]). The derived
     /// `PartialEq`/`Eq` compare it.
     pub debug: Option<&'static crate::debug::DebugInfo>,
+    /// The `gpu_log!` sites of this kernel (m14.g4log, provisional, D344), indexed by their `id`
+    /// ([`DebugLogSite`](crate::debug::DebugLogSite)): empty unless the kernel was built with `GUST_DEBUG=1` and has a `gpu_log!`, in which
+    /// case [`debug`](Self::debug) is `Some` as well. Empty for every descriptor built by hand. The derived
+    /// `PartialEq`/`Eq` compare it.
+    pub debug_logs: &'static [crate::debug::DebugLogSite],
     /// The line table of a body whose Slang came from more than one Rust file (provisional, D344), or
     /// [`SourceFiles::NONE`]. Read it with [`source_files`](Self::source_files). The derived `PartialEq`/`Eq` compare it.
     pub(crate) source_files: SourceFiles,
@@ -643,6 +648,7 @@ impl KernelDescriptor {
             target: Target::Gpu,
             split: None,
             debug: None,
+            debug_logs: &[],
             source_files: SourceFiles::NONE,
         }
     }
@@ -756,6 +762,16 @@ impl KernelDescriptor {
         self
     }
 
+    /// The descriptor with `debug_logs` as its [`debug_logs`](Self::debug_logs). For the `#[gpu_module]` macro and tests.
+    #[doc(hidden)]
+    pub const fn with_debug_logs(
+        mut self,
+        debug_logs: &'static [crate::debug::DebugLogSite],
+    ) -> Self {
+        self.debug_logs = debug_logs;
+        self
+    }
+
     /// The parameter descriptor of the hidden debug buffer of a kernel built with `GUST_DEBUG=1`, at `binding` of group
     /// 0. The `#[gpu_module]` macro calls this; support surface, not covered by the stability promise.
     #[doc(hidden)]
@@ -822,6 +838,7 @@ impl KernelDescriptor {
             target,
             split,
             debug: None,
+            debug_logs: &[],
             source_files: SourceFiles::NONE,
         }
     }
@@ -1124,6 +1141,36 @@ mod tests {
         };
         assert_eq!(from_macro, chained);
         assert_ne!(chained, BASE);
+    }
+
+    #[test]
+    fn the_log_sites_default_to_none_and_a_builder_sets_them_and_equality_sees_them() {
+        use crate::debug::DebugLogSite;
+        const SITES: &[DebugLogSite] = &[DebugLogSite::__new(0, "src/k.rs", 4, 9, "cell {u}")];
+        const BASE: KernelDescriptor =
+            KernelDescriptor::new("m", "k", "gpu_m_k", [1, 1, 1], &[], "s");
+        const LOGGING: KernelDescriptor = BASE.with_debug_logs(SITES);
+        assert!(BASE.debug_logs.is_empty());
+        assert_eq!(LOGGING.debug_logs, SITES);
+        assert_ne!(BASE, LOGGING);
+        // The macro's constructor leaves them empty: the expansion sets them with `with_debug_logs` after it.
+        let built = KernelDescriptor::__gust_descriptor(
+            "m",
+            "k",
+            "gpu_m_k",
+            Shape::Grid,
+            &[Shape::Grid],
+            [1, 1, 1],
+            &[],
+            "s",
+            SourceOrigin::UNKNOWN,
+            &[],
+            "",
+            &[],
+            Target::Gpu,
+            None,
+        );
+        assert!(built.debug_logs.is_empty());
     }
 
     #[test]

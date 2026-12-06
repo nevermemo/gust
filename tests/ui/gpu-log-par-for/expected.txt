@@ -1,0 +1,6 @@
+# Keys matched against the one error of `cargo check --message-format json` (see task-form/expected.txt). A macro
+# error is a `compile_error!` and has no rustc code, so `code: none`; the line is the log.
+code: none
+file: gpu-log-par-for/src/main.rs
+line: 10
+message: [GUST-E0776] `gpu_log!` stands in the body of a `#[kernel]` function

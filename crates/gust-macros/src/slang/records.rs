@@ -24,6 +24,9 @@ pub struct EmittedKernel {
     /// The `gpu_assert!` sites of a kernel emitted with `GUST_DEBUG=1`, indexed by the number the shader reports; empty
     /// otherwise.
     pub sites: Vec<super::debug::AssertSite>,
+    /// The `gpu_log!` sites of a kernel emitted with `GUST_DEBUG=1`, a table of its own, indexed by the number the shader
+    /// reports (m14.g4log); empty otherwise.
+    pub log_sites: Vec<super::debug::LogSite>,
 }
 
 /// Records which Rust line each emitted statement, helper and struct came from.

@@ -25,10 +25,14 @@ pub(super) fn emit_statements(
     return_tail: bool,
 ) -> syn::Result<()> {
     // A `gpu_assert!` with the debug switch off is not there at all (m14.g3a1): no text, no record, and the statements
-    // around it keep the indices and the tail they would have without it.
+    // around it keep the indices and the tail they would have without it. A `gpu_log!` is the same (m14.g4log).
     let kept: Vec<&syn::Stmt> = statements
         .iter()
-        .filter(|statement| super::debug::scope_open() || !super::debug::is_assert_stmt(statement))
+        .filter(|statement| {
+            super::debug::scope_open()
+                || !(super::debug::is_assert_stmt(statement)
+                    || super::debug::is_log_stmt(statement))
+        })
         .collect();
     for (index, statement) in kept.iter().copied().enumerate() {
         // A closure binding emits nothing: its body was hoisted before the owner, and a call names the hoisted function.
@@ -331,6 +335,10 @@ fn emit_statement(
         // `gpu_assert!` (m14.g3a1): a closed `if` under `GUST_DEBUG=1`, nothing otherwise.
         syn::Stmt::Macro(item) if super::debug::is_assert(&item.mac) => {
             super::debug::emit_assert(output, table, item, indent)?;
+        }
+        // `gpu_log!` (m14.g4log): a call of the log helper under `GUST_DEBUG=1`, nothing otherwise.
+        syn::Stmt::Macro(item) if super::debug::is_log(&item.mac) => {
+            super::debug::emit_log(output, table, item, indent)?;
         }
         syn::Stmt::Macro(item) => {
             return Err(diagnostics::error(

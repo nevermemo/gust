@@ -279,7 +279,9 @@ fn more_failures_than_the_buffer_holds_are_counted_and_the_rest_not_recorded() {
     assert_eq!(elements.len(), 16, "sixteen distinct elements are recorded");
     assert!(elements.iter().all(|element| *element < 40));
     assert!(
-        report.to_string().contains("(24 more not recorded)"),
+        report
+            .to_string()
+            .contains("GUST-R0005 faults dropped: 24 (capacity 16)"),
         "{report}"
     );
 }
@@ -1957,7 +1959,9 @@ fn more_index_faults_than_the_buffer_holds_are_counted() {
     assert_eq!(report.attempts, 64);
     assert_eq!(report.faults.len(), gust::debug::FAULT_CAPACITY as usize);
     assert!(
-        report.to_string().contains("(48 more not recorded)"),
+        report
+            .to_string()
+            .contains("GUST-R0005 faults dropped: 48 (capacity 16)"),
         "{report}"
     );
 }

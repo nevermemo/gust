@@ -108,6 +108,10 @@ mod closures_tests;
 mod gpu_assert_tests;
 
 #[cfg(test)]
+#[path = "tests/gpu_log.rs"]
+mod gpu_log_tests;
+
+#[cfg(test)]
 #[path = "tests/differentiable.rs"]
 mod differentiable_tests;
 

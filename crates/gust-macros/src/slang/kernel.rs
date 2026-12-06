@@ -73,7 +73,11 @@ pub(crate) fn emit_kernel_files(
     // The one source of "is a debug kernel" is the sites the emission found (m14.g3fault, fix round gf_h): a kernel that
     // took the debug buffer for automatic checks and found none is emitted again as a plain kernel, so it never
     // declares a buffer with no site (which would also move the split variant's launch-base binding).
-    if emitted.sites.is_empty() && emitted.source.contains(super::debug::DEBUG_BUFFER) {
+    // A log site is a site too (m14.g4log): a kernel with only a `gpu_log!` has no fault site and keeps its buffer.
+    if emitted.sites.is_empty()
+        && emitted.log_sites.is_empty()
+        && emitted.source.contains(super::debug::DEBUG_BUFFER)
+    {
         return emit_kernel_with(stage, module, kernel, options, shared, false);
     }
     Ok(emitted)
@@ -451,22 +455,32 @@ fn emit_kernel_with(
     // A pixel kernel is not instrumented (fix round gf_h, coordinator ruling D2): it has no debug buffer, so under the
     // switch it builds as it does without it.
     let asserts = super::debug::count_asserts(&kernel.block);
+    let logs = super::debug::count_logs(&kernel.block);
     let is_compute = stage.slang_stage() == "compute";
     let automatic_wanted =
         automatic_allowed && is_compute && !super::debug::debug_off(&kernel.attrs);
     let automatic = automatic_wanted && super::debug::count_checks(&kernel.block, &resources) > 0;
-    let debug_scope = if (asserts > 0 || automatic) && super::debug::switch_on() {
+    let debug_scope = if (asserts > 0 || logs > 0 || automatic) && super::debug::switch_on() {
         if !is_compute {
-            return Err(diagnostics::error(
-                Code::GpuAssertPlace,
-                &kernel.sig,
-                "`gpu_assert!` is available in a `grid` kernel only: a pixel kernel has no debug buffer",
-            ));
+            // Defence only: the validator already refuses a pixel kernel's `gpu_log!` (E0723).
+            return Err(if asserts > 0 || logs == 0 {
+                diagnostics::error(
+                    Code::GpuAssertPlace,
+                    &kernel.sig,
+                    "`gpu_assert!` is available in a `grid` kernel only: a pixel kernel has no debug buffer",
+                )
+            } else {
+                diagnostics::error(
+                    Code::GpuLogPlace,
+                    &kernel.sig,
+                    "`gpu_log!` is available in a `grid` kernel only: a pixel kernel has no debug buffer",
+                )
+            });
         }
         let max_storage_buffers = crate::validate::limits::max_storage_buffers();
         if resources.len() >= max_storage_buffers {
-            let advice = if asserts > 0 {
-                "remove a buffer or build without `GUST_DEBUG`"
+            let advice = if asserts > 0 || logs > 0 {
+                "remove a buffer, remove the `gpu_assert!` or `gpu_log!`, or build without `GUST_DEBUG`"
             } else {
                 "add `debug = \"off\"` to this kernel's `#[kernel(..)]` (it then has no automatic checks), remove a \
                  buffer, or build without `GUST_DEBUG`"
@@ -475,14 +489,14 @@ fn emit_kernel_with(
                 Code::DebugBindingBudget,
                 &kernel.sig,
                 format!(
-                    "`GUST_DEBUG=1` adds one storage buffer to a kernel with a `gpu_assert!` or an index or divisor to \
-                     check, and this kernel already has {} of the {max_storage_buffers} that \
+                    "`GUST_DEBUG=1` adds one storage buffer to a kernel with a `gpu_assert!` or a `gpu_log!` or an index or \
+                     divisor to check, and this kernel already has {} of the {max_storage_buffers} that \
                      `max_storage_buffers_per_shader_stage` allows: {advice}",
                     resources.len()
                 ),
             ));
         }
-        output.push_str(&super::debug::declarations(facts.next_binding));
+        output.push_str(&super::debug::declarations(facts.next_binding, logs > 0));
         facts.next_binding += 1;
         Some(super::debug::DebugScope::enter(
             facts.invocation,
@@ -532,7 +546,7 @@ fn emit_kernel_with(
     let _arrays = ArrayScope::enter(kernel_arrays);
     let _closures = ClosureScope::enter(&kernel.block);
     emit_statements(&mut output, &mut table, &kernel.block.stmts, 1, false)?;
-    let sites = debug_scope
+    let (sites, log_sites) = debug_scope
         .map(super::debug::DebugScope::finish)
         .unwrap_or_default();
     output.push_str(&stage.epilogue(&facts));
@@ -563,6 +577,7 @@ fn emit_kernel_with(
         lines: records,
         files,
         sites,
+        log_sites,
     })
 }
 

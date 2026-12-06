@@ -1307,3 +1307,72 @@ fn every_instance_of_a_generic_kernel_with_debug_off_is_a_plain_kernel_under_the
         assert!(text.contains("__gust_debug"), "{name}:\n{text}");
     }
 }
+
+#[test]
+fn a_gpu_log_error_in_a_generic_kernel_names_the_instances_and_a_hand_written_kernel_does_not() {
+    // GUST-E0776 (a closure) and GUST-E0775 (a hole short of its argument) are judged by the validator, with the switch
+    // off too, and name each instance like the assert's errors do (m14.g4log).
+    let place = |body: &str| {
+        module_with(&format!(
+            "#[kernel({GOOD_LIST})] pub fn place{BOUNDS}({PARAMETERS}) {body}"
+        ))
+    };
+    let closure = place(
+        "{ let i = id.x; let note = |x: u32| -> u32 { gpu_log!(\"{u}\", x); x }; if i < rows.len() { keys[i] = note(i); } }",
+    );
+    let form = place("{ let i = id.x; gpu_log!(\"{u} {u}\", i); keys[i] = i; }");
+    let hand = module_with(
+        "#[kernel(workgroup_size(64, 1, 1))] pub fn hand(id: SV_DispatchThreadID, mut keys: RWStructuredBuffer<u32>) { let i = id.x; gpu_log!(\"{u} {u}\", i); keys[i] = i; }",
+    );
+    for switch in [false, true] {
+        for (source, code) in [(&closure, Code::GpuLogPlace), (&form, Code::GpuLogForm)] {
+            let error = expanded(source, switch).expect_err(source);
+            assert_code_for(&error, code, source);
+            let text = error.to_string();
+            for name in ["place_a", "place_b"] {
+                assert!(
+                    text.contains(&format!(
+                        "(in instance `{name}` of the generic kernel `place`"
+                    )),
+                    "switch {switch}: {text}"
+                );
+            }
+        }
+        let error = expanded(&hand, switch).expect_err(&hand);
+        assert_code_for(&error, Code::GpuLogForm, &hand);
+        assert!(!error.to_string().contains("in instance"), "{error}");
+    }
+}
+
+#[test]
+fn a_gpu_log_in_a_generic_kernel_is_per_instance_when_on_and_gone_when_off() {
+    let source = asserting_generic_kernel().replace(
+        "gpu_assert!(row.live());",
+        "gpu_log!(\"live {u}\", rows.len());",
+    );
+    {
+        let _on = crate::slang::debug::force_switch(true);
+        let made = lowered(&source).unwrap();
+        validate_module(&made.module).unwrap();
+        let mut seen = 0;
+        for item in &made.module.content.as_ref().unwrap().1 {
+            let syn::Item::Fn(function) = item else {
+                continue;
+            };
+            let Some(options) = kernel_options(function).unwrap() else {
+                continue;
+            };
+            let emitted = emit_kernel(&made.module, function, options).unwrap();
+            assert_eq!(emitted.log_sites.len(), 1, "{}", function.sig.ident);
+            assert_eq!(emitted.log_sites[0].format, "live {u}");
+            assert_eq!(emitted.source.matches("__gust_debug_log(0u,").count(), 1);
+            seen += 1;
+        }
+        assert_eq!(seen, 2, "one log per instance");
+    }
+    let _off = crate::slang::debug::force_switch(false);
+    let made = lowered(&source).unwrap();
+    for (name, text, _) in emitted_kernels(&made.module) {
+        assert!(!text.contains("__gust_debug"), "{name}:\n{text}");
+    }
+}

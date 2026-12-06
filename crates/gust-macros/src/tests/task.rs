@@ -1217,3 +1217,17 @@ fn the_kernel_of_a_gpu_task_is_not_instrumented_under_the_switch() {
         assert!(!text.contains(needle), "{needle}:\n{text}");
     }
 }
+
+#[test]
+fn a_gpu_log_in_a_gpu_task_closure_is_refused_with_the_switch_on_or_off() {
+    // The kernel of a `gpu_task!` is generated, so its closure has no place for a debug log (m14.g4log).
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        for input in [
+            "n, [a: &[f32]], |i| -> f32 { gpu_log!(\"{f}\", a[i]); a[i] }",
+            "&mut data, [data: &mut [f32]], |i| { gpu_log!(\"{f}\", data[i]); data[i] = 1.0; }",
+        ] {
+            rejected(input, Code::GpuLogPlace);
+        }
+    }
+}

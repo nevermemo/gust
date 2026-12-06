@@ -520,11 +520,12 @@ pub enum Error {
     },
     /// A kernel built with `GUST_DEBUG=1` (it has a hidden debug buffer) was launched through a path that does not
     /// bind that buffer: a debug kernel runs through `submit_batch` (and `dispatch_batch` and the typed calls built on
-    /// it) and `encode_batch`, in a batch of any length, and through a prepared batch (`prepare_batch`,
-    /// `encode_prepared`, `submit_prepared`, `PairedBatch`; slices m14.g3a1, m14.assertbatch and m14.prepdbg).
-    /// `encode_batch_read` and `submit_batch_read`, `encode_dispatch_indirect`, the timed batch and staged graphs
-    /// refuse it (tested). That the stages of `gpu_task!` and `gpu_batch!` frames refuse it too is inferred from the
-    /// shared validation for unfused stages and not tested for fused ones.
+    /// it) and `encode_batch`, in a batch of any length, through a prepared batch (`prepare_batch`,
+    /// `encode_prepared`, `submit_prepared`, `PairedBatch`; slices m14.g3a1, m14.assertbatch and m14.prepdbg), and
+    /// through `encode_batch_read`, `submit_batch_read`, `encode_dispatch_indirect` and the timed batch (slice
+    /// m15.dbg2a). Staged graphs refuse it (tested). That the stages of `gpu_task!` and `gpu_batch!` frames refuse it
+    /// too is inferred from the shared validation for unfused stages and not tested for fused ones. The variant also
+    /// stays for a hand-built dispatch that omits the hidden binding.
     DebugPath {
         /// The kernel's `module::name`.
         kernel: String,

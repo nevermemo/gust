@@ -205,14 +205,34 @@ impl HeadlessDevice {
     /// A batch of `grid` dispatches is one compute pass, any other batch a pass per dispatch. `gpu_elapsed` runs from
     /// the beginning of the first pass to the end of the last one. Divide it by
     /// the batch length when the dispatches represent equivalent repeated work.
+    ///
+    /// # Kernels built with `GUST_DEBUG=1` (m15.dbg2a)
+    ///
+    /// A batch may include them, as for [`submit_batch`](Self::submit_batch): each debug dispatch gets a pooled buffer,
+    /// the copies of the buffers are recorded **after** the last pass, and the reports are read and kept on the device
+    /// ([`take_debug_launches`](Self::take_debug_launches)) before this returns. So `gpu_elapsed` covers the
+    /// instrumented passes only, and `host_elapsed` includes the read of the reports. **Timings under the switch
+    /// measure the instrumented kernels**, not the kernels of a build without it; do not compare them.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn dispatch_batch_timed(
         &self,
         dispatches: &[BufferDispatch<'_>],
     ) -> Result<DispatchTiming, Error> {
         let started = Instant::now();
-        let prepared = self.prepare_extent_batch(dispatches)?;
+        let (prepared, mut debug) = if dispatches
+            .iter()
+            .any(|dispatch| dispatch.kernel.debug.is_some())
+        {
+            let (prepared, set) = self.prepare_debug_batch(dispatches, false)?;
+            (prepared, Some(self.debug_frame(set)))
+        } else {
+            (self.prepare_extent_batch(dispatches)?, None)
+        };
         if prepared.is_empty() {
+            // No pass ran, so the (clean) reports of the debug dispatches are read from copies made by the read.
+            if let Some(debug) = debug {
+                debug.collect()?;
+            }
             return Ok(DispatchTiming {
                 host_elapsed: started.elapsed(),
                 gpu_elapsed: None,
@@ -233,8 +253,14 @@ impl HeadlessDevice {
                 &prepared,
                 None,
             )?;
+            if let Some(debug) = debug.as_mut() {
+                debug.record_copies(&mut encoder);
+            }
             let submission = self.submit_counted([encoder.finish()]);
             self.wait_for_submission(submission)?;
+            if let Some(debug) = debug {
+                debug.collect()?;
+            }
             return Ok(DispatchTiming {
                 host_elapsed: started.elapsed(),
                 gpu_elapsed: None,
@@ -263,8 +289,16 @@ impl HeadlessDevice {
             0,
             TIMESTAMP_RESULT_BYTES,
         );
+        // After the last pass and the timestamp copies, so `gpu_elapsed` is the passes' alone.
+        if let Some(debug) = debug.as_mut() {
+            debug.record_copies(&mut encoder);
+        }
         let submission = self.submit_counted([encoder.finish()]);
         let gpu_elapsed = self.read_timestamp_duration(&profiler, submission)?;
+        drop(profiler);
+        if let Some(debug) = debug {
+            debug.collect()?;
+        }
         Ok(DispatchTiming {
             host_elapsed: started.elapsed(),
             gpu_elapsed: Some(gpu_elapsed),

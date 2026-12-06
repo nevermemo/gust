@@ -648,7 +648,7 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 11] = [
     "--show-output",
 ];
 /// The tests of `tests/debug_assert.rs`, each of which must pass under `GUST_DEBUG=1`.
-pub(crate) const DEBUG_GPU_TESTS: [&str; 41] = [
+pub(crate) const DEBUG_GPU_TESTS: [&str; 52] = [
     "a_failing_assert_reports_its_site_and_element",
     "a_passing_assert_reports_nothing",
     "the_cpu_twin_panics_on_a_failing_element_like_assert",
@@ -690,6 +690,18 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 41] = [
     "the_lowest_faulting_element_of_a_helper_is_the_one_the_cpu_twin_stops_at",
     "the_gradient_of_a_differentiable_helper_is_bit_equal_with_the_checks_on_and_off",
     "a_zero_divisor_in_a_lib_helper_reports_the_libs_own_line",
+    // m15.dbg2a: read-back batches, the indirect encoding and the timed batch.
+    "an_indirect_dispatch_reports_its_planted_fault_at_the_jobs_wait",
+    "a_refused_indirect_debug_dispatch_gives_its_lease_back",
+    "submit_batch_read_returns_the_values_and_the_report_through_wait_and_finish",
+    "encode_batch_read_returns_the_values_and_the_report_through_wait_and_finish",
+    "an_encoded_read_dropped_before_submitted_retires_its_debug_buffers",
+    "a_pending_read_dropped_unread_returns_its_debug_buffers",
+    "dispatch_batch_timed_reports_and_gives_a_gpu_time",
+    "the_report_list_keeps_4096_and_counts_the_dropped",
+    "the_read_back_values_keep_their_auto_traits",
+    "a_refused_debug_read_back_gives_its_lease_back_and_takes_no_batch_number",
+    "two_batches_read_at_once_keep_the_report_list_whole",
 ];
 /// The tests of `tests/debug_log.rs` (m14.g4log), each of which must pass under `GUST_DEBUG=1` in the same call. The last
 /// three are step 2d's: the GPU against the CPU twin's log sink.

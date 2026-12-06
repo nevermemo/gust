@@ -171,8 +171,9 @@ pub(crate) fn validate_dispatch_extent(
         .copied()
         .partition(|parameter| parameter.kind == ParameterKind::Sampler);
     if resource_parameters.len() != bindings.len() {
-        // A `GUST_DEBUG=1` kernel's hidden buffer is the host's to bind: only `submit_batch` and `encode_batch` do
-        // (m14.assertbatch), before this check. Another path that comes up one binding short says so (m14.g3a1).
+        // A `GUST_DEBUG=1` kernel's hidden buffer is the host's to bind: the batch paths do (`submit_batch`,
+        // `encode_batch`, prepared batches, the read-back forms, the indirect encoding and the timed batch), before this
+        // check. Another path that comes up one binding short says so (m14.g3a1; staged graphs and frame stages today).
         if kernel.debug.is_some() && resource_parameters.len() == bindings.len() + 1 {
             return Err(Error::DebugPath {
                 kernel: kernel.qualified_name().to_string(),

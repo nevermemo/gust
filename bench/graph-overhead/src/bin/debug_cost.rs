@@ -431,7 +431,7 @@ mod agents {
             let c = cells[i & (cells.len() - 1u32)];
             let mut acc = 0u32;
             for t in 0u32..8u32 {
-                acc = acc ^ lvl1(a.state + t, c + t);
+                acc ^= lvl1(a.state + t, c + t);
             }
             out[i] = Agent {
                 x: a.x,
@@ -458,7 +458,7 @@ mod agents {
             let c = cells[i & (cells.len() - 1u32)];
             let mut acc = 0u32;
             for t in 0u32..8u32 {
-                acc = acc ^ lvl1(a.state + t, c + t);
+                acc ^= lvl1(a.state + t, c + t);
             }
             out[i] = Agent {
                 x: a.x,

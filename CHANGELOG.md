@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Added (m14.helpers1, S1 and S2; provisional, D344): with `GUST_DEBUG=1` the zero-divisor check (`GUST-R0002`) now covers
+- Added (m14.helpers1, S1 and S2, D373; provisional, D344): with `GUST_DEBUG=1` the zero-divisor check (`GUST-R0002`) now covers
   an integer `/`, `%`, `/=`, `%=` or `rem_euclid` with a divisor that is not a literal inside a helper function, a
   method, a closure and a helper of a shared `lib` module that a kernel reaches, a differentiable helper included. A fault
   there names the helper's own line, not the call's, and the element of the invocation, read from a private global that

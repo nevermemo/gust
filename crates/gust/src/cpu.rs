@@ -577,10 +577,10 @@ pub(crate) fn keep_report(device: u32, report: DebugReport) {
 /// Opens the log scope of one twin launch of a kernel that has `gpu_log!` sites (`GUST_DEBUG=1`): the macro calls it
 /// after validating the call, holds the guard for the loop over the invocations and calls
 /// [`at`](TwinLogScope::at) with each id. The report is kept on `device` when the guard is dropped. Macro support.
-#[doc(hidden)]
 ///
 /// `sites` is the log table of the body the twin runs (the kernel's portable body), not `kernel.debug_logs`: a kernel with
 /// `#[variant]` bodies has the selected body's table in its descriptor, and that body is not the one the twin runs.
+#[doc(hidden)]
 pub fn log_scope(
     device: &CpuDevice,
     kernel: &KernelDescriptor,

@@ -25,7 +25,7 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   and dbuf, the 890M and browser halves of renderuse, bin1, fmt16 and adsupport, and the 890M halves of indenc,
   assertbatch and indlen (native only: `encode_dispatch_indirect` has no browser form and wasm32 refuses a debug
   kernel), the 890M and browser halves of devlost (D360; the browser half needs an adopted device's loss), and the
-  890M halves of drain (D361), prepdbg (D363), g1inc steps 2a (D364), 2b (D366) and 2c (D367), g3fault (D365) and g4log steps 2a and 2b (D369).
+  890M halves of drain (D361), prepdbg (D363), g1inc steps 2a (D364), 2b (D366) and 2c (D367), g3fault (D365) and g4log steps 2a and 2b (D369) and 2d (D371).
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
   `check-web` on the RTX 5090 (the M13 and M14 closes ran `check-full --skip-web`, D249, D358).
@@ -91,6 +91,7 @@ changed.
 | `gust::debug::FaultKind`; `gust::debug::DebugFault` `#[non_exhaustive]` with `kind` and `args` (changed); `#[kernel(.., debug = "off")]`; GUST-E0764; run-time texts GUST-R0001, GUST-R0002 | enum, changed struct, attribute option, diagnostic, texts | D365 | 2026-12-05 | index and zero-divisor checks under `GUST_DEBUG`; the one existing item changed in place rather than added beside (`DebugFault`, D313) |
 | GUST-E0765 (a pixel kernel with an automatic check site under `GUST_DEBUG=1`) | diagnostic | D368 | 2026-12-06 | restores D240 for pixel kernels; the own-index output write is not a site |
 | `gpu_log!` (prelude), `gust::debug::{DebugLogSite, DebugLogLine, LOG_ARGUMENT_WORDS, LOG_WORDS, LOG_CAPACITY, LOG_BUFFER_WORDS, header_with_logs, initial_words_with_logs, decode_with_logs}`, `KernelDescriptor::debug_logs`, `with_debug_logs`, `DebugReport::{logs, log_attempts, has_logs}` and `DebugReport` `#[non_exhaustive]` (changed); GUST-E0775, GUST-E0776; texts GUST-R0004, GUST-R0005 | macro, types, functions, changed struct, diagnostics, texts | D369 | 2026-12-06 | `gpu_log!` steps 2a and 2b; cost and docs (2c) and the CPU twin's sink (2d) follow |
+| `CpuDevice::{take_debug_reports, debug_reports_dropped}`; `gust::cpu::log_scope` and `gust::debug::TwinLogScope` (hidden, for the macro) | functions | D371 | 2026-12-06 | the CPU twin's `gpu_log!` sink |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

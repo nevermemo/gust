@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Added (m14.g4log, steps 2a to 2c, D369, D370, D238, D240; provisional, D344): `gpu_log!("cell {u} at {f2}", cell, position);`, a
+- Added (m14.g4log, steps 2a to 2d, D369, D370, D371, D238, D240; provisional, D344): `gpu_log!("cell {u} at {f2}", cell, position);`, a
   bounded `printf`-style line recorded from a kernel under `GUST_DEBUG=1` (holes `{u}` `{i}` `{f}` `{x}` and the vectors
   `{u2}` to `{f4}`, at most four argument words, 4096 lines per dispatch; nothing is emitted with the switch unset). New
   codes GUST-E0775 (malformed `gpu_log!`) and GUST-E0776 (`gpu_log!` outside a kernel body), and the run-time texts

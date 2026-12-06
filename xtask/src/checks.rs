@@ -1404,6 +1404,9 @@ pub(crate) fn explanation(area: Option<&str>) -> Result<&'static str, String> {
         "check-routing" => {
             "check-routing: the routing driver (m8.r2, D65 to D67, D137) on the fixture workspace tests/routing, copied to <target>/routing-scratch and built in <target>/routing-fixture: plain cargo gives the macro's source defaults; seven gust.toml and profile states give the same targets in the probe, in routes.json and in a golden table, and a rerun gives the same bytes; nine bad gust.toml files are refused with exit 2, file, line and tag before cargo starts; `cargo gust test` passes where plain `cargo test` fails with the E0277 \"cannot run the kernel\" and `cargo gust run` runs the CPU-routed kernel; the route variable is flipped unset, set and defaulted in one warm target directory, in both directions twice (with the macro's route tracking removed the flip case must fail: run `--case flip` against that macro by hand); the fixture is rustfmt-clean and passes clippy with -D warnings per package under its own route (the lint case, also in `--check-only`); without `--check-only` the GPU-routed kernel also runs on the adapter the machine has (named in the output; needs slangc, its helper and Vulkan) and fails to compile when routed to the CPU, and handle-app (one source that calls the kernel through a RoutedDevice, m9.h1) is built and run under both routes and must print Gpu and then Cpu with the same values (the printed target is the build's own fact, `DESCRIPTOR.target`; the run itself needs the adapter, so `--check-only`, which CI runs, proves the CPU route by compiling and linting it, not by running it). `--check-only` is the mode CI runs; it needs cargo only"
         }
+        "check-share" => {
+            "check-share: shared GPU modules (m14.g1inc, provisional) on the fixture workspace tests/share, copied to <target>/share-scratch and built in <target>/share-fixture with cargo only (no GPU, no slangc): the content keys of two importers of one `lib` module are printed by the leaf crate; a helper edit changes both keys and, with no clean between builds, logs `Compiling` for the fixture crates only (R5); a comment-only edit that keeps the line numbers leaves both keys equal; a refused construct (`let bad = &a;`) in the shared file gives exactly one GUST diagnostic, at that file and token (R2); a type error there (`let bad: u32 = 1.5f32;`) gives exactly one rustc error, at that file and token (R1)"
+        }
         "bless" => {
             "bless: reruns the Slang golden tests with BLESS_GOLDEN=1, which rewrites changed fixtures and fails with the diff; review before committing"
         }
@@ -1411,7 +1414,7 @@ pub(crate) fn explanation(area: Option<&str>) -> Result<&'static str, String> {
             "test: `cargo xtask test --suite Unit|Cpu|Slangc|Spirv|Reflect|Gpu|Full` runs one evidence tier of VALIDATION.md"
         }
         "all" => {
-            "known areas: macro, core, wgpu, gpu-smoke, gpu-semantics, gpu-runtime, reflection, loops, result, vectors, uniforms, map, dispatch, workgroup, algo, examples, artifacts, full, changed, workspace, format, lints, lint, docs-check, check-arch, check-ui, check-cpu, check-dual, check-cpu-target, bless, test"
+            "known areas: macro, core, wgpu, gpu-smoke, gpu-semantics, gpu-runtime, reflection, loops, result, vectors, uniforms, map, dispatch, workgroup, algo, examples, artifacts, full, changed, workspace, format, lints, lint, docs-check, check-arch, check-ui, check-cpu, check-dual, check-cpu-target, check-share, bless, test"
         }
         _ => return Err(format!("unknown check area `{area}`")),
     };

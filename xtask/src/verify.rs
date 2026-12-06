@@ -1780,6 +1780,10 @@ pub(crate) struct GpuSuitePin {
 /// one new test of `tests/share.rs` (a `#[pad]` struct nested in a `#[pad]` struct of a lib, read field by field by an
 /// importer's kernel), in the same result line. [`GPU_ROUTE_PIN`] moved 838 over 86 to 839 over 86 by the same one.
 ///
+/// Step 2c of m14.g1inc (2026-12-05): the pins stay 826 over 85. The step adds one test to `tests/debug_assert.rs` (an
+/// importer kernel of a shared module under `GUST_DEBUG=1` reports its own failing assert) and removes none; the file is
+/// `test = false` and counts in no plain run, it has 34 tests now and `DEBUG_GPU_TESTS` names all of them.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.

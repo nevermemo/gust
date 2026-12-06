@@ -1,0 +1,13 @@
+[package]
+name = "share-keys"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Prints the content key and the file table of each importer kernel of `share-kernels`; it holds no kernel of its own.
+[dependencies]
+share-kernels = { path = "../kernels" }
+gust = { package = "gust-compute", path = "../../../crates/gust", default-features = false }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(gust_dual)'] }

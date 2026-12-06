@@ -41,6 +41,13 @@ breaks existing code bumps the minor version, and the promise is described in th
   fails only at `create_uniform` at run time: mark it `#[pad]` in the lib. The export record's file of a body is the
   first entry of the table the descriptor's `source` is made from, and two different files that record to one name no
   longer share a table entry (the second file's lines are dropped, as those of a file with no safe path are).
+- Added (m14.g1inc, step 2c; provisional, D344): `cargo xtask check-share`, the rebuild and diagnostics check of shared
+  modules on the fixture workspace `tests/share` (cargo only, no GPU): an edit of a shared helper changes the content
+  key of both importers and recompiles only the fixture's crates, a comment-only edit that moves no line leaves the keys
+  equal, and a construct GUST refuses, or a type error rustc finds, in the shared file gives one error at that file and
+  token. `GUST_DEBUG=1`: an importer kernel of a shared module is a debug kernel (one runs under the switch in
+  `tests/debug_assert.rs`), and the helpers of a `lib` module are not instrumented, like any helper
+  (`docs/SEMANTICS.md` section 20). No public item or signature changes.
 - Changed (m14.prepdbg, D363): a kernel built with `GUST_DEBUG=1` may now be in a prepared batch: `prepare_batch`,
   `encode_prepared`, `submit_prepared` and `PairedBatch` accept it instead of refusing it with `Error::DebugPath`
   (additive, as D355 amended D313). The prepared batch leases the debug buffers once and keeps them until it is

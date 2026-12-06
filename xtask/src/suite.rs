@@ -648,7 +648,7 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 11] = [
     "--show-output",
 ];
 /// The tests of `tests/debug_assert.rs`, each of which must pass under `GUST_DEBUG=1`.
-pub(crate) const DEBUG_GPU_TESTS: [&str; 34] = [
+pub(crate) const DEBUG_GPU_TESTS: [&str; 41] = [
     "a_failing_assert_reports_its_site_and_element",
     "a_passing_assert_reports_nothing",
     "the_cpu_twin_panics_on_a_failing_element_like_assert",
@@ -683,6 +683,13 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 34] = [
     "a_workgroup_barrier_kernel_with_checks_runs_and_reports",
     "guarded_accesses_past_the_length_report_nothing",
     "an_importer_kernel_of_a_shared_module_reports_its_own_assert",
+    "a_zero_divisor_in_a_helper_reports_the_helpers_own_line",
+    "a_zero_divisor_in_a_method_reports_the_methods_own_line",
+    "a_zero_divisor_in_a_closure_reports_the_closures_own_line",
+    "a_zero_divisor_in_a_generic_helper_reports_the_helpers_own_line",
+    "the_lowest_faulting_element_of_a_helper_is_the_one_the_cpu_twin_stops_at",
+    "the_gradient_of_a_differentiable_helper_is_bit_equal_with_the_checks_on_and_off",
+    "a_zero_divisor_in_a_lib_helper_reports_the_libs_own_line",
 ];
 /// The tests of `tests/debug_log.rs` (m14.g4log), each of which must pass under `GUST_DEBUG=1` in the same call. The last
 /// three are step 2d's: the GPU against the CPU twin's log sink.

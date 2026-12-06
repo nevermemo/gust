@@ -272,6 +272,17 @@ pub struct AssertSite {
     pub column: u32,
     /// The condition as its tokens print (spaced around punctuation), not the source text.
     pub text: String,
+    /// The file the span of the site reports (m14.helpers1), `None` when the span has no real file. The expander records
+    /// the kernel's own file for a site in it and names this file, in the same recorded form, for a site elsewhere: the
+    /// helper of a shared `lib` module.
+    pub file: Option<String>,
+}
+
+/// The file `span` reports, or `None` for the fallback span of a synthesized token stream (an empty name or one in
+/// angle brackets).
+fn site_file(span: proc_macro2::Span) -> Option<String> {
+    let file = super::records::span_file(span);
+    (!file.is_empty() && !file.starts_with('<')).then_some(file)
 }
 
 /// Whether `mac` is a `gpu_assert!`, written bare or by a path ending in its name (`gust::gpu_assert!`, the documented
@@ -552,6 +563,27 @@ pub(crate) fn debug_off(attrs: &[syn::Attribute]) -> bool {
     off
 }
 
+/// The one definition of a divisor site that is a binary expression (m14.helpers1): a `/`, `%`, `/=` or `%=` whose divisor
+/// is not a literal. [`count_checks`] (the kernel's own body) and [`divisor_lines`] (the helpers) both ask it, so the two
+/// cannot drift: a form one counted and the other did not would be a silent skip.
+fn is_divisor_binary(item: &syn::ExprBinary) -> bool {
+    matches!(
+        item.op,
+        syn::BinOp::Div(_)
+            | syn::BinOp::Rem(_)
+            | syn::BinOp::DivAssign(_)
+            | syn::BinOp::RemAssign(_)
+    ) && !super::operators::is_literal_operand(&item.right)
+}
+
+/// The one definition of a divisor site that is a method call (m14.helpers1): a `rem_euclid` whose argument is not a
+/// literal. See [`is_divisor_binary`].
+fn is_divisor_method(item: &syn::ExprMethodCall) -> bool {
+    crate::names::ident_is(&item.method, "rem_euclid")
+        && item.args.len() == 1
+        && !super::operators::is_literal_operand(&item.args[0])
+}
+
 /// The number of automatic check sites a kernel body may have (m14.g3fault): an index whose base names a storage buffer,
 /// a `/`, `%`, `/=` or `%=` whose divisor is not a literal, and a `rem_euclid` whose argument is not a literal. It
 /// mirrors the emitter's own tests (`is_literal_operand`), but the final word is the emitter's: the kernel is emitted
@@ -607,23 +639,13 @@ pub(super) fn count_checks(
             syn::visit::visit_expr_index(self, item);
         }
         fn visit_expr_binary(&mut self, item: &'ast syn::ExprBinary) {
-            if matches!(
-                item.op,
-                syn::BinOp::Div(_)
-                    | syn::BinOp::Rem(_)
-                    | syn::BinOp::DivAssign(_)
-                    | syn::BinOp::RemAssign(_)
-            ) && !super::operators::is_literal_operand(&item.right)
-            {
+            if is_divisor_binary(item) {
                 self.found += 1;
             }
             syn::visit::visit_expr_binary(self, item);
         }
         fn visit_expr_method_call(&mut self, item: &'ast syn::ExprMethodCall) {
-            if crate::names::ident_is(&item.method, "rem_euclid")
-                && item.args.len() == 1
-                && !super::operators::is_literal_operand(&item.args[0])
-            {
+            if is_divisor_method(item) {
                 self.found += 1;
             }
             syn::visit::visit_expr_method_call(self, item);
@@ -679,26 +701,13 @@ fn divisor_lines(block: &syn::Block, closures_only: bool) -> Vec<u32> {
     }
     impl<'ast> Visit<'ast> for Count {
         fn visit_expr_binary(&mut self, item: &'ast syn::ExprBinary) {
-            if self.counts()
-                && matches!(
-                    item.op,
-                    syn::BinOp::Div(_)
-                        | syn::BinOp::Rem(_)
-                        | syn::BinOp::DivAssign(_)
-                        | syn::BinOp::RemAssign(_)
-                )
-                && !super::operators::is_literal_operand(&item.right)
-            {
+            if self.counts() && is_divisor_binary(item) {
                 self.lines.push(item.span().start().line as u32);
             }
             syn::visit::visit_expr_binary(self, item);
         }
         fn visit_expr_method_call(&mut self, item: &'ast syn::ExprMethodCall) {
-            if self.counts()
-                && crate::names::ident_is(&item.method, "rem_euclid")
-                && item.args.len() == 1
-                && !super::operators::is_literal_operand(&item.args[0])
-            {
+            if self.counts() && is_divisor_method(item) {
                 self.lines.push(item.span().start().line as u32);
             }
             syn::visit::visit_expr_method_call(self, item);
@@ -726,7 +735,10 @@ fn divisor_lines(block: &syn::Block, closures_only: bool) -> Vec<u32> {
 /// not enter), or in the tokens of a function that is reached. A name that draws no call-graph edge still counts; when in
 /// doubt a function is reachable. Over-approximation costs a buffer, never a check. `items` is the module's own list, the
 /// merged one for an importer; sibling kernels are not emitted, so they are not read.
-pub(super) fn helper_sites(items: &[syn::Item], kernel: &syn::ItemFn) -> Vec<HelperSite> {
+pub(super) fn helper_sites(
+    items: &[syn::Item],
+    kernel: &syn::ItemFn,
+) -> syn::Result<Vec<HelperSite>> {
     use syn::ext::IdentExt as _;
     let is_kernel = |function: &syn::ItemFn| {
         function
@@ -734,28 +746,30 @@ pub(super) fn helper_sites(items: &[syn::Item], kernel: &syn::ItemFn) -> Vec<Hel
             .iter()
             .any(|attribute| attribute.path().is_ident("kernel"))
     };
-    let mut bodies: Vec<(String, &syn::Block)> = Vec::new();
+    // (the name the call graph and the reader match on, the name a message shows, the body)
+    let mut bodies: Vec<(String, String, &syn::Block)> = Vec::new();
     for item in items {
         match item {
             syn::Item::Fn(function) if !is_kernel(function) => {
-                bodies.push((function.sig.ident.unraw().to_string(), &function.block));
+                let name = function.sig.ident.unraw().to_string();
+                bodies.push((name.clone(), name, &function.block));
             }
             syn::Item::Impl(block) => {
                 for inner in &block.items {
                     if let syn::ImplItem::Fn(method) = inner {
-                        bodies.push((method.sig.ident.unraw().to_string(), &method.block));
+                        let name = method.sig.ident.unraw().to_string();
+                        let shown = match &*block.self_ty {
+                            syn::Type::Path(path) => path.path.segments.last().map_or_else(
+                                || name.clone(),
+                                |segment| format!("{}::{name}", segment.ident.unraw()),
+                            ),
+                            _ => name.clone(),
+                        };
+                        bodies.push((name, shown, &method.block));
                     }
                 }
             }
-            syn::Item::Trait(item) => {
-                for inner in &item.items {
-                    if let syn::TraitItem::Fn(method) = inner
-                        && let Some(block) = &method.default
-                    {
-                        bodies.push((method.sig.ident.unraw().to_string(), block));
-                    }
-                }
-            }
+            // A trait's default method body is GUST-E0124 (the validator refuses it first), so a trait has no body to read.
             _ => {}
         }
     }
@@ -763,7 +777,7 @@ pub(super) fn helper_sites(items: &[syn::Item], kernel: &syn::ItemFn) -> Vec<Hel
     collect_idents(kernel.block.to_token_stream(), &mut reached);
     loop {
         let before = reached.len();
-        for (name, block) in &bodies {
+        for (name, _, block) in &bodies {
             if reached.contains(name) {
                 collect_idents(block.to_token_stream(), &mut reached);
             }
@@ -772,12 +786,23 @@ pub(super) fn helper_sites(items: &[syn::Item], kernel: &syn::ItemFn) -> Vec<Hel
             break;
         }
     }
+    // The guard (m14.helpers1): the real call graph, with its edges by name, may not reach a function that the reader above
+    // left out. Every call has its callee's name among the identifiers the reader collects, so this cannot fire today; it
+    // stands so that a future call form in the graph that the token reader misses is a compile error, never a silent skip
+    // of a check (D240).
+    let missed: Vec<String> = crate::validate::callgraph::reached_names(items, kernel)
+        .into_iter()
+        .filter(|name| !reached.contains(name))
+        .collect();
+    if let Some(error) = reader_gap(missed, kernel) {
+        return Err(error);
+    }
     let mut sites = Vec::new();
-    for (name, block) in &bodies {
+    for (name, shown, block) in &bodies {
         if reached.contains(name) {
             for line in divisor_lines(block, false) {
                 sites.push(HelperSite {
-                    function: name.clone(),
+                    function: shown.clone(),
                     line,
                 });
             }
@@ -789,7 +814,36 @@ pub(super) fn helper_sites(items: &[syn::Item], kernel: &syn::ItemFn) -> Vec<Hel
             line,
         });
     }
-    sites
+    Ok(sites)
+}
+
+/// The error of the guard of [`helper_sites`]: `missed` are the functions the real call graph reaches and the reader of
+/// helpers does not (GUST-E0777, at the kernel's signature); `None` when there are none.
+fn reader_gap(mut missed: Vec<String>, kernel: &syn::ItemFn) -> Option<syn::Error> {
+    if missed.is_empty() {
+        return None;
+    }
+    missed.sort();
+    Some(diagnostics::error(
+        Code::DebugReaderGap,
+        &kernel.sig,
+        format!(
+            "the call graph reaches `{}` from this kernel but the `GUST_DEBUG` reader of helpers does not, so its divisor \
+             checks would be skipped (D240): add `debug = \"off\"` to this kernel's `#[kernel(..)]` or build without \
+             `GUST_DEBUG`, and report the call form",
+            missed.join("`, `")
+        ),
+    ))
+}
+
+/// The guard's error for a call graph that reaches `missed` (the test of the guard: the two readers agree today, so the
+/// error is built from a made-up set).
+#[cfg(test)]
+pub(crate) fn reader_gap_for_test(missed: &[&str], kernel: &syn::ItemFn) -> Option<syn::Error> {
+    reader_gap(
+        missed.iter().map(|name| (*name).to_owned()).collect(),
+        kernel,
+    )
 }
 
 /// The emitted name of the single identifier `expression` is, if it is one.
@@ -823,6 +877,7 @@ fn automatic_site(
             line: start.line as u32,
             column: start.column as u32 + 1,
             text,
+            file: site_file(span),
         });
         Some((scope.sites.len() - 1, scope.invocation.clone()))
     })
@@ -1121,6 +1176,7 @@ pub(super) fn emit_assert(
         line: start.line as u32,
         column: start.column as u32 + 1,
         text: condition.to_token_stream().to_string(),
+        file: site_file(item.span()),
     };
     let (id, invocation) = SCOPE.with(|scope| {
         let mut scope = scope.borrow_mut();

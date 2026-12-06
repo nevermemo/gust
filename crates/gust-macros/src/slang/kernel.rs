@@ -407,22 +407,29 @@ fn emit_kernel_with(
     let debug_off = super::debug::debug_off(&kernel.attrs);
     let switch_on = super::debug::switch_on();
     let helper_sites = if switch_on && automatic_allowed && !debug_off {
-        super::debug::helper_sites(items, kernel)
+        super::debug::helper_sites(items, kernel)?
     } else {
         Vec::new()
     };
     // A pixel kernel with a `gpu_assert!` keeps its refusal below (GUST-E0761; the shape classifier refuses it first).
-    let pixel_checks =
+    let pixel_under_switch =
         !is_compute && asserts == 0 && logs == 0 && automatic_allowed && !debug_off && switch_on;
-    if pixel_checks {
+    if pixel_under_switch {
         // The own index as the shape classifier recognises it (one definition, `classify::own_index`).
         let own = crate::validate::classify::own_index(kernel, &invocation_written);
         let own_checks =
             super::debug::count_checks(&kernel.block, &resources, Some((&own, &writable)));
         if own_checks > 0 || !helper_sites.is_empty() {
+            // Empty when the kernel reaches no helper site. With no check of its own the hint says the reader can hit
+            // falsely, as the E0762 text does.
             let reached = helper_sites.first().map_or_else(String::new, |site| {
+                let hint = if own_checks > 0 {
+                    ""
+                } else {
+                    "; the reader of helpers counts every function whose name appears in the kernel, so a local variable named like a helper can cause this"
+                };
                 format!(
-                    "; it also reaches a division by a value that is not a literal in `{}` (line {})",
+                    "; it also reaches a division by a value that is not a literal in `{}` (line {}){hint}",
                     site.function, site.line
                 )
             });
@@ -438,11 +445,7 @@ fn emit_kernel_with(
                     "`GUST_DEBUG=1` cannot instrument a pixel kernel (it has no debug buffer), and {what}{}: add \
                      `debug = \"off\"` to this kernel's `#[kernel(..)]` (it then builds as a plain kernel without \
                      automatic checks) or build without `GUST_DEBUG`",
-                    if own_checks > 0 && helper_sites.is_empty() {
-                        String::new()
-                    } else {
-                        reached
-                    }
+                    reached
                 ),
             ));
         }
@@ -471,6 +474,23 @@ fn emit_kernel_with(
         }
         let max_storage_buffers = crate::validate::limits::max_storage_buffers();
         if resources.len() >= max_storage_buffers {
+            // A kernel that is a debug kernel only through a helper site says which one, so the message does not read as
+            // if the kernel's own body had something to check (m14.helpers1).
+            let through_helper = if asserts == 0
+                && logs == 0
+                && super::debug::count_checks(&kernel.block, &resources, None) == 0
+            {
+                helper_sites.first().map_or_else(String::new, |site| {
+                    format!(
+                        " (it is a debug kernel only because it reaches a division by a value that is not a literal in \
+                         `{}`, line {}; the reader of helpers counts every function whose name appears in the kernel, so \
+                         a local variable named like a helper can cause this)",
+                        site.function, site.line
+                    )
+                })
+            } else {
+                String::new()
+            };
             let advice = if asserts > 0 || logs > 0 {
                 "remove a buffer, remove the `gpu_assert!` or `gpu_log!`, or build without `GUST_DEBUG`"
             } else {
@@ -483,7 +503,7 @@ fn emit_kernel_with(
                 format!(
                     "`GUST_DEBUG=1` adds one storage buffer to a kernel with a `gpu_assert!` or a `gpu_log!` or an index or \
                      divisor to check, and this kernel already has {} of the {max_storage_buffers} that \
-                     `max_storage_buffers_per_shader_stage` allows: {advice}",
+                     `max_storage_buffers_per_shader_stage` allows{through_helper}: {advice}",
                     resources.len()
                 ),
             ));

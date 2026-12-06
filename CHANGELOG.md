@@ -7,6 +7,20 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m14.helpers1, S1 and S2; provisional, D344): with `GUST_DEBUG=1` the zero-divisor check (`GUST-R0002`) now covers
+  an integer `/`, `%`, `/=`, `%=` or `rem_euclid` with a divisor that is not a literal inside a helper function, a
+  method, a closure and a helper of a shared `lib` module that a kernel reaches, a differentiable helper included. A fault
+  there names the helper's own line, not the call's, and the element of the invocation, read from a private global that
+  the kernel's entry stores. The reader of helpers is a superset by identifier (a local variable named like a helper can
+  make its kernel a debug kernel), and the macro refuses with the new GUST-E0777 (an invariant that cannot fire today) if the real call graph reaches a function that the reader missed.
+  Changed: a kernel that only reaches such a divisor is now a debug kernel (it takes the debug buffer, so it counts against
+  the eight storage buffers, GUST-E0762, and is refused in export mode, GUST-E0763, unless it says `debug = "off"`); a
+  `pixel` kernel that reaches one is GUST-E0765 naming `debug = "off"`, and both messages name the helper and its line;
+  the site ids of such a kernel are shifted (a helper's sites come first); `DebugSite::file` of a site in a `lib` module
+  in another file names that file; `AssertSite` (macro-internal) gains a `file` field. With `GUST_DEBUG` unset nothing
+  changes, and a debug kernel with no reachable helper site has the Slang it had. No public item or signature changes.
+  Cost, builder-reported on one RTX 5090 (not a promise): 1.22 at 2^20 elements for a kernel with 13 sites, 1.35 to 1.56
+  at 2^16 and 256 for a deliberately heavy helper chain (`docs/SEMANTICS.md` section 20).
 - Added (m14.g4log, steps 2a to 2d, D369, D370, D371, D238, D240; provisional, D344): `gpu_log!("cell {u} at {f2}", cell, position);`, a
   bounded `printf`-style line recorded from a kernel under `GUST_DEBUG=1` (holes `{u}` `{i}` `{f}` `{x}` and the vectors
   `{u2}` to `{f4}`, at most four argument words, 4096 lines per dispatch; nothing is emitted with the switch unset). New
@@ -50,7 +64,8 @@ breaks existing code bumps the minor version, and the promise is described in th
   items: `gust::debug::FaultKind`, and the fields `kind` and `args` of `DebugFault` (now `#[non_exhaustive]`); the
   `debug = "off"` option of `#[kernel(..)]` (GUST-E0764 for any other form) turns the automatic checks off for one
   kernel; a `pixel` kernel is not instrumented. The kernels that `par_for!`, `gpu_task!`, `gpu_batch!` and `#[map]`
-  generate carry `debug = "off"`. Helpers, closures and methods are not instrumented. With `GUST_DEBUG` unset nothing
+  generate carry `debug = "off"`. Helpers, closures and methods were not instrumented here (their divisors are since
+  m14.helpers1, above). With `GUST_DEBUG` unset nothing
   changes; a kernel built with the switch on that had no assert now gets the debug buffer, so it counts against the
   eight storage buffers (GUST-E0762) and is refused in export mode (GUST-E0763) unless it says `debug = "off"`.
 - Added (m14.g1inc, step 2a, D364, D240; provisional, D344): shared GPU modules within one crate. `#[gpu_module(lib)]` marks a
@@ -77,7 +92,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   key of both importers and recompiles only the fixture's crates, a comment-only edit that moves no line leaves the keys
   equal, and a construct GUST refuses, or a type error rustc finds, in the shared file gives one error at that file and
   token. `GUST_DEBUG=1`: an importer kernel of a shared module is a debug kernel (one runs under the switch in
-  `tests/debug_assert.rs`), and the helpers of a `lib` module are not instrumented, like any helper
+  `tests/debug_assert.rs`); the divisors in the helpers of a `lib` module are checked since m14.helpers1, above
   (`docs/SEMANTICS.md` section 20). No public item or signature changes.
 - Changed (m14.prepdbg, D363): a kernel built with `GUST_DEBUG=1` may now be in a prepared batch: `prepare_batch`,
   `encode_prepared`, `submit_prepared` and `PairedBatch` accept it instead of refusing it with `Error::DebugPath`

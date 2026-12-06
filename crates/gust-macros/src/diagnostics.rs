@@ -551,6 +551,10 @@ codes! {
     /// A `gpu_log!` outside a kernel body: in a helper function, a method or a closure, or in a generated kernel
     /// (`par_for!`, `gpu_task!`, a stage of `gpu_batch!`).
     GpuLogPlace = 776 => "GUST-E0776";
+    // E0777: the reader of helpers of `GUST_DEBUG=1` (m14.helpers1, S2; provisional, D344).
+    /// A function the call graph reaches from a kernel that the `GUST_DEBUG` reader of helpers does not: its divisor
+    /// checks would be skipped. An invariant of the two readers; it cannot fire today.
+    DebugReaderGap = 777 => "GUST-E0777";
 
     // E08xx: rejections only the emitter makes, after validation passed.
     /// A kernel parameter that is neither a resource nor the dispatch thread.
@@ -1524,6 +1528,10 @@ mod tests {
         (
             Code::AtomicEmitterElement,
             "the validator checks the first argument of every atomic call (E0609)",
+        ),
+        (
+            Code::DebugReaderGap,
+            "the reader of helpers of `GUST_DEBUG=1` finds every function the validator's call graph reaches; the error is the guard for a call form added later",
         ),
         (
             Code::ResultPayloadMissing,

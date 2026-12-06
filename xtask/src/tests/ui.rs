@@ -1852,6 +1852,7 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
             "batch-struct-op-operand",
             "batch-struct-other-crate",
             "debug-pixel-checks",
+            "debug-pixel-helper",
             "debug-without-assertions",
             "gpu-assert-batch",
             "gpu-assert-budget",
@@ -1906,7 +1907,7 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
 /// The fixture crates under tests/ui, by name. `discover_cases` takes whatever directories exist, so
 /// deleting a fixture (with its `members` entry) would leave `check-ui` green; this list is the pin.
 /// Adding or removing a fixture changes it deliberately, in the same change as the fixture.
-const PINNED_FIXTURES: [&str; 381] = [
+const PINNED_FIXTURES: [&str; 382] = [
     "array-barrier",
     "array-buffer-len",
     "array-const-len",
@@ -2006,6 +2007,7 @@ const PINNED_FIXTURES: [&str; 381] = [
     "continue-in-barrier-loop",
     "debug-option-form",
     "debug-pixel-checks",
+    "debug-pixel-helper",
     "debug-without-assertions",
     "enum-cast-type",
     "enum-data-variant",

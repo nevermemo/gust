@@ -682,6 +682,11 @@ fn raw_kernels(
         compile_started.elapsed().as_secs_f64() * 1e3,
         wgsl.len()
     );
+    println!("wgsl {}: {:016x}", kernel.entry_point, fnv(&wgsl));
+    if let Some(dir) = std::env::var_os("GUST_COST_WGSL_DIR") {
+        let path = std::path::Path::new(&dir).join(format!("{}.wgsl", kernel.entry_point));
+        std::fs::write(path, &wgsl).expect("write the WGSL text");
+    }
     let gpu = device.wgpu_device();
     let params: Vec<_> = kernel
         .parameters
@@ -1730,8 +1735,16 @@ fn helper_pair(
     reference: &[Agent],
 ) {
     let n = rig.n;
-    let raw_debug = rig.raw_debug(device, debug_descriptor, debug_build);
-    let raw_plain = rig.raw_plain(device, plain_descriptor);
+    // GUST_COST_SWAP=1 creates the plain pipeline first (the creation-order check of m14.helpers1).
+    let (raw_debug, raw_plain) = if std::env::var_os("GUST_COST_SWAP").is_some() {
+        let plain = rig.raw_plain(device, plain_descriptor);
+        let debug = rig.raw_debug(device, debug_descriptor, debug_build);
+        (debug, plain)
+    } else {
+        let debug = rig.raw_debug(device, debug_descriptor, debug_build);
+        let plain = rig.raw_plain(device, plain_descriptor);
+        (debug, plain)
+    };
     let bind_debug = [
         BufferBinding::read_only(&rig.input),
         BufferBinding::read_only(&rig.cells).independent_length(),

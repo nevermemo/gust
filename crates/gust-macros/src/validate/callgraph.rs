@@ -38,6 +38,8 @@ struct Edge {
 
 /// A function with a body.
 struct Node<'a> {
+    /// The function's own name, as a call spells it.
+    name: String,
     /// How the diagnostic names it: `f` for a helper or kernel, `S::m` for a function of an `impl`.
     label: String,
     /// The struct of the enclosing `impl`, the meaning of `Self` in the body.
@@ -56,8 +58,45 @@ struct Names {
     members: HashMap<String, Vec<usize>>,
 }
 
-/// Refuses a module whose call graph has a cycle (GUST-E0120).
-pub(super) fn check(items: &[syn::Item]) -> syn::Result<()> {
+/// The names of the helpers and methods the real call graph reaches from `kernel` (m14.helpers1), the kernel's own body
+/// and every closure in it included. `GUST_DEBUG` reads a superset by identifier (`slang::debug::helper_sites`) and
+/// checks that this set is inside it, so a call form the token reader would miss is a compile error, never a silent skip.
+pub(crate) fn reached_names(
+    items: &[syn::Item],
+    kernel: &syn::ItemFn,
+) -> std::collections::HashSet<String> {
+    let (nodes, names) = build(items);
+    let edges_of = |owner: Option<&str>, block: &syn::Block| {
+        let mut calls = Calls {
+            owner,
+            names: &names,
+            edges: Vec::new(),
+        };
+        calls.visit_block(block);
+        calls.edges
+    };
+    let mut reached = std::collections::HashSet::new();
+    let mut seen = vec![false; nodes.len()];
+    let mut stack: Vec<usize> = edges_of(None, &kernel.block)
+        .into_iter()
+        .map(|edge| edge.to)
+        .collect();
+    while let Some(index) = stack.pop() {
+        if std::mem::replace(&mut seen[index], true) {
+            continue;
+        }
+        reached.insert(nodes[index].name.clone());
+        stack.extend(
+            edges_of(nodes[index].owner.as_deref(), nodes[index].block)
+                .into_iter()
+                .map(|edge| edge.to),
+        );
+    }
+    reached
+}
+
+/// The nodes and lookup tables of a module's call graph.
+fn build(items: &[syn::Item]) -> (Vec<Node<'_>>, Names) {
     let mut nodes: Vec<Node<'_>> = Vec::new();
     let mut names = Names::default();
     for item in items {
@@ -72,6 +111,7 @@ pub(super) fn check(items: &[syn::Item]) -> syn::Result<()> {
                     names.helpers.insert(name.clone(), nodes.len());
                 }
                 nodes.push(Node {
+                    name: name.clone(),
                     label: name,
                     owner: None,
                     block: &function.block,
@@ -96,6 +136,7 @@ pub(super) fn check(items: &[syn::Item]) -> syn::Result<()> {
                         .or_default()
                         .push(index);
                     nodes.push(Node {
+                        name: name.clone(),
                         label: format!("{owner}::{name}"),
                         owner: Some(owner.clone()),
                         block: &method.block,
@@ -105,6 +146,12 @@ pub(super) fn check(items: &[syn::Item]) -> syn::Result<()> {
             _ => {}
         }
     }
+    (nodes, names)
+}
+
+/// Refuses a module whose call graph has a cycle (GUST-E0120).
+pub(super) fn check(items: &[syn::Item]) -> syn::Result<()> {
+    let (nodes, names) = build(items);
 
     let edges: Vec<Vec<Edge>> = nodes
         .iter()

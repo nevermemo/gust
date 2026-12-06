@@ -637,6 +637,21 @@ fn a_helper_parameter_named_like_a_kernel_buffer_gets_no_index_check() {
 }
 
 #[test]
+fn the_declarations_without_helper_mode_are_the_bytes_of_d365() {
+    // The text of `declarations(7, with_logs)` on main before m14.helpers1 (commit e9e55733), pinned by length and FNV-1a:
+    // 2326 bytes without the log helper and 2989 with it. Helper mode adds to the text only when asked for.
+    fn fnv(text: &str) -> u64 {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+    let plain = crate::slang::debug::declarations_for(7, false, false, false);
+    assert_eq!((plain.len(), fnv(&plain)), (2326, 0x6674_e22a_e067_a43c));
+    let logs = crate::slang::debug::declarations_for(7, true, false, false);
+    assert_eq!((logs.len(), fnv(&logs)), (2989, 0x48be_cfec_0648_fc04));
+}
+
+#[test]
 fn a_kernel_with_no_reachable_helper_site_has_no_element_global() {
     let _on = crate::slang::debug::force_switch(true);
     // A helper with a literal divisor, one that nothing calls, and a plain kernel: no helper mode in any of them.
@@ -677,6 +692,11 @@ fn a_pixel_kernel_that_reaches_a_helper_site_is_refused_naming_the_helper() {
     assert_code(&error, Code::DebugPixelChecks);
     let text = error.to_string();
     assert!(text.contains("`share`"), "{text}");
+    // The false-hit hint of E0762: the reader counts by name.
+    assert!(
+        text.contains("a local variable named like a helper can cause this"),
+        "{text}"
+    );
     assert!(
         text.contains("debug = \\\"off\\\"") || text.contains("debug = \"off\""),
         "{text}"
@@ -1215,6 +1235,244 @@ fn a_closure_and_a_method_are_instrumented_too() {
         text.contains("__gust_zchk(b, 0u, __gust_element)"),
         "{text}"
     );
+}
+
+// --- Helpers, closures and methods: one test per call form (m14.helpers1, S2) ---
+
+/// The number of divisor sites among `sites`.
+fn divisors(sites: &[(crate::slang::debug::SiteKind, u32, u32, String)]) -> usize {
+    sites
+        .iter()
+        .filter(|site| site.0 == crate::slang::debug::SiteKind::Divisor)
+        .count()
+}
+
+#[test]
+fn a_helper_reached_only_from_a_closure_body_is_instrumented() {
+    let source = "mod m {\nfn share(a: u32, b: u32) -> u32 {\n    a / b\n}\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    let f = |a: u32| -> u32 { share(a, a + 1u32) };\n    let v = f(id.x);\n}\n}";
+    let sites = automatic_sites(source);
+    assert_eq!(divisors(&sites), 1, "{sites:?}");
+    assert_eq!(
+        sites[0].1, 3,
+        "the site is the helper's own line: {sites:?}"
+    );
+}
+
+#[test]
+fn a_helper_reached_only_by_a_method_call_is_instrumented() {
+    let source = "mod m {\npub struct S { pub n: u32 }\nimpl S {\n    fn share(&self, b: u32) -> u32 {\n        self.n / b\n    }\n}\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    let s = S { n: id.x };\n    let v = s.share(id.y + 1u32);\n}\n}";
+    let sites = automatic_sites(source);
+    assert_eq!((divisors(&sites), sites.len()), (1, 1), "{sites:?}");
+    assert_eq!(sites[0].1, 5, "{sites:?}");
+}
+
+#[test]
+fn a_helper_reached_only_by_a_type_path_call_is_instrumented() {
+    let source = "mod m {\npub struct S { pub n: u32 }\nimpl S {\n    fn share(a: u32, b: u32) -> u32 {\n        a / b\n    }\n}\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    let v = S::share(id.x, id.y + 1u32);\n}\n}";
+    let sites = automatic_sites(source);
+    assert_eq!((divisors(&sites), sites.len()), (1, 1), "{sites:?}");
+    assert_eq!(sites[0].1, 5, "{sites:?}");
+}
+
+#[test]
+fn a_helper_reached_only_by_a_trait_path_call_is_instrumented() {
+    let source = "mod m {\npub trait Shape {\n    fn area(&self) -> u32;\n}\npub struct R { pub w: u32, pub h: u32 }\nimpl Shape for R {\n    fn area(&self) -> u32 {\n        self.w / self.h\n    }\n}\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    let r = R { w: id.x, h: id.y + 1u32 };\n    let v = Shape::area(&r);\n}\n}";
+    let sites = automatic_sites(source);
+    assert_eq!((divisors(&sites), sites.len()), (1, 1), "{sites:?}");
+    assert_eq!(sites[0].1, 8, "{sites:?}");
+}
+
+#[test]
+fn a_helper_reached_only_from_a_variant_body_is_judged_like_its_kernel() {
+    // The base body calls nothing; the variant's body calls the helper. Each body is its own kernel and is judged on its
+    // own: the helper's site belongs to the variant only.
+    let source = "mod m {\nfn share(a: u32, b: u32) -> u32 {\n    a / b\n}\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    let v = id.x + 1u32;\n}\n#[variant(of = run, requires(subgroups))]\npub fn run_sub(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    let v = share(id.x, id.y + 1u32);\n}\n}";
+    let _on = crate::slang::debug::force_switch(true);
+    let parsed: syn::ItemMod = crate::diagnostics::testing::parse_str(source).unwrap();
+    let (lowered, _plan) = crate::expand::variant::lower(parsed).unwrap();
+    let mut found = Vec::new();
+    for item in &lowered.content.as_ref().unwrap().1 {
+        let syn::Item::Fn(function) = item else {
+            continue;
+        };
+        let Some(options) = kernel_options(function).unwrap() else {
+            continue;
+        };
+        let emitted = emit_kernel(&lowered, function, options).unwrap_or_else(|e| panic!("{e}"));
+        found.push((function.sig.ident.to_string(), emitted.sites.len()));
+    }
+    found.sort();
+    assert_eq!(found.len(), 2, "{found:?}");
+    let base = found.iter().find(|(name, _)| name == "run").unwrap();
+    let variant = found.iter().find(|(name, _)| name != "run").unwrap();
+    assert_eq!((base.1, variant.1), (0, 1), "{found:?}");
+}
+
+#[test]
+fn a_helper_of_a_shared_module_names_its_own_file_and_the_kernels_sites_name_the_kernels() {
+    // A unit test has no second real file, so the file of each span comes from the seam, keyed by line: the helper on lines
+    // 2 to 4 is the shared module's, the kernel after it is the importer's (m14.g1inc).
+    let source = "mod m {\nfn share(a: u32, b: u32) -> u32 {\n    a / b\n}\n#[kernel]\npub fn run(id: SV_DispatchThreadID, den: StructuredBuffer<u32>, mut out: RWStructuredBuffer<u32>) {\n    out[id.x] = share(id.x, den[id.x]);\n}\n}";
+    let _on = crate::slang::debug::force_switch(true);
+    let module: syn::ItemMod = crate::diagnostics::testing::parse_str(source).unwrap();
+    let function = module
+        .content
+        .as_ref()
+        .unwrap()
+        .1
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Fn(function) if function.sig.ident == "run" => Some(function),
+            _ => None,
+        })
+        .unwrap();
+    let options = kernel_options(function).unwrap().unwrap();
+    let emitted = crate::slang::with_span_file(
+        |span| {
+            if span.start().line <= 4 {
+                "src/shared.rs".to_owned()
+            } else {
+                "src/own.rs".to_owned()
+            }
+        },
+        || crate::slang::emit_kernel_files(&crate::profile::GRID, &module, function, options, true),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(emitted.sites.len(), 3, "{:?}", emitted.sites);
+    assert_eq!(emitted.sites[0].file.as_deref(), Some("src/shared.rs"));
+    assert!(
+        emitted.sites[1..]
+            .iter()
+            .all(|site| site.file.as_deref() == Some("src/own.rs")),
+        "{:?}",
+        emitted.sites
+    );
+}
+
+#[test]
+fn the_real_call_graph_and_the_reader_of_helpers_agree_on_a_module_with_methods_and_trait_impls() {
+    // The guard of `helper_sites` compares the real graph's set with the reader's on every emission (an `Err` of GUST-E0777
+    // otherwise); this module has a helper chain, a method, a type path call and a trait impl, and its emission under
+    // the switch must succeed while the graph's set is the four names.
+    let _on = crate::slang::debug::force_switch(true);
+    let source = "mod m {\npub trait Shape {\n    fn area(&self) -> u32;\n}\npub struct R { pub w: u32 }\nimpl Shape for R {\n    fn area(&self) -> u32 {\n        self.w\n    }\n}\nimpl R {\n    fn make(a: u32) -> R {\n        let r = R { w: a };\n        r\n    }\n}\nfn inner(a: u32) -> u32 {\n    a\n}\nfn outer(a: u32) -> u32 {\n    inner(a)\n}\nfn alone(a: u32) -> u32 {\n    a\n}\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    let r = R::make(outer(id.x));\n    let v = r.area();\n}\n}";
+    let module: syn::ItemMod = crate::diagnostics::testing::parse_str(source).unwrap();
+    let items = &module.content.as_ref().unwrap().1;
+    let kernel = items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Fn(function) if function.sig.ident == "run" => Some(function),
+            _ => None,
+        })
+        .unwrap();
+    let mut names: Vec<String> = crate::validate::callgraph::reached_names(items, kernel)
+        .into_iter()
+        .collect();
+    names.sort();
+    assert_eq!(names, ["area", "inner", "make", "outer"]);
+    translate_with_lines(source).expect("the reader of helpers reaches every name of the graph");
+}
+
+#[test]
+fn a_helper_nothing_calls_is_instrumented_in_a_helper_mode_kernel_but_does_not_start_one() {
+    let source = "mod m {\nfn share(a: u32, b: u32) -> u32 {\n    a / b\n}\nfn spare(a: u32, b: u32) -> u32 {\n    a % b\n}\n#[kernel]\npub fn run(id: SV_DispatchThreadID, den: StructuredBuffer<u32>, mut out: RWStructuredBuffer<u32>) {\n    out[id.x] = share(id.x, den[id.x]);\n}\n}";
+    // `spare` is not reached, but the kernel is in helper mode through `share`, so every helper body is emitted with its checks.
+    assert_eq!(divisors(&automatic_sites(source)), 2);
+    // With no reachable site there is no helper mode, and the uncalled helper stays plain.
+    let only_spare = source.replace("share(id.x, den[id.x])", "den[id.x]");
+    assert_eq!(divisors(&automatic_sites(&only_spare)), 0);
+}
+
+#[test]
+fn a_function_the_graph_reaches_and_the_reader_misses_is_a_coded_error_naming_the_way_out() {
+    // The guard cannot fire on real code today (the readers agree), so its error is built from a made-up set.
+    let module: syn::ItemMod = crate::diagnostics::testing::parse_str(
+        "mod m {\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    out[id.x] = id.x;\n}\n}",
+    )
+    .unwrap();
+    let kernel = match &module.content.as_ref().unwrap().1[0] {
+        syn::Item::Fn(function) => function,
+        other => panic!("{other:?}"),
+    };
+    assert!(crate::slang::debug::reader_gap_for_test(&[], kernel).is_none());
+    let error = crate::slang::debug::reader_gap_for_test(&["zeta", "alpha"], kernel).unwrap();
+    let text = error.to_string();
+    assert_code(&error, Code::DebugReaderGap);
+    assert!(text.starts_with("[GUST-E0777]"), "{text}");
+    assert!(text.contains("`alpha`, `zeta`"), "{text}");
+    assert!(text.contains("debug = \"off\""), "{text}");
+}
+
+#[test]
+fn the_kernel_and_a_helper_count_the_same_divisor_forms() {
+    // One predicate for both readers (`is_divisor_binary`, `is_divisor_method`): a form that one counted and the other did
+    // not would be a silent skip.
+    let forms: [(&str, usize); 9] = [
+        ("c = c / b;", 1),
+        ("c = c % b;", 1),
+        ("c /= b;", 1),
+        ("c %= b;", 1),
+        ("c = c.rem_euclid(b);", 1),
+        ("c = c / 4u32;", 0),
+        ("c = c.rem_euclid(4u32);", 0),
+        ("c = (c + 1u32) / (b + 1u32);", 1),
+        ("c = c / b / b;", 2),
+    ];
+    for (statement, wanted) in forms {
+        let own = format!(
+            "mod m {{\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {{\n    let mut c = id.x;\n    let b = id.y + 1u32;\n    {statement}\n    out[id.x] = c;\n}}\n}}"
+        );
+        let helper = format!(
+            "mod m {{\nfn h(a: u32, b: u32) -> u32 {{\n    let mut c = a;\n    {statement}\n    c\n}}\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {{\n    out[id.x] = h(id.x, id.y + 1u32);\n}}\n}}"
+        );
+        assert_eq!(
+            divisors(&automatic_sites(&own)),
+            wanted,
+            "the kernel's own body: {statement}"
+        );
+        assert_eq!(
+            divisors(&automatic_sites(&helper)),
+            wanted,
+            "a helper: {statement}"
+        );
+    }
+}
+
+#[test]
+fn a_local_variable_named_like_a_helper_makes_a_debug_kernel_and_the_budget_error_says_why() {
+    // The reader of helpers is a superset on purpose: a function counts when its name appears in the kernel's tokens. A
+    // local variable called `share` is a false hit, and the kernel is a debug kernel for it.
+    let false_hit = "mod m {\nfn share(a: u32, b: u32) -> u32 {\n    a / b\n}\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    let share = id.x + 1u32;\n    let v = share;\n}\n}";
+    let sites = automatic_sites(false_hit);
+    assert_eq!(divisors(&sites), 1, "{sites:?}");
+    // With every storage binding taken the error names the helper and its line, and says the kernel is a debug kernel
+    // for a name, not for a call.
+    let params = (0..8)
+        .map(|n| format!("b{n}: StructuredBuffer<u32>"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let full = format!(
+        "mod m {{\nfn share(a: u32, b: u32) -> u32 {{\n    a / b\n}}\n#[kernel]\npub fn run(id: SV_DispatchThreadID, {params}) {{\n    let share = id.x + 1u32;\n}}\n}}"
+    );
+    let _on = crate::slang::debug::force_switch(true);
+    let error = translate(&full).expect_err("no binding left");
+    assert_code(&error, Code::DebugBindingBudget);
+    let text = error.to_string();
+    assert!(text.contains("`share`"), "{text}");
+    assert!(text.contains("line 3"), "{text}");
+    assert!(
+        text.contains("local variable named like a helper"),
+        "{text}"
+    );
+    assert!(text.contains("debug = \"off\""), "{text}");
+    // A real call gets the same naming.
+    let called = full.replace(
+        "let share = id.x + 1u32;",
+        "let v = share(id.x, id.y + 1u32);",
+    );
+    let error = translate(&called).expect_err("no binding left");
+    assert_code(&error, Code::DebugBindingBudget);
+    assert!(error.to_string().contains("`share`"), "{error}");
 }
 
 #[test]

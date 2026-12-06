@@ -24,6 +24,9 @@ const FAULT_HELPER: &str = "__gust_debug_fault";
 const RECORD_HELPER: &str = "__gust_debug_record";
 /// The Slang helper that records one `gpu_log!` line (m14.g4log): site, element and four argument words.
 const LOG_HELPER: &str = "__gust_debug_log";
+/// The private global that holds the dispatch-thread id of the running invocation in a text whose helpers, methods or
+/// closures hold a divisor site (m14.helpers1): written once at kernel entry, read by the zero-divisor check of a helper.
+pub(crate) const ELEMENT_GLOBAL: &str = "__gust_element";
 /// The most argument words one `gpu_log!` line carries (`gust::debug::LOG_ARGUMENT_WORDS`).
 pub(crate) const LOG_ARGUMENT_WORDS: usize = 4;
 
@@ -451,6 +454,26 @@ impl DebugScope {
         Self
     }
 
+    /// The scope of the helpers, methods and closures of a debug kernel (m14.helpers1, helper mode): the invocation is
+    /// the private global [`ELEMENT_GLOBAL`], the resource list is empty (a helper's array parameter named like a kernel
+    /// buffer is no storage buffer, and a helper holds no index into one: GUST-E0111) and the automatic checks are on.
+    /// [`DebugScope::to_kernel`] switches it to the kernel's own, keeping the sites found so far.
+    pub(super) fn enter_helper() -> Self {
+        Self::enter(ELEMENT_GLOBAL, &[], true)
+    }
+
+    /// Switches a helper-mode scope to kernel mode: the invocation name and the storage buffers of the kernel. One site
+    /// table runs through both, so the sites of the helpers come first.
+    pub(super) fn to_kernel(&self, invocation: &str, resources: &[String], automatic: bool) {
+        SCOPE.with(|scope| {
+            if let Some(scope) = scope.borrow_mut().as_mut() {
+                invocation.clone_into(&mut scope.invocation);
+                resources.clone_into(&mut scope.resources);
+                scope.automatic = automatic;
+            }
+        });
+    }
+
     /// The fault sites and the log sites found, closing the scope.
     pub(super) fn finish(self) -> (Vec<AssertSite>, Vec<LogSite>) {
         SCOPE
@@ -617,6 +640,158 @@ pub(super) fn count_checks(
     count.found
 }
 
+/// One divisor site in a helper, a method or a closure that the kernel can reach (m14.helpers1): where it is, for the
+/// message of GUST-E0765.
+pub(super) struct HelperSite {
+    /// The function that holds it, or `a closure of the kernel`.
+    pub(super) function: String,
+    /// Counted from 1.
+    pub(super) line: u32,
+}
+
+/// Every identifier in `tokens`, groups and macro arguments included, unraw.
+fn collect_idents(tokens: proc_macro2::TokenStream, into: &mut std::collections::HashSet<String>) {
+    use syn::ext::IdentExt as _;
+    for tree in tokens {
+        match tree {
+            proc_macro2::TokenTree::Ident(ident) => {
+                into.insert(ident.unraw().to_string());
+            }
+            proc_macro2::TokenTree::Group(group) => collect_idents(group.stream(), into),
+            _ => {}
+        }
+    }
+}
+
+/// The divisor sites of a function body for the checks of a helper, closures included: the same forms
+/// [`count_checks`] counts (a `/`, `%`, `/=` or `%=` whose divisor is not a literal, a `rem_euclid` whose argument is not).
+/// With `closures_only` only the sites inside a closure count (the kernel's own body is counted apart).
+fn divisor_lines(block: &syn::Block, closures_only: bool) -> Vec<u32> {
+    struct Count {
+        lines: Vec<u32>,
+        closure_depth: usize,
+        closures_only: bool,
+    }
+    impl Count {
+        fn counts(&self) -> bool {
+            !self.closures_only || self.closure_depth > 0
+        }
+    }
+    impl<'ast> Visit<'ast> for Count {
+        fn visit_expr_binary(&mut self, item: &'ast syn::ExprBinary) {
+            if self.counts()
+                && matches!(
+                    item.op,
+                    syn::BinOp::Div(_)
+                        | syn::BinOp::Rem(_)
+                        | syn::BinOp::DivAssign(_)
+                        | syn::BinOp::RemAssign(_)
+                )
+                && !super::operators::is_literal_operand(&item.right)
+            {
+                self.lines.push(item.span().start().line as u32);
+            }
+            syn::visit::visit_expr_binary(self, item);
+        }
+        fn visit_expr_method_call(&mut self, item: &'ast syn::ExprMethodCall) {
+            if self.counts()
+                && crate::names::ident_is(&item.method, "rem_euclid")
+                && item.args.len() == 1
+                && !super::operators::is_literal_operand(&item.args[0])
+            {
+                self.lines.push(item.span().start().line as u32);
+            }
+            syn::visit::visit_expr_method_call(self, item);
+        }
+        fn visit_expr_closure(&mut self, item: &'ast syn::ExprClosure) {
+            self.closure_depth += 1;
+            syn::visit::visit_expr_closure(self, item);
+            self.closure_depth -= 1;
+        }
+        fn visit_item(&mut self, _: &'ast syn::Item) {}
+    }
+    let mut count = Count {
+        lines: Vec::new(),
+        closure_depth: 0,
+        closures_only,
+    };
+    count.visit_block(block);
+    count.lines
+}
+
+/// The divisor sites of the helpers, methods and closures a kernel can reach (m14.helpers1), in source order.
+///
+/// Reachability is a superset, on purpose: a function is reached when its name is an identifier anywhere in the kernel's
+/// tokens (macro arguments such as a `gpu_assert!` condition or a `gpu_log!` argument included, which `syn::visit` does
+/// not enter), or in the tokens of a function that is reached. A name that draws no call-graph edge still counts; when in
+/// doubt a function is reachable. Over-approximation costs a buffer, never a check. `items` is the module's own list, the
+/// merged one for an importer; sibling kernels are not emitted, so they are not read.
+pub(super) fn helper_sites(items: &[syn::Item], kernel: &syn::ItemFn) -> Vec<HelperSite> {
+    use syn::ext::IdentExt as _;
+    let is_kernel = |function: &syn::ItemFn| {
+        function
+            .attrs
+            .iter()
+            .any(|attribute| attribute.path().is_ident("kernel"))
+    };
+    let mut bodies: Vec<(String, &syn::Block)> = Vec::new();
+    for item in items {
+        match item {
+            syn::Item::Fn(function) if !is_kernel(function) => {
+                bodies.push((function.sig.ident.unraw().to_string(), &function.block));
+            }
+            syn::Item::Impl(block) => {
+                for inner in &block.items {
+                    if let syn::ImplItem::Fn(method) = inner {
+                        bodies.push((method.sig.ident.unraw().to_string(), &method.block));
+                    }
+                }
+            }
+            syn::Item::Trait(item) => {
+                for inner in &item.items {
+                    if let syn::TraitItem::Fn(method) = inner
+                        && let Some(block) = &method.default
+                    {
+                        bodies.push((method.sig.ident.unraw().to_string(), block));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut reached = std::collections::HashSet::new();
+    collect_idents(kernel.block.to_token_stream(), &mut reached);
+    loop {
+        let before = reached.len();
+        for (name, block) in &bodies {
+            if reached.contains(name) {
+                collect_idents(block.to_token_stream(), &mut reached);
+            }
+        }
+        if reached.len() == before {
+            break;
+        }
+    }
+    let mut sites = Vec::new();
+    for (name, block) in &bodies {
+        if reached.contains(name) {
+            for line in divisor_lines(block, false) {
+                sites.push(HelperSite {
+                    function: name.clone(),
+                    line,
+                });
+            }
+        }
+    }
+    for line in divisor_lines(&kernel.block, true) {
+        sites.push(HelperSite {
+            function: "a closure of the kernel".to_owned(),
+            line,
+        });
+    }
+    sites
+}
+
 /// The emitted name of the single identifier `expression` is, if it is one.
 fn base_resource(expression: &syn::Expr) -> Option<String> {
     match expression {
@@ -721,7 +896,22 @@ pub(super) fn without_checks<T>(emit: impl FnOnce() -> T) -> T {
 /// With `with_logs` the text ends with the helper of `gpu_log!` (m14.g4log): its own cursor (word 4), its own capacity
 /// (word 2, written by the host, 0 meaning no log region) and its records after the fault records, 8 words each: site,
 /// element, four argument words. Without it the text is what it was before logs existed, byte for byte.
+#[cfg(test)]
 pub(crate) fn declarations(binding: u32, with_logs: bool) -> String {
+    declarations_for(binding, with_logs, false, false)
+}
+
+/// [`declarations`] with the two additions of helper mode (m14.helpers1). `element_global` declares the private global
+/// [`ELEMENT_GLOBAL`] (two lines more: the declaration and a blank line); the kernel stores its invocation id there at
+/// entry. `differentiable` marks the float overloads of the zero-divisor check `[Differentiable]`, as `mark_scalar_float`
+/// marks `__gust_div`: they return their operand, so a derivative flows through. Both false is the text of D365, byte for
+/// byte.
+pub(crate) fn declarations_for(
+    binding: u32,
+    with_logs: bool,
+    element_global: bool,
+    differentiable: bool,
+) -> String {
     let mut text = String::new();
     writeln!(
         text,
@@ -729,6 +919,10 @@ pub(crate) fn declarations(binding: u32, with_logs: bool) -> String {
     )
     .unwrap();
     writeln!(text).unwrap();
+    if element_global {
+        writeln!(text, "static uint3 {ELEMENT_GLOBAL};").unwrap();
+        writeln!(text).unwrap();
+    }
     writeln!(
         text,
         "void {RECORD_HELPER}(uint site, uint kind, uint3 element, uint a, uint b)"
@@ -789,10 +983,15 @@ pub(crate) fn declarations(binding: u32, with_logs: bool) -> String {
         )
         .unwrap();
     }
+    let marker = if differentiable {
+        "[Differentiable] "
+    } else {
+        ""
+    };
     for kind in ["float", "float2", "float3", "float4"] {
         writeln!(
             text,
-            "{kind} __gust_zchk({kind} b, uint site, uint3 element) {{ return b; }}"
+            "{marker}{kind} __gust_zchk({kind} b, uint site, uint3 element) {{ return b; }}"
         )
         .unwrap();
     }

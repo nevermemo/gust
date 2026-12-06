@@ -267,6 +267,233 @@ fn emit_kernel_with(
     // The module-level constants (slice m11.g3): plain scalars, so before everything that could read one.
     consts::emit_consts(&mut output, items)?;
 
+    // Decide first, then emit (m14.helpers1). Step 1: the kernel's parameters are read into the resource lists and the
+    // invocation name, and their declarations are held in `params_text` (they are pushed to `output` where they always
+    // went, after the structs and before the helpers); nothing is written to `output` here.
+    let mut params_text = String::new();
+    let mut binding = 0_u32;
+    let mut resources = Vec::new();
+    // The read-write storage buffers among them: the outputs a pixel kernel writes at its own index.
+    let mut writable: Vec<String> = Vec::new();
+    // The texture parameters, by emitted name, in parameter order.
+    let mut textures: Vec<String> = Vec::new();
+    let mut invocation = None;
+    // The invocation parameter as written, for the own-index recognition of a pixel kernel's checks.
+    let mut invocation_written = String::new();
+    // The ids derived from the dispatch-thread id (name, whether it is the group id), in parameter order.
+    let mut derived_ids: Vec<(String, bool)> = Vec::new();
+    // The `Workgroup<[T; N]>` parameters (name, Slang element type, length), for the guards of the SPIR-V route.
+    let mut workgroup_arrays: Vec<guards::WorkgroupArray> = Vec::new();
+    for argument in &kernel.sig.inputs {
+        let (rust_ident, ty) = typed_argument(argument)?;
+        let rust_name = rust_ident.unraw().to_string();
+        let name = emit_ident(rust_ident);
+        let flavor = parameter_flavor_in(stage, ty);
+        match flavor {
+            ParameterFlavor::Invocation => {
+                invocation = Some(name);
+                invocation_written.clone_from(&rust_name);
+            }
+            ParameterFlavor::LocalId => derived_ids.push((name, false)),
+            ParameterFlavor::GroupId => derived_ids.push((name, true)),
+            ParameterFlavor::Workgroup => {
+                let (element, length) = crate::validate::workgroup_array(ty)
+                    .map_err(|message| diagnostics::error(Code::WorkgroupShape, ty, message))?;
+                let element_type = emit_type(element)?;
+                writeln!(params_text, "groupshared {element_type} {name}[{length}];").unwrap();
+                workgroup_arrays.push(guards::WorkgroupArray {
+                    name: name.clone(),
+                    rust_name,
+                    element: element_type,
+                    length,
+                });
+            }
+            // A resource the shape numbers (`gets_slot`, the rule of the descriptor and the record) is declared
+            // with the next binding; one it leaves out is not declared at all.
+            ParameterFlavor::StorageRead | ParameterFlavor::StorageReadWrite
+                if rules.gets_slot(flavor) =>
+            {
+                let element = wrapper_element_type(ty)?;
+                let wrapper = if flavor == ParameterFlavor::StorageRead {
+                    "StructuredBuffer"
+                } else {
+                    "RWStructuredBuffer"
+                };
+                // Buffers used with atomic operations need `Atomic<T>` element types in Slang so WGSL emits
+                // `array<atomic<T>>` storage.
+                let element_type = if in_kernel.atomic_buffers.contains(&name) {
+                    format!("Atomic<{}>", emit_type(element)?)
+                } else {
+                    // A buffer of arrays is `StructuredBuffer<T[N]>` (slice m9.r2a); the validator checked the length
+                    // and the element before this point.
+                    emit_value_type(element)?
+                };
+                writeln!(
+                    params_text,
+                    "[[vk::binding({binding}, 0)]] {wrapper}<{element_type}> {name};",
+                )
+                .unwrap();
+                if flavor == ParameterFlavor::StorageReadWrite {
+                    writable.push(name.clone());
+                }
+                resources.push(name);
+                binding += 1;
+            }
+            ParameterFlavor::Uniform if rules.gets_slot(flavor) => {
+                let element = wrapper_element_type(ty)?;
+                writeln!(
+                    params_text,
+                    "[[vk::binding({binding}, 0)]] ConstantBuffer<{}> {name};",
+                    emit_type(element)?
+                )
+                .unwrap();
+                binding += 1;
+            }
+            // A texture or a sampler (slice mx.t3) is declared with the next binding, like a buffer. Textures are
+            // remembered for the prologue that reads their size.
+            ParameterFlavor::SampledTexture
+            | ParameterFlavor::StorageTexture
+            | ParameterFlavor::WriteTexture
+            | ParameterFlavor::Sampler
+                if rules.gets_slot(flavor) =>
+            {
+                writeln!(
+                    params_text,
+                    "{}",
+                    texture::declaration(flavor, ty, &name, binding)?
+                )
+                .unwrap();
+                if flavor.is_texture() {
+                    textures.push(name);
+                }
+                binding += 1;
+            }
+            ParameterFlavor::StorageRead
+            | ParameterFlavor::StorageReadWrite
+            | ParameterFlavor::Uniform
+            | ParameterFlavor::SampledTexture
+            | ParameterFlavor::StorageTexture
+            | ParameterFlavor::WriteTexture
+            | ParameterFlavor::Sampler => {}
+            ParameterFlavor::Value => {
+                return Err(diagnostics::error(
+                    Code::EntryPointParameter,
+                    ty,
+                    rules.value_refusal,
+                ));
+            }
+        }
+    }
+    writeln!(params_text).unwrap();
+
+    // Step 2: the decision, before any helper text. The debug buffer of `GUST_DEBUG=1` (m14.g3a1) is declared only for a
+    // kernel with an assert, a log or an automatic check, after the kernel's own bindings; the switch off emits nothing
+    // of it.
+    //
+    // m14.g3fault: under the switch a kernel is a debug kernel when it has a `gpu_assert!` or, unless it says
+    // `debug = "off"`, a site for an automatic check (an index into a storage buffer, a division whose divisor is not a
+    // literal). m14.helpers1: the divisor sites of the helpers, methods and closures the kernel can reach count too
+    // (`debug::helper_sites`, a superset on purpose: when in doubt a helper is reachable), so a kernel whose only site is
+    // in a helper is a debug kernel.
+    //
+    // A pixel kernel has no debug buffer, so it cannot be instrumented. Under the switch one with an automatic check site
+    // is GUST-E0765 naming `debug = "off"`, never a silent skip (m14.e0765, D240); with the option it builds as a plain
+    // kernel. The one write of its output at its own index (D120) is not a site: it is in bounds by construction, since
+    // the host refuses a pixel read-write output whose length is not exactly the call's element count (D127), so there
+    // is no check to skip. The exemption is decided in `debug::count_checks` (its `pixel` argument: the own index of `classify::own_index` and the read-write buffers).
+    let asserts = super::debug::count_asserts(&kernel.block);
+    let logs = super::debug::count_logs(&kernel.block);
+    let is_compute = stage.slang_stage() == "compute";
+    let debug_off = super::debug::debug_off(&kernel.attrs);
+    let switch_on = super::debug::switch_on();
+    let helper_sites = if switch_on && automatic_allowed && !debug_off {
+        super::debug::helper_sites(items, kernel)
+    } else {
+        Vec::new()
+    };
+    // A pixel kernel with a `gpu_assert!` keeps its refusal below (GUST-E0761; the shape classifier refuses it first).
+    let pixel_checks =
+        !is_compute && asserts == 0 && logs == 0 && automatic_allowed && !debug_off && switch_on;
+    if pixel_checks {
+        // The own index as the shape classifier recognises it (one definition, `classify::own_index`).
+        let own = crate::validate::classify::own_index(kernel, &invocation_written);
+        let own_checks =
+            super::debug::count_checks(&kernel.block, &resources, Some((&own, &writable)));
+        if own_checks > 0 || !helper_sites.is_empty() {
+            let reached = helper_sites.first().map_or_else(String::new, |site| {
+                format!(
+                    "; it also reaches a division by a value that is not a literal in `{}` (line {})",
+                    site.function, site.line
+                )
+            });
+            let what = if own_checks > 0 {
+                "this kernel has an index into a storage buffer (other than the write of its output at its own index) or a division by a value that is not a literal (a float division included) to check"
+            } else {
+                "this kernel reaches a helper, a method or a closure with a division by a value that is not a literal (a float division included) to check"
+            };
+            return Err(diagnostics::error(
+                Code::DebugPixelChecks,
+                &kernel.sig,
+                format!(
+                    "`GUST_DEBUG=1` cannot instrument a pixel kernel (it has no debug buffer), and {what}{}: add \
+                     `debug = \"off\"` to this kernel's `#[kernel(..)]` (it then builds as a plain kernel without \
+                     automatic checks) or build without `GUST_DEBUG`",
+                    if own_checks > 0 && helper_sites.is_empty() {
+                        String::new()
+                    } else {
+                        reached
+                    }
+                ),
+            ));
+        }
+    }
+    let automatic_wanted = automatic_allowed && is_compute && !debug_off;
+    let automatic = automatic_wanted
+        && (super::debug::count_checks(&kernel.block, &resources, None) > 0
+            || !helper_sites.is_empty());
+    let wants_debug = (asserts > 0 || logs > 0 || automatic) && switch_on;
+    if wants_debug {
+        if !is_compute {
+            // Defence only: the validator already refuses a pixel kernel's `gpu_log!` (E0723).
+            return Err(if asserts > 0 || logs == 0 {
+                diagnostics::error(
+                    Code::GpuAssertPlace,
+                    &kernel.sig,
+                    "`gpu_assert!` is available in a `grid` kernel only: a pixel kernel has no debug buffer",
+                )
+            } else {
+                diagnostics::error(
+                    Code::GpuLogPlace,
+                    &kernel.sig,
+                    "`gpu_log!` is available in a `grid` kernel only: a pixel kernel has no debug buffer",
+                )
+            });
+        }
+        let max_storage_buffers = crate::validate::limits::max_storage_buffers();
+        if resources.len() >= max_storage_buffers {
+            let advice = if asserts > 0 || logs > 0 {
+                "remove a buffer, remove the `gpu_assert!` or `gpu_log!`, or build without `GUST_DEBUG`"
+            } else {
+                "add `debug = \"off\"` to this kernel's `#[kernel(..)]` (it then has no automatic checks), remove a \
+                 buffer, or build without `GUST_DEBUG`"
+            };
+            return Err(diagnostics::error(
+                Code::DebugBindingBudget,
+                &kernel.sig,
+                format!(
+                    "`GUST_DEBUG=1` adds one storage buffer to a kernel with a `gpu_assert!` or a `gpu_log!` or an index or \
+                     divisor to check, and this kernel already has {} of the {max_storage_buffers} that \
+                     `max_storage_buffers_per_shader_stage` allows: {advice}",
+                    resources.len()
+                ),
+            ));
+        }
+    }
+    // Step 3: helper mode opens before the first method is emitted, and only when a helper site is reachable. A debug
+    // kernel with none opens no helper mode, so its text is what it was.
+    let helper_mode = wants_debug && automatic_wanted && !helper_sites.is_empty();
+    let helper_scope = helper_mode.then(super::debug::DebugScope::enter_helper);
+
     // Enums first, in source order: a function and a switch name them, and a struct cannot (GUST-E0211).
     for item in items {
         if let syn::Item::Enum(item) = item {
@@ -301,120 +528,9 @@ fn emit_kernel_with(
         }
     }
 
-    let mut binding = 0_u32;
-    let mut resources = Vec::new();
-    // The read-write storage buffers among them: the outputs a pixel kernel writes at its own index.
-    let mut writable: Vec<String> = Vec::new();
-    // The texture parameters, by emitted name, in parameter order.
-    let mut textures: Vec<String> = Vec::new();
-    let mut invocation = None;
-    // The invocation parameter as written, for the own-index recognition of a pixel kernel's checks.
-    let mut invocation_written = String::new();
-    // The ids derived from the dispatch-thread id (name, whether it is the group id), in parameter order.
-    let mut derived_ids: Vec<(String, bool)> = Vec::new();
-    // The `Workgroup<[T; N]>` parameters (name, Slang element type, length), for the guards of the SPIR-V route.
-    let mut workgroup_arrays: Vec<guards::WorkgroupArray> = Vec::new();
-    for argument in &kernel.sig.inputs {
-        let (rust_ident, ty) = typed_argument(argument)?;
-        let rust_name = rust_ident.unraw().to_string();
-        let name = emit_ident(rust_ident);
-        let flavor = parameter_flavor_in(stage, ty);
-        match flavor {
-            ParameterFlavor::Invocation => {
-                invocation = Some(name);
-                invocation_written.clone_from(&rust_name);
-            }
-            ParameterFlavor::LocalId => derived_ids.push((name, false)),
-            ParameterFlavor::GroupId => derived_ids.push((name, true)),
-            ParameterFlavor::Workgroup => {
-                let (element, length) = crate::validate::workgroup_array(ty)
-                    .map_err(|message| diagnostics::error(Code::WorkgroupShape, ty, message))?;
-                let element_type = emit_type(element)?;
-                writeln!(output, "groupshared {element_type} {name}[{length}];").unwrap();
-                workgroup_arrays.push(guards::WorkgroupArray {
-                    name: name.clone(),
-                    rust_name,
-                    element: element_type,
-                    length,
-                });
-            }
-            // A resource the shape numbers (`gets_slot`, the rule of the descriptor and the record) is declared
-            // with the next binding; one it leaves out is not declared at all.
-            ParameterFlavor::StorageRead | ParameterFlavor::StorageReadWrite
-                if rules.gets_slot(flavor) =>
-            {
-                let element = wrapper_element_type(ty)?;
-                let wrapper = if flavor == ParameterFlavor::StorageRead {
-                    "StructuredBuffer"
-                } else {
-                    "RWStructuredBuffer"
-                };
-                // Buffers used with atomic operations need `Atomic<T>` element types in Slang so WGSL emits
-                // `array<atomic<T>>` storage.
-                let element_type = if in_kernel.atomic_buffers.contains(&name) {
-                    format!("Atomic<{}>", emit_type(element)?)
-                } else {
-                    // A buffer of arrays is `StructuredBuffer<T[N]>` (slice m9.r2a); the validator checked the length
-                    // and the element before this point.
-                    emit_value_type(element)?
-                };
-                writeln!(
-                    output,
-                    "[[vk::binding({binding}, 0)]] {wrapper}<{element_type}> {name};",
-                )
-                .unwrap();
-                if flavor == ParameterFlavor::StorageReadWrite {
-                    writable.push(name.clone());
-                }
-                resources.push(name);
-                binding += 1;
-            }
-            ParameterFlavor::Uniform if rules.gets_slot(flavor) => {
-                let element = wrapper_element_type(ty)?;
-                writeln!(
-                    output,
-                    "[[vk::binding({binding}, 0)]] ConstantBuffer<{}> {name};",
-                    emit_type(element)?
-                )
-                .unwrap();
-                binding += 1;
-            }
-            // A texture or a sampler (slice mx.t3) is declared with the next binding, like a buffer. Textures are
-            // remembered for the prologue that reads their size.
-            ParameterFlavor::SampledTexture
-            | ParameterFlavor::StorageTexture
-            | ParameterFlavor::WriteTexture
-            | ParameterFlavor::Sampler
-                if rules.gets_slot(flavor) =>
-            {
-                writeln!(
-                    output,
-                    "{}",
-                    texture::declaration(flavor, ty, &name, binding)?
-                )
-                .unwrap();
-                if flavor.is_texture() {
-                    textures.push(name);
-                }
-                binding += 1;
-            }
-            ParameterFlavor::StorageRead
-            | ParameterFlavor::StorageReadWrite
-            | ParameterFlavor::Uniform
-            | ParameterFlavor::SampledTexture
-            | ParameterFlavor::StorageTexture
-            | ParameterFlavor::WriteTexture
-            | ParameterFlavor::Sampler => {}
-            ParameterFlavor::Value => {
-                return Err(diagnostics::error(
-                    Code::EntryPointParameter,
-                    ty,
-                    rules.value_refusal,
-                ));
-            }
-        }
-    }
-    writeln!(output).unwrap();
+    // The kernel's parameters were read before the first method was emitted (m14.helpers1: decide first, then emit);
+    // their declarations stand here, where they always stood.
+    output.push_str(&params_text);
 
     for item in items {
         let syn::Item::Fn(function) = item else {
@@ -455,90 +571,24 @@ fn emit_kernel_with(
         derived_ids: &derived_ids,
         next_binding: binding,
     };
-    // The debug buffer of `GUST_DEBUG=1` (m14.g3a1): declared only for a kernel with an assert, after the kernel's own
-    // bindings. The switch off emits nothing of it.
-    //
-    // m14.g3fault: under the switch a kernel is a debug kernel when it has a `gpu_assert!` or, unless it says
-    // `debug = "off"`, a site for an automatic check (an index into a storage buffer, a division whose divisor is not a
-    // literal). The checks live in the kernel's own body: helpers, methods and closures are emitted outside the scope.
-    //
-    // A pixel kernel has no debug buffer, so it cannot be instrumented. Under the switch one with an automatic check site
-    // is GUST-E0765 naming `debug = "off"`, never a silent skip (m14.e0765, D240); with the option it builds as a plain
-    // kernel. The one write of its output at its own index (D120) is not a site: it is in bounds by construction, since
-    // the host refuses a pixel read-write output whose length is not exactly the call's element count (D127), so there
-    // is no check to skip. The exemption is decided in `debug::count_checks` (its `pixel` argument: the own index of `classify::own_index` and the read-write buffers).
-    let asserts = super::debug::count_asserts(&kernel.block);
-    let logs = super::debug::count_logs(&kernel.block);
-    let is_compute = stage.slang_stage() == "compute";
-    let debug_off = super::debug::debug_off(&kernel.attrs);
-    // A pixel kernel with a `gpu_assert!` keeps its refusal below (GUST-E0761; the shape classifier refuses it first).
-    let pixel_checks = !is_compute
-        && asserts == 0
-        && logs == 0
-        && automatic_allowed
-        && !debug_off
-        && super::debug::switch_on()
-        && {
-            // The own index as the shape classifier recognises it (one definition, `classify::own_index`).
-            let own = crate::validate::classify::own_index(kernel, &invocation_written);
-            super::debug::count_checks(&kernel.block, &resources, Some((&own, &writable))) > 0
-        };
-    if pixel_checks {
-        return Err(diagnostics::error(
-            Code::DebugPixelChecks,
-            &kernel.sig,
-            "`GUST_DEBUG=1` cannot instrument a pixel kernel (it has no debug buffer), and this kernel has an index into a \
-             storage buffer (other than the write of its output at its own index) or a division by a value that is not \
-             a literal (a float division included) to check: add `debug = \"off\"` to this kernel's `#[kernel(..)]` (it \
-             then builds as a plain kernel without automatic checks) or build without `GUST_DEBUG`",
+    // Step 4: the debug declarations and the scope for the kernel's own statements (the decision was made above). In helper
+    // mode the scope that has been open since before the first method keeps its sites and switches to the kernel's
+    // invocation and buffers; the private global is declared only then.
+    let debug_scope = if wants_debug {
+        output.push_str(&super::debug::declarations_for(
+            facts.next_binding,
+            logs > 0,
+            helper_mode,
+            helper_mode && differentiable,
         ));
-    }
-    let automatic_wanted = automatic_allowed && is_compute && !debug_off;
-    let automatic =
-        automatic_wanted && super::debug::count_checks(&kernel.block, &resources, None) > 0;
-    let debug_scope = if (asserts > 0 || logs > 0 || automatic) && super::debug::switch_on() {
-        if !is_compute {
-            // Defence only: the validator already refuses a pixel kernel's `gpu_log!` (E0723).
-            return Err(if asserts > 0 || logs == 0 {
-                diagnostics::error(
-                    Code::GpuAssertPlace,
-                    &kernel.sig,
-                    "`gpu_assert!` is available in a `grid` kernel only: a pixel kernel has no debug buffer",
-                )
-            } else {
-                diagnostics::error(
-                    Code::GpuLogPlace,
-                    &kernel.sig,
-                    "`gpu_log!` is available in a `grid` kernel only: a pixel kernel has no debug buffer",
-                )
-            });
-        }
-        let max_storage_buffers = crate::validate::limits::max_storage_buffers();
-        if resources.len() >= max_storage_buffers {
-            let advice = if asserts > 0 || logs > 0 {
-                "remove a buffer, remove the `gpu_assert!` or `gpu_log!`, or build without `GUST_DEBUG`"
-            } else {
-                "add `debug = \"off\"` to this kernel's `#[kernel(..)]` (it then has no automatic checks), remove a \
-                 buffer, or build without `GUST_DEBUG`"
-            };
-            return Err(diagnostics::error(
-                Code::DebugBindingBudget,
-                &kernel.sig,
-                format!(
-                    "`GUST_DEBUG=1` adds one storage buffer to a kernel with a `gpu_assert!` or a `gpu_log!` or an index or \
-                     divisor to check, and this kernel already has {} of the {max_storage_buffers} that \
-                     `max_storage_buffers_per_shader_stage` allows: {advice}",
-                    resources.len()
-                ),
-            ));
-        }
-        output.push_str(&super::debug::declarations(facts.next_binding, logs > 0));
         facts.next_binding += 1;
-        Some(super::debug::DebugScope::enter(
-            facts.invocation,
-            &resources,
-            automatic_wanted,
-        ))
+        Some(match helper_scope {
+            Some(scope) => {
+                scope.to_kernel(facts.invocation, &resources, automatic_wanted);
+                scope
+            }
+            None => super::debug::DebugScope::enter(facts.invocation, &resources, automatic_wanted),
+        })
     } else {
         None
     };
@@ -563,6 +613,16 @@ fn emit_kernel_with(
     writeln!(output, "{}", stage.entry_signature(&facts)).unwrap();
     writeln!(output, "{{").unwrap();
     output.push_str(&stage.prologue(&facts));
+    // The element of the invocation, for the zero-divisor checks of the helpers (m14.helpers1): one store at entry.
+    if helper_mode {
+        writeln!(
+            output,
+            "    {} = {};",
+            super::debug::ELEMENT_GLOBAL,
+            facts.invocation
+        )
+        .unwrap();
+    }
     if guards::enabled() && stage.slang_stage() == "compute" {
         output.push_str(&guards::workgroup_zeroing(
             &workgroup_arrays,

@@ -95,7 +95,14 @@ the cost of CPU-equivalent float semantics (D326). The default stays unfused; de
 
 Done 2026-12-06: zero-divisor checks in helpers, closures and methods (D373). Next (D372, owner proxy, 2026-12-06): a plan and spike only for Breeze gap G13 (parallel CPU dispatch for routed kernels); pf.w3gap closed UNDECIDED after its one repeat window (D374). Gate time and the debug read path were measured and dropped the same day (D372).
 
-Open questions to the owner, not blocking: what milestone follows M14 (D372 left it to the owner); whether kernels that GUST generates (`par_for!`, `gpu_task!`, `gpu_batch!`, `#[map]`) are instrumented or refused under `GUST_DEBUG` instead of carrying `debug = "off"` (D373, Q4).
+**M15, engine readiness** (the owner, 2026-12-06, D375; no stabilisation milestone yet, the provisional list stays open), in order:
+
+1. Finish the debugging system (D238, D240): kernels that GUST generates are checked under `GUST_DEBUG` like written ones, with an opt-out that is a compile error naming it; the batch and graph paths that refuse debug kernels today; the step-through view of one element on the CPU twin.
+2. Textures as resident engine resources, with more formats.
+3. Breeze gap G13, parallel CPU dispatch for routed kernels: the spike only; the build waits for a ruling on its numbers (D372).
+4. The hand-splice spike that gates runtime fusion of batch stages ("After the first release", item 1).
+
+Entity lifecycle and slot reuse in the component pool are with the owner and the Breeze session, not GUST lanes.
 
 DX20 ownership splits stopped on 2026-12-04 (D337). Merges that change no behaviour are gated together.
 
@@ -414,6 +421,7 @@ coordinator's plan file, and each landed slice is recorded in STATUS.
 | M11 Realignment | The owner's joint review of the whole project (D189, D198): its decisions, misalignments with the owner's vision, and drift between docs and code; the rulings recorded as decision rows and folded into the roadmap; the release hold lifted or kept by the owner. The milestones after M11 follow its rulings | retired 2026-12-04 (D347): the joint review never ran; no release without the owner's word stays as a plain rule (D189) |
 | M13 Tidy | Build and test speed, duplication and file splits, gates for the runtime feature sets and wasm32, documentation consolidation, the Slang pin, closed with `check-full` on both adapters (D221 to D241, D242) | closed 2026-12-04 (D249): `check-full` on the RTX 5090 plus lavapipe by the owner's 890M waiver (D341), the 890M runs on the standing list; DX20 splits stopped 2026-12-04 (D337) |
 | M14 API surface | The D237 rename, the stage and batch surface, `#[pad]`, the runtime fixes of D223, `map` with structs and multiple outputs, the debugging minimum of D240; the rest of the maturity list after it (D242, D243); the stage and batch design is D244; device sharing for a renderer (D247); the performance track of D273 | closed 2026-12-05 as landed, not stable (D358): `check-full` and the `GpuRoute` suite on the RTX 5090 plus lavapipe by the owner's 890M waiver (D341); the API surface of D242 group (2) (D337), its sanity check's fixes (D338), group (3) in the owner's order (D345), Breeze's open gaps (D354 to D356); the owner's answers to the provisional list (D344) are a condition for a stable surface; the 890M runs are on the standing list |
+| M15 Engine readiness | Finish the debugging system, textures as resident resources, the G13 spike, the runtime fusion spike, in that order (D375) | active |
 
 Order after M5 (owner, 2026-11-02, D75): M6, M7, MX (execution shapes and textures), MR (the first public
 crates.io release), then M8, M9 and M10. MX and MR keep letters so that the decisions naming M8 to M10 stay

@@ -469,6 +469,144 @@ fn the_expansion_has_the_log_table_only_for_a_kernel_with_a_log() {
     assert!(!plain.contains("DebugLogSite"), "{plain}");
 }
 
+/// The text of the expansion from the twin's `submit_call` on, without any white space (how the token stream prints its
+/// spaces is not the point).
+fn twin_loop(expansion: &str) -> String {
+    let squeezed: String = expansion.split_whitespace().collect();
+    let start = squeezed
+        .find("fnsubmit_call")
+        .unwrap_or_else(|| panic!("no twin in {squeezed}"));
+    squeezed[start..].to_owned()
+}
+
+#[test]
+fn the_twin_of_a_kernel_with_a_log_opens_a_log_scope_only_with_the_switch_on() {
+    let on = {
+        let _on = crate::slang::debug::force_switch(true);
+        expansion(LOG_KERNEL, None).unwrap()
+    };
+    let twin = twin_loop(&on);
+    // The scope opens after the acquisitions and before the loop; the element is set first in each iteration.
+    let scope = twin
+        .find(
+            "let__gust_log=::gust::cpu::log_scope(self,__gust_call.kernel(),__GUST_TWIN_LOGS_run);",
+        )
+        .unwrap_or_else(|| panic!("no log scope in {twin}"));
+    let loop_start = twin.find("for__gust_idin").expect("the loop");
+    let at = twin.find("__gust_log.at(__gust_id);").expect("the element");
+    let body = twin.find("__gpu_typecheck_run(").expect("the body call");
+    assert!(scope < loop_start && loop_start < at && at < body, "{twin}");
+    // With the switch off the kernel has no log site, and the twin is the one it always was.
+    let off = {
+        let _off = crate::slang::debug::force_switch(false);
+        expansion(LOG_KERNEL, None).unwrap()
+    };
+    let off = twin_loop(&off);
+    for needle in ["log_scope", "__gust_log"] {
+        assert!(!off.contains(needle), "{needle} in {off}");
+    }
+    assert!(off.contains("for__gust_idin"), "{off}");
+    // The twin of the kernel with the log, with the switch off, is the twin of the kernel without it, text for text.
+    let plain = {
+        let _off = crate::slang::debug::force_switch(false);
+        twin_loop(&expansion(NO_LOG_KERNEL, None).unwrap())
+    };
+    assert_eq!(off, plain);
+}
+
+/// A module of the kernel `run` with a `#[variant]` body: `kernel_attribute` and `kernel_log` are the kernel's own
+/// attribute and log, `variant_attribute` and `variant_log` the variant's.
+fn variant_module(
+    kernel_attribute: &str,
+    kernel_log: &str,
+    variant_attribute: &str,
+    variant_log: &str,
+) -> String {
+    format!(
+        "mod m {{\n{kernel_attribute}\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {{\n    {kernel_log}\n    out[id.x] = 1u32;\n}}\n{variant_attribute}\npub fn run_other(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {{\n    {variant_log}\n    out[id.x] = 2u32;\n}}\n}}"
+    )
+}
+
+#[test]
+fn the_twin_takes_the_log_table_of_the_portable_body_when_the_kernel_itself_is_the_portable_body() {
+    // Case A: the portable body logs and a variant with a requirement logs somewhere else (or not at all). The twin
+    // runs the portable body, so the scope and the table are the portable body's (before the fix, the table was the
+    // selected body's and the first line panicked).
+    let _on = crate::slang::debug::force_switch(true);
+    for variant_log in ["gpu_log!(\"other {u}\", id.x);", ""] {
+        let source = variant_module(
+            "#[kernel]",
+            "gpu_log!(\"mine {u}\", id.x);",
+            "#[variant(of = run, requires(subgroups))]",
+            variant_log,
+        );
+        let text: String = expansion(&source, None)
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        assert!(text.contains("const__GUST_TWIN_LOGS_run:&["), "{text}");
+        assert!(
+            text.contains("log_scope(self,__gust_call.kernel(),__GUST_TWIN_LOGS_run)"),
+            "{text}"
+        );
+        let table = text.split("const__GUST_TWIN_LOGS_run:").nth(1).unwrap();
+        assert!(table.contains("mine"), "{table}");
+        assert!(!table[..table.len().min(400)].contains("other"), "{table}");
+    }
+}
+
+#[test]
+fn the_twin_logs_when_only_the_portable_variant_logs_and_not_when_only_the_kernel_does() {
+    // Case B: the kernel's own body needs subgroups and has no log; the empty-set variant is the portable body and logs.
+    // Before the fix the flag came from the kernel's own body and the lines were dropped silently.
+    let _on = crate::slang::debug::force_switch(true);
+    let source = variant_module(
+        "#[kernel(requires(subgroups))]",
+        "",
+        "#[variant(of = run)]",
+        "gpu_log!(\"portable {u}\", id.x);",
+    );
+    let text: String = expansion(&source, None)
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    assert!(text.contains("const__GUST_TWIN_LOGS_run:&["), "{text}");
+    assert!(
+        text.contains("log_scope(self,__gust_call.kernel(),__GUST_TWIN_LOGS_run)"),
+        "{text}"
+    );
+    // The mirror: the kernel's own body (which needs subgroups) logs and the portable variant does not. The twin has
+    // no scope and no table.
+    let source = variant_module(
+        "#[kernel(requires(subgroups))]",
+        "gpu_log!(\"mine {u}\", id.x);",
+        "#[variant(of = run)]",
+        "",
+    );
+    let text: String = expansion(&source, None)
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    for needle in ["log_scope", "__GUST_TWIN_LOGS_run", "__gust_log"] {
+        assert!(!text.contains(needle), "{needle} in {text}");
+    }
+}
+
+#[test]
+fn a_kernel_without_a_log_has_the_same_twin_with_the_switch_on() {
+    let assert_only = "mod m {\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    gpu_assert!(id.x < 4u32);\n    out[id.x] = 1u32;\n}\n}";
+    let plain = "mod m {\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n    out[id.x] = 1u32;\n}\n}";
+    for source in [assert_only, plain, NO_LOG_KERNEL] {
+        for switch in [false, true] {
+            let _forced = crate::slang::debug::force_switch(switch);
+            let text = twin_loop(&expansion(source, None).unwrap());
+            for needle in ["log_scope", "__gust_log"] {
+                assert!(!text.contains(needle), "{needle} in {text}");
+            }
+        }
+    }
+}
+
 #[test]
 fn gpu_log_is_refused_in_a_closure_of_a_kernel_with_the_switch_on_and_off() {
     for switch in [false, true] {

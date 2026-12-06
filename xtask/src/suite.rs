@@ -684,8 +684,9 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 34] = [
     "guarded_accesses_past_the_length_report_nothing",
     "an_importer_kernel_of_a_shared_module_reports_its_own_assert",
 ];
-/// The tests of `tests/debug_log.rs` (m14.g4log), each of which must pass under `GUST_DEBUG=1` in the same call.
-pub(crate) const DEBUG_LOG_TESTS: [&str; 11] = [
+/// The tests of `tests/debug_log.rs` (m14.g4log), each of which must pass under `GUST_DEBUG=1` in the same call. The last
+/// three are step 2d's: the GPU against the CPU twin's log sink.
+pub(crate) const DEBUG_LOG_TESTS: [&str; 14] = [
     "one_invocation_logs_every_letter_a_vector_and_braces_with_exact_text",
     "more_than_4096_logs_keep_4096_count_the_rest_and_name_r0004",
     "two_hundred_lines_are_all_read_sorted_with_nothing_dropped",
@@ -697,6 +698,9 @@ pub(crate) const DEBUG_LOG_TESTS: [&str; 11] = [
     "overlapping_prepared_frames_report_their_own_lines",
     "a_lost_device_refuses_a_log_batch_before_it_leases_anything",
     "a_plain_debug_kernel_keeps_its_lease_size_and_a_log_kernel_leases_the_log_buffer",
+    "gpu_and_twin_lines_are_equal_for_race_free_kernels",
+    "past_the_capacity_gpu_and_twin_agree_on_the_counts_and_the_r0004_line_only",
+    "the_twin_of_a_log_kernel_records_lines_only_under_the_switch",
 ];
 /// The beginning of the run-time report line a failing assert prints (GUST-R0003): present only if the switch was on.
 pub(crate) const DEBUG_GPU_REPORT_LINE: &str = "GUST-R0003 assertion failed";

@@ -2465,7 +2465,9 @@ runs the body in element order, stops at the first.
 
 **On the twin.** `gpu_assert!(c)` is `assert!(c)` on the host, so the twin panics at the first failing element in
 ascending id. That is a difference of reporting, not of values: the GPU keeps going and reports every failing element up
-to the capacity. Under `GUST_DEBUG=1` the twin is unchanged. With the switch off the twin of an asserting kernel runs
+to the capacity. Under `GUST_DEBUG=1` the twin is unchanged, except that the twin of a kernel with a `gpu_log!` records
+its lines in a bounded sink read by `CpuDevice::take_debug_reports` (below); `gpu_assert!` and the automatic checks are
+unchanged (D39). With the switch off the twin of an asserting kernel runs
 in the Unit suite (`gust::debug` test `the_twin_of_an_asserting_kernel_is_assert_and_otherwise_the_kernel_without_it`,
 m14.g3a2): it panics on a failing element with the `assert!` text, and writes what the kernel without the assert writes
 otherwise.
@@ -2564,7 +2566,7 @@ code around that loop, so it leaves the condition. A loop or a labelled block wr
 own jumps, and a closure, an `async` block or a nested item keeps its own `return`; the condition is then judged by the
 emitter's check like any other (a block that holds them is GUST-E0811).
 
-**`gpu_log!` (m14.g4log, steps 2a to 2c, D369; provisional, D344).** `gpu_log!("cell {u} at {f2}", cell, position);` is a
+**`gpu_log!` (m14.g4log, steps 2a to 2d, D369; provisional, D344).** `gpu_log!("cell {u} at {f2}", cell, position);` is a
 statement of a kernel body that records one formatted line under `GUST_DEBUG=1` and runs on, like `gpu_assert!`
 (D238, D240: a bounded `printf`-style log read back by the host).
 
@@ -2620,8 +2622,35 @@ statement of a kernel body that records one formatted line under `GUST_DEBUG=1` 
   unstable (before that change one in 64 cost about 0.9 to 1 ms). The measured cause is the host decode of the 4096
   kept lines (`decode_with_logs` alone: about 0.33 ms at 2^20 elements, 0.01 ms or less at 256), not the kernel; the
   decode, the copy and the map are not otherwise separated. See the decision row.
-- **On the twin.** `gpu_log!` is a call on the host: it evaluates its arguments and, in this slice, records nothing (its
-  sink is a later step, design note 2d). Because it is a call, **the host twin always evaluates the arguments of a
+- **On the twin (step 2d).** Under `GUST_DEBUG=1` the twin of a kernel that has a `gpu_log!` records its lines in a
+  bounded sink and keeps one report for each launch on its `CpuDevice`; `CpuDevice::take_debug_reports()` returns the
+  reports of this device since the last call, oldest first (the list is emptied), as `HeadlessDevice::take_debug_reports`
+  does for the GPU. The report is the GPU's: the same `DebugReport`, the same `logs`, `log_attempts` and text, the same
+  4096-line bound with the rest counted and the same `GUST-R0004` line. It has no fault: the twin's `gpu_assert!` and
+  automatic checks are Rust panics, as above. The twin is sequential, so the lines kept are the first 4096 in element
+  order; the GPU keeps the first 4096 by arrival, which no rule fixes. **The two agree line for line (text and order)
+  when no more than 4096 lines are logged and the kernel is race-free** (each element logs values that depend on that
+  element only); past 4096 lines only the counts and the R0004 line agree. The line's site is found by its line and
+  column in the kernel's log table, and a `gpu_log!` that is no site of the kernel (written inside another macro, or in
+  a capability variant's body that the GPU build does not use) panics the twin with a message naming it, never a silent
+  skip. The twin runs the portable body (the body whose `requires` set is empty), so both the decision to open a scope
+  and the log table come from the portable body, whatever body the GPU build selects: a kernel whose own body needs a
+  capability and has no log, with a portable variant that logs, has lines on the twin; a kernel whose portable body has
+  no log has none, even if another body logs. The unknown-site panic therefore guards a state the expansion cannot
+  produce. A hole converts its argument as the device does (`{u}` of a float is `uint(e)`, `{f}` of an integer is
+  `float(e)`); a float outside the integer's range, and an integer past 2^24 shown as `{f}`, are D39 edge cases. The
+  process keeps at most 256 finished reports, dropping the oldest first;
+  `CpuDevice::debug_reports_dropped()` says how many of a device's were dropped. With the switch unset the twin opens no
+  scope, and `gpu_log!` emits nothing: it behaves as before, and `take_debug_reports` returns an empty list. A kernel
+  without a log site in its portable body opens no scope under the switch either. A kernel with one opens a scope per
+  launch and writes a thread-local element per invocation; each `gpu_log!` call that runs first reads one process-wide
+  counter of open scopes (a relaxed load, before any thread-local access) and returns when it is zero, so a
+  `gpu_log!` called outside a launch (host code) does nothing, and the arguments are still evaluated. A report kept
+  after a twin panic shows the lines logged before the panic and reads "no fault recorded", because the panic is not a
+  fault of the report. The twin stops counting attempts exactly at 2^31, where the device can overshoot it by
+  concurrent arrivals (a D39 edge). A replay of a captured call (`Captured::run_*`) opens no scope, so a `gpu_log!`
+  in its body records nothing: the captured copy keeps its CPU device private, so a report could not be reached.
+- **On the twin, the arguments.** `gpu_log!` is a call on the host: it evaluates its arguments. Because it is a call, **the host twin always evaluates the arguments of a
   `gpu_log!`, while the GPU evaluates them only when the build has `GUST_DEBUG=1`** (with the switch off the statement
   emits nothing, the arguments included). An argument with a side effect (an atomic call, say) therefore differs
   between the twin and the GPU, and between the two GPU builds, the way a `gpu_assert!` condition does (above). The

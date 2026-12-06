@@ -11,6 +11,7 @@
 mod common;
 
 use gust::Extent;
+use gust::cpu::{CpuBuffer, CpuDevice};
 use gust::debug::DebugReport;
 use gust_wgpu::{
     BufferBinding, BufferDispatch, DebugLaunch, Error, GpuBuffer, GpuBufferAccess, HeadlessDevice,
@@ -45,6 +46,14 @@ mod logs {
     pub fn flood(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<uint>) {
         gpu_log!("n {u}", id.x);
         gpu_assert!(id.x != 4999u32);
+        out[id.x] = id.x;
+    }
+
+    /// Every invocation logs its id and nothing else: a race-free kernel with no assert, so that its CPU twin runs to the end
+    /// (the twin of `flood` would panic at element 4999). Each line depends on its own element only.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn flood_plain(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<uint>) {
+        gpu_log!("n {u}", id.x);
         out[id.x] = id.x;
     }
 
@@ -725,4 +734,172 @@ fn a_plain_debug_kernel_keeps_its_lease_size_and_a_log_kernel_leases_the_log_buf
         (1, 1),
         "the lease is a miss, the header a hit"
     );
+}
+
+/// The one report the CPU twin of a log kernel keeps for one launch: `run` launches the kernel on a fresh `CpuDevice` over
+/// an output buffer of `len` zeros.
+fn twin_one(len: usize, run: impl FnOnce(&CpuDevice, &CpuBuffer<u32>)) -> DebugReport {
+    let cpu = CpuDevice::new();
+    let out = cpu.buffer(&vec![0u32; len]);
+    run(&cpu, &out);
+    let mut reports = cpu.take_debug_reports();
+    assert_eq!(reports.len(), 1, "one launch, one report: {reports:?}");
+    assert!(cpu.take_debug_reports().is_empty(), "the list was emptied");
+    reports.remove(0)
+}
+
+/// The GPU's report and the twin's are the same report: the same kernel name, counts, lines (site, element, words) in the
+/// same order and the same text.
+fn assert_same_report(name: &str, gpu: &DebugReport, twin: &DebugReport) {
+    eprintln!(
+        "debug_log twin {name}: gpu {} lines of {}, twin {} lines of {}",
+        gpu.logs.len(),
+        gpu.log_attempts,
+        twin.logs.len(),
+        twin.log_attempts
+    );
+    assert_eq!(twin.kernel, gpu.kernel, "{name}");
+    assert_eq!(twin.log_attempts, gpu.log_attempts, "{name}");
+    assert_eq!(twin.logs, gpu.logs, "{name}: the lines");
+    assert_eq!(twin.to_string(), gpu.to_string(), "{name}: the text");
+    assert_eq!(twin, gpu, "{name}: the whole report");
+}
+
+#[test]
+fn gpu_and_twin_lines_are_equal_for_race_free_kernels() {
+    if !switch_on("twin-equal") {
+        return;
+    }
+    let device = common::device();
+    eprintln!("debug_log adapter: {}", device.adapter_info().name);
+    // Each element logs by its own id and shares nothing with another, so what the GPU records does not depend on arrival.
+    let extent = Extent::new(1, 1, 1);
+    assert_same_report(
+        "scalars",
+        &run_one(&device, &logs::scalars::DESCRIPTOR, extent, 1),
+        &twin_one(1, |cpu, out| {
+            logs::scalars::dispatch_extent(cpu, extent, out).unwrap();
+        }),
+    );
+    let extent = Extent::new(200, 1, 1);
+    assert_same_report(
+        "cells",
+        &run_one(&device, &logs::cells::DESCRIPTOR, extent, 200),
+        &twin_one(200, |cpu, out| {
+            logs::cells::dispatch_extent(cpu, extent, out).unwrap();
+        }),
+    );
+    let extent = Extent::new(3, 2, 2);
+    assert_same_report(
+        "ids3",
+        &run_one(&device, &logs::ids3::DESCRIPTOR, extent, 12),
+        &twin_one(12, |cpu, out| {
+            logs::ids3::dispatch_extent(cpu, extent, out).unwrap();
+        }),
+    );
+    let extent = Extent::new(3, 1, 1);
+    let ordered = run_one(&device, &logs::ordered::DESCRIPTOR, extent, 3);
+    assert_eq!(ordered.log_attempts, 15);
+    assert_same_report(
+        "ordered",
+        &ordered,
+        &twin_one(3, |cpu, out| {
+            logs::ordered::dispatch_extent(cpu, extent, out).unwrap();
+        }),
+    );
+    // Exactly the capacity: every line fits, so the kept set is every line and equal on both.
+    let extent = Extent::new(4096, 1, 1);
+    let full = run_one(&device, &logs::flood_plain::DESCRIPTOR, extent, 4096);
+    assert_eq!((full.log_attempts, full.logs.len()), (4096, 4096));
+    assert_same_report(
+        "flood_plain at the capacity",
+        &full,
+        &twin_one(4096, |cpu, out| {
+            logs::flood_plain::dispatch_extent(cpu, extent, out).unwrap();
+        }),
+    );
+}
+
+#[test]
+fn past_the_capacity_gpu_and_twin_agree_on_the_counts_and_the_r0004_line_only() {
+    if !switch_on("twin-overflow") {
+        return;
+    }
+    let device = common::device();
+    eprintln!("debug_log adapter: {}", device.adapter_info().name);
+    // The GPU keeps the first 4096 lines by arrival, which no rule fixes: which 4096 of the 5000 elements it keeps is not
+    // compared. The twin is sequential and keeps elements 0 to 4095.
+    let extent = Extent::new(5000, 1, 1);
+    let gpu = run_one(&device, &logs::flood_plain::DESCRIPTOR, extent, 5000);
+    let twin = twin_one(5000, |cpu, out| {
+        logs::flood_plain::dispatch_extent(cpu, extent, out).unwrap();
+    });
+    for (name, report) in [("gpu", &gpu), ("twin", &twin)] {
+        assert_eq!(report.log_attempts, 5000, "{name}");
+        assert_eq!(report.logs.len(), 4096, "{name}");
+        assert!(report.is_clean(), "{name}");
+        let text = report.to_string();
+        assert_eq!(
+            text.lines().last(),
+            Some("  GUST-R0004 log lines dropped: 904 (capacity 4096)"),
+            "{name}"
+        );
+        assert!(!text.contains("R0005"), "{name}");
+        // Whatever it kept, a line is its own element's: `n <element>`, once per element.
+        let mut seen = std::collections::HashSet::new();
+        for line in &report.logs {
+            assert_eq!(line.text(), format!("n {}", line.element[0]), "{name}");
+            assert!(
+                line.element[0] < 5000 && seen.insert(line.element),
+                "{name}"
+            );
+        }
+    }
+    assert_eq!(
+        twin.to_string().lines().last(),
+        gpu.to_string().lines().last()
+    );
+    let kept: Vec<u32> = twin.logs.iter().map(|line| line.element[0]).collect();
+    assert_eq!(
+        kept,
+        (0..4096).collect::<Vec<u32>>(),
+        "the twin keeps the first 4096 in element order"
+    );
+    eprintln!("debug_log twin overflow: both 4096 of 5000 kept, R0004 names 904");
+}
+
+#[test]
+fn the_twin_of_a_log_kernel_records_lines_only_under_the_switch() {
+    // Needs no adapter. Only the switch-on branch runs here; the switch-off path is pinned by the `gust` unit test.
+    let twin = twin_one_maybe(200, |cpu, out| {
+        logs::cells::dispatch_extent(cpu, Extent::new(200, 1, 1), out).unwrap();
+    });
+    if debug_build() {
+        let report = twin.expect("the switch is on: one report for the launch");
+        assert_eq!((report.log_attempts, report.logs.len()), (200, 200));
+        assert_eq!(report.logs[7].text(), "cell 7 v 21");
+        assert!(!logs::cells::DESCRIPTOR.debug_logs.is_empty());
+    } else {
+        // Kill rule 4: no scope, no report, and the kernel still ran.
+        assert!(twin.is_none(), "{twin:?}");
+        assert!(logs::cells::DESCRIPTOR.debug_logs.is_empty());
+    }
+}
+
+/// [`twin_one`] for a switch that may be off: `None` when the device kept no report.
+fn twin_one_maybe(
+    len: usize,
+    run: impl FnOnce(&CpuDevice, &CpuBuffer<u32>),
+) -> Option<DebugReport> {
+    let cpu = CpuDevice::new();
+    let out = cpu.buffer(&vec![0u32; len]);
+    run(&cpu, &out);
+    assert_eq!(
+        out.read(),
+        (0..len as u32).collect::<Vec<u32>>(),
+        "the kernel ran either way"
+    );
+    let mut reports = cpu.take_debug_reports();
+    assert!(reports.len() <= 1, "{reports:?}");
+    reports.pop()
 }

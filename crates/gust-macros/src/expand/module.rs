@@ -72,6 +72,10 @@ pub(super) struct PendingKernel {
     pub(super) parameter_descriptors: Vec<TokenStream>,
     pub(super) typed_calls: TokenStream,
     pub(super) cpu_twin: TokenStream,
+    /// The twin with a log scope around its loop, for a portable body that has `gpu_log!` sites.
+    pub(super) cpu_twin_logged: TokenStream,
+    /// The function of the body the twin runs (`None`: the kernel has no twin).
+    pub(super) portable_function: Option<String>,
     pub(super) element_assertions: TokenStream,
 }
 
@@ -681,23 +685,33 @@ fn expand_kernels(
                 .portable()
                 .map(|index| bodies.function(index).to_owned()),
         };
-        let cpu_twin = match portable {
-            Some(portable) => {
-                let portable = syn::Ident::new(&portable, original_name.span());
-                cpu_twin_items(
-                    stage,
-                    &original_name,
-                    &format_ident!("__gpu_typecheck_{}", portable),
-                    &function.sig.inputs,
-                    workgroup_size,
-                    cpu,
-                    profile,
-                    &scatter_stage_of(&function.attrs),
-                )?
+        // Whether the twin opens a log scope is the portable body's fact, which may be a variant function later in the
+        // source (m14.g4log, step 2d): both forms of the twin are built here and the end of the walk keeps the one the
+        // portable body's log sites call for.
+        let twin_of = |logs: bool| -> syn::Result<TokenStream> {
+            match &portable {
+                Some(portable) => {
+                    let portable = syn::Ident::new(portable, original_name.span());
+                    cpu_twin_items(
+                        stage,
+                        &original_name,
+                        &format_ident!("__gpu_typecheck_{}", portable),
+                        &function.sig.inputs,
+                        workgroup_size,
+                        cpu,
+                        profile,
+                        &scatter_stage_of(&function.attrs),
+                        logs,
+                    )
+                }
+                // No twin, but a call can still be captured: `capture` says so (`NoTwin`).
+                None => {
+                    capture::no_twin_items(stage, &original_name, &function.sig.inputs, profile)
+                }
             }
-            // No twin, but a call can still be captured: `capture` says so (`NoTwin`).
-            None => capture::no_twin_items(stage, &original_name, &function.sig.inputs, profile)?,
         };
+        let cpu_twin = twin_of(false)?;
+        let cpu_twin_logged = twin_of(true)?;
         retire_kernel(function, typecheck_name.clone());
         pending.push(PendingKernel {
             name: original_name,
@@ -711,6 +725,8 @@ fn expand_kernels(
             parameter_descriptors,
             typed_calls,
             cpu_twin,
+            cpu_twin_logged,
+            portable_function: portable,
             element_assertions,
         });
     }
@@ -737,10 +753,42 @@ fn expand_kernels(
             parameter_descriptors,
             typed_calls,
             cpu_twin,
+            cpu_twin_logged,
+            portable_function,
             element_assertions,
         } = kernel;
         let kernel_text = name.to_string();
         let of_kernel = || bodies.iter().filter(|body| body.kernel == kernel_text);
+        // The twin runs the portable body, so its log table is that body's, not the selected body's (which a variant
+        // may be): the scope numbers and finds the sites the twin's own `gpu_log!` calls are. With the portable body
+        // selected the table is the descriptor's. Log sites exist only in a `GUST_DEBUG=1` build.
+        let twin_log_sites = portable_function
+            .as_deref()
+            .and_then(|portable| of_kernel().find(|body| body.function == portable))
+            .and_then(|body| body.debug.as_ref())
+            .filter(|facts| !facts.log_sites.is_empty());
+        let (cpu_twin, twin_logs_item) = match twin_log_sites {
+            Some(facts) => {
+                let table = format_ident!("__GUST_TWIN_LOGS_{}", name);
+                let recorded = &facts.file;
+                let entries = facts.log_sites.iter().enumerate().map(|(id, site)| {
+                    let id = id as u32;
+                    let (line, column, format) = (site.line, site.column, &site.format);
+                    quote! {
+                        ::gust::debug::DebugLogSite::__new(#id, #recorded, #line, #column, #format)
+                    }
+                });
+                (
+                    cpu_twin_logged,
+                    quote! {
+                        #[doc(hidden)]
+                        #[allow(non_upper_case_globals, dead_code)]
+                        const #table: &[::gust::debug::DebugLogSite] = &[#(#entries),*];
+                    },
+                )
+            }
+            None => (cpu_twin, TokenStream::new()),
+        };
         let body = of_kernel()
             .find(|body| body.selected)
             .expect("each kernel has a selected body");
@@ -995,6 +1043,8 @@ fn expand_kernels(
             #(#export_errors)*
 
             #(#signature_proofs)*
+
+            #twin_logs_item
 
             #cpu_twin
 

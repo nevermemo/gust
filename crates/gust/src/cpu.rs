@@ -46,9 +46,11 @@ use core::convert::Infallible;
 use core::fmt;
 use core::hint::black_box;
 use core::time::Duration;
-use std::sync::OnceLock;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
 
+use crate::debug::{DebugReport, TwinLogScope};
 use crate::texture::TextureUse;
 use crate::{
     Access, BindingKind, Call, Device, Extent, GpuPod, Invocation, Job, JobStatus, Kernel,
@@ -98,6 +100,38 @@ impl CpuDevice {
     pub const fn fusing(mut self) -> Self {
         self.fuses = true;
         self
+    }
+
+    /// The reports of the `GUST_DEBUG=1` launches of kernels with a `gpu_log!` that this device has run since the last call,
+    /// oldest first: one per launch, as the GPU host has one per dispatch (provisional, D344). The list is emptied. Each
+    /// report has the lines the twin recorded (`logs`, `log_attempts`, the same bound of
+    /// [`LOG_CAPACITY`](crate::debug::LOG_CAPACITY) lines and the same GUST-R0004 text as the GPU's) and no fault: the twin's
+    /// `gpu_assert!` and automatic checks are Rust panics. Without `GUST_DEBUG=1` at build time the twin records nothing, and
+    /// the list is empty. At most 256 reports are kept in the process; see [`debug_reports_dropped`](Self::debug_reports_dropped).
+    pub fn take_debug_reports(&self) -> Vec<DebugReport> {
+        let mut store = lock_reports();
+        let mut taken = Vec::new();
+        let mut kept = VecDeque::with_capacity(store.reports.len());
+        for (device, report) in store.reports.drain(..) {
+            if device == self.id {
+                taken.push(report);
+            } else {
+                kept.push_back((device, report));
+            }
+        }
+        store.reports = kept;
+        taken
+    }
+
+    /// How many reports of this device the process-wide store dropped, oldest first, because it holds at most 256 (provisional,
+    /// D344). The bound is the process's, not the device's: the count is 0 unless more than 256 log launches, on any device
+    /// of the process, finished while this device's reports were untaken.
+    pub fn debug_reports_dropped(&self) -> u64 {
+        lock_reports()
+            .dropped
+            .iter()
+            .find(|(device, _)| *device == self.id)
+            .map_or(0, |(_, count)| *count)
     }
 
     /// A buffer of this device holding a copy of `values`.
@@ -501,6 +535,58 @@ impl<T: GpuPod> Resource for CpuUniform<T> {
             kind: BindingKind::Uniform,
         }
     }
+}
+
+/// The most reports of finished log launches the process keeps for [`CpuDevice::take_debug_reports`].
+const RETAINED_REPORTS: usize = 256;
+
+/// The finished reports of the twin's log launches, for every device of the process (a `CpuDevice` is `Copy`, so it has
+/// no store of its own).
+struct ReportStore {
+    /// `(device id, report)`, oldest first, at most [`RETAINED_REPORTS`].
+    reports: VecDeque<(u32, DebugReport)>,
+    /// `(device id, reports dropped for the bound)`.
+    dropped: Vec<(u32, u64)>,
+}
+
+static REPORTS: Mutex<ReportStore> = Mutex::new(ReportStore {
+    reports: VecDeque::new(),
+    dropped: Vec::new(),
+});
+
+/// The store, also after a panic elsewhere poisoned it: a report is plain data, and a drop must not panic.
+fn lock_reports() -> std::sync::MutexGuard<'static, ReportStore> {
+    REPORTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Keeps the finished report of a launch on `device`; the oldest report of the process goes when there are 256.
+pub(crate) fn keep_report(device: u32, report: DebugReport) {
+    let mut store = lock_reports();
+    store.reports.push_back((device, report));
+    if store.reports.len() > RETAINED_REPORTS {
+        let (oldest, _) = store.reports.pop_front().expect("a store over its bound");
+        match store.dropped.iter_mut().find(|(id, _)| *id == oldest) {
+            Some((_, count)) => *count += 1,
+            None => store.dropped.push((oldest, 1)),
+        }
+    }
+}
+
+/// Opens the log scope of one twin launch of a kernel that has `gpu_log!` sites (`GUST_DEBUG=1`): the macro calls it
+/// after validating the call, holds the guard for the loop over the invocations and calls
+/// [`at`](TwinLogScope::at) with each id. The report is kept on `device` when the guard is dropped. Macro support.
+#[doc(hidden)]
+///
+/// `sites` is the log table of the body the twin runs (the kernel's portable body), not `kernel.debug_logs`: a kernel with
+/// `#[variant]` bodies has the selected body's table in its descriptor, and that body is not the one the twin runs.
+pub fn log_scope(
+    device: &CpuDevice,
+    kernel: &KernelDescriptor,
+    sites: &'static [crate::debug::DebugLogSite],
+) -> TwinLogScope {
+    TwinLogScope::open(device.id, kernel, sites)
 }
 
 /// The id range of a launch: `global_invocation_id` is a `u32` per axis, so at most 2^32 invocations

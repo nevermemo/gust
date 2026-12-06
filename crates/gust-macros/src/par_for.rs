@@ -210,13 +210,16 @@ impl Parse for Raw {
     }
 }
 
-/// The first `gpu_assert!` anywhere in a syntax tree, if there is one (m14.g3b: a debug assertion is a kernel's, and the
-/// kernel of a `par_for!` or a `gpu_task!` is generated; the first stage refuses it).
+/// The first `gpu_assert!` or `gpu_log!` anywhere in a syntax tree, if there is one (m14.g3b: a debug assertion is a
+/// kernel's, and the kernel of a `par_for!` or a `gpu_task!` is generated; the first stage refuses it. A debug log is
+/// the same, m14.g4log).
 struct SeekAssert(Option<syn::Macro>);
 
 impl<'ast> syn::visit::Visit<'ast> for SeekAssert {
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        if self.0.is_none() && crate::slang::debug::is_assert(mac) {
+        if self.0.is_none()
+            && (crate::slang::debug::is_assert(mac) || crate::slang::debug::is_log(mac))
+        {
             self.0 = Some(mac.clone());
         }
     }
@@ -238,6 +241,14 @@ pub(crate) fn first_gpu_assert_in_closure(body: &syn::Expr) -> Option<syn::Macro
 
 /// GUST-E0761 for a `gpu_assert!` found in a generated kernel's body: the same error with the switch on or off.
 pub(crate) fn gpu_assert_refused(assertion: syn::Macro) -> syn::Error {
+    if crate::slang::debug::is_log(&assertion) {
+        return diagnostics::error(
+            Code::GpuLogPlace,
+            assertion,
+            "`gpu_log!` stands in the body of a `#[kernel]` function, not in the body of a `par_for!`, a `gpu_task!` \
+             or a stage of a `gpu_batch!`: write the kernel as a `#[gpu_module]` function to log in it",
+        );
+    }
     diagnostics::error(
         Code::GpuAssertPlace,
         assertion,

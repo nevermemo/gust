@@ -590,8 +590,8 @@ pub(crate) const DEBUG_GPU_CHECK: &str = "test --suite Gpu (GUST_DEBUG=1 gpu_ass
 pub(crate) fn run_debug_adapter_tests(root: &Path) -> Result<String, String> {
     Step::DebugGpu.run_in(root, &run_cargo_test_captured_under)?;
     Ok(format!(
-        "the {} gpu_assert! tests of gust-compute-wgpu passed under GUST_DEBUG=1, each by name\n",
-        DEBUG_GPU_TESTS.len()
+        "the {} gpu_assert! and gpu_log! tests of gust-compute-wgpu passed under GUST_DEBUG=1, each by name\n",
+        DEBUG_GPU_TESTS.len() + DEBUG_LOG_TESTS.len()
     ))
 }
 const BENCH_GPU_ARGV: [&str; BENCH_TEST_HEAD.len() + BENCH_ADAPTER_TESTS.len()] = bench_argv(false);
@@ -631,15 +631,18 @@ pub(crate) const DIFFTEST_CARGO_CALLS: [&[&str]; 3] =
 pub(crate) const DIFFTEST_UNIT_STEPS: [Step; 3] = [DIFFTEST_CLIPPY, DIFFTEST_TESTS, DIFFTEST_CPU];
 /// The Gpu tier's differential batch: all eight seeds on the first adapter, and the `short_circuit` GPU test.
 const DIFFTEST_GPU: Step = Step::CheckDifftest(&[]);
-/// The `cargo test` call of [`Step::DebugGpu`]: the `gpu_assert!` tests of `gust-compute-wgpu`, one thread, with the
-/// output of passing tests shown (the report text is in it).
-pub(crate) const DEBUG_GPU_ARGS: [&str; 9] = [
+/// The `cargo test` call of [`Step::DebugGpu`]: the `gpu_assert!` tests (`debug_assert`, `DEBUG_GPU_TESTS`) and the
+/// `gpu_log!` tests (`debug_log`, `DEBUG_LOG_TESTS`) of `gust-compute-wgpu`, one thread, with the output of passing tests
+/// shown (the report text is in it).
+pub(crate) const DEBUG_GPU_ARGS: [&str; 11] = [
     "test",
     "--locked",
     "-p",
     "gust-compute-wgpu",
     "--test",
     "debug_assert",
+    "--test",
+    "debug_log",
     "--",
     "--test-threads=1",
     "--show-output",
@@ -680,6 +683,20 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 34] = [
     "a_workgroup_barrier_kernel_with_checks_runs_and_reports",
     "guarded_accesses_past_the_length_report_nothing",
     "an_importer_kernel_of_a_shared_module_reports_its_own_assert",
+];
+/// The tests of `tests/debug_log.rs` (m14.g4log), each of which must pass under `GUST_DEBUG=1` in the same call.
+pub(crate) const DEBUG_LOG_TESTS: [&str; 11] = [
+    "one_invocation_logs_every_letter_a_vector_and_braces_with_exact_text",
+    "more_than_4096_logs_keep_4096_count_the_rest_and_name_r0004",
+    "two_hundred_lines_are_all_read_sorted_with_nothing_dropped",
+    "a_three_dimensional_launch_logs_each_lines_own_element",
+    "lines_are_ordered_by_element_then_site_then_values_whatever_their_arrival",
+    "an_assert_a_log_and_an_index_fault_in_one_kernel_keep_separate_cursors",
+    "a_batch_of_log_and_plain_kernels_reports_the_logs_only_of_the_log_kernels",
+    "a_prepared_batch_of_log_and_plain_kernels_resets_both_headers_every_frame",
+    "overlapping_prepared_frames_report_their_own_lines",
+    "a_lost_device_refuses_a_log_batch_before_it_leases_anything",
+    "a_plain_debug_kernel_keeps_its_lease_size_and_a_log_kernel_leases_the_log_buffer",
 ];
 /// The beginning of the run-time report line a failing assert prints (GUST-R0003): present only if the switch was on.
 pub(crate) const DEBUG_GPU_REPORT_LINE: &str = "GUST-R0003 assertion failed";
@@ -957,10 +974,11 @@ impl Step {
                     DEBUG_GPU_ARGS.iter().map(|arg| (*arg).to_owned()).collect();
                 let (_, stdout) =
                     run_cargo_test_captured_env(&root, &call, &[("GUST_DEBUG", "1")])?;
-                let missing = tests_not_ok(&stdout, &DEBUG_GPU_TESTS);
+                let mut missing = tests_not_ok(&stdout, &DEBUG_GPU_TESTS);
+                missing.extend(tests_not_ok(&stdout, &DEBUG_LOG_TESTS));
                 if !missing.is_empty() {
                     return Err(format!(
-                        "GUST_DEBUG=1 cargo {}: the test(s) `{}` did not run and pass (DEBUG_GPU_TESTS in xtask/src/suite.rs names them)",
+                        "GUST_DEBUG=1 cargo {}: the test(s) `{}` did not run and pass (DEBUG_GPU_TESTS and DEBUG_LOG_TESTS in xtask/src/suite.rs name them)",
                         call.join(" "),
                         missing.join("`, `")
                     ));

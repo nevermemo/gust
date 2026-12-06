@@ -7,6 +7,10 @@
 //! kept on the device ([`HeadlessDevice::take_debug_launches`], [`HeadlessDevice::take_debug_reports`]): `submit_batch`
 //! reads them after its own wait, `encode_batch` after the wait of the job its submission makes. Native only.
 //!
+//! A kernel with a `gpu_log!` (slice m14.g4log) leases the larger buffer of [`gust::debug::initial_words_with_logs`]
+//! (the fault records and then [`gust::debug::LOG_CAPACITY`] log records) and the header
+//! [`gust::debug::header_with_logs`]; its report carries the recorded log lines and the count of the dropped ones.
+//!
 //! A prepared batch (slice m14.prepdbg) leases its buffers once, at `prepare_batch`, and keeps them in a [`DebugSet`]
 //! shared with every frame in flight. Each frame resets the headers with copies recorded in its own encoder before its
 //! passes, and reads its own staging buffer after them, so overlapping frames cannot see each other's faults.
@@ -15,7 +19,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use gust::debug::{DebugInfo, DebugReport};
+use gust::debug::{DebugInfo, DebugLogSite, DebugReport};
 
 use crate::{Error, GpuBuffer, HeadlessDevice};
 
@@ -65,8 +69,8 @@ pub(crate) struct DebugState {
 
 impl HeadlessDevice {
     /// The reports of the `GUST_DEBUG=1` dispatches this device has finished since the last call, oldest first: one
-    /// per dispatch of a kernel with a `gpu_assert!` or automatic checks, clean or not, each with the index of its dispatch and the number
-    /// of its batch ([`DebugLaunch`]). The list is emptied.
+    /// per dispatch of a kernel with a `gpu_assert!`, a `gpu_log!` or automatic checks, clean or not, each with the index
+    /// of its dispatch and the number of its batch ([`DebugLaunch`]). The list is emptied.
     ///
     /// # Order
     ///
@@ -105,6 +109,9 @@ struct DebugLease {
     dispatch: usize,
     kernel: String,
     info: &'static DebugInfo,
+    /// The kernel's `gpu_log!` sites (`KernelDescriptor::debug_logs`). A kernel with any has the larger buffer, with the
+    /// log region and a header that names its capacity (m14.g4log).
+    logs: &'static [DebugLogSite],
     buffer: GpuBuffer<u32>,
 }
 
@@ -114,9 +121,13 @@ struct DebugLease {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) struct DebugSet {
     leases: Vec<DebugLease>,
-    /// The constant header each frame of a prepared batch copies over every lease before its passes; `None` for a
-    /// one-shot batch, whose leases start with the header written.
+    /// The constant header each frame of a prepared batch copies over every lease without a log region before its
+    /// passes; `None` for a one-shot batch (whose leases start with the header written) and for a prepared batch with no
+    /// such lease.
     header: Option<GpuBuffer<u32>>,
+    /// The same for the leases of kernels with a `gpu_log!`: [`gust::debug::header_with_logs`], whose word 2 is the log
+    /// capacity (m14.g4log). `None` unless a prepared batch has such a lease.
+    log_header: Option<GpuBuffer<u32>>,
     /// Set when a frame was dropped before its submission: the caller's encoder may still bind the buffers, so the
     /// last owner retires them (`PoolStats::retired`) instead of returning them to the pool.
     retire_on_drop: AtomicBool,
@@ -128,7 +139,10 @@ impl Drop for DebugSet {
             for lease in &mut self.leases {
                 lease.buffer.retire_lease();
             }
-            if let Some(header) = &mut self.header {
+            for header in [&mut self.header, &mut self.log_header]
+                .into_iter()
+                .flatten()
+            {
                 header.retire_lease();
             }
         }
@@ -213,11 +227,18 @@ impl PendingDebug<'_> {
     /// ordered with its passes; a queue write would run at the start of the next submission, before every frame of
     /// it). Nothing for a one-shot batch, whose buffers were written when leased.
     pub(crate) fn record_resets(&self, encoder: &mut wgpu::CommandEncoder) {
-        let Some(header) = &self.set.header else {
-            return;
-        };
-        let bytes = header.len as u64 * size_of::<u32>() as u64;
+        // Each lease takes the header of its own kind: only the header is copied, so the records of an earlier frame stay
+        // in the buffer past the cursors, which a decode never reads.
         for lease in &self.set.leases {
+            let header = if lease.logs.is_empty() {
+                &self.set.header
+            } else {
+                &self.set.log_header
+            };
+            let Some(header) = header else {
+                continue;
+            };
+            let bytes = header.len as u64 * size_of::<u32>() as u64;
             encoder.copy_buffer_to_buffer(&header.raw, 0, &lease.buffer.raw, 0, bytes);
         }
     }
@@ -266,8 +287,9 @@ impl PendingDebug<'_> {
         for lease in &self.set.leases {
             let (words, tail) = rest.split_at(lease.buffer.len);
             rest = tail;
-            let report = gust::debug::decode(&lease.kernel, lease.info, words)
-                .map_err(Error::DebugReadback)?;
+            let report =
+                gust::debug::decode_with_logs(&lease.kernel, lease.info, lease.logs, words)
+                    .map_err(Error::DebugReadback)?;
             self.device
                 .debug
                 .launches
@@ -295,20 +317,33 @@ impl HeadlessDevice {
         reset_header: bool,
     ) -> Result<(Vec<PreparedDispatch>, Arc<DebugSet>), Error> {
         self.check_not_lost()?;
+        // A kernel with a `gpu_log!` leases the larger buffer (fault records, then the log region); any other debug kernel
+        // leases the buffer it always did (m14.g4log).
         let initial = gust::debug::initial_words();
+        let mut initial_logs = Vec::new();
         let mut leases = Vec::new();
         for (dispatch, request) in dispatches.iter().enumerate() {
             let Some(info) = request.kernel.debug else {
                 continue;
             };
+            let logs = request.kernel.debug_logs;
+            if !logs.is_empty() && initial_logs.is_empty() {
+                initial_logs = gust::debug::initial_words_with_logs();
+            }
+            let words = if logs.is_empty() {
+                &initial
+            } else {
+                &initial_logs
+            };
             leases.push(DebugLease {
                 dispatch,
                 kernel: request.kernel.qualified_name().to_string(),
                 info,
+                logs,
                 buffer: self.pooled_buffer::<u32>(
                     "GUST debug",
-                    initial.len(),
-                    Fill::Values(&initial),
+                    words.len(),
+                    Fill::Values(words),
                 )?,
             });
         }
@@ -339,21 +374,33 @@ impl HeadlessDevice {
                 .collect();
             self.prepare_extent_batch(&full)?
         };
-        let header = if reset_header {
-            let words = gust::debug::header();
-            Some(self.pooled_buffer::<u32>(
-                "GUST debug header",
-                words.len(),
-                Fill::Values(&words),
-            )?)
-        } else {
-            None
-        };
+        // One constant header per kind of lease present, so a batch with no log kernel leases exactly what it did before.
+        let mut header = None;
+        let mut log_header = None;
+        if reset_header {
+            if leases.iter().any(|lease| lease.logs.is_empty()) {
+                let words = gust::debug::header();
+                header = Some(self.pooled_buffer::<u32>(
+                    "GUST debug header",
+                    words.len(),
+                    Fill::Values(&words),
+                )?);
+            }
+            if leases.iter().any(|lease| !lease.logs.is_empty()) {
+                let words = gust::debug::header_with_logs();
+                log_header = Some(self.pooled_buffer::<u32>(
+                    "GUST debug log header",
+                    words.len(),
+                    Fill::Values(&words),
+                )?);
+            }
+        }
         Ok((
             prepared,
             Arc::new(DebugSet {
                 leases,
                 header,
+                log_header,
                 retire_on_drop: AtomicBool::new(false),
             }),
         ))

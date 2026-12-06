@@ -1913,6 +1913,24 @@ Write instead: rename one of the two, or drop the importer's copy and use the sh
 Guide: "Sharing code between modules" in chapter 3 of the `gust` guide (`gust::guide::authoring_model`).
 Decision: D240, D344, D366.
 
+### GUST-E0775 malformed `gpu_log!`
+
+A `gpu_log!` (m14.g4log, provisional, D344) whose form is wrong, with `GUST_DEBUG=1` on or off. The form is one string literal and then one argument per placeholder: `gpu_log!("cell {u} at {f2}", cell, position);`. The placeholders are `{u}`, `{i}`, `{f}` and `{x}` (one word each: unsigned, signed, float, and unsigned shown in hexadecimal) and `{u2}`, `{u3}`, `{u4}`, `{i2}`, `{i4}`, `{f2}`, `{f3}`, `{f4}` (a vector, that many words); `{{` and `}}` are braces. The macro sees no types, so the letter names the conversion of the argument; a letter that does not fit the argument is a conversion Slang may refuse. A line carries at most four argument words in all. There is no `{i3}`: `gust::math` has no `IVec3` yet, so no argument could have its type. The arguments run only when `GUST_DEBUG=1` is on, so one that calls `workgroup_barrier` or a subgroup operation, or that leaves itself with `return`, `break` or `continue`, is refused for the reason a `gpu_assert!` condition is (GUST-E0760).
+Reached through `#[gpu_module]`.
+Rejected: `gpu_log!();`, `gpu_log!(name);`, `gpu_log!(concat!("a", "b"));`, `gpu_log!("{}", x);`, `gpu_log!("{u:x}", x);`, `gpu_log!("{q}", x);`, `gpu_log!("{i3}", v);`, `gpu_log!("{", x);`, `gpu_log!("{u} {u}", x);` (one argument short), `gpu_log!("{u}", a, b);` (one too many), `gpu_log!("{u4} {u}", a, b);` (five words), `gpu_log!("{u}", subgroup_add(x));`.
+Fixtures: `tests/ui/gpu-log-form`.
+Write instead: a format with the placeholders above and one argument for each, at most four words. An argument is a `u32`, `i32`, `f32` or `bool` (one word), or a `UVec2`, `UVec3`, `UVec4`, `IVec2`, `IVec4`, `Vec2`, `Vec3` or `Vec4`. A hole and an argument of different widths (`{u2}` given a scalar) are not GUST-E0775: the host twin does not compile, with rustc's own trait-bound error at the argument (`tests/ui/gpu-log-width`).
+Decision: D240, D344.
+
+### GUST-E0776 `gpu_log!` outside a kernel body
+
+A `gpu_log!` in a helper function, a method or a closure, or in the generated kernel of a `par_for!`, a `gpu_task!` or a stage of a `gpu_batch!`, with `GUST_DEBUG=1` on or off (m14.g4log, provisional, D344). A line records the element that logged it, which only a kernel knows, and a helper is emitted before the debug buffer's declarations, so a log there would have no buffer; an explicit log is a request, and D240 says a request is never silently skipped. The restriction lifts with the helpers stage. A `gpu_log!` in a `pixel` kernel is GUST-E0723 (the shape classifier refuses the kernel first), not this code.
+Reached through `#[gpu_module]`, `par_for!`, `gpu_task!` and `gpu_batch!`.
+Rejected: `fn note(x: u32) { gpu_log!("{u}", x); }` called from a kernel; a `gpu_log!` in a closure or a method; a `gpu_log!` anywhere in the body of a `par_for!`, in the closure of a `gpu_task!` or in a stage of a `gpu_batch!`; a `gpu_log!` in a `#[gpu_fn]` function (a helper of the generated module).
+Fixtures: `tests/ui/gpu-log-in-helper`, `tests/ui/gpu-log-par-for`.
+Write instead: log in the kernel body, on the value the helper returned.
+Decision: D240, D344.
+
 ### GUST-R0003 assertion failed (run time)
 
 Not a macro code: the text of a failed `gpu_assert!` that a `GUST_DEBUG=1` dispatch recorded and the host decoded (`gust::debug::DebugFault`): the line `GUST-R0003 assertion failed: <condition> at <file>:<line>:<column>, element (x, y, z)`, the condition between backticks. The file is the kernel module's recorded path, the position is the assert's own (counted from 1), and the element is the dispatch-thread id of the invocation that failed it. The invocation carries on (record, then run unchanged), a launch records at most 16 failures and counts the rest (`DebugReport::attempts`), and the order of the recorded ones is by element, not the order the GPU ran them. `HeadlessDevice::take_debug_reports` returns the reports.

@@ -2017,3 +2017,20 @@ fn the_kernel_of_a_batch_stage_is_not_instrumented_under_the_switch() {
         assert!(!slang.contains(needle), "{needle}:\n{slang}");
     }
 }
+
+#[test]
+fn a_gpu_log_in_a_stage_of_a_batch_is_refused_with_the_switch_on_or_off() {
+    // A stage of a `gpu_batch!` is a `gpu_task!` with the hidden clause (m14.g4log): a free stage and the second stage of
+    // a fused pair both refuse the log (GUST-E0776).
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        stage_rejected(
+            "batch(b, \"s\"); n, [h: Stage<f32>], |i| -> f32 { gpu_log!(\"{f}\", h[i]); h[i] }",
+            Code::GpuLogPlace,
+        );
+        stage_rejected(
+            "batch(b, \"a\"); fused(\"c\"); N, [src: Stage<u32>], |i| -> u32 { src[i] }, N, [src: Stage<u32>], |i| -> u32 { gpu_log!(\"{u}\", src[i]); src[i] }",
+            Code::GpuLogPlace,
+        );
+    }
+}

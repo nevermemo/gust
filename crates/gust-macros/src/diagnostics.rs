@@ -543,6 +543,15 @@ codes! {
     /// An item of an importer module with the name of an item of the shared module it includes (m14.g1inc).
     NameCollision = 774 => "GUST-E0774";
 
+    // E0775 and E0776: `gpu_log!` (m14.g4log, D240; provisional, D344).
+    /// A `gpu_log!` whose form is wrong: no format, a format that is not one string literal, a placeholder outside the
+    /// grammar, a different number of arguments than placeholders, more than four argument words, or an argument that
+    /// calls a barrier or a subgroup operation or leaves itself with `return`, `break` or `continue`.
+    GpuLogForm = 775 => "GUST-E0775";
+    /// A `gpu_log!` outside a kernel body: in a helper function, a method or a closure, or in a generated kernel
+    /// (`par_for!`, `gpu_task!`, a stage of `gpu_batch!`).
+    GpuLogPlace = 776 => "GUST-E0776";
+
     // E08xx: rejections only the emitter makes, after validation passed.
     /// A kernel parameter that is neither a resource nor the dispatch thread.
     EntryPointParameter = 801 => "GUST-E0801";
@@ -1580,6 +1589,7 @@ mod tests {
             || file.ends_with("src/tests/enums.rs")
             || file.ends_with("src/tests/closures.rs")
             || file.ends_with("src/tests/gpu_assert.rs")
+            || file.ends_with("src/tests/gpu_log.rs")
             || file.ends_with("src/tests/differentiable.rs")
             || file.ends_with("src/tests/include.rs")
             || file.ends_with("src/tests/recovery.rs")

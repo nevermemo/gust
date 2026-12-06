@@ -25,11 +25,23 @@ pub(super) struct BuiltBody {
     /// The split variant of the body (m11.g4a): `Some` for every body of a `grid` kernel built for the GPU; only the
     /// selected body's is in the descriptor.
     pub(super) split: Option<SplitBody>,
-    /// The debug facts of a `GUST_DEBUG=1` kernel with a `gpu_assert!` (m14.g3a1): the hidden binding, the file the
-    /// sites are recorded under and the sites.
-    pub(super) debug: Option<(u32, String, Vec<crate::slang::debug::AssertSite>)>,
+    /// The debug facts of a `GUST_DEBUG=1` kernel with a `gpu_assert!`, a `gpu_log!` or an automatic check (m14.g3a1,
+    /// m14.g4log): the hidden binding, the file the sites are recorded under and the sites.
+    pub(super) debug: Option<DebugFacts>,
     /// The renamed function (`__gpu_typecheck_*`), for the proof that a variant has its kernel's signature.
     pub(super) typecheck: syn::Ident,
+}
+
+/// What a debug kernel's descriptor records (m14.g3a1, m14.g4log).
+pub(super) struct DebugFacts {
+    /// The binding of the hidden buffer.
+    pub(super) binding: u32,
+    /// The file the sites are recorded under.
+    pub(super) file: String,
+    /// The fault sites (`gpu_assert!` and the automatic checks).
+    pub(super) sites: Vec<crate::slang::debug::AssertSite>,
+    /// The `gpu_log!` sites, a table of their own.
+    pub(super) log_sites: Vec<crate::slang::debug::LogSite>,
 }
 
 /// The split variant of a body: the kernel's Slang with the hidden launch-base uniform (m11.g4a).
@@ -197,6 +209,15 @@ fn expand_kernels(
             function
                 .attrs
                 .retain(|attribute| !crate::validate::differentiable::is_differentiable(attribute));
+        }
+    }
+    // A `gpu_log!` in the twin is checked for width (m14.g4log): the macro_rules cannot read its format, so beside each log
+    // that has arguments the module keeps a never-run call that fails to compile when a hole's width and its argument's
+    // differ. The Slang reads `original_module`, which has none of it.
+    {
+        let mut widths = LogWidths;
+        for item in items.iter_mut() {
+            syn::visit_mut::VisitMut::visit_item_mut(&mut widths, item);
         }
     }
     // A struct a batch stage got from the user's derive (D279) is the user's own type: the validator and the Slang have
@@ -386,17 +407,19 @@ fn expand_kernels(
         // the kernel's own bindings, and the descriptor says so. The export record has no schema for it yet, so export
         // mode refuses it, and a debug kernel has no split variant (a launch past the device's limit is refused).
         let debug_sites = emitted.sites;
-        if !debug_sites.is_empty() && export_mode {
+        let debug_log_sites = emitted.log_sites;
+        let is_debug_kernel = !debug_sites.is_empty() || !debug_log_sites.is_empty();
+        if is_debug_kernel && export_mode {
             return Err(diagnostics::error(
                 Code::DebugWithExport,
                 &function.sig,
                 "`GUST_DEBUG=1` and `GUST_EXPORT_DIR` together: the export record has no layout for the hidden debug \
-                 buffer yet, so a kernel with a `gpu_assert!`, or with an index or a divisor that `GUST_DEBUG=1` checks, cannot be \
-                 exported: build without `GUST_DEBUG` to export (or add `debug = \"off\"` to a kernel that has no \
-                 `gpu_assert!`)",
+                 buffer yet, so a kernel with a `gpu_assert!` or a `gpu_log!`, or with an index or a divisor that \
+                 `GUST_DEBUG=1` checks, cannot be exported: build without `GUST_DEBUG` to export (or add \
+                 `debug = \"off\"` to a kernel that has no `gpu_assert!` or `gpu_log!`)",
             ));
         }
-        let debug_binding = if debug_sites.is_empty() {
+        let debug_binding = if !is_debug_kernel {
             None
         } else {
             let facts = parameter_facts(stage, &function.sig.inputs)?;
@@ -631,7 +654,12 @@ fn expand_kernels(
                         origin::recorded_path(reported, manifest_dir.and_then(Path::to_str))
                     })
                     .unwrap_or_default();
-                (binding, recorded, debug_sites)
+                DebugFacts {
+                    binding,
+                    file: recorded,
+                    sites: debug_sites,
+                    log_sites: debug_log_sites,
+                }
             }),
             typecheck: typecheck_name.clone(),
         });
@@ -826,7 +854,36 @@ fn expand_kernels(
         // and a constant of its own holds the binding and the assert sites for the descriptor to borrow.
         let debug_ident = format_ident!("__GUST_DEBUG_{}", name);
         let (debug_item, parameters_tokens, debug_chain) = match &body.debug {
-            Some((binding, recorded, debug_sites)) => {
+            Some(DebugFacts {
+                binding,
+                file: recorded,
+                sites: debug_sites,
+                log_sites,
+            }) => {
+                // The log sites are a table of their own, in a second constant, only for a kernel that has some: a
+                // kernel without a `gpu_log!` expands to the tokens it always did (m14.g4log).
+                let log_ident = format_ident!("__GUST_LOGS_{}", name);
+                let log_entries = log_sites.iter().enumerate().map(|(id, site)| {
+                    let id = id as u32;
+                    let (line, column, format) = (site.line, site.column, &site.format);
+                    quote! {
+                        ::gust::debug::DebugLogSite::__new(#id, #recorded, #line, #column, #format)
+                    }
+                });
+                let log_item = if log_sites.is_empty() {
+                    TokenStream::new()
+                } else {
+                    quote! {
+                        #[doc(hidden)]
+                        #[allow(non_upper_case_globals)]
+                        const #log_ident: &[::gust::debug::DebugLogSite] = &[#(#log_entries),*];
+                    }
+                };
+                let log_chain = if log_sites.is_empty() {
+                    TokenStream::new()
+                } else {
+                    quote!(.with_debug_logs(#log_ident))
+                };
                 let sites = debug_sites.iter().enumerate().map(|(id, site)| {
                     let id = id as u32;
                     let (line, column, text) = (site.line, site.column, &site.text);
@@ -848,6 +905,7 @@ fn expand_kernels(
                             binding: #binding,
                             sites: &[#(#sites),*],
                         };
+                        #log_item
                         // `GUST_DEBUG=1` is a debug build's switch: the buffer's checks and the host's reading of it
                         // belong to `debug_assertions`, so a build without them refuses it (design 3.3).
                         const _: () = ::core::assert!(
@@ -862,7 +920,7 @@ fn expand_kernels(
                             ::gust::KernelDescriptor::__gust_debug_parameter(#binding)
                         ]
                     },
-                    quote!(.with_debug(::core::option::Option::Some(&#debug_ident))),
+                    quote!(.with_debug(::core::option::Option::Some(&#debug_ident)) #log_chain),
                 )
             }
             None => (
@@ -1032,5 +1090,43 @@ pub(super) fn record_shape(shape: Shape) -> Option<&'static str> {
     match shape {
         Shape::Grid => None,
         Shape::Pixel => Some("pixel"),
+    }
+}
+
+/// Adds, after each `gpu_log!` statement of a block, one never-run width check per argument (m14.g4log):
+/// `if false { ::gust::debug::__log_lanes::<N, _>(&(argument)); }`, where `N` is the width of the argument's hole. The
+/// call needs `argument: LogLanes<N>`, so `{u2}` given a scalar or `{u}` given a vector is a type error at the argument.
+/// A block without a `gpu_log!` is left as it was, token for token.
+struct LogWidths;
+
+impl syn::visit_mut::VisitMut for LogWidths {
+    fn visit_block_mut(&mut self, block: &mut syn::Block) {
+        syn::visit_mut::visit_block_mut(self, block);
+        let has_log = |statement: &syn::Stmt| matches!(statement, syn::Stmt::Macro(item) if crate::slang::debug::is_log(&item.mac));
+        if !block.stmts.iter().any(has_log) {
+            return;
+        }
+        let statements = std::mem::take(&mut block.stmts);
+        for mut statement in statements {
+            let mut checks = Vec::new();
+            if let syn::Stmt::Macro(item) = &mut statement
+                && crate::slang::debug::is_log(&item.mac)
+                && let Ok(call) = crate::slang::debug::parse_log(&item.mac)
+            {
+                for (hole, argument) in call.holes().zip(&call.arguments) {
+                    let lanes = proc_macro2::Literal::usize_unsuffixed(usize::from(hole.lanes));
+                    let span = syn::spanned::Spanned::span(argument);
+                    let check: syn::Stmt = syn::parse_quote_spanned! { span =>
+                        if false { ::gust::debug::__log_lanes::<#lanes, _>(&(#argument)); }
+                    };
+                    checks.push(check);
+                }
+                if !checks.is_empty() {
+                    item.semi_token.get_or_insert_with(Default::default);
+                }
+            }
+            block.stmts.push(statement);
+            block.stmts.extend(checks);
+        }
     }
 }

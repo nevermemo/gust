@@ -1164,3 +1164,24 @@ fn a_generic_kernel_with_a_group_and_no_instance_list_is_still_gust_e0128() {
     let error = expanded(source).expect_err(source);
     assert_code_for(&error, Code::InstanceList, source);
 }
+
+#[test]
+fn a_gpu_log_that_names_the_column_group_is_refused_and_the_local_form_is_accepted() {
+    // The tokens of a macro are not rewritten, so a `gpu_log!` argument cannot name a group (m14.g4log).
+    for on in [false, true] {
+        let _switch = crate::slang::debug::force_switch(on);
+        let refused_form = module_text(
+            "",
+            "keys: Columns<KeyA>",
+            "gpu_log!(\"{u}\", keys[id.x].hp); out[id.x] = 1u32;",
+        );
+        let error = expanded(&refused_form).expect_err(&refused_form);
+        assert_code_for(&error, Code::ColumnGroup, &refused_form);
+        let local_form = module_text(
+            "",
+            "keys: Columns<KeyA>",
+            "let hp: u32 = keys[id.x].hp; gpu_log!(\"{u}\", hp); out[id.x] = hp;",
+        );
+        expanded(&local_form).unwrap_or_else(|error| panic!("switch {on}: {error}"));
+    }
+}

@@ -1858,6 +1858,8 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
             "gpu-assert-ok",
             "gpu-assert-par-for",
             "gpu-assert-task",
+            "gpu-log-ok",
+            "gpu-log-par-for",
             "map-bool-for-u32",
             "map-ok",
             "map-struct-bool-field",
@@ -1904,7 +1906,7 @@ fn the_profile_fixtures_pin_the_exact_texts_and_variables() {
 /// The fixture crates under tests/ui, by name. `discover_cases` takes whatever directories exist, so
 /// deleting a fixture (with its `members` entry) would leave `check-ui` green; this list is the pin.
 /// Adding or removing a fixture changes it deliberately, in the same change as the fixture.
-const PINNED_FIXTURES: [&str; 376] = [
+const PINNED_FIXTURES: [&str; 381] = [
     "array-barrier",
     "array-buffer-len",
     "array-const-len",
@@ -2041,6 +2043,11 @@ const PINNED_FIXTURES: [&str; 376] = [
     "gpu-enum-ok",
     "gpu-enum-repr-missing",
     "gpu-enum-repr-other",
+    "gpu-log-form",
+    "gpu-log-in-helper",
+    "gpu-log-ok",
+    "gpu-log-par-for",
+    "gpu-log-width",
     "gpu-struct-alias",
     "gpu-struct-array-field",
     "gpu-struct-enum-field",

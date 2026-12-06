@@ -1,0 +1,6 @@
+# Keys matched against the one error of `cargo check --message-format json`: rustc's own "trait bound not satisfied" at
+# the argument, from the never-run width check the module keeps beside each `gpu_log!` in the host twin.
+code: E0277
+file: gpu-log-width/src/main.rs
+line: 9
+message: LogLanes<2>

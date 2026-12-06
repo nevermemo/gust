@@ -691,3 +691,16 @@ fn the_generated_kernel_carries_debug_off_so_gust_debug_never_instruments_it() {
         assert!(!text.contains(needle), "{needle} in:\n{text}");
     }
 }
+
+#[test]
+fn a_gpu_log_in_a_par_for_body_is_refused_with_the_switch_on_or_off() {
+    // The kernel of a `par_for!` is generated, so the first stage has no place for a debug log (m14.g4log).
+    let input = "i in 0..n, [a: &[f32], out: &mut [f32]] {\n    gpu_log!(\"{f}\", a[i]);\n    out[i] = a[i];\n}";
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        let (message, line) = error_line(input);
+        assert!(message.contains(Code::GpuLogPlace.text()), "{message}");
+        assert_eq!(line, 2, "{message}");
+        rejected(input, Profile::Other, Code::GpuLogPlace);
+    }
+}

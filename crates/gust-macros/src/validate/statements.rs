@@ -70,6 +70,68 @@ impl RestrictedVisitor {
                     Err(error) => self.errors.push(error),
                 }
             }
+            // `gpu_log!("format", arguments..);` (m14.g4log): in a kernel body only, each argument judged like any
+            // other expression of the body, with the switch on or off.
+            syn::Stmt::Macro(item) if crate::slang::debug::is_log(&item.mac) => {
+                if !self.in_kernel {
+                    self.reject(
+                        Code::GpuLogPlace,
+                        item,
+                        "`gpu_log!` stands in the body of a kernel only, not in a helper, a method or a closure: log \
+                         in the kernel, on the value the helper returned",
+                    );
+                    return;
+                }
+                match crate::slang::debug::parse_log(&item.mac) {
+                    Ok(call) => {
+                        for argument in &call.arguments {
+                            if let Some(name) = super::barrier::synchronising_call(argument) {
+                                self.errors.push(crate::diagnostics::error(
+                                    Code::GpuLogForm,
+                                    &item.mac,
+                                    format!(
+                                        "a `gpu_log!` argument cannot call `{name}`: the barrier and subgroup rules \
+                                         do not see inside it; compute the value in a `let` before the log"
+                                    ),
+                                ));
+                                return;
+                            }
+                            if let Some(word) = crate::slang::debug::escaping_exit(argument) {
+                                self.errors.push(crate::diagnostics::error(
+                                    Code::GpuLogForm,
+                                    &item.mac,
+                                    format!(
+                                        "a `gpu_log!` argument cannot `{word}` out of itself: it is a value, not a \
+                                         statement; compute the value in a `let` before the log"
+                                    ),
+                                ));
+                                return;
+                            }
+                        }
+                        let before = self.errors.count();
+                        for argument in &call.arguments {
+                            self.visit_expr(argument);
+                        }
+                        let mut lengths = self.array_lens.clone();
+                        for (name, length) in &self.workgroup_lens {
+                            lengths.entry(name.clone()).or_insert(*length);
+                        }
+                        if self.errors.count() == before {
+                            for argument in &call.arguments {
+                                if let Err(error) = crate::slang::debug::check_condition(
+                                    argument,
+                                    &lengths,
+                                    &self.methods.array_fields,
+                                ) {
+                                    self.errors.push(error);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => self.errors.push(error),
+                }
+            }
             syn::Stmt::Expr(syn::Expr::Match(expression), None)
                 if is_switch_match(expression)
                     && self.body_tail_match == Some(std::ptr::from_ref(expression) as usize)

@@ -70,3 +70,10 @@ workspace = true
 name = "debug_assert"
 path = "tests/debug_assert.rs"
 test = false
+
+# The `gpu_log!` debug tests (m14.g4log): the same rules as `debug_assert` above, in the same step (`--test debug_log`
+# beside `--test debug_assert`, `GUST_DEBUG=1`), and the same clippy call (`DEBUG_ASSERT_CLIPPY`).
+[[test]]
+name = "debug_log"
+path = "tests/debug_log.rs"
+test = false

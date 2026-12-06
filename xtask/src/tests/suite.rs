@@ -2855,11 +2855,24 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     }
     assert_eq!(
         named.join(" "),
-        "clippy --locked -p gust-compute-wgpu --test debug_assert -- -D warnings"
+        "clippy --locked -p gust-compute-wgpu --test debug_assert --test debug_log -- -D warnings"
     );
+    // CI runs the same call on its own line: it must stay equal to the constant.
+    let ci = include_str!("../../../.github/workflows/ci.yml").replace("\r\n", "\n");
+    let ci_call = format!("run: cargo {}", named.join(" "));
+    let step = "- name: Clippy, the GUST_DEBUG test file\n";
+    let at = ci
+        .find(step)
+        .expect("ci.yml has the step `Clippy, the GUST_DEBUG test file`");
+    let line = ci[at + step.len()..]
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("run:"))
+        .expect("the step has a run line");
+    assert_eq!(line, ci_call);
     assert_eq!(
         Step::DebugGpu.label(),
-        "GUST_DEBUG=1 cargo test --locked -p gust-compute-wgpu --test debug_assert -- --test-threads=1 --show-output"
+        "GUST_DEBUG=1 cargo test --locked -p gust-compute-wgpu --test debug_assert --test debug_log -- --test-threads=1 --show-output"
     );
     assert!(Suite::Gpu.steps().contains(&Step::DebugGpu));
     assert!(!Suite::Unit.steps().contains(&Step::DebugGpu));
@@ -2871,6 +2884,23 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     assert_eq!(
         source.matches("#[test]").count(),
         super::DEBUG_GPU_TESTS.len()
+    );
+    // The same for the log tests (m14.g4log): the second file of the one call, declared `test = false` the same way.
+    assert!(
+        manifest.contains(
+            "[[test]]\nname = \"debug_log\"\npath = \"tests/debug_log.rs\"\ntest = false\n"
+        ),
+        "crates/gust-wgpu/Cargo.toml must declare debug_log with test = false"
+    );
+    assert!(!GPU_SUITE_CALL.contains(&"debug_log"));
+    assert!(!ALGO_GPU_CALL.contains(&"debug_log"));
+    let log_source = include_str!("../../../crates/gust-wgpu/tests/debug_log.rs");
+    for name in super::DEBUG_LOG_TESTS {
+        assert!(log_source.contains(&format!("fn {name}(")), "{name}");
+    }
+    assert_eq!(
+        log_source.matches("#[test]").count(),
+        super::DEBUG_LOG_TESTS.len()
     );
 }
 

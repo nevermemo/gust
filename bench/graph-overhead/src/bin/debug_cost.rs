@@ -269,6 +269,207 @@ mod agents {
             };
         }
     }
+
+    // --- m14.helpers1 (spike S1): the divisions in helpers, a method, a closure and a helper called by a helper ---
+
+    /// The leaf of a helper called by a helper: one division site.
+    fn reduce(a: u32, m: u32) -> u32 {
+        a % m
+    }
+
+    /// A helper called by a helper: its own site is the leaf's.
+    fn rem_by(a: u32, m: u32) -> u32 {
+        reduce(a, m)
+    }
+
+    /// A free helper with its own site.
+    fn next_idx(i: u32, n: u32) -> u32 {
+        (i + 1u32) % n
+    }
+
+    impl Agent {
+        /// A method with a site.
+        fn pick(&self, d: u32) -> u32 {
+            (self.state >> 3u32) / d
+        }
+    }
+
+    /// The body of `update` with its four divisions moved out of the kernel: a helper called by a helper (`rem_by`), a
+    /// free helper (`next_idx`), a method (`Agent::pick`) and a closure (`div5`). Thirteen sites as before, nine in the
+    /// body and four in helper code. It has no `gpu_assert!`.
+    #[kernel(workgroup_size(256, 1, 1))]
+    pub fn update_h(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<Agent>,
+        cells: StructuredBuffer<u32>,
+        mut out: RWStructuredBuffer<Agent>,
+    ) {
+        let div5 = |s: u32, d: u32| -> u32 { (s >> 5u32) / d };
+        let i = id.x;
+        if i < out.len() {
+            let a = input[i];
+            let m = cells.len();
+            let j = rem_by(a.state ^ (i * 2654435761u32), m);
+            let c1 = cells[j];
+            let k = (j + c1 * 7u32 + 13u32) & (m - 1u32);
+            let c2 = cells[k];
+            let l = (k * 3u32 + c2) & (m - 1u32);
+            let c3 = cells[l];
+            let n = (l + c3 * 5u32 + 1u32) & (m - 1u32);
+            let c4 = cells[n];
+            let p = (n * 11u32 + c4) & (m - 1u32);
+            let c5 = cells[p];
+            let r = (p + c5 * 3u32 + i) & (m - 1u32);
+            let c6 = cells[r];
+            let b = input[next_idx(i, out.len())];
+            let q = a.pick(c2);
+            let q2 = div5(b.state, c6);
+            let w = (q & 255u32) as f32 * 0.00390625;
+            let ax = (w - 0.5) * 0.2 + c1 as f32 * 0.001;
+            let ay = (0.5 - w) * 0.15 - c3 as f32 * 0.0005;
+            let vx = (a.vx + ax * 0.016) * 0.999;
+            let vy = (a.vy + ay * 0.016) * 0.999;
+            let speed2 = vx * vx + vy * vy;
+            let drag = 1.0 - speed2 * 0.01;
+            let nvx = vx * drag;
+            let nvy = vy * drag;
+            let speed = speed2.sqrt();
+            out[i] = Agent {
+                x: a.x + nvx * 0.016,
+                y: a.y + nvy * 0.016,
+                vx: nvx,
+                vy: nvy,
+                energy: a.energy * 0.9995
+                    + speed * 0.0005
+                    + w * 0.001
+                    + (q2 & 15u32) as f32 * 0.00001,
+                state: (a.state * 1664525u32 + 1013904223u32) ^ (q << 5u32) ^ (c4 + c5),
+            };
+        }
+    }
+
+    /// `update_h` with `debug = "off"`: the reference without any check, with the switch on or off.
+    #[kernel(workgroup_size(256, 1, 1), debug = "off")]
+    pub fn update_h_plain(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<Agent>,
+        cells: StructuredBuffer<u32>,
+        mut out: RWStructuredBuffer<Agent>,
+    ) {
+        let div5 = |s: u32, d: u32| -> u32 { (s >> 5u32) / d };
+        let i = id.x;
+        if i < out.len() {
+            let a = input[i];
+            let m = cells.len();
+            let j = rem_by(a.state ^ (i * 2654435761u32), m);
+            let c1 = cells[j];
+            let k = (j + c1 * 7u32 + 13u32) & (m - 1u32);
+            let c2 = cells[k];
+            let l = (k * 3u32 + c2) & (m - 1u32);
+            let c3 = cells[l];
+            let n = (l + c3 * 5u32 + 1u32) & (m - 1u32);
+            let c4 = cells[n];
+            let p = (n * 11u32 + c4) & (m - 1u32);
+            let c5 = cells[p];
+            let r = (p + c5 * 3u32 + i) & (m - 1u32);
+            let c6 = cells[r];
+            let b = input[next_idx(i, out.len())];
+            let q = a.pick(c2);
+            let q2 = div5(b.state, c6);
+            let w = (q & 255u32) as f32 * 0.00390625;
+            let ax = (w - 0.5) * 0.2 + c1 as f32 * 0.001;
+            let ay = (0.5 - w) * 0.15 - c3 as f32 * 0.0005;
+            let vx = (a.vx + ax * 0.016) * 0.999;
+            let vy = (a.vy + ay * 0.016) * 0.999;
+            let speed2 = vx * vx + vy * vy;
+            let drag = 1.0 - speed2 * 0.01;
+            let nvx = vx * drag;
+            let nvy = vy * drag;
+            let speed = speed2.sqrt();
+            out[i] = Agent {
+                x: a.x + nvx * 0.016,
+                y: a.y + nvy * 0.016,
+                vx: nvx,
+                vy: nvy,
+                energy: a.energy * 0.9995
+                    + speed * 0.0005
+                    + w * 0.001
+                    + (q2 & 15u32) as f32 * 0.00001,
+                state: (a.state * 1664525u32 + 1013904223u32) ^ (q << 5u32) ^ (c4 + c5),
+            };
+        }
+    }
+
+    /// The deepest level of the chain of `update_deep`: one division site.
+    fn lvl3(a: u32, d: u32) -> u32 {
+        (a ^ 40503u32) / d
+    }
+
+    /// The middle level: its own division and the next level's.
+    fn lvl2(a: u32, d: u32) -> u32 {
+        lvl3(a + 3u32, d + 1u32) + a / d
+    }
+
+    /// The top level: its own division and the chain below.
+    fn lvl1(a: u32, d: u32) -> u32 {
+        lvl2(a * 5u32 + 1u32, d + 2u32) + a / d
+    }
+
+    /// A loop of eight trips over a helper chain three deep, one division per level: twenty-four helper divisions per
+    /// invocation against one indexed read and one write (kill rule 4: its number goes to the proxy; it is no kill). No
+    /// `gpu_assert!`.
+    #[kernel(workgroup_size(256, 1, 1))]
+    pub fn update_deep(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<Agent>,
+        cells: StructuredBuffer<u32>,
+        mut out: RWStructuredBuffer<Agent>,
+    ) {
+        let i = id.x;
+        if i < out.len() {
+            let a = input[i];
+            let c = cells[i & (cells.len() - 1u32)];
+            let mut acc = 0u32;
+            for t in 0u32..8u32 {
+                acc = acc ^ lvl1(a.state + t, c + t);
+            }
+            out[i] = Agent {
+                x: a.x,
+                y: a.y,
+                vx: a.vx,
+                vy: a.vy,
+                energy: a.energy,
+                state: acc,
+            };
+        }
+    }
+
+    /// `update_deep` with `debug = "off"`.
+    #[kernel(workgroup_size(256, 1, 1), debug = "off")]
+    pub fn update_deep_plain(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<Agent>,
+        cells: StructuredBuffer<u32>,
+        mut out: RWStructuredBuffer<Agent>,
+    ) {
+        let i = id.x;
+        if i < out.len() {
+            let a = input[i];
+            let c = cells[i & (cells.len() - 1u32)];
+            let mut acc = 0u32;
+            for t in 0u32..8u32 {
+                acc = acc ^ lvl1(a.state + t, c + t);
+            }
+            out[i] = Agent {
+                x: a.x,
+                y: a.y,
+                vx: a.vx,
+                vy: a.vy,
+                energy: a.energy,
+                state: acc,
+            };
+        }
+    }
 }
 
 use agents::Agent;
@@ -468,11 +669,24 @@ fn raw_kernels(
     sets: &[Vec<&wgpu::Buffer>],
     invocations: u32,
 ) -> Vec<RawKernel> {
+    let compile_started = Instant::now();
     let compiled =
         gust::reflect::compile_reflected(kernel, gust::slang::Target::Wgsl).expect("compile");
     let wgsl = std::str::from_utf8(&compiled.artifact)
         .expect("utf-8 WGSL")
         .to_owned();
+    // The slangc time and the WGSL size of the kernel (m14.helpers1), for the build against build comparison.
+    println!(
+        "compile {}: slangc and reflection {:.0} ms, {} bytes of WGSL",
+        kernel.entry_point,
+        compile_started.elapsed().as_secs_f64() * 1e3,
+        wgsl.len()
+    );
+    println!("wgsl {}: {:016x}", kernel.entry_point, fnv(&wgsl));
+    if let Some(dir) = std::env::var_os("GUST_COST_WGSL_DIR") {
+        let path = std::path::Path::new(&dir).join(format!("{}.wgsl", kernel.entry_point));
+        std::fs::write(path, &wgsl).expect("write the WGSL text");
+    }
     let gpu = device.wgpu_device();
     let params: Vec<_> = kernel
         .parameters
@@ -697,22 +911,29 @@ impl Rig {
         }
     }
 
-    fn raw_debug(&self, device: &HeadlessDevice, debug_build: bool) -> RawKernel {
+    fn raw_debug(
+        &self,
+        device: &HeadlessDevice,
+        descriptor: &KernelDescriptor,
+        debug_build: bool,
+    ) -> RawKernel {
         let mut buffers = vec![
             self.input.as_wgpu_buffer(),
             self.cells.as_wgpu_buffer(),
             self.out_debug.as_wgpu_buffer(),
         ];
-        if debug_build {
+        // A kernel that is a debug kernel in this build has the hidden buffer last (the build says so: its descriptor
+        // carries the debug facts).
+        if debug_build && descriptor.debug.is_some() {
             buffers.push(self.debug.as_wgpu_buffer());
         }
-        raw_kernel(device, &agents::update::DESCRIPTOR, &buffers, self.n as u32)
+        raw_kernel(device, descriptor, &buffers, self.n as u32)
     }
 
-    fn raw_plain(&self, device: &HeadlessDevice) -> RawKernel {
+    fn raw_plain(&self, device: &HeadlessDevice, descriptor: &KernelDescriptor) -> RawKernel {
         raw_kernel(
             device,
-            &agents::update_plain::DESCRIPTOR,
+            descriptor,
             &[
                 self.input.as_wgpu_buffer(),
                 self.cells.as_wgpu_buffer(),
@@ -1034,7 +1255,10 @@ fn log_main(device: &HeadlessDevice, debug_build: bool) {
     let big = 1usize << 20;
     let rigs: Vec<Rig> = [256, big].iter().map(|&n| Rig::new(device, n)).collect();
     {
-        let plain = rigs.last().expect("a rig").raw_plain(device);
+        let plain = rigs
+            .last()
+            .expect("a rig")
+            .raw_plain(device, &agents::update_plain::DESCRIPTOR);
         for _ in 0..CLOCK_RAMP {
             run_raw(device, stamps.as_ref(), &plain, 1);
         }
@@ -1144,7 +1368,7 @@ fn log_main(device: &HeadlessDevice, debug_build: bool) {
 
         // Kernel time, only at 2^20 elements (the rule's setting). (c) first, then the guard.
         if n == big {
-            let raw_b = rig.raw_debug(device, true);
+            let raw_b = rig.raw_debug(device, &agents::update::DESCRIPTOR, true);
             for &(dispatches, label) in &[(BATCH, "8 dispatches"), (1, "1 dispatch")] {
                 let (b, c) = paired(
                     || run_raw(device, stamps.as_ref(), &raw_b, dispatches),
@@ -1312,6 +1536,17 @@ fn main() {
         fnv(agents::update_plain::DESCRIPTOR.slang_source),
         renamed == agents::update::DESCRIPTOR.slang_source
     );
+    // The helper pairs of m14.helpers1: whether each is a debug kernel in this build, its sites and its text.
+    for (name, debug_descriptor, plain_descriptor) in helper_pairs() {
+        assert!(plain_descriptor.debug.is_none());
+        println!(
+            "helper pair {name}: debug kernel {}, {} sites, slang text {} bytes against {} bytes of {name}_plain",
+            debug_descriptor.debug.is_some(),
+            debug_descriptor.debug.map_or(0, |facts| facts.sites.len()),
+            debug_descriptor.slang_source.len(),
+            plain_descriptor.slang_source.len()
+        );
+    }
     let stamps = Stamps::new(&device);
     println!(
         "kernel time: {}; {WARM_UP} warm-up and {TIMED} timed rounds, {REPEATS} repeats, the two arms of a pair in alternating order; batch arm = {BATCH} dispatches",
@@ -1327,7 +1562,7 @@ fn main() {
     // The clocks leave idle (extra to the protocol, D369).
     {
         let rig = rigs.last().expect("a rig");
-        let plain = rig.raw_plain(&device);
+        let plain = rig.raw_plain(&device, &agents::update_plain::DESCRIPTOR);
         for _ in 0..CLOCK_RAMP {
             run_raw(&device, stamps.as_ref(), &plain, 1);
         }
@@ -1335,8 +1570,8 @@ fn main() {
 
     for rig in &rigs {
         let n = rig.n;
-        let raw_plain = rig.raw_plain(&device);
-        let raw_debug = rig.raw_debug(&device, debug_build);
+        let raw_plain = rig.raw_plain(&device, &agents::update_plain::DESCRIPTOR);
+        let raw_debug = rig.raw_debug(&device, &agents::update::DESCRIPTOR, debug_build);
 
         // Exactness: the debug kernel's output is the plain kernel's, through GUST and through raw wgpu, and nothing fired.
         let bind_debug = [
@@ -1448,5 +1683,144 @@ fn main() {
         }
 
         staged_rows(&device, n, one_debug, one_plain, debug_build);
+
+        // The helper arms of m14.helpers1: the same body with its divisions in helper code, and the deep chain.
+        for (name, debug_descriptor, plain_descriptor) in helper_pairs() {
+            helper_pair(
+                &device,
+                stamps.as_ref(),
+                rig,
+                name,
+                debug_descriptor,
+                plain_descriptor,
+                debug_build,
+                &through_gust_plain,
+            );
+        }
+    }
+}
+
+/// The helper kernel pairs of spike m14.helpers1 (S1): (name, the checked kernel, its `debug = "off"` twin).
+fn helper_pairs() -> [(
+    &'static str,
+    &'static KernelDescriptor,
+    &'static KernelDescriptor,
+); 2] {
+    [
+        (
+            "update_h",
+            &agents::update_h::DESCRIPTOR,
+            &agents::update_h_plain::DESCRIPTOR,
+        ),
+        (
+            "update_deep",
+            &agents::update_deep::DESCRIPTOR,
+            &agents::update_deep_plain::DESCRIPTOR,
+        ),
+    ]
+}
+
+/// One helper pair at one size (m14.helpers1): exactness through GUST and raw wgpu (`update_h` is the body of `update`, so
+/// its output must equal `update`'s, `reference`), a clean raw debug buffer, then the kernel time of the pair for one
+/// dispatch and a batch of eight, as the rows of `update` are measured.
+#[allow(clippy::too_many_arguments)]
+fn helper_pair(
+    device: &HeadlessDevice,
+    stamps: Option<&Stamps>,
+    rig: &Rig,
+    name: &str,
+    debug_descriptor: &'static KernelDescriptor,
+    plain_descriptor: &'static KernelDescriptor,
+    debug_build: bool,
+    reference: &[Agent],
+) {
+    let n = rig.n;
+    // GUST_COST_SWAP=1 creates the plain pipeline first (the creation-order check of m14.helpers1).
+    let (raw_debug, raw_plain) = if std::env::var_os("GUST_COST_SWAP").is_some() {
+        let plain = rig.raw_plain(device, plain_descriptor);
+        let debug = rig.raw_debug(device, debug_descriptor, debug_build);
+        (debug, plain)
+    } else {
+        let debug = rig.raw_debug(device, debug_descriptor, debug_build);
+        let plain = rig.raw_plain(device, plain_descriptor);
+        (debug, plain)
+    };
+    let bind_debug = [
+        BufferBinding::read_only(&rig.input),
+        BufferBinding::read_only(&rig.cells).independent_length(),
+        BufferBinding::read_write(&rig.out_debug),
+    ];
+    let bind_plain = [
+        BufferBinding::read_only(&rig.input),
+        BufferBinding::read_only(&rig.cells).independent_length(),
+        BufferBinding::read_write(&rig.out_plain),
+    ];
+    let one_debug = BufferDispatch::new(debug_descriptor, n as u32, &bind_debug);
+    let one_plain = BufferDispatch::new(plain_descriptor, n as u32, &bind_plain);
+    gust_wall(device, &[one_debug], debug_build);
+    gust_wall(device, &[one_plain], false);
+    let through_gust_debug = device.read_typed_buffer(&rig.out_debug).expect("read");
+    let through_gust_plain = device.read_typed_buffer(&rig.out_plain).expect("read");
+    assert!(
+        through_gust_debug == through_gust_plain,
+        "{name} n = {n}: GUST outputs differ"
+    );
+    assert!(
+        through_gust_plain != make_agents(n),
+        "{name} n = {n}: the kernel changed nothing"
+    );
+    if name == "update_h" {
+        assert!(
+            through_gust_plain == reference,
+            "{name} n = {n}: the output differs from update's"
+        );
+    }
+    // A clean header for the raw run of the debug kernel, written through the queue before it.
+    let header: Vec<u8> = gust::debug::initial_words()
+        .iter()
+        .flat_map(|word| word.to_ne_bytes())
+        .collect();
+    device
+        .wgpu_queue()
+        .write_buffer(rig.debug.as_wgpu_buffer(), 0, &header);
+    run_raw(device, stamps, &raw_debug, 1);
+    run_raw(device, stamps, &raw_plain, 1);
+    assert!(
+        device.read_typed_buffer(&rig.out_debug).expect("read") == through_gust_plain,
+        "{name} n = {n}: raw debug output differs"
+    );
+    assert!(
+        device.read_typed_buffer(&rig.out_plain).expect("read") == through_gust_plain,
+        "{name} n = {n}: raw plain output differs"
+    );
+    if debug_build {
+        let words = device.read_typed_buffer(&rig.debug).expect("read");
+        let report = gust::debug::decode(
+            "raw debug",
+            debug_descriptor
+                .debug
+                .expect("a debug build carries its debug facts"),
+            &words,
+        )
+        .expect("the raw debug buffer decodes");
+        assert!(
+            report.is_clean(),
+            "{name} n = {n}: the raw debug buffer shows a fault"
+        );
+    }
+    println!(
+        "\n{name} n = {n}: outputs of both kernels equal through GUST and raw wgpu; no fault recorded"
+    );
+    for &(dispatches, label) in &[(1, "1 dispatch"), (BATCH, "8 dispatches")] {
+        let (debug, plain) = paired(
+            || run_raw(device, stamps, &raw_debug, dispatches),
+            || run_raw(device, stamps, &raw_plain, dispatches),
+        );
+        line(&format!("kernel n={n} {label}, {name}"), &debug);
+        line(&format!("kernel n={n} {label}, {name}_plain"), &plain);
+        println!(
+            "    ratio {name} / {name}_plain (medians) {:.3}",
+            debug.median() / plain.median()
+        );
     }
 }

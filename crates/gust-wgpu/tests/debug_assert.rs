@@ -2110,13 +2110,403 @@ fn guarded_accesses_past_the_length_report_nothing() {
     );
 }
 
-// An importer of a shared module under `GUST_DEBUG=1` (slice m14.g1inc, step 2c; provisional, D344). The `lib` holds a
-// helper and no kernel; the importer's kernel is a debug kernel like any other, its own `gpu_assert!` and indexed
-// accesses are sites, and the helper's body is not instrumented (a lib's helpers get no checks, as helpers in general).
+// --- Divisor checks inside helpers, methods and closures (m14.helpers1, S2; provisional, D344) ---
+//
+// A helper has no debug buffer of its own: its zero-divisor check names the element through a private global that the
+// kernel's entry stores, and the fault names the helper's own line, not the call's. Every kernel here takes `num` and
+// `den` and writes `out`, with one division of `num` by `den` in the construct under test.
+
+#[gust::gpu_module]
+mod helpers {
+    pub fn free_quotient(num_free: u32, den_free: u32) -> u32 {
+        num_free / den_free
+    }
+
+    pub struct Ratio {
+        pub top: u32,
+    }
+
+    impl Ratio {
+        pub fn over(&self, den_method: u32) -> u32 {
+            self.top / den_method
+        }
+    }
+
+    pub trait Shape {
+        fn area(&self) -> u32;
+    }
+
+    pub struct Rect {
+        pub w: u32,
+        pub h: u32,
+    }
+
+    impl Shape for Rect {
+        fn area(&self) -> u32 {
+            self.w * self.h
+        }
+    }
+
+    pub fn per_generic<T: Shape>(shape: T, n_generic: u32) -> u32 {
+        shape.area() / n_generic
+    }
+
+    /// A division in a free helper.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn by_helper(
+        id: SV_DispatchThreadID,
+        num: StructuredBuffer<uint>,
+        den: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        out[i] = free_quotient(num[i], den[i]);
+    }
+
+    /// A division in a method.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn by_method(
+        id: SV_DispatchThreadID,
+        num: StructuredBuffer<uint>,
+        den: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        let ratio = Ratio { top: num[i] };
+        out[i] = ratio.over(den[i]);
+    }
+
+    /// A division in a closure of the kernel.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn by_closure(
+        id: SV_DispatchThreadID,
+        num: StructuredBuffer<uint>,
+        den: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let divide = |top_c: u32, den_c: u32| -> u32 { top_c / den_c };
+        let i = id.x;
+        out[i] = divide(num[i], den[i]);
+    }
+
+    /// A division in a generic helper.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn by_generic(
+        id: SV_DispatchThreadID,
+        num: StructuredBuffer<uint>,
+        den: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        let rect = Rect { w: num[i], h: 1u32 };
+        out[i] = per_generic(rect, den[i]);
+    }
+}
+
+const HELPER_NUM: [u32; 8] = [100, 110, 120, 130, 140, 150, 160, 170];
+const HELPER_DEN: [u32; 8] = [2, 0, 5, 3, 0, 7, 1, 0];
+/// The elements of [`HELPER_DEN`] that are zero.
+const HELPER_ZEROS: [u32; 3] = [1, 4, 7];
+
+/// Runs `kernel` over the eight inputs above and returns what it wrote and its launches.
+fn divide_eight(
+    device: &HeadlessDevice,
+    kernel: &gust::KernelDescriptor,
+    den: &[u32],
+) -> (Vec<u32>, Vec<DebugLaunch>) {
+    let num = words(device, &HELPER_NUM, GpuBufferAccess::ReadOnly);
+    let den = words(device, den, GpuBufferAccess::ReadOnly);
+    let out = words(device, &[0u32; 8], GpuBufferAccess::ReadWrite);
+    let bindings = [
+        BufferBinding::read_only(&num),
+        BufferBinding::read_only(&den),
+        BufferBinding::read_write(&out),
+    ];
+    let launches = launch_one(device, kernel, 8, &bindings);
+    (device.read_typed_buffer(&out).unwrap(), launches)
+}
+
+/// The three zero divisors of [`HELPER_DEN`] are three faults, each at the line and column of `needle` (the division
+/// in the helper, the method, the closure or the lib), with the element of the invocation and this file; the other
+/// elements are what they are without the check.
+fn check_division_in(kernel: &gust::KernelDescriptor, needle: &str) {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let (written, launches) = divide_eight(&device, kernel, &HELPER_DEN);
+    for element in [0usize, 2, 3, 5, 6] {
+        assert_eq!(
+            written[element],
+            HELPER_NUM[element] / HELPER_DEN[element],
+            "element {element}"
+        );
+    }
+    if !debug_build() {
+        assert!(kernel.debug.is_none());
+        assert!(launches.is_empty(), "{launches:?}");
+        return;
+    }
+    assert!(
+        kernel.debug.is_some(),
+        "a divisor in a helper makes a debug kernel"
+    );
+    assert_eq!(launches.len(), 1);
+    let report = &launches[0].report;
+    eprintln!("debug_assert helper report:\n{report}");
+    assert_eq!(report.attempts, HELPER_ZEROS.len() as u32);
+    let (line, column) = position_of(needle);
+    let mut rows = fault_rows(report);
+    rows.sort_by_key(|row| row.1);
+    let expected: Vec<FaultRow> = HELPER_ZEROS
+        .iter()
+        .map(|element| {
+            (
+                gust::debug::FaultKind::ZeroDivisor,
+                [*element, 0, 0],
+                [0, 0],
+                needle.replace(' ', ""),
+                line,
+                column,
+            )
+        })
+        .collect();
+    assert_eq!(rows, expected);
+    for fault in &report.faults {
+        assert_eq!(fault.site.file, "crates/gust-wgpu/tests/debug_assert.rs");
+    }
+}
+
+#[test]
+fn a_zero_divisor_in_a_helper_reports_the_helpers_own_line() {
+    check_division_in(&helpers::by_helper::DESCRIPTOR, "num_free / den_free");
+}
+
+#[test]
+fn a_zero_divisor_in_a_method_reports_the_methods_own_line() {
+    check_division_in(&helpers::by_method::DESCRIPTOR, "self.top / den_method");
+}
+
+#[test]
+fn a_zero_divisor_in_a_closure_reports_the_closures_own_line() {
+    check_division_in(&helpers::by_closure::DESCRIPTOR, "top_c / den_c");
+}
+
+#[test]
+fn a_zero_divisor_in_a_generic_helper_reports_the_helpers_own_line() {
+    check_division_in(&helpers::by_generic::DESCRIPTOR, "shape.area() / n_generic");
+}
+
+/// The lowest faulting element: the CPU twin stops at the first zero divisor, so the first element the GPU reports is the
+/// one it stops at. A test claim over this input only (D39): the GPU records every fault, in no promised order, and
+/// the twin's panic is the first one of its sequential run.
+#[test]
+fn the_lowest_faulting_element_of_a_helper_is_the_one_the_cpu_twin_stops_at() {
+    let den: [u32; 8] = [2, 3, 5, 0, 4, 0, 1, 0];
+    let twin_stops_at = (1..=HELPER_NUM.len())
+        .find(|prefix| {
+            let result = std::panic::catch_unwind(|| {
+                let cpu = CpuDevice::new();
+                let num = cpu.buffer(&HELPER_NUM[..*prefix]);
+                let den = cpu.buffer(&den[..*prefix]);
+                let out = cpu.buffer(&vec![0u32; *prefix]);
+                helpers::by_helper::dispatch(&cpu, *prefix as u32, &num, &den, &out).unwrap();
+            });
+            result.is_err()
+        })
+        .map(|prefix| prefix as u32 - 1);
+    assert_eq!(twin_stops_at, Some(3), "the twin's first zero divisor");
+    if !debug_build() {
+        return;
+    }
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let (_, launches) = divide_eight(&device, &helpers::by_helper::DESCRIPTOR, &den);
+    let report = &launches[0].report;
+    let lowest = report.faults.iter().map(|fault| fault.element[0]).min();
+    assert_eq!(lowest, twin_stops_at, "{report}");
+    assert_eq!(report.faults.len(), 3, "{report}");
+}
+
+// The gradient of a differentiable helper with a divisor, checks on and checks off: the check is a differentiable call in
+// helper mode, so the derivative must not move by a bit. The two modules are the same source; the second kernel says
+// `debug = "off"`, which leaves the helper plain.
+#[gust::gpu_module]
+mod gradient_on {
+    #[differentiable]
+    pub fn g(a: f32, d: f32, n: u32, m: u32) -> f32 {
+        let t = a / d;
+        let k = (n / m) as f32;
+        t * t + k * a
+    }
+
+    #[kernel(workgroup_size(64, 1, 1))]
+    pub fn grad(
+        id: SV_DispatchThreadID,
+        av: StructuredBuffer<f32>,
+        dv: StructuredBuffer<f32>,
+        mut out: RWStructuredBuffer<f32>,
+    ) {
+        let i = id.x;
+        if i < av.len() {
+            out[i] = g(av[i], dv[i], i + 3u32, 2u32 + i % 5u32);
+        }
+    }
+}
+
+#[gust::gpu_module]
+mod gradient_off {
+    #[differentiable]
+    pub fn g(a: f32, d: f32, n: u32, m: u32) -> f32 {
+        let t = a / d;
+        let k = (n / m) as f32;
+        t * t + k * a
+    }
+
+    #[kernel(workgroup_size(64, 1, 1), debug = "off")]
+    pub fn grad(
+        id: SV_DispatchThreadID,
+        av: StructuredBuffer<f32>,
+        dv: StructuredBuffer<f32>,
+        mut out: RWStructuredBuffer<f32>,
+    ) {
+        let i = id.x;
+        if i < av.len() {
+            out[i] = g(av[i], dv[i], i + 3u32, 2u32 + i % 5u32);
+        }
+    }
+}
+
+const GRADIENT_SAMPLES: usize = 256;
+
+/// The gradient `(d g / d a, d g / d d)` of every sample, from the emitted text of `kernel` with a hand-written
+/// `bwd_diff` kernel in place of its own (the macro has no gradient kernel yet), and the debug launches of the run.
+fn gradient_of(
+    device: &HeadlessDevice,
+    kernel: &gust::KernelDescriptor,
+    a: &[f32],
+    d: &[f32],
+) -> (Vec<f32>, Vec<DebugLaunch>) {
+    const MARK: &str = "// @rust kernel:";
+    let emitted = kernel.slang_source;
+    let prefix = &emitted[..emitted.find(MARK).expect("the kernel marker")];
+    let store = if prefix.contains("static uint3 __gust_element;") {
+        "    __gust_element = id;\n"
+    } else {
+        ""
+    };
+    let tail = format!(
+        "{MARK} gradient (hand-written tail)
+[shader(\"compute\")]
+[numthreads(64, 1, 1)]
+void {}(uint3 id : SV_DispatchThreadID)
+{{
+{store}    uint len;
+    uint stride;
+    av.GetDimensions(len, stride);
+    var i = id.x;
+    if (i < len)
+    {{
+        var da = diffPair(av[i]);
+        var dd = diffPair(dv[i]);
+        bwd_diff(g)(da, dd, i + 3u, 2u + i % 5u, 1.0);
+        out[2u * i] = da.d;
+        out[2u * i + 1u] = dd.d;
+    }}
+}}
+",
+        kernel.entry_point
+    );
+    let text: &'static str = Box::leak(format!("{prefix}{tail}").into_boxed_str());
+    let av = device.create_typed_buffer("gradient a", a, GpuBufferAccess::ReadOnly);
+    let dv = device.create_typed_buffer("gradient d", d, GpuBufferAccess::ReadOnly);
+    let out = device.create_typed_buffer(
+        "gradient out",
+        &vec![f32::NAN; a.len() * 2],
+        GpuBufferAccess::ReadWrite,
+    );
+    let bindings = [
+        BufferBinding::read_only(&av).independent_length(),
+        BufferBinding::read_only(&dv).independent_length(),
+        BufferBinding::read_write(&out).independent_length(),
+    ];
+    let launches = launch_one(
+        device,
+        &kernel.with_slang_source(text),
+        a.len() as u32,
+        &bindings,
+    );
+    (device.read_typed_buffer(&out).unwrap(), launches)
+}
+
+#[test]
+fn the_gradient_of_a_differentiable_helper_is_bit_equal_with_the_checks_on_and_off() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let a: Vec<f32> = (0..GRADIENT_SAMPLES)
+        .map(|n| 0.5 + (n % 17) as f32 * 0.37)
+        .collect();
+    let d: Vec<f32> = (0..GRADIENT_SAMPLES)
+        .map(|n| 0.75 + (n % 13) as f32 * 0.41)
+        .collect();
+    let (off, off_launches) = gradient_of(&device, &gradient_off::grad::DESCRIPTOR, &a, &d);
+    assert!(off_launches.is_empty(), "{off_launches:?}");
+    assert!(
+        off.iter().all(|value| value.is_finite()),
+        "the gradient is finite"
+    );
+    // The analytic gradient, as a sanity check of the hand-written kernel itself.
+    for i in 0..GRADIENT_SAMPLES {
+        let k = f64::from((i as u32 + 3) / (2 + i as u32 % 5));
+        let (av, dv) = (f64::from(a[i]), f64::from(d[i]));
+        let t = av / dv;
+        let want = [2.0 * t / dv + k, -2.0 * t * av / (dv * dv)];
+        for (got, want) in [(off[2 * i], want[0]), (off[2 * i + 1], want[1])] {
+            assert!(
+                (f64::from(got) - want).abs() <= 1e-4 * want.abs().max(1.0),
+                "sample {i}: {got} against {want}"
+            );
+        }
+    }
+    if !debug_build() {
+        assert!(gradient_on::grad::DESCRIPTOR.debug.is_none());
+        return;
+    }
+    assert!(
+        gradient_on::grad::DESCRIPTOR.debug.is_some(),
+        "the helper's divisors make a debug kernel"
+    );
+    let (on, on_launches) = gradient_of(&device, &gradient_on::grad::DESCRIPTOR, &a, &d);
+    assert_eq!(on_launches.len(), 1);
+    assert!(
+        on_launches[0].report.is_clean(),
+        "no zero divisor: {}",
+        on_launches[0].report
+    );
+    let bits = |values: &[f32]| {
+        values
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bits(&on), bits(&off), "the gradient is bit-equal");
+    // One zero divisor in the float helper input: the float check records nothing, the integer one is clean. The run is
+    // not required to fault; it must not lose the gradient of the other samples.
+    let mut zero = d.clone();
+    zero[10] = 0.0;
+    let (with_zero, zero_launches) =
+        gradient_of(&device, &gradient_on::grad::DESCRIPTOR, &a, &zero);
+    assert!(zero_launches[0].report.is_clean());
+    assert_eq!(bits(&with_zero[..20]), bits(&on[..20]));
+    assert_eq!(bits(&with_zero[22..]), bits(&on[22..]));
+}
+
+// An importer of a shared module under `GUST_DEBUG=1` (slice m14.g1inc, step 2c; m14.helpers1; provisional, D344). The
+// `lib` holds a helper and no kernel; the importer's kernel is a debug kernel like any other, its own `gpu_assert!` and
+// indexed accesses are sites, and the lib helper's divisor is a site of its own, first in the table (a helper's sites
+// come before the kernel's), at the helper's own line.
 #[gust::gpu_module(lib)]
 pub mod shared_helpers {
-    // A division by a non-literal: in a kernel body it would be a `GUST-R0002` site, so a helper that the switch
-    // instrumented would raise the site count of the importer's kernel above four.
+    // A division by a non-literal: in a kernel body it would be a `GUST-R0002` site, and in a helper the switch
+    // instruments it the same way.
     pub fn plus_one(v: u32, d: u32) -> u32 {
         v / d + 1u32
     }
@@ -2133,6 +2523,52 @@ mod importer {
         let i = id.x;
         gpu_assert!(input[i] < 100u32);
         out[i] = plus_one(input[i], 1u32);
+    }
+
+    /// The lib helper with a divisor from the input.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn shared_quotient(
+        id: SV_DispatchThreadID,
+        num: StructuredBuffer<uint>,
+        den: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        out[i] = plus_one(num[i], den[i]);
+    }
+}
+
+#[test]
+fn a_zero_divisor_in_a_lib_helper_reports_the_libs_own_line() {
+    // The lib is in this file, so its recorded file is this file; a lib in another file is named by that file (the macro
+    // test `a_helper_of_a_shared_module_names_its_own_file_and_the_kernels_sites_name_the_kernels`).
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let kernel = &importer::shared_quotient::DESCRIPTOR;
+    let (written, launches) = divide_eight(&device, kernel, &HELPER_DEN);
+    for element in [0usize, 2, 3, 5, 6] {
+        assert_eq!(
+            written[element],
+            HELPER_NUM[element] / HELPER_DEN[element] + 1,
+            "element {element}"
+        );
+    }
+    if !debug_build() {
+        assert!(kernel.debug.is_none());
+        return;
+    }
+    let report = &launches[0].report;
+    eprintln!("debug_assert lib helper report:\n{report}");
+    let (line, column) = position_of("v / d + 1u32");
+    let mut rows = fault_rows(report);
+    rows.sort_by_key(|row| row.1);
+    let elements: Vec<[u32; 3]> = rows.iter().map(|row| row.1).collect();
+    assert_eq!(elements, HELPER_ZEROS.map(|element| [element, 0, 0]));
+    for row in &rows {
+        assert_eq!(
+            (row.0, row.3.as_str(), row.4, row.5),
+            (gust::debug::FaultKind::ZeroDivisor, "v/d", line, column)
+        );
     }
 }
 
@@ -2162,8 +2598,10 @@ fn an_importer_kernel_of_a_shared_module_reports_its_own_assert() {
     let info = kernel
         .debug
         .expect("an importer's kernel carries its debug facts under GUST_DEBUG=1");
-    // The assert and the three indexed accesses of the importer's body (one inside the assert): none from the helper.
-    assert_eq!(info.sites.len(), 4);
+    // The lib helper's divisor first (a helper's sites come before the kernel's), then the assert and the three indexed
+    // accesses of the importer's body (one inside the assert).
+    assert_eq!(info.sites.len(), 5);
+    assert_eq!(info.sites[0].text.replace(' ', ""), "v/d");
     assert_eq!(reports.len(), 1, "one dispatch, one report");
     let report = &reports[0];
     eprintln!("debug_assert importer report:\n{report}");

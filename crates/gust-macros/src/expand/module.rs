@@ -658,6 +658,18 @@ fn expand_kernels(
                         origin::recorded_path(reported, manifest_dir.and_then(Path::to_str))
                     })
                     .unwrap_or_default();
+                // A site in another file than the kernel's (a helper of a shared `lib` module, m14.helpers1) is
+                // named by that file in the same recorded form; a site in the kernel's own file keeps `None` and
+                // takes `recorded`.
+                let mut debug_sites = debug_sites;
+                for site in &mut debug_sites {
+                    site.file = site_file_record(
+                        site.file.take(),
+                        reported.as_deref(),
+                        &recorded,
+                        manifest_dir.and_then(Path::to_str),
+                    );
+                }
                 DebugFacts {
                     binding,
                     file: recorded,
@@ -935,10 +947,11 @@ fn expand_kernels(
                 let sites = debug_sites.iter().enumerate().map(|(id, site)| {
                     let id = id as u32;
                     let (line, column, text) = (site.line, site.column, &site.text);
+                    let site_file = site.file.as_ref().unwrap_or(recorded);
                     quote! {
                         ::gust::debug::DebugSite {
                             id: #id,
-                            file: #recorded,
+                            file: #site_file,
                             line: #line,
                             column: #column,
                             text: #text,
@@ -1178,5 +1191,70 @@ impl syn::visit_mut::VisitMut for LogWidths {
             block.stmts.push(statement);
             block.stmts.extend(checks);
         }
+    }
+}
+
+/// The file a debug site records (m14.helpers1): `None` when the site is in the kernel's own file (the descriptor's
+/// `file` is used then), when its name is not a file (`<...>`) or when it records no usable path, otherwise the file in
+/// the recorded form of [`origin::recorded_path`]. `reported` is the kernel's own reported file, `recorded` its recorded
+/// form.
+fn site_file_record(
+    file: Option<String>,
+    reported: Option<&str>,
+    recorded: &str,
+    manifest_dir: Option<&str>,
+) -> Option<String> {
+    file.filter(|file| Some(file.as_str()) != reported && !file.starts_with('<'))
+        .map(|file| origin::recorded_path(&file, manifest_dir))
+        .filter(|file| !file.is_empty() && file != recorded)
+}
+
+#[cfg(test)]
+mod site_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_site_in_the_kernels_own_file_records_none() {
+        assert_eq!(
+            site_file_record(
+                Some("src/gpu.rs".to_owned()),
+                Some("src/gpu.rs"),
+                "src/gpu.rs",
+                None
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_site_in_another_file_records_that_file_in_the_recorded_form() {
+        let expected = origin::recorded_path("src/shared.rs", None);
+        assert!(!expected.is_empty());
+        assert_eq!(
+            site_file_record(
+                Some("src/shared.rs".to_owned()),
+                Some("src/gpu.rs"),
+                &origin::recorded_path("src/gpu.rs", None),
+                None
+            ),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn a_site_whose_name_is_not_a_file_records_none() {
+        assert_eq!(
+            site_file_record(
+                Some("<proc-macro>".to_owned()),
+                Some("src/gpu.rs"),
+                "src/gpu.rs",
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            site_file_record(None, Some("src/gpu.rs"), "src/gpu.rs", None),
+            None
+        );
     }
 }

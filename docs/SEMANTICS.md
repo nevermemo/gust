@@ -2504,18 +2504,50 @@ runs them, and the kernel writes what it writes without the check. The records s
 and the counting of GUST-R0003; a record's kind is word 4 and its two arguments (index and length) are words 5 and 6 (`DebugFault::args` has those two; word 7 is reserved). With
 the switch unset nothing changes: no Slang, no binding, every golden and record as before. The facts of the limits:
 
-- Only the kernel function's own body is instrumented. Helpers, closures and methods are emitted before the debug
-  declarations, so an access or a division inside one is not checked (the same reason a `gpu_assert!` cannot stand in
-  one, GUST-E0761); read the value in the kernel, or use `GUST-R0003` on the result.
-- The helpers of a shared module (`#[gpu_module(lib)]`, m14.g1inc, provisional, D344) are not instrumented either: they
-  are helpers of every importer, with the limit above. An importer's own kernel is a debug kernel like any other under
-  the switch (its `gpu_assert!` and its accesses are sites, in the importer's file; one is run on the GPU by the test
-  `an_importer_kernel_of_a_shared_module_reports_its_own_assert` of `tests/debug_assert.rs`), and a `lib` module itself
-  has no kernel and writes no debug facts. `GUST_DEBUG=1` with an export is still GUST-E0763.
+- Divisor checks reach the helpers, methods and closures that a kernel can reach (m14.helpers1, provisional, D344). An
+  integer `/`, `%`, `/=`, `%=` or `rem_euclid` with a divisor that is not a literal, in a helper function, a method of an
+  `impl` (a trait impl and a generic helper included), a closure, or a helper of a shared `lib` module, records
+  `GUST-R0002` like the same division in the kernel's own body. An access of a storage buffer cannot stand in a helper
+  (D154), so a helper has divisor sites only, and an array parameter of a helper is never index checked.
+  `gpu_assert!` still cannot stand in a helper, a method or a closure (GUST-E0761). The generated kernels of `par_for!`,
+  `gpu_task!`, `gpu_batch!` and `#[map]` are the exception below.
+- How a helper knows the element: a kernel with a helper site declares a private global `static uint3 __gust_element;`,
+  and its entry stores the invocation into it before any statement. A helper's check reads that global. A kernel with no
+  reachable helper site declares neither: its Slang is what it was without this feature, byte for byte, and with the
+  switch unset nothing changes at all. The fault names the helper's own line and column and the element of the
+  invocation that ran it, not the line of the call; the call chain is not recorded (a later slice may add it). The
+  helper's sites are numbered before the kernel's own, so the site ids of a kernel that reaches a helper site are shifted
+  by the number of helper sites against the build without the feature.
+- Which helpers count: the reader takes every function whose name appears as an identifier in the kernel's tokens, a
+  `gpu_assert!` condition and a `gpu_log!` argument included, then the same in every function it reaches. It is a superset
+  on purpose, and the real call graph may not reach a function that the reader missed (the macro stops otherwise, so a
+  call form never turns into a silent skip). The price is a false hit: a local variable that is named like a helper makes
+  its kernel a debug kernel, with an extra buffer. The messages of GUST-E0762 and GUST-E0765 name the helper and the line
+  that made the kernel a debug kernel, so the false hit shows. A helper that no kernel reaches does not make a kernel a
+  debug kernel; in a kernel that is one it is instrumented but never runs.
+- A differentiable helper (`#[differentiable]`) is instrumented too: its float check is a differentiable call. The
+  gradient of the helper's output is the same bit for bit with the checks on and off (builder-reported, measured on the
+  RTX 5090 by
+  `the_gradient_of_a_differentiable_helper_is_bit_equal_with_the_checks_on_and_off` on one function and 256 inputs). In
+  a backward pass the helper's primal part may run twice, so one zero divisor there may take two of the 16 record slots;
+  that case is not tested. The macro does not generate a gradient kernel yet, so the test writes the `bwd_diff` kernel by
+  hand.
+- The first-element rule is a claim of one test, not a general rule (D39): on the input of
+  `the_lowest_faulting_element_of_a_helper_is_the_one_the_cpu_twin_stops_at` the lowest element the GPU records is the
+  element at which the CPU twin panics. The GPU records every fault and promises no order.
+- `i32::MIN / -1` is not checked in a helper either (see below). A helper's division by a literal is not a site.
+- A `lib` module's helper is checked in each importer's kernel that reaches it. The site names the file of the helper's
+  own span in the recorded form, so a lib in another file is named by that file; a lib in the test file of a kernel is
+  named by that file (the GPU test runs a lib in its own file only; the other file is a macro test). A `lib` module
+  itself has no kernel and writes no debug facts. An importer's own kernel is a debug kernel like any other under the
+  switch (`an_importer_kernel_of_a_shared_module_reports_its_own_assert` and
+  `a_zero_divisor_in_a_lib_helper_reports_the_libs_own_line` of `tests/debug_assert.rs`). `GUST_DEBUG=1` with an export
+  is still GUST-E0763.
 - The kernels that `par_for!`, `gpu_task!`, `gpu_batch!` and `#[map]` generate carry `debug = "off"` and are not
   instrumented. A kernel with a `gpu_assert!` keeps the assert's own check either way.
 - A `pixel` kernel cannot be instrumented: it has no debug buffer. Under the switch a `pixel` kernel with at least one
-  check site is GUST-E0765, naming `debug = "off"` (D240: never a silent skip); with the option it builds as a plain
+  check site, one in a helper, a method or a closure that it reaches included (the message then names the helper and
+  its line), is GUST-E0765, naming `debug = "off"` (D240: never a silent skip); with the option it builds as a plain
   kernel, and one with no site builds as the kernel of the build without the switch. The write of the output at the
   kernel's own index, which the shape requires (D120), is not a site: it is in bounds by construction, because the host
   refuses a pixel read-write output whose length is not exactly the call's element count (D127). Every other index of
@@ -2526,8 +2558,20 @@ the switch unset nothing changes: no Slang, no binding, every golden and record 
   `buf[i] = [e; N]` over the repeat limit checks `i` once for each of the `N` stores, so one site can record up to `N`
   faults of one element.
 - `#[kernel(.., debug = "off")]` removes the automatic checks of one kernel (GUST-E0764 for any other form) and is
-  without effect with the switch unset. A kernel that already has eight storage buffers is GUST-E0762 under the switch,
-  and the text names `debug = "off"` when the kernel has no assert.
+  without effect with the switch unset; it also leaves the helpers the kernel reaches plain. A kernel that already has
+  eight storage buffers is GUST-E0762 under the switch, and the text names `debug = "off"` when the kernel has no
+  assert, and the helper and its line when the kernel is a debug kernel only through a helper site.
+- Cost of the helper checks (builder-reported, one RTX 5090, GUST_DEBUG=1 against a plain build of the same kernel, median
+  of three, not a promise): a kernel with 13 sites that include a helper, a method and a closure ran 1.22 at 2^20
+  elements, about 0.99 to 1.11 at 2^16 and 256 elements (the numbers 2^20, 2^16 and 256 count elements, that is, the
+  invocations of one dispatch); a deliberately heavy kernel (an 8-trip loop over a three-deep helper
+  chain, one division a level) ran 1.35 to 1.56 at 2^16 and 256 elements, and 0.77 to 0.81 at 2^20 where the plain
+  kernel was the slower one, which the lane did not explain: a rerun with the pair's creation order swapped gave the
+  same 0.81 and 0.77, and the WGSL text of each kernel is byte-identical across the two runs, so neither the order nor
+  a changed text is the cause. The pair diff was run too (the debug and the plain WGSL of `update_deep`, dumped through
+  `GUST_COST_WGSL_DIR` of `debug_cost`): the debug text adds the debug buffer, the record and check functions, the
+  element global, a check call before each division and each buffer access, and the same loop and division functions
+  otherwise; it showed no cause of the inversion, which stays unexplained. The switch is for debugging, not for timing.
 - A kernel is a debug kernel when its emission found a site: one whose only candidates are a literal divisor or a
   literal `rem_euclid` argument gets no buffer. The macro sees no types, so a float division is wrapped like an integer
   one (and makes its kernel a debug kernel), but the float check records nothing: a float division is not a fault.

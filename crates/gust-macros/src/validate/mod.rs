@@ -37,7 +37,7 @@ use crate::profile::{BodyChecks, StageProfile};
 use crate::slang::texture;
 
 mod barrier;
-mod callgraph;
+pub(crate) mod callgraph;
 mod calls;
 pub(crate) mod classify;
 mod closures;

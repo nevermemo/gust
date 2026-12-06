@@ -2505,6 +2505,11 @@ the switch unset nothing changes: no Slang, no binding, every golden and record 
 - Only the kernel function's own body is instrumented. Helpers, closures and methods are emitted before the debug
   declarations, so an access or a division inside one is not checked (the same reason a `gpu_assert!` cannot stand in
   one, GUST-E0761); read the value in the kernel, or use `GUST-R0003` on the result.
+- The helpers of a shared module (`#[gpu_module(lib)]`, m14.g1inc, provisional, D344) are not instrumented either: they
+  are helpers of every importer, with the limit above. An importer's own kernel is a debug kernel like any other under
+  the switch (its `gpu_assert!` and its accesses are sites, in the importer's file; one is run on the GPU by the test
+  `an_importer_kernel_of_a_shared_module_reports_its_own_assert` of `tests/debug_assert.rs`), and a `lib` module itself
+  has no kernel and writes no debug facts. `GUST_DEBUG=1` with an export is still GUST-E0763.
 - The kernels that `par_for!`, `gpu_task!`, `gpu_batch!` and `#[map]` generate carry `debug = "off"` and are not
   instrumented. A kernel with a `gpu_assert!` keeps the assert's own check either way.
 - A `pixel` kernel is not instrumented: it has no debug buffer, so under the switch it builds as it does without it, with

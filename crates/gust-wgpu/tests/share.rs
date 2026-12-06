@@ -20,8 +20,8 @@
 //! importer's text: R4 shows that no record is made for it.
 //!
 //! What the tests do not show: a module that is a `lib` in a different crate (refused in this stage), a `lib` with
-//! kernels (refused), and the rebuild behaviour (the `check-share` step of a later slice, 2c, will show that, with no
-//! GPU; it does not exist yet).
+//! kernels (refused). The rebuild behaviour (R5) and the errors in a shared helper (R1, R2) are pinned by `cargo xtask
+//! check-share`, on the fixture `tests/share`, with no GPU; R3 is the test below.
 
 mod common;
 

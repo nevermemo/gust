@@ -1,0 +1,13 @@
+# Fixture workspace for `cargo xtask check-share` (slice m14.g1inc, shared GPU modules; provisional, D344): one `lib` module
+# and two importers of it in a crate, and a leaf crate that prints the content keys of the importers' kernels. It is a
+# workspace root of its own, so the root workspace does not contain it and `cargo test --workspace` never builds it, and it
+# has its own committed `Cargo.lock` (the `tests/routing` pattern). The check copies it to a scratch directory under the
+# target directory, edits the shared file there and rebuilds without a clean; the repository stays unchanged. Its lock
+# resolves the dependency versions apart from the root `Cargo.lock`, as the lock of `tests/routing` does.
+#
+# - `share-kernels`: the `lib` module in `src/parts/shared_lib.rs` (a `#[path]` file), and the importers `alpha` and `beta`
+#   in `src/alpha.rs` and `src/beta.rs`.
+# - `share-keys`: prints one `key` line and one `files` line per importer kernel.
+[workspace]
+members = ["kernels", "keys"]
+resolver = "3"

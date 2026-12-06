@@ -1,0 +1,14 @@
+[package]
+name = "share-kernels"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# `default-features = false` and no `features`: no run-time Slang bridge, as in `tests/routing/route-kernels`.
+[dependencies]
+gust = { package = "gust-compute", path = "../../../crates/gust", default-features = false }
+
+# This is a separate workspace, so the root `[workspace.lints]` does not reach it: declare the cfg that
+# `--cfg gust_dual` sets, so that a hand-written `cfg(gust_dual)` is not an unexpected cfg here.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(gust_dual)'] }

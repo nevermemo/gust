@@ -130,7 +130,8 @@ fn run(
 /// The line and column (counted from 1) of the first `needle` in this file, so that the expected site is read from
 /// the source and not from the macro.
 fn position_of(needle: &str) -> (u32, u32) {
-    let source = include_str!("debug_assert.rs");
+    // A checkout with `core.autocrlf` has CRLF line ends; the needles use LF.
+    let source = include_str!("debug_assert.rs").replace("\r\n", "\n");
     let at = source.find(needle).expect("the needle is in this file");
     let line = source[..at].matches('\n').count() as u32 + 1;
     let column = (at - source[..at].rfind('\n').map_or(0, |newline| newline + 1)) as u32 + 1;
@@ -2102,5 +2103,84 @@ fn guarded_accesses_past_the_length_report_nothing() {
     assert!(
         report.is_clean() && report.attempts == 0,
         "a check behind its guard must not run: {report}"
+    );
+}
+
+// An importer of a shared module under `GUST_DEBUG=1` (slice m14.g1inc, step 2c; provisional, D344). The `lib` holds a
+// helper and no kernel; the importer's kernel is a debug kernel like any other, its own `gpu_assert!` and indexed
+// accesses are sites, and the helper's body is not instrumented (a lib's helpers get no checks, as helpers in general).
+#[gust::gpu_module(lib)]
+pub mod shared_helpers {
+    // A division by a non-literal: in a kernel body it would be a `GUST-R0002` site, so a helper that the switch
+    // instrumented would raise the site count of the importer's kernel above four.
+    pub fn plus_one(v: u32, d: u32) -> u32 {
+        v / d + 1u32
+    }
+}
+
+#[gust::gpu_module(include(crate::shared_helpers))]
+mod importer {
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn shared_below_hundred(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        gpu_assert!(input[i] < 100u32);
+        out[i] = plus_one(input[i], 1u32);
+    }
+}
+
+#[test]
+fn an_importer_kernel_of_a_shared_module_reports_its_own_assert() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let values = input_values();
+    let kernel = &importer::shared_below_hundred::DESCRIPTOR;
+    let (written, reports) = run(&device, kernel, &values);
+    let expected: Vec<u32> = values
+        .iter()
+        .map(|value| shared_helpers::plus_one(*value, 1))
+        .collect();
+    assert_eq!(
+        written, expected,
+        "the kernel runs on after a failed assert"
+    );
+    if !debug_build() {
+        assert!(kernel.debug.is_none());
+        assert!(reports.is_empty(), "no debug build, no report: {reports:?}");
+        eprintln!(
+            "debug_assert: GUST_DEBUG is not set, the importer kernel emitted no check (switch off)"
+        );
+        return;
+    }
+    let info = kernel
+        .debug
+        .expect("an importer's kernel carries its debug facts under GUST_DEBUG=1");
+    // The assert and the three indexed accesses of the importer's body (one inside the assert): none from the helper.
+    assert_eq!(info.sites.len(), 4);
+    assert_eq!(reports.len(), 1, "one dispatch, one report");
+    let report = &reports[0];
+    eprintln!("debug_assert importer report:\n{report}");
+    assert_eq!(report.attempts, FAILING.len() as u32);
+    let elements: Vec<[u32; 3]> = report.faults.iter().map(|fault| fault.element).collect();
+    assert_eq!(elements, FAILING.map(|element| [element, 0, 0]));
+    let (line, column) =
+        position_of("gpu_assert!(input[i] < 100u32);\n        out[i] = plus_one(input[i], 1u32);");
+    for fault in &report.faults {
+        assert_eq!((fault.site.line, fault.site.column), (line, column));
+        assert!(
+            fault.site.file == "crates/gust-wgpu/tests/debug_assert.rs",
+            "file {:?}",
+            fault.site.file
+        );
+        assert_eq!(fault.site.text.replace(' ', ""), "input[i]<100u32");
+    }
+    eprintln!(
+        "debug_assert: importer kernel ran under GUST_DEBUG=1, {} fault(s) at {}:{}",
+        report.faults.len(),
+        line,
+        column
     );
 }

@@ -15,6 +15,82 @@ In a `gpu_batch!` the same atomics accumulate at a computed index through an `at
 commuting operations only (`atomic_add`, `atomic_min`, `atomic_max`); [chapter 5][`crate::guide::gpu_concepts`] has the
 stage and what the twin promises for it.
 
+## Sharing code between modules
+
+Provisional (D344), within one crate. Two kernels in two modules can use the same helpers and structs: write them once
+in a module marked `#[gpu_module(lib)]`, and let each module that needs them say
+`#[gpu_module(include(crate::path::lib_module))]`. The first is the library, the second the importer.
+
+```rust,no_run
+# fn main() {}
+
+pub mod shared {
+    #[gust::gpu_module(lib)]
+    pub mod common {
+        pub struct Agent {
+            pub pos: f32,
+            pub vel: f32,
+        }
+
+        pub fn advance(pos: f32, vel: f32, dt: f32) -> f32 {
+            pos + vel * dt
+        }
+    }
+}
+
+#[gust::gpu_module(include(crate::shared::common))]
+pub mod alpha {
+    #[kernel(workgroup_size(64, 1, 1))]
+    pub fn step(id: SV_DispatchThreadID, mut agents: RWStructuredBuffer<Agent>) {
+        let i = id.x;
+        if i < agents.len() {
+            agents[i].pos = advance(agents[i].pos, agents[i].vel, 0.5);
+        }
+    }
+}
+
+#[gust::gpu_module(include(crate::shared::common))]
+pub mod beta {
+    #[kernel(workgroup_size(64, 1, 1))]
+    pub fn rewind(id: SV_DispatchThreadID, mut agents: RWStructuredBuffer<Agent>) {
+        let i = id.x;
+        if i < agents.len() {
+            agents[i].pos = advance(agents[i].pos, agents[i].vel, -0.5);
+        }
+    }
+}
+```
+
+The rules, in the order you meet them:
+
+- A library module holds helpers, structs and constants, and no kernel: a `#[kernel]` or `#[variant]` function in it is
+  GUST-E0772. A `#[gpu_fn]` map function is not shared yet: one in a library or in an importer is GUST-E0771.
+- What an importer uses must be `pub` (or `pub(crate)`); the importer sees the library through a glob import, so a
+  private item is invisible to it. The library module itself, and each module on its path, must be visible from the
+  importer too.
+- An importer takes one `include(..)`. The path starts with `crate::` and names a library of the same crate. Another
+  crate, a `self::` or `super::` path, a path without `crate` at the start, a second `include`, a repeated `lib`, and
+  `lib` together with `include` or `route` are GUST-E0771. A path that names no library is a rustc error, "cannot find
+  macro `__gust_lib_<name>`".
+- The tokens of the library reach each importer inside a hidden macro, which cannot rerun anything that would change
+  them. So the library may hold no attribute other than `doc`, the lint levels, `derive`, `repr`, `#[pad]` and
+  `#[differentiable]` (so no `cfg` or `cfg_attr`), and no `$` (so no `macro_rules!`). That is GUST-E0773.
+- A refused library gives one GUST error, not one per importer. Its importers go back as written, so rustc may add
+  follow-on errors where host code uses their kernels. Fix the GUST error first.
+- An item of the importer with the name of a shared item is GUST-E0774. Rename one of the two.
+- A `#[pad]` struct of a library works as an importer's `Uniform<T>`. Used as a storage element it is GUST-E0219. A
+  struct without `#[pad]` passes the compiler as a `Uniform<T>` and fails at `create_uniform` when the program runs, so
+  mark it.
+
+An error inside a shared helper is reported once, at the line of the shared file, not at an importer. An error that
+`slangc` finds in the Slang emitted for a shared line names the shared file and that line. Any edit of the library
+recompiles its crate. An edit that changes the code changes the content key of every kernel of every importer, even one
+that does not call the edited helper. An edit that only adds a comment, and moves no line, keeps the keys. Under `GUST_DEBUG=1` an
+importer's own kernel records its asserts and checks, but a library's helpers are not instrumented
+([SEMANTICS](https://github.com/nevermemo/gust/blob/main/docs/SEMANTICS.md) section 20).
+[DIAGNOSTICS](https://github.com/nevermemo/gust/blob/main/docs/DIAGNOSTICS.md) has the entries for GUST-E0771 to
+GUST-E0774.
+
 ## The accepted subset
 
 The dialect is a subset of Rust that translates to Slang directly. This is the working summary; the "Current subset"

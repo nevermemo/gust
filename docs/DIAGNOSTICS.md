@@ -1871,7 +1871,8 @@ Reached through `#[gpu_module]` and `#[gpu_fn]`.
 Rejected: `#[gpu_module(lib, lib)]`, `#[gpu_module(lib, include(crate::a::b))]`, `#[gpu_module(include(crate::a::b), include(crate::a::c))]`, `#[gpu_module(include(a::b))]`, `#[gpu_module(include(self::b))]`, `#[gpu_module(include(super::b))]`, `#[gpu_module(include(::other::b))]`, `#[gpu_module(include(crate))]`, `#[gpu_fn(lib)] fn f(x: f32) -> f32 { x }`.
 Fixtures: `tests/ui/include-twice`.
 Write instead: one `include(crate::path::common)` per importer module (a second shared module waits for a later stage), with the `lib` module in the same crate, or `#[gpu_module(include(crate::path::common), route = "tag")]` to route the importer.
-Decision: D240, D344.
+Guide: "Sharing code between modules" in chapter 3 of the `gust` guide (`gust::guide::authoring_model`).
+Decision: D240, D344, D364.
 
 ### GUST-E0772 a `lib` module holds no kernel
 
@@ -1880,7 +1881,8 @@ Reached through `#[gpu_module]`.
 Rejected: `#[gpu_module(lib)] pub mod common { #[kernel(workgroup_size(64, 1, 1))] pub fn run(..) { .. } }`.
 Fixtures: `tests/ui/lib-with-kernel`.
 Write instead: keep the helper in the `lib` module and put the `#[kernel]` function in an importer, `#[gpu_module(include(crate::common))]`.
-Decision: D240, D344.
+Guide: "Sharing code between modules" in chapter 3 of the `gust` guide (`gust::guide::authoring_model`).
+Decision: D240, D344, D364.
 
 ### GUST-E0773 a `lib` module its importers cannot read as written
 
@@ -1889,7 +1891,8 @@ Reached through `#[gpu_module]`.
 Rejected: `#[gpu_module(lib)] pub mod common { #[cfg(unix)] pub fn f(v: f32) -> f32 { v } }`, `#[cfg_attr(test, inline)]` or `#[some_macro]` on an item, a `macro_rules!` item with `$v:expr`.
 Fixtures: `tests/ui/lib-cfg-attribute`, `tests/ui/lib-dollar-macro`, `tests/ui/lib-refused-importer` (a refused `lib` with an importer).
 Write instead: no conditional compilation in the shared module (put the choice in the importer, or in a route), and no macros: write the items out.
-Decision: D240, D344.
+Guide: "Sharing code between modules" in chapter 3 of the `gust` guide (`gust::guide::authoring_model`).
+Decision: D240, D344, D366.
 
 ### GUST-E0774 an importer item named like a shared item
 
@@ -1898,7 +1901,8 @@ Reached through `#[gpu_module]`.
 Rejected: a `lib` with `pub fn twice(..)` and an importer with its own `pub fn twice(..)`, or its own `struct Agent` beside the shared `Agent`.
 Fixtures: `tests/ui/include-name-collision`.
 Write instead: rename one of the two, or drop the importer's copy and use the shared one.
-Decision: D240, D344.
+Guide: "Sharing code between modules" in chapter 3 of the `gust` guide (`gust::guide::authoring_model`).
+Decision: D240, D344, D366.
 
 ### GUST-R0003 assertion failed (run time)
 

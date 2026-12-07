@@ -1793,11 +1793,16 @@ pub(crate) struct GpuSuitePin {
 /// (`par_for!` and `#[gpu_fn]` kernels under `GUST_DEBUG=1`); it is `test = false` like `debug_assert`, counts in no plain
 /// run, and `DEBUG_GPU_TESTS` names its eight (after step 2a's 52: 60 names in all).
 ///
+/// Step 2b of m15.dbgfin: 826 over 85 became 830 over 85, counted: the four unit tests of the library's `debug::tests`
+/// module (the shared read of a frame's debug reports, no device), on the library's line. The step also adds eleven
+/// tests to `tests/debug_assert.rs` (debug kernels in the frame stages of a batch), which is `test = false` and counts
+/// in no plain run; `DEBUG_GPU_TESTS` names them (71 names in all). The Gpu suite on the RTX 5090 measures the pin.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 826,
+    passed: 830,
     result_lines: 85,
 };
 
@@ -1885,8 +1890,11 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///
 /// Fix round of step 2b (2026-12-05): the one new `tests/share.rs` test (a nested shared `#[pad]` uniform, see
 /// [`GPU_SUITE_PIN`]) takes it from 838 to 839 over 86, counted.
+///
+/// Step 2b of m15.dbgfin: the four unit tests of the library's `debug::tests` (see [`GPU_SUITE_PIN`]) take it from 839
+/// to 843 over 86, counted.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 839,
+    passed: 843,
     result_lines: 86,
 };
 

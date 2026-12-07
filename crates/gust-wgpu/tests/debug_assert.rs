@@ -649,7 +649,8 @@ fn take_debug_reports_keeps_its_behaviour_for_a_single_dispatch() {
 
 /// The launch paths that still cannot bind the debug buffer name it, each with the error it had before batches. (The
 /// prepared batch is no longer one of them: m14.prepdbg. Neither are the read-back batches, the indirect encoding and
-/// the timed batch: m15.dbg2a, the tests below. What is left is the staged graph.)
+/// the timed batch: m15.dbg2a, nor the frame stages of a batch: m15.dbg2b, the tests at the end of this file. What is
+/// left is the staged graph.)
 #[test]
 fn the_launch_paths_that_cannot_bind_the_debug_buffer_still_name_it() {
     let handle = common::device_handle();
@@ -683,6 +684,7 @@ fn the_launch_paths_that_cannot_bind_the_debug_buffer_still_name_it() {
                     "encode_dispatch_indirect",
                     "submit_batch_read",
                     "encode_batch_read",
+                    "a stage of a `gpu_batch!` frame (`prepare_list`)",
                 ] {
                     assert!(text.contains(supported), "{path}: {text}");
                 }
@@ -3145,5 +3147,786 @@ fn an_importer_kernel_of_a_shared_module_reports_its_own_assert() {
         report.faults.len(),
         line,
         column
+    );
+}
+
+// --- Frame stages of a batch with debug kernels (slice m15.dbg2b, D375) ---
+//
+// A `gpu_batch!` frame records its stages with the device's frame hook. A stage built over kernels with `GUST_DEBUG=1`
+// (a library op's dispatches, a written kernel) leases its debug buffers once, at the seal; each frame resets their
+// headers before its passes, copies them after, and the reports are read when the frame's submission is waited for
+// (`Submitted::wait`) or completes (`Submitted::finished`). The ops below are written with `prepare_list`, as gust-algo's
+// are, because a stage of a `gpu_batch!` that is a hand-written kernel is a library op's one.
+
+use std::sync::Arc;
+
+use gust::batch::{Batch, BatchDevice, D1, Empty, FrameTiming, Op, OpDraft, Stage};
+
+type BatchError = gust::batch::Error;
+type Prepared = <HeadlessDevice as BatchDevice>::Prepared;
+type EncodedFrame = <HeadlessDevice as BatchDevice>::Encoded;
+
+/// A library op of two dispatches in one stage, as gust-algo's ops are: `below_hundred` and then `below_thousand` over
+/// the operand, both writing the result (`operand + 1`).
+struct TwoChecks<'a>(&'a Stage<u32, D1>);
+
+impl Op<HeadlessDevice> for TwoChecks<'_> {
+    type Out = Stage<u32, D1>;
+
+    fn record(self, mut draft: OpDraft<'_, HeadlessDevice>) -> Self::Out {
+        let Some((_, len)) = draft.read(self.0) else {
+            return draft.abandon();
+        };
+        if draft.result::<u32>(len).is_none() {
+            return draft.abandon();
+        }
+        draft.seal(
+            |device, operands| {
+                let (input, out) = (operands.read::<u32>(0), operands.result::<u32>(0));
+                let bindings = pair(&input, &out);
+                let dispatches = [
+                    BufferDispatch::new(&assertions::below_hundred::DESCRIPTOR, COUNT, &bindings),
+                    BufferDispatch::new(&assertions::below_thousand::DESCRIPTOR, COUNT, &bindings),
+                ];
+                device.prepare_list((Arc::clone(&input), Arc::clone(&out)), &dispatches)
+            },
+            Empty::Nothing,
+        )
+    }
+}
+
+/// A written-kernel stage of one dispatch: `below_hundred` over the operand, writing the result (`operand + 1`).
+struct OneCheck<'a>(&'a Stage<u32, D1>);
+
+impl Op<HeadlessDevice> for OneCheck<'_> {
+    type Out = Stage<u32, D1>;
+
+    fn record(self, mut draft: OpDraft<'_, HeadlessDevice>) -> Self::Out {
+        let Some((_, len)) = draft.read(self.0) else {
+            return draft.abandon();
+        };
+        if draft.result::<u32>(len).is_none() {
+            return draft.abandon();
+        }
+        draft.seal(
+            |device, operands| {
+                let (input, out) = (operands.read::<u32>(0), operands.result::<u32>(0));
+                let bindings = pair(&input, &out);
+                let dispatches = [BufferDispatch::new(
+                    &assertions::below_hundred::DESCRIPTOR,
+                    COUNT,
+                    &bindings,
+                )];
+                device.prepare_list((Arc::clone(&input), Arc::clone(&out)), &dispatches)
+            },
+            Empty::Nothing,
+        )
+    }
+}
+
+/// The handles of the batch of the tests below: the input, and the output of the last stage.
+struct FrameHandles {
+    x: Stage<u32, D1>,
+    z: Stage<u32, D1>,
+}
+
+/// `x` through `TwoChecks` into `y` (stage 1: dispatches 0 and 1 of a frame), and `y` through `OneCheck` into `z`
+/// (stage 2: dispatch 2). Up to four frames in flight.
+fn build_frames(
+    device: &Arc<HeadlessDevice>,
+    level: FrameTiming,
+) -> Result<(Batch<HeadlessDevice>, FrameHandles), BatchError> {
+    gust::gpu_batch!("debug frames", on(device); in_flight(4); |b| {
+        b.frame_timing(level);
+        let x = b.input::<u32>(COUNT);
+        let y = b.op(&["y"], TwoChecks(&x));
+        let z = b.op(&["z"], OneCheck(&y));
+        // A stage made by `b.op` is exposed by hand: a frame reads a ticket of it.
+        b.expose(&z);
+        FrameHandles { x, z }
+    })
+}
+
+/// The inputs of the frame with this pattern: 0 and 3 are clean, 1 has an element past 100 (but below 1000) at 5, and 2
+/// has one past 1000 at 7.
+fn frame_inputs(pattern: u64) -> Vec<u32> {
+    let mut values: Vec<u32> = (0..COUNT).collect();
+    match pattern % 4 {
+        1 => values[5] = 500,
+        2 => values[7] = 1500,
+        _ => {}
+    }
+    values
+}
+
+/// What the last stage writes for `inputs`: `x + 1` from the op of two dispatches, then `+ 1` again.
+fn frame_outputs(inputs: &[u32]) -> Vec<u32> {
+    inputs.iter().map(|value| value + 2).collect()
+}
+
+/// The elements that fail the assert of each of the three dispatches of a frame with this pattern: `below_hundred` on
+/// the input, `below_thousand` on the input, `below_hundred` on the first stage's result (the input plus one).
+fn frame_faults(pattern: u64) -> [Vec<[u32; 3]>; 3] {
+    match pattern % 4 {
+        1 => [vec![[5, 0, 0]], vec![], vec![[5, 0, 0]]],
+        2 => [vec![[7, 0, 0]], vec![[7, 0, 0]], vec![[7, 0, 0]]],
+        _ => [vec![], vec![], vec![]],
+    }
+}
+
+const FRAME_KERNELS: [&str; 3] = ["below_hundred", "below_thousand", "below_hundred"];
+const FRAME_ASSERTS: [&str; 3] = [
+    "gpu_assert!(input[i] < 100u32);",
+    "gpu_assert!(input[i] < 1000u32);",
+    "gpu_assert!(input[i] < 100u32);",
+];
+
+/// Checks the three reports of one frame (`launches`, in dispatch order) against its pattern, as the frame with this
+/// batch number: every dispatch of the frame is named by its index in the frame, across the two stages.
+fn check_frame_reports(launches: &[DebugLaunch], batch: u64, pattern: u64) {
+    assert_eq!(launches.len(), 3, "{launches:?}");
+    let faults = frame_faults(pattern);
+    for (dispatch, launch) in launches.iter().enumerate() {
+        check_launch(
+            launch,
+            (batch, dispatch),
+            FRAME_KERNELS[dispatch],
+            &faults[dispatch],
+            FRAME_ASSERTS[dispatch],
+        );
+    }
+}
+
+/// The reports `device` holds, as the frames with these batch numbers and patterns made them. Without the switch there
+/// are none.
+fn check_frames_taken(device: &HeadlessDevice, frames: &[(u64, u64)]) {
+    let launches = device.take_debug_launches();
+    if !debug_build() {
+        assert!(launches.is_empty(), "{launches:?}");
+        return;
+    }
+    assert_eq!(launches.len(), 3 * frames.len(), "{launches:?}");
+    for (chunk, &(batch, pattern)) in launches.chunks(3).zip(frames) {
+        check_frame_reports(chunk, batch, pattern);
+    }
+}
+
+/// Frames of a `gpu_batch!` with a library op of two dispatches and a written-kernel stage, one after the other, each
+/// waited for with `Submitted::wait`: every frame reports exactly the faults of its own inputs, with its own batch
+/// number and the index of the dispatch in the frame (the second stage's is 2), the outputs are what a plain batch
+/// writes, and a clean frame after a failing one is the header reset at work.
+#[test]
+fn the_frames_of_a_batch_with_a_library_op_and_a_written_stage_report_per_frame() {
+    let device = Arc::new(common::device());
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let (mut batch, handles) = build_frames(&device, FrameTiming::Off).unwrap();
+    for frame in 0..8u64 {
+        let values = frame_inputs(frame);
+        let mut run = common::drive(batch.begin()).unwrap();
+        run.write(&handles.x, &values).unwrap();
+        let ticket = run.ticket(&handles.z).unwrap();
+        let before = device.gust_submissions();
+        let submitted = run.submit().unwrap();
+        assert_eq!(device.gust_submissions(), before + 1, "one submission");
+        submitted.wait().unwrap();
+        assert_eq!(common::drive(ticket).unwrap(), frame_outputs(&values));
+        check_frames_taken(&device, &[(frame, frame)]);
+    }
+}
+
+/// The same frames, each completed with `Submitted::finished` (the async path) instead of `wait`, and then alternating
+/// the two: both deliver the reports.
+#[test]
+fn completion_and_wait_both_deliver_the_reports_of_a_frame() {
+    let device = Arc::new(common::device());
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let (mut batch, handles) = build_frames(&device, FrameTiming::Off).unwrap();
+    for frame in 0..8u64 {
+        let values = frame_inputs(frame);
+        let mut run = common::drive(batch.begin()).unwrap();
+        run.write(&handles.x, &values).unwrap();
+        let ticket = run.ticket(&handles.z).unwrap();
+        let submitted = run.submit().unwrap();
+        // The first four by completion alone, the rest alternating.
+        if frame < 4 || frame % 2 == 0 {
+            common::drive(submitted.finished()).unwrap();
+        } else {
+            submitted.wait().unwrap();
+        }
+        assert_eq!(common::drive(ticket).unwrap(), frame_outputs(&values));
+        check_frames_taken(&device, &[(frame, frame)]);
+    }
+}
+
+/// Four frames submitted before any is waited for (the batch keeps four in flight), then waited for in the opposite
+/// order: each frame's reports come when it is waited for, with its own batch number, and the outputs are its own.
+#[test]
+fn frames_in_flight_reported_out_of_order_keep_their_own_reports() {
+    let device = Arc::new(common::device());
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let (mut batch, handles) = build_frames(&device, FrameTiming::Off).unwrap();
+    let mut flying = Vec::new();
+    for frame in 0..4u64 {
+        let values = frame_inputs(frame);
+        let mut run = common::drive(batch.begin()).unwrap();
+        run.write(&handles.x, &values).unwrap();
+        let ticket = run.ticket(&handles.z).unwrap();
+        flying.push((frame, values, ticket, run.submit().unwrap()));
+    }
+    assert!(
+        device.take_debug_launches().is_empty(),
+        "nothing is read before a wait"
+    );
+    // A fifth `begin` finds the batch full (four in flight), waits for the oldest frame through its completion, and so
+    // reads that frame's reports before any wait of the caller.
+    let fifth = common::drive(batch.begin()).unwrap();
+    check_frames_taken(&device, &[(0, 0)]);
+    drop(fifth);
+    for (frame, values, ticket, submitted) in flying.into_iter().rev() {
+        submitted.wait().unwrap();
+        assert_eq!(common::drive(ticket).unwrap(), frame_outputs(&values));
+        if frame == 0 {
+            assert!(
+                device.take_debug_launches().is_empty(),
+                "the reports of frame 0 were read by `begin`, once"
+            );
+        } else {
+            check_frames_taken(&device, &[(frame, frame)]);
+        }
+    }
+}
+
+/// Timed frames (the frame's span, and each stage's) with debug stages: the frame reports as an untimed one does, and
+/// the time is a time of the instrumented passes (the debug copies come after the last timestamp).
+#[test]
+fn a_timed_frame_with_debug_stages_reports_and_gives_its_time() {
+    let device = Arc::new(common::device());
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    for level in [FrameTiming::Frame, FrameTiming::Passes] {
+        let (mut batch, handles) = build_frames(&device, level).unwrap();
+        let supports = device.supports_gpu_timestamps();
+        for pattern in 0..4u64 {
+            let values = frame_inputs(pattern);
+            let mut run = common::drive(batch.begin()).unwrap();
+            run.write(&handles.x, &values).unwrap();
+            let ticket = run.ticket(&handles.z).unwrap();
+            let time = run.time();
+            let submitted = run.submit().unwrap();
+            submitted.wait().unwrap();
+            assert_eq!(common::drive(ticket).unwrap(), frame_outputs(&values));
+            let time = common::drive(time).unwrap();
+            assert_eq!(
+                time.is_some(),
+                supports,
+                "{level:?}: the frame's device time"
+            );
+            let launches = device.take_debug_launches();
+            if debug_build() {
+                assert_eq!(launches.len(), 3, "{level:?}: {launches:?}");
+                // The batch number counts the frames of the device, across the two batches.
+                let batch_number = launches[0].batch;
+                check_frame_reports(&launches, batch_number, pattern);
+            } else {
+                assert!(launches.is_empty());
+            }
+        }
+    }
+}
+
+/// Frames recorded into the caller's encoder (`FrameRun::encode`) and reported with `Encoded::submitted`: the reports
+/// come when the submission is waited for, whichever way, and a report of a frame whose encoder did not run is not made.
+#[test]
+fn an_encoded_frame_reports_when_its_submission_is_waited_for() {
+    let device = Arc::new(common::device());
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let (mut batch, handles) = build_frames(&device, FrameTiming::Off).unwrap();
+    for frame in 0..4u64 {
+        let values = frame_inputs(frame);
+        let mut run = common::drive(batch.begin()).unwrap();
+        run.write(&handles.x, &values).unwrap();
+        let ticket = run.ticket(&handles.z).unwrap();
+        let mut encoder = device
+            .wgpu_device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let before = device.gust_submissions();
+        let encoded = run.encode(&mut encoder).unwrap();
+        let index = device.wgpu_queue().submit([encoder.finish()]);
+        assert_eq!(device.gust_submissions(), before, "the caller submits");
+        let submitted = encoded.submitted(&index);
+        if frame % 2 == 0 {
+            submitted.wait().unwrap();
+        } else {
+            common::drive(submitted.finished()).unwrap();
+        }
+        assert_eq!(common::drive(ticket).unwrap(), frame_outputs(&values));
+        check_frames_taken(&device, &[(frame, frame)]);
+    }
+
+    // A frame reported with a submission that did not carry its encoder (the encoder was dropped): nothing is read, the
+    // buffers are retired, and the next frame reports as it should.
+    let base = device.buffer_pool_stats();
+    let values = frame_inputs(1);
+    let mut run = common::drive(batch.begin()).unwrap();
+    run.write(&handles.x, &values).unwrap();
+    let mut recorded = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let encoded = run.encode(&mut recorded).unwrap();
+    drop(recorded);
+    let empty = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let index = device.wgpu_queue().submit([empty.finish()]);
+    let submitted = encoded.submitted(&index);
+    submitted.wait().unwrap();
+    common::drive(submitted.finished()).unwrap();
+    assert!(
+        device.take_debug_launches().is_empty(),
+        "the encoder never ran"
+    );
+    drop(submitted);
+    drop(batch);
+    let stats = device.buffer_pool_stats();
+    if debug_build() {
+        assert!(stats.retired > base.retired, "{stats:?} after {base:?}");
+    }
+}
+
+/// The batch of a frame dropped before it was submitted: a frame recorded into the caller's encoder and dropped before
+/// `submitted` retires the leases of its stages (the encoder may still bind them), and returns nothing to the pool
+/// while the batch lives; the batch's own leases go when it is dropped. Nothing is reported.
+#[test]
+fn a_dropped_unsubmitted_batch_frame_retires_its_debug_buffers() {
+    let device = Arc::new(common::device());
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let base = device.buffer_pool_stats();
+    let (mut batch, handles) = build_frames(&device, FrameTiming::Off).unwrap();
+    let built = device.buffer_pool_stats();
+    // The two stages hold one buffer per debug dispatch and one for the header each: (2 + 1) + (1 + 1).
+    let held: usize = if debug_build() { 5 } else { 0 };
+    // A frame submitted and waited for first: no retirement.
+    let mut run = common::drive(batch.begin()).unwrap();
+    run.write(&handles.x, &frame_inputs(0)).unwrap();
+    run.submit().unwrap().wait().unwrap();
+    assert_eq!(device.buffer_pool_stats().retired, built.retired);
+    drop(device.take_debug_launches());
+
+    let mut run = common::drive(batch.begin()).unwrap();
+    run.write(&handles.x, &frame_inputs(1)).unwrap();
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let encoded = run.encode(&mut encoder).unwrap();
+    drop(encoded);
+    drop(encoder);
+    assert_eq!(
+        device.buffer_pool_stats().retired,
+        built.retired,
+        "the buffers are retired when the last owner of a stage's set goes"
+    );
+    drop(batch);
+    let stats = device.buffer_pool_stats();
+    assert_eq!(stats.retired, built.retired + held as u64, "{stats:?}");
+    assert_eq!(stats.outstanding, base.outstanding, "{stats:?}");
+    assert!(device.take_debug_launches().is_empty());
+}
+
+/// A stage of one dispatch of `flip` over `data`, as a library op prepares it, through the device's own `prepare_list`.
+fn flip_stage(device: &HeadlessDevice, data: &GpuBuffer<u32>) -> Prepared {
+    let bindings = [BufferBinding::read_write(data)];
+    device
+        .prepare_list(
+            (),
+            &[BufferDispatch::new(
+                &assertions::flip::DESCRIPTOR,
+                COUNT,
+                &bindings,
+            )],
+        )
+        .unwrap()
+}
+
+/// One frame of `stage` recorded into `encoder` as `FrameRun::encode` does: the hook, the stages, the frame's end.
+fn record_stage_frame(
+    device: &HeadlessDevice,
+    stage: &Prepared,
+    encoder: &mut wgpu::CommandEncoder,
+) -> EncodedFrame {
+    let mut frame = device.begin_frame().unwrap();
+    device.frame_uploads(&mut frame, encoder).unwrap();
+    device
+        .frame_stages_begin(&mut frame, encoder, &[stage])
+        .unwrap();
+    device.frame_stages(encoder, &[stage]).unwrap();
+    device.encoded_frame(frame, encoder).unwrap()
+}
+
+/// Frames of one stage recorded before any is waited for, as the D363 tests do for a prepared batch: four frames in
+/// one encoder and one submission (clean, failing, clean, failing), waited for in the opposite order; then two frames in
+/// two encoders submitted in the opposite order of their recording. Each frame reports the faults of its own run.
+#[test]
+fn overlapping_stage_frames_in_one_encoder_and_out_of_order_report_their_own_faults() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let data = flip_data(&device);
+    let stage = flip_stage(&device, &data);
+    let everything = every_element();
+
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let before = device.gust_submissions();
+    let encoded: Vec<_> = (0..4)
+        .map(|_| record_stage_frame(&device, &stage, &mut encoder))
+        .collect();
+    assert_eq!(
+        device.gust_submissions(),
+        before,
+        "recording submits nothing"
+    );
+    assert!(device.take_debug_launches().is_empty());
+    let index = device.wgpu_queue().submit([encoder.finish()]);
+    let submissions: Vec<_> = encoded
+        .into_iter()
+        .map(|encoded| device.encoded_submitted(encoded, &index))
+        .collect();
+    for submission in submissions.iter().rev() {
+        device.wait(submission).unwrap();
+    }
+    let mut launches = device.take_debug_launches();
+    if debug_build() {
+        assert_eq!(launches.len(), 4);
+        let read_order: Vec<u64> = launches.iter().map(|launch| launch.batch).collect();
+        assert_eq!(read_order, [3, 2, 1, 0], "the order of the waits");
+        launches.sort_by_key(|launch| launch.batch);
+        for (frame, launch) in launches.iter().enumerate() {
+            let failing: &[[u32; 3]] = if frame % 2 == 1 { &everything } else { &[] };
+            check_launch(
+                launch,
+                (frame as u64, 0),
+                "flip",
+                failing,
+                "gpu_assert!(data[i] < 100u32);",
+            );
+        }
+    } else {
+        assert!(launches.is_empty());
+    }
+    let expected: Vec<u32> = (0..COUNT).collect();
+    assert_eq!(device.read_typed_buffer(&data).unwrap(), expected);
+
+    // Recorded as A then B, run as B then A: B sees the clean data and A the flipped one.
+    let record = || {
+        let mut encoder = device
+            .wgpu_device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let encoded = record_stage_frame(&device, &stage, &mut encoder);
+        (encoder, encoded)
+    };
+    let (encoder_a, encoded_a) = record();
+    let (encoder_b, encoded_b) = record();
+    let index_b = device.wgpu_queue().submit([encoder_b.finish()]);
+    let index_a = device.wgpu_queue().submit([encoder_a.finish()]);
+    let submission_a = device.encoded_submitted(encoded_a, &index_a);
+    let submission_b = device.encoded_submitted(encoded_b, &index_b);
+    device.wait(&submission_a).unwrap();
+    device.wait(&submission_b).unwrap();
+    let launches = device.take_debug_launches();
+    if !debug_build() {
+        assert!(launches.is_empty());
+        return;
+    }
+    assert_eq!(launches.len(), 2);
+    check_launch(
+        &launches[0],
+        (4, 0),
+        "flip",
+        &everything,
+        "gpu_assert!(data[i] < 100u32);",
+    );
+    check_launch(
+        &launches[1],
+        (5, 0),
+        "flip",
+        &[],
+        "gpu_assert!(data[i] < 100u32);",
+    );
+    assert_eq!(device.read_typed_buffer(&data).unwrap(), expected);
+}
+
+/// What the pool sees of a stage with a debug kernel: its buffers (one per debug dispatch and the header) are held from
+/// the seal until the stage and every frame that recorded it are gone. A frame recorded into an encoder and dropped
+/// before the caller's submission retires them (the encoder may still bind them); a submitted one never does; a
+/// submitted frame dropped unread loses its reports and returns the buffers.
+#[test]
+fn the_pool_sees_a_debug_stage_for_its_lifetime_and_its_frames() {
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let data = flip_data(&device);
+    let (held, held_retired): (usize, u64) = if debug_build() { (2, 2) } else { (0, 0) };
+    let base = device.buffer_pool_stats();
+
+    let stage = flip_stage(&device, &data);
+    assert_eq!(
+        device.buffer_pool_stats().outstanding,
+        base.outstanding + held
+    );
+    drop(stage);
+    let stats = device.buffer_pool_stats();
+    assert_eq!(
+        (stats.outstanding, stats.retired),
+        (base.outstanding, base.retired)
+    );
+
+    // A frame recorded and dropped before any submission.
+    let stage = flip_stage(&device, &data);
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let encoded = record_stage_frame(&device, &stage, &mut encoder);
+    drop(encoded);
+    drop(encoder);
+    drop(stage);
+    let stats = device.buffer_pool_stats();
+    assert_eq!(stats.outstanding, base.outstanding, "{stats:?}");
+    assert_eq!(stats.retired, base.retired + held_retired, "{stats:?}");
+    assert!(device.take_debug_launches().is_empty());
+
+    // The stage dropped while a submitted frame is unread: the frame keeps the buffers, and reads them.
+    let stage = flip_stage(&device, &data);
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let encoded = record_stage_frame(&device, &stage, &mut encoder);
+    let index = device.wgpu_queue().submit([encoder.finish()]);
+    let submission = device.encoded_submitted(encoded, &index);
+    drop(stage);
+    assert_eq!(
+        device.buffer_pool_stats().outstanding,
+        base.outstanding + held,
+        "the frame holds the buffers"
+    );
+    device.wait(&submission).unwrap();
+    let stats = device.buffer_pool_stats();
+    assert_eq!(stats.outstanding, base.outstanding, "{stats:?}");
+    drop(submission);
+    assert_eq!(
+        stats.retired,
+        base.retired + held_retired,
+        "no new retirement: {stats:?}"
+    );
+    assert_eq!(
+        device.take_debug_launches().len(),
+        usize::from(debug_build())
+    );
+
+    // A submitted frame dropped unread loses its report, and returns the buffers once the stage is gone too.
+    let stage = flip_stage(&device, &data);
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let encoded = record_stage_frame(&device, &stage, &mut encoder);
+    let index = device.wgpu_queue().submit([encoder.finish()]);
+    let submission = device.encoded_submitted(encoded, &index);
+    drop(submission);
+    assert_eq!(
+        device.buffer_pool_stats().outstanding,
+        base.outstanding + held,
+        "the stage still holds them"
+    );
+    drop(stage);
+    let stats = device.buffer_pool_stats();
+    assert_eq!(stats.outstanding, base.outstanding, "{stats:?}");
+    assert_eq!(stats.retired, base.retired + held_retired, "{stats:?}");
+    assert!(device.take_debug_launches().is_empty());
+    assert_eq!(
+        device.read_typed_buffer(&data).unwrap().len(),
+        COUNT as usize
+    );
+}
+
+/// On a device with a recorded loss, sealing a stage with a debug kernel is `Error::DeviceLost` before anything is
+/// leased from the pool, and so is the build of a batch whose stage has one.
+#[test]
+fn a_lost_device_refuses_a_debug_stage_before_it_leases_anything() {
+    if !debug_build() {
+        return;
+    }
+    let device = Arc::new(common::device());
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let data = flip_data(&device);
+    let bindings = [BufferBinding::read_write(&data)];
+    let dispatches = [BufferDispatch::new(
+        &assertions::flip::DESCRIPTOR,
+        COUNT,
+        &bindings,
+    )];
+    device.note_device_lost(wgpu::DeviceLostReason::Destroyed, "a test");
+    let base = device.buffer_pool_stats();
+    let refused = device
+        .prepare_list((), &dispatches)
+        .map(|_stage| ())
+        .unwrap_err();
+    assert!(matches!(refused, Error::DeviceLost { .. }), "{refused:?}");
+    assert!(build_frames(&device, FrameTiming::Off).is_err());
+    let after = device.buffer_pool_stats();
+    assert_eq!(after.outstanding, base.outstanding, "{after:?}");
+    assert_eq!(after.retired, base.retired, "{after:?}");
+}
+
+/// A `GpuSubmission` is `Clone`: waiters on its clones read the reports once, and a waiter that comes while the read is
+/// going does not return before it ends. Four threads wait on clones of one frame's submission (blocking, then through
+/// `completion`): between them the frame's report is taken exactly once, and a waiter that returns never finds the
+/// report still missing.
+#[test]
+fn two_waiters_on_one_cloned_submission_read_the_reports_once_and_none_returns_early() {
+    if !debug_build() {
+        return;
+    }
+    let device = Arc::new(common::device());
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    // Every element fails the assert of `flip`: values of 500 and up.
+    let values: Vec<u32> = (0..COUNT).map(|i| 500 + i).collect();
+    let data = device.create_typed_buffer("flip data", &values, GpuBufferAccess::ReadWrite);
+    let stage = flip_stage(&device, &data);
+    let everything = every_element();
+    for (round, asynchronous) in [(0u64, false), (1, true)] {
+        let mut encoder = device
+            .wgpu_device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let encoded = record_stage_frame(&device, &stage, &mut encoder);
+        let index = device.wgpu_queue().submit([encoder.finish()]);
+        let submission = device.encoded_submitted(encoded, &index);
+        // (some waiter has taken the reports, the reports taken)
+        let taken = std::sync::Mutex::new((false, Vec::new()));
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let waiter = submission.clone();
+                let (device, taken, barrier) = (&device, &taken, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    if asynchronous {
+                        common::drive(device.completion(&waiter)).unwrap();
+                    } else {
+                        device.wait(&waiter).unwrap();
+                    }
+                    // Taking and noting are one step, so a waiter that finds nothing knows whether another has them.
+                    let mut taken = taken.lock().unwrap();
+                    let launches = device.take_debug_launches();
+                    if launches.is_empty() {
+                        assert!(
+                            taken.0,
+                            "a waiter returned before the reports were kept (round {round})"
+                        );
+                    } else {
+                        taken.0 = true;
+                        taken.1.extend(launches);
+                    }
+                });
+            }
+        });
+        let (seen, launches) = taken.into_inner().unwrap();
+        assert!(seen);
+        assert_eq!(launches.len(), 1, "read once: {launches:?}");
+        // `flip` moves the data below 100 after a failing round, so round 1 is clean.
+        let failing: &[[u32; 3]] = if round == 0 { &everything } else { &[] };
+        check_launch(
+            &launches[0],
+            (round, 0),
+            "flip",
+            failing,
+            "gpu_assert!(data[i] < 100u32);",
+        );
+        drop(submission);
+    }
+}
+
+#[gust::gpu_module]
+mod counted_args {
+    /// The args kernel of a counted stage: writes the grid of a launch of 16 groups of one invocation.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn write_grid(id: SV_DispatchThreadID, mut args: RWStructuredBuffer<uint>) {
+        let i = id.x;
+        args[i] = 16u32;
+        args[i + 1u32] = 1u32;
+        args[i + 2u32] = 1u32;
+    }
+}
+
+/// A counted stage (`CountedDevice::prepare_counted`, indirect launch) whose two kernels are debug kernels: the args
+/// kernel that writes the grid and the counted kernel launched from it. The stage leases a buffer for each, and a frame
+/// reports both: the args kernel as dispatch 0 of the stage (clean) and the counted kernel as dispatch 1, with its
+/// planted faults.
+#[test]
+fn a_counted_stage_with_debug_kernels_reports_the_args_and_the_counted_dispatch() {
+    use gust::Call;
+    use gust::batch::{CountedDevice, CountedLaunch};
+
+    let device = common::device();
+    eprintln!("debug_assert adapter: {}", device.adapter_info().name);
+    let (input, outs) = buffers(&device, &input_values(), 1);
+    let input = Arc::new(input);
+    let out = Arc::new(outs.into_iter().next().unwrap());
+    let count = Arc::new(device.create_typed_buffer("count", &[COUNT], GpuBufferAccess::ReadWrite));
+    type Keep = (Arc<GpuBuffer<u32>>, Arc<GpuBuffer<u32>>);
+    let base = device.buffer_pool_stats();
+    let stage = device
+        .prepare_counted(
+            (Arc::clone(&input), Arc::clone(&out)),
+            count,
+            COUNT,
+            1,
+            CountedLaunch::Indirect,
+            |keep: &Keep, extent: Extent| {
+                // The extent is a placeholder at the seal (the grid is read on the GPU): independent lengths.
+                Call::<HeadlessDevice, assertions::below_hundred, 2>::new_extent(
+                    extent,
+                    [
+                        BufferBinding::read_only(&*keep.0).independent_length(),
+                        BufferBinding::read_write(&*keep.1).independent_length(),
+                    ],
+                )
+            },
+            |_keep: &Keep, args: &GpuBuffer<u32>| {
+                Call::<HeadlessDevice, counted_args::write_grid, 1>::new_extent(
+                    Extent::new(1, 1, 1),
+                    [BufferBinding::read_write(args).independent_length()],
+                )
+            },
+        )
+        .unwrap();
+    if debug_build() {
+        // A buffer and a header for each of the two debug kernels, and the args buffer the stage makes (not pooled).
+        assert_eq!(
+            device.buffer_pool_stats().outstanding,
+            base.outstanding + 4,
+            "the stage's leases"
+        );
+    }
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let encoded = record_stage_frame(&device, &stage, &mut encoder);
+    let index = device.wgpu_queue().submit([encoder.finish()]);
+    let submission = device.encoded_submitted(encoded, &index);
+    device.wait(&submission).unwrap();
+    let launches = device.take_debug_launches();
+    assert_eq!(device.read_typed_buffer(&*out).unwrap(), written_values());
+    if !debug_build() {
+        assert!(launches.is_empty());
+        return;
+    }
+    assert_eq!(launches.len(), 2, "{launches:?}");
+    // The args kernel's index sites are in bounds: clean.
+    assert_eq!((launches[0].batch, launches[0].dispatch), (0, 0));
+    assert!(launches[0].report.kernel.ends_with("write_grid"));
+    assert!(launches[0].report.is_clean(), "{}", launches[0]);
+    check_launch(
+        &launches[1],
+        (0, 1),
+        "below_hundred",
+        &failing_elements(),
+        "gpu_assert!(input[i] < 100u32);",
     );
 }

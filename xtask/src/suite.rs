@@ -652,7 +652,7 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 13] = [
 ];
 /// The tests of `tests/debug_assert.rs`, then the eight of `tests/debug_generated.rs` (m15.dbg1a), each of which must
 /// pass under `GUST_DEBUG=1`.
-pub(crate) const DEBUG_GPU_TESTS: [&str; 60] = [
+pub(crate) const DEBUG_GPU_TESTS: [&str; 71] = [
     "a_failing_assert_reports_its_site_and_element",
     "a_passing_assert_reports_nothing",
     "the_cpu_twin_panics_on_a_failing_element_like_assert",
@@ -706,6 +706,18 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 60] = [
     "the_read_back_values_keep_their_auto_traits",
     "a_refused_debug_read_back_gives_its_lease_back_and_takes_no_batch_number",
     "two_batches_read_at_once_keep_the_report_list_whole",
+    // m15.dbg2b: the frame stages of a batch.
+    "the_frames_of_a_batch_with_a_library_op_and_a_written_stage_report_per_frame",
+    "completion_and_wait_both_deliver_the_reports_of_a_frame",
+    "frames_in_flight_reported_out_of_order_keep_their_own_reports",
+    "a_timed_frame_with_debug_stages_reports_and_gives_its_time",
+    "an_encoded_frame_reports_when_its_submission_is_waited_for",
+    "a_dropped_unsubmitted_batch_frame_retires_its_debug_buffers",
+    "overlapping_stage_frames_in_one_encoder_and_out_of_order_report_their_own_faults",
+    "the_pool_sees_a_debug_stage_for_its_lifetime_and_its_frames",
+    "a_lost_device_refuses_a_debug_stage_before_it_leases_anything",
+    "two_waiters_on_one_cloned_submission_read_the_reports_once_and_none_returns_early",
+    "a_counted_stage_with_debug_kernels_reports_the_args_and_the_counted_dispatch",
     "a_par_for_store_past_the_end_reports_r0001_with_the_bodys_line_and_the_element",
     "a_par_for_with_a_zero_integer_divisor_reports_r0002",
     "a_par_for_with_debug_off_has_no_debug_buffer_and_no_report",

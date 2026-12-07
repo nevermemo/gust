@@ -4,6 +4,7 @@ use core::any::Any;
 
 use gust::{Call, Kernel, KernelDescriptor, ParameterDescriptor, ParameterKind, Run};
 
+use crate::debug::StageDebug;
 use crate::{BufferDispatch, Error, HeadlessDevice, PreparedDispatch};
 
 /// A stage sealed with its batch: the prepared pass (the pipeline, the bind group, the workgroup counts), and the
@@ -13,6 +14,10 @@ pub struct GpuStage {
     pub(super) dispatches: Vec<PreparedDispatch>,
     /// A counted stage launched indirectly: the buffer its grid is read from (the second dispatch is the counted one).
     pub(super) indirect: Option<wgpu::Buffer>,
+    /// The debug buffers of the stage's `GUST_DEBUG=1` kernels, leased once at the seal and shared with every frame that
+    /// records the stage (m15.dbg2b); empty when no kernel of the stage is a debug kernel.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(super) debug: Vec<StageDebug>,
     pub(super) _keep: Box<dyn Any>,
 }
 
@@ -28,15 +33,16 @@ impl HeadlessDevice {
         K: Kernel,
         R: 'static,
     {
-        let dispatches = {
+        let (dispatches, debug) = {
             let call = build(&keep);
             let dispatch =
                 BufferDispatch::new_extent(call.kernel(), call.extent(), call.bindings());
-            self.prepare_extent_batch(&[dispatch])?
+            self.prepare_stage_dispatches(&[dispatch])?
         };
         Ok(GpuStage {
             dispatches,
             indirect: None,
+            debug,
             _keep: Box::new(keep),
         })
     }
@@ -82,15 +88,25 @@ impl HeadlessDevice {
     /// # Errors
     ///
     /// The refusal of the preparation: a buffer of another device, a binding the kernel does not take, a limit.
+    ///
+    /// # Kernels built with `GUST_DEBUG=1` (m15.dbg2b)
+    ///
+    /// The dispatches may include them, and are given **without** the hidden debug buffer: the stage leases one per
+    /// debug dispatch here, once, and keeps the leases until it is dropped (and after that for as long as a frame that
+    /// recorded it is unread). A frame that records the stage resets the buffers' headers before its passes and reads
+    /// them after (see `BatchDevice::frame_stages_begin`), and the reports are read when the frame's submission is
+    /// waited for. In a wasm32 build such a stage is [`Error::DebugUnsupported`].
     #[doc(hidden)]
     pub fn prepare_list(
         &self,
         keep: impl Any,
         dispatches: &[BufferDispatch<'_>],
     ) -> Result<GpuStage, Error> {
+        let (dispatches, debug) = self.prepare_stage_dispatches(dispatches)?;
         Ok(GpuStage {
-            dispatches: self.prepare_extent_batch(dispatches)?,
+            dispatches,
             indirect: None,
+            debug,
             _keep: Box::new(keep),
         })
     }

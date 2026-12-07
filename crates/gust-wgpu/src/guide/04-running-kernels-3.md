@@ -153,14 +153,33 @@ at the job's `wait`; its report has dispatch index 0. `dispatch_batch_timed` rec
 **Timings under the switch measure the instrumented kernels**, so do not compare them with a build without it. Each of
 these paths adds one copy per debug dispatch and one mapping per call.
 
+The stages of a `gpu_batch!` frame take a debug kernel too (m15.dbg2b, provisional, D344): a stage over a written kernel
+or over the dispatches of a library op (`prepare_list`) leases its debug buffers once, when the batch is sealed, and
+keeps them until the batch is dropped (one buffer per debug dispatch and one constant header per stage, a counted
+stage's counted kernel included). A frame resets the headers with copies at the start of its encoder, before its
+passes, and copies the buffers out after them, one staging buffer and one mapping per frame, so a frame reports only its
+own faults, also when frames are in flight. The reports are read when the frame's submission is waited for
+(`Submitted::wait`, blocking) or completes (`Submitted::finished`, and the `begin` that waits for the oldest frame when
+the batch has `in_flight(n)` frames in flight), by the first waiter; a submission is `Clone`, and a second waiter returns
+after that read ends and gets `Ok` whatever the read gave. A frame that nobody waits for loses its reports and prints
+the "dropped unread" line. In a report, `batch` is the frame's own number (one per frame that has a debug stage, taken
+when it is recorded) and `dispatch` is the index among the dispatches of the stages the frame recorded, in stage order.
+A timed frame reads the same way: its timestamps cover the instrumented passes, and the copies come after the last one.
+A frame recorded into your own encoder (`FrameRun::encode`) and dropped before `Encoded::submitted` retires the stages'
+buffers (the encoder may still bind them), and one reported with a submission that did not carry its encoder is not read.
+A stage run by a spare sync (a deferred target's merge before a resize) runs its debug kernels, but its reports are not
+read. The kernels that `gpu_batch!` generates for its own stages are still `debug = "off"` under the switch (step 1c), so
+the stages that report today are a library op's and the written kernels a stage holds. The device that runs the batch
+needs the new `BatchDevice::frame_stages_begin` hook (the GPU device has it; a device that does not override it behaves
+as before).
+
 The device keeps at most 4096 untaken reports. A report that would pass the limit drops the oldest report of an earlier
 batch, never one of the batch being read. `debug_reports_dropped()` counts the dropped ones, and the first dropped report
 that held a fault or log lines prints one line to stderr. Take the reports often (`take_debug_launches`) in a loop that
 runs for long.
 
-Not yet (each still returns `Error::DebugPath`): `StagedGraph` nodes; the stages of `gpu_task!` and `gpu_batch!`
-frames (that refusal is inferred from the shared validation for unfused stages, and not established for fused ones: no
-test places a debug kernel in a stage). A wasm32 build refuses a debug kernel with `Error::DebugUnsupported`.
+Not yet (each still returns `Error::DebugPath`): `StagedGraph` nodes. A wasm32 build refuses a debug kernel with
+`Error::DebugUnsupported`, a stage of a batch included.
 
 ## Staged graphs
 

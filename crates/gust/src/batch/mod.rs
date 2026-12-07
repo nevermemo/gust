@@ -499,6 +499,29 @@ pub trait BatchDevice: MapHost + Sized + 'static {
         encoder: &mut Self::Encoder,
     ) -> Result<(), Self::Error>;
 
+    /// The stages of a frame are about to be recorded into `encoder`, in this order: the call that comes once per frame
+    /// after [`frame_uploads`](Self::frame_uploads) and before the first of [`frame_stage`](Self::frame_stage),
+    /// [`frame_stages`](Self::frame_stages), [`frame_stage_timed`](Self::frame_stage_timed) or
+    /// [`frame_stages_timed`](Self::frame_stages_timed). `stages` are every stage the frame records, whichever of those
+    /// calls records them. A device that has something to prepare in the encoder for the frame's stages, or to remember
+    /// about them until the frame is submitted, does it here: the GPU device records the copies that reset the debug
+    /// buffers of the stages built with `GUST_DEBUG=1`, and reads them when the frame's submission is waited for. The
+    /// default does nothing, which is what a device without such a need (the CPU twin) wants.
+    ///
+    /// Added after the trait was published (D344, provisional): a device that does not override it behaves as before.
+    ///
+    /// # Errors
+    ///
+    /// The device's failure to prepare it. The frame is then dropped, as for the other recording calls.
+    fn frame_stages_begin(
+        &self,
+        _frame: &mut Self::Frame,
+        _encoder: &mut Self::Encoder,
+        _stages: &[&Self::Prepared],
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     /// Record the dispatch of a stage.
     ///
     /// # Errors

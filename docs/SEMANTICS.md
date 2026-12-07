@@ -2491,9 +2491,34 @@ them in `wait` or `finish`, after the values; a `PendingRead` dropped unread los
 passes only, `host_elapsed` includes the read, and timings under the switch measure the instrumented kernels, not those
 of a build without it. The device keeps at most 4096 untaken reports: past that the oldest report of an earlier batch is
 dropped, never one of the batch being read, `HeadlessDevice::debug_reports_dropped` counts them, and the first dropped
-report that held a fault or log lines prints one line to stderr (provisional). Still refused with `Error::DebugPath`:
-staged graphs; a frame stage is inferred to refuse it too (not tested for fused stages). A wasm32 build keeps
-`Error::DebugUnsupported`.
+report that held a fault or log lines prints one line to stderr (provisional). The frame stages of a `gpu_batch!` take a
+debug kernel too (m15.dbg2b, provisional, D344): a stage over a written kernel or a library op's dispatches
+(`HeadlessDevice::prepare_list`; a counted stage's two kernels through `CountedDevice::prepare_counted`) leases its
+debug buffers once, when the batch is sealed, and keeps them for its lifetime (one buffer per debug dispatch and one
+constant header per stage). The batch calls the new defaulted `BatchDevice::frame_stages_begin` once per frame, before
+it records the stages (timed frames included): the GPU device records into the frame's encoder the copies that reset the
+headers of the frame's debug stages. After the stages, and the tickets' copies, it records one copy per leased buffer
+into one staging buffer per frame, so a frame reports only its own faults, also with frames in flight, in one encoder,
+or submitted out of order. The reports are read when the frame's submission is waited for (`Submitted::wait`) or
+completes (`Submitted::finished`, or the `begin` that waits for the oldest of `in_flight(n)` frames), by the first
+waiter of the submission (it is `Clone`): a second waiter returns after that read ends and gets `Ok` whatever the read
+gave, and a read that fails returns its error to the waiter that read. A `DebugLaunch` of a frame carries the frame's own
+batch number (taken when the frame is recorded, one per frame that has a debug stage) and the index of the dispatch
+among the dispatches of the frame's stages, in stage order. A frame recorded into the caller's encoder and dropped before
+`Encoded::submitted` retires the leases of its stages, and a frame reported with a submission that did not carry its
+encoder (its epoch word says so) is not read and retires them. A frame nobody waits for loses its reports and prints the
+"dropped unread" line. A stage run by a spare sync (a deferred target's merge before a resize) runs its debug kernels,
+but its reports are not read. The kernels that `gpu_batch!` generates for its own stages
+are still `debug = "off"` under the switch (step 1c), so today the stages that report are a library op's and the
+written kernels a stage holds. Cost, builder-reported on one RTX 5090 over six processes of 20 timed rounds each, on a
+machine shared with other work (a measurement, not a promise): the read of a frame's reports, timed alone after the GPU
+was idle, was 4 to 8 microseconds per debug dispatch in a frame of 8 stages and 30 to 59 microseconds for a frame of one;
+the whole frame (recording, GPU run, copies and read) took 24 to 73 microseconds more per debug dispatch than the same
+frame of `debug = "off"` kernels with 8 stages, and 27 to 446 microseconds more with one stage (three of the six
+processes were above 183 microseconds, and the spread between processes was wide). With `GUST_DEBUG` unset a frame costs what it did: five alternating runs of each build of
+the `hostcost` example and of a frame loop of 1, 4, 16 and 64 stages stayed within each build's own spread. Still refused
+with `Error::DebugPath`: staged graphs. A wasm32 build keeps `Error::DebugUnsupported` (a stage with a debug kernel is
+refused when it is sealed).
 
 **Limits of this slice.** A kernel built with `GUST_DEBUG=1` runs on a native device only. It has no split variant, so a
 launch past the device's per-dimension workgroup limit is refused as for any kernel without one. A `grid` kernel only; a

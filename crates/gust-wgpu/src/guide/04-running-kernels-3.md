@@ -143,8 +143,22 @@ one `batch` number per frame); `submit_prepared` blocks like `submit_batch` and 
 frame's `EncodedJob` before it was submitted, the batch retires its debug buffers when its last owner goes, as for
 `encode_batch`.
 
-Not yet (each still returns `Error::DebugPath`): `encode_batch_read` and `submit_batch_read`;
-`encode_dispatch_indirect`; `dispatch_batch_timed`; `StagedGraph` nodes; the stages of `gpu_task!` and `gpu_batch!`
+Three more paths take a debug kernel (provisional, D344). `submit_batch_read` and `encode_batch_read` lease and bind the
+buffers as `submit_batch` does and record their copy after the read's own copy; the reports are read by `PendingRead::wait`
+or `finish`, after the values (a debug read that fails after the values are ready returns the error, and a `PendingRead`
+dropped unread prints the "dropped unread" line and gives the buffers back; an `EncodedRead` dropped before `submitted`
+retires them). `encode_dispatch_indirect` binds the buffer too, with an independent length, and reads like `encode_batch`
+at the job's `wait`; its report has dispatch index 0. `dispatch_batch_timed` records the copies after the last pass, so
+`gpu_elapsed` covers the instrumented passes only, and its `host_elapsed` includes the read of the reports.
+**Timings under the switch measure the instrumented kernels**, so do not compare them with a build without it. Each of
+these paths adds one copy per debug dispatch and one mapping per call.
+
+The device keeps at most 4096 untaken reports. A report that would pass the limit drops the oldest report of an earlier
+batch, never one of the batch being read. `debug_reports_dropped()` counts the dropped ones, and the first dropped report
+that held a fault or log lines prints one line to stderr. Take the reports often (`take_debug_launches`) in a loop that
+runs for long.
+
+Not yet (each still returns `Error::DebugPath`): `StagedGraph` nodes; the stages of `gpu_task!` and `gpu_batch!`
 frames (that refusal is inferred from the shared validation for unfused stages, and not established for fused ones: no
 test places a debug kernel in a stage). A wasm32 build refuses a debug kernel with `Error::DebugUnsupported`.
 

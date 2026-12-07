@@ -2481,9 +2481,19 @@ are in `HeadlessDevice::take_debug_launches` (`DebugLaunch`: the dispatch index,
 `PairedBatch`) takes a kernel built with `GUST_DEBUG=1` too (m14.prepdbg): it leases the debug buffers once and keeps
 them for its lifetime, and each frame resets the headers with copies in its own encoder before its passes and copies
 the buffers out after them, so a frame reports only its own faults, also when frames overlap; `encode_prepared` reads at
-the job's wait like `encode_batch`, `submit_prepared` before it returns like `submit_batch`. Still refused with
-`Error::DebugPath`: the read-back batches, the timed batch, `encode_dispatch_indirect` and staged graphs; a frame stage
-is inferred to refuse it too (not tested for fused stages). A wasm32 build keeps `Error::DebugUnsupported`.
+the job's wait like `encode_batch`, `submit_prepared` before it returns like `submit_batch`. The read-back batches
+(`submit_batch_read`, `encode_batch_read`), `encode_dispatch_indirect` and the timed batch (`dispatch_batch_timed`) take
+a debug kernel too (m15.dbg2a, provisional, D344): each leases and binds the buffers and records one copy per debug
+dispatch after the batch's passes, and reads them with one mapping per call. A read-back batch keeps the buffers in its `PendingRead` (or `EncodedRead`, until `submitted`) and reads
+them in `wait` or `finish`, after the values; a `PendingRead` dropped unread loses its reports and returns its buffers, an
+`EncodedRead` dropped before `submitted` retires them. `encode_dispatch_indirect` reads at the job's wait like
+`encode_batch`, with dispatch index 0. The timed batch reads before it returns: `gpu_elapsed` covers the instrumented
+passes only, `host_elapsed` includes the read, and timings under the switch measure the instrumented kernels, not those
+of a build without it. The device keeps at most 4096 untaken reports: past that the oldest report of an earlier batch is
+dropped, never one of the batch being read, `HeadlessDevice::debug_reports_dropped` counts them, and the first dropped
+report that held a fault or log lines prints one line to stderr (provisional). Still refused with `Error::DebugPath`:
+staged graphs; a frame stage is inferred to refuse it too (not tested for fused stages). A wasm32 build keeps
+`Error::DebugUnsupported`.
 
 **Limits of this slice.** A kernel built with `GUST_DEBUG=1` runs on a native device only. It has no split variant, so a
 launch past the device's per-dimension workgroup limit is refused as for any kernel without one. A `grid` kernel only; a

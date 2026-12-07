@@ -2491,9 +2491,15 @@ them in `wait` or `finish`, after the values; a `PendingRead` dropped unread los
 passes only, `host_elapsed` includes the read, and timings under the switch measure the instrumented kernels, not those
 of a build without it. The device keeps at most 4096 untaken reports: past that the oldest report of an earlier batch is
 dropped, never one of the batch being read, `HeadlessDevice::debug_reports_dropped` counts them, and the first dropped
-report that held a fault or log lines prints one line to stderr (provisional). Still refused with `Error::DebugPath`:
-staged graphs; a frame stage is inferred to refuse it too (not tested for fused stages). A wasm32 build keeps
-`Error::DebugUnsupported`.
+report that held a fault or log lines prints one line to stderr (provisional). A staged graph takes a debug kernel too
+(m15.dbg2c, provisional, D344), in `run`, `dispatch`, `run_indirect` and `dispatch_indirect` nodes, in `execute_graph`
+and `execute_graph_timed`: validation counts the hidden buffer, each execution leases one buffer per debug node and
+binds it in a bind group of its own (a debug node keeps no bind group from one execution to the next), the copies are
+recorded after the last node, and the reports are read after the wait the graph already makes, with one mapping per
+execution. One execution is one batch, and a report's `dispatch` is the position of its node among the dispatch nodes of
+the graph, counting the ones with no debug kernel. A graph with no debug kernel branches before any of this and runs as
+it did. Still refused with `Error::DebugPath`: a frame stage is inferred to refuse it (not tested for fused stages). A
+wasm32 build keeps `Error::DebugUnsupported`.
 
 **Limits of this slice.** A kernel built with `GUST_DEBUG=1` runs on a native device only. It has no split variant, so a
 launch past the device's per-dimension workgroup limit is refused as for any kernel without one. A `grid` kernel only; a

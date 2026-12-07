@@ -1,0 +1,377 @@
+//! Staged graphs with `GUST_DEBUG=1` kernels (slice m15.dbg2c, D240): `run`, `run_indirect` and `dispatch_indirect`
+//! nodes take a debug kernel, `execute_graph` and `execute_graph_timed` bind its hidden buffer (a lease per debug node
+//! and execution, a bind group of its own), and the reports are read after the wait the graph already makes.
+//!
+//! The file builds with and without `GUST_DEBUG=1`. Without it the kernels carry no debug facts and no report is made,
+//! and the tests check exactly that (the same graphs, the same values); the evidence of the debug build is the run with
+//! `GUST_DEBUG=1` in the environment of `cargo test`, as for `debug_assert`. The manifest declares the file
+//! `test = false`; `Step::DebugGpu` runs it with the switch, and a step of its own runs it without.
+//!
+//! A report's `dispatch` is the position of its node among the dispatch nodes of the graph (counting the ones with no
+//! debug kernel), and one execution of a graph is one batch.
+
+mod common;
+
+use gust::Independent;
+use gust_wgpu::{DebugLaunch, GpuBuffer, GpuBufferAccess, HeadlessDevice, StagedGraph};
+
+#[gust::gpu_module]
+mod kernels {
+    /// The dispatch arguments of an indirect node: three words.
+    #[derive(Debug, PartialEq)]
+    pub struct DispatchArgs {
+        pub x: uint,
+        pub y: uint,
+        pub z: uint,
+    }
+
+    /// Copies `input + 1` to `out`, asserting each input is below 100.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn below_hundred(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        gpu_assert!(input[i] < 100u32);
+        out[i] = input[i] + 1u32;
+    }
+
+    /// The same copy, asserting each input is below 700.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn below_seven_hundred(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        gpu_assert!(input[i] < 700u32);
+        out[i] = input[i] + 1u32;
+    }
+
+    /// The same copy with no checks at all: no hidden buffer, even with the switch on.
+    #[kernel(workgroup_size(1, 1, 1), debug = "off")]
+    pub fn add_one(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        out[i] = input[i] + 1u32;
+    }
+}
+
+/// Whether this test binary was built with `GUST_DEBUG=1`.
+fn debug_build() -> bool {
+    option_env!("GUST_DEBUG") == Some("1")
+}
+
+const COUNT: u32 = 16;
+/// The elements of `input_values()` that break the bound of `below_hundred`.
+const FAILING_FIRST: [u32; 2] = [5, 11];
+/// The only element that breaks the bound of `below_seven_hundred` after the first node added one.
+const FAILING_SECOND: [u32; 1] = [11];
+
+fn input_values() -> Vec<u32> {
+    (0..COUNT)
+        .map(|i| match i {
+            5 => 500,
+            11 => 900,
+            other => other,
+        })
+        .collect()
+}
+
+/// What the three nodes of the mixed graph make of `input_values()`: one added by each.
+fn expected_values() -> Vec<u32> {
+    input_values().iter().map(|value| value + 3).collect()
+}
+
+fn words(device: &HeadlessDevice, label: &str, values: &[u32]) -> GpuBuffer<u32> {
+    device.create_typed_buffer(label, values, GpuBufferAccess::ReadWrite)
+}
+
+fn zeros(device: &HeadlessDevice, label: &str) -> GpuBuffer<u32> {
+    words(device, label, &vec![0u32; COUNT as usize])
+}
+
+fn args(device: &HeadlessDevice) -> GpuBuffer<kernels::DispatchArgs> {
+    device
+        .create_indirect_buffer(
+            "graph args",
+            &[kernels::DispatchArgs {
+                x: COUNT,
+                y: 1,
+                z: 1,
+            }],
+        )
+        .unwrap()
+}
+
+/// The line and column (counted from 1) of the first `needle` in this file, so that the expected site is read from the
+/// source and not from the macro.
+fn position_of(needle: &str) -> (u32, u32) {
+    // A checkout with `core.autocrlf` has CRLF line ends; the needles use LF.
+    let source = include_str!("debug_graph.rs").replace("\r\n", "\n");
+    let at = source.find(needle).expect("the needle is in this file");
+    let line = source[..at].matches('\n').count() as u32 + 1;
+    let column = (at - source[..at].rfind('\n').map_or(0, |newline| newline + 1)) as u32 + 1;
+    (line, column)
+}
+
+/// Checks that `launch` is the report of `kernel` at `dispatch` of `batch`, that it failed at exactly `elements`, and
+/// that every failure names the assert whose text starts at `needle` in this file.
+fn check_launch(
+    launch: &DebugLaunch,
+    (batch, dispatch): (u64, usize),
+    kernel: &str,
+    elements: &[u32],
+    needle: &str,
+) {
+    assert_eq!(
+        (launch.batch, launch.dispatch),
+        (batch, dispatch),
+        "{launch}"
+    );
+    assert!(launch.report.kernel.ends_with(kernel), "{launch}");
+    assert_eq!(launch.report.attempts, elements.len() as u32, "{launch}");
+    let mut found: Vec<u32> = launch
+        .report
+        .faults
+        .iter()
+        .map(|fault| fault.element[0])
+        .collect();
+    found.sort_unstable();
+    assert_eq!(found, elements, "{launch}");
+    let (line, column) = position_of(needle);
+    for fault in &launch.report.faults {
+        assert_eq!((fault.site.line, fault.site.column), (line, column));
+        assert_eq!(fault.site.file, "crates/gust-wgpu/tests/debug_graph.rs");
+        assert!(fault.to_string().contains("GUST-R0003"));
+    }
+}
+
+/// Runs `graph` on `device`, untimed or timed, and checks the timing part of its report.
+fn execute(
+    device: &HeadlessDevice,
+    graph: &StagedGraph<'_>,
+    timed: bool,
+) -> gust_wgpu::GraphOutput {
+    if timed {
+        let output = device.execute_graph_timed(graph).unwrap();
+        assert_eq!(
+            output.report.gpu_elapsed.is_some(),
+            device.supports_gpu_timestamps(),
+            "a timed graph gives a GPU time where the adapter has timestamps"
+        );
+        output
+    } else {
+        let output = device.execute_graph(graph).unwrap();
+        assert_eq!(output.report.gpu_elapsed, None);
+        output
+    }
+}
+
+/// A debug `run` node, a debug `run_indirect` node and a plain node over one chain of buffers, executed four times
+/// (untimed, timed, untimed, timed). Each planted fault is reported with its node's dispatch index and the batch of its
+/// execution, the values are right every time (so no bind group went stale), and the pool gets every lease back.
+#[test]
+fn a_graph_with_debug_run_and_run_indirect_nodes_reports_each_node_untimed_and_timed() {
+    let device = common::device();
+    eprintln!("debug_graph adapter: {}", device.adapter_info().name);
+    let values = input_values();
+    let input = words(&device, "graph input", &[0u32; COUNT as usize]);
+    let (first, second, third) = (
+        zeros(&device, "graph first"),
+        zeros(&device, "graph second"),
+        zeros(&device, "graph third"),
+    );
+    let arguments = args(&device);
+    let call_first = kernels::below_hundred::call(COUNT, &input, &first);
+    let call_second =
+        kernels::below_seven_hundred::call(0, Independent(&first), Independent(&second));
+    let call_third = kernels::add_one::call(COUNT, &second, &third);
+    let mut graph = StagedGraph::new();
+    graph.write(&input, &values);
+    graph.run(&call_first);
+    graph.run_indirect(&call_second, &arguments);
+    graph.run(&call_third);
+    let read = graph.read(&third);
+
+    let before = device.buffer_pool_stats();
+    for (execution, timed) in [false, true, false, true].into_iter().enumerate() {
+        let output = execute(&device, &graph, timed);
+        assert_eq!(
+            output.readback::<u32>(read).unwrap(),
+            expected_values(),
+            "execution {execution}: the kernels run on after a fault"
+        );
+        assert_eq!(output.report.dispatches, 3);
+        assert_eq!(output.report.indirect_dispatches, 1);
+        let launches = device.take_debug_launches();
+        if !debug_build() {
+            assert!(
+                launches.is_empty(),
+                "no debug build, no report: {launches:?}"
+            );
+            continue;
+        }
+        assert_eq!(launches.len(), 2, "execution {execution}: {launches:?}");
+        for launch in &launches {
+            eprintln!("debug_graph execution {execution}: {launch}");
+        }
+        let batch = execution as u64;
+        check_launch(
+            &launches[0],
+            (batch, 0),
+            "below_hundred",
+            &FAILING_FIRST,
+            "gpu_assert!(input[i] < 100u32);",
+        );
+        check_launch(
+            &launches[1],
+            (batch, 1),
+            "below_seven_hundred",
+            &FAILING_SECOND,
+            "gpu_assert!(input[i] < 700u32);",
+        );
+    }
+    let after = device.buffer_pool_stats();
+    assert_eq!(after.outstanding, before.outstanding, "{after:?}");
+    assert_eq!(after.retired, before.retired, "{after:?}");
+    if debug_build() {
+        assert!(device.take_debug_launches().is_empty());
+    }
+}
+
+/// A graph with no debug node, under the switch, behaves as on main: the same values, no report, no pool change, and no
+/// batch number taken (the next debug graph is batch 0).
+#[test]
+fn a_graph_with_no_debug_node_under_the_switch_reports_nothing_and_takes_no_batch() {
+    let device = common::device();
+    let values = input_values();
+    let input = words(&device, "plain input", &[0u32; COUNT as usize]);
+    let (middle, out) = (zeros(&device, "plain middle"), zeros(&device, "plain out"));
+    let first = kernels::add_one::call(COUNT, &input, &middle);
+    let second = kernels::add_one::call(COUNT, &middle, &out);
+    let mut graph = StagedGraph::new();
+    graph.write(&input, &values);
+    graph.run(&first);
+    graph.run(&second);
+    let read = graph.read(&out);
+
+    let before = device.buffer_pool_stats();
+    for timed in [false, true, false] {
+        let output = execute(&device, &graph, timed);
+        let expected: Vec<u32> = values.iter().map(|value| value + 2).collect();
+        assert_eq!(output.readback::<u32>(read).unwrap(), expected);
+        assert!(device.take_debug_launches().is_empty());
+    }
+    let after = device.buffer_pool_stats();
+    assert_eq!(after.outstanding, before.outstanding, "{after:?}");
+    assert_eq!(after.retired, before.retired, "{after:?}");
+    assert_eq!(device.debug_reports_dropped(), 0);
+
+    // The device took no batch number: a debug graph after them is batch 0.
+    let (checked_out, checked_in) = (zeros(&device, "checked out"), zeros(&device, "checked in"));
+    let call = kernels::below_hundred::call(COUNT, &checked_in, &checked_out);
+    let mut debug_graph = StagedGraph::new();
+    debug_graph.write(&checked_in, &values);
+    debug_graph.run(&call);
+    device.execute_graph(&debug_graph).unwrap();
+    let launches = device.take_debug_launches();
+    if debug_build() {
+        assert_eq!(launches.len(), 1, "{launches:?}");
+        assert_eq!((launches[0].batch, launches[0].dispatch), (0, 0));
+    } else {
+        assert!(launches.is_empty());
+    }
+}
+
+/// An explicit `dispatch_indirect` node with a debug kernel reports its planted fault, once per execution, with the
+/// values right.
+#[test]
+fn a_dispatch_indirect_node_with_a_debug_kernel_reports_its_planted_fault() {
+    let device = common::device();
+    let values = input_values();
+    let input = words(&device, "indirect input", &[0u32; COUNT as usize]);
+    let out = zeros(&device, "indirect out");
+    let arguments = args(&device);
+    let call = kernels::below_hundred::call(0, Independent(&input), Independent(&out));
+    let mut graph = StagedGraph::new();
+    let upload = graph.upload(&input, &values, &[]);
+    let node = graph.dispatch_indirect((&call).into(), &arguments, &[upload]);
+    let read = graph.readback(&out, &[node]);
+
+    let expected: Vec<u32> = values.iter().map(|value| value + 1).collect();
+    for (execution, timed) in [false, true, false].into_iter().enumerate() {
+        let output = execute(&device, &graph, timed);
+        assert_eq!(output.readback::<u32>(read).unwrap(), expected);
+        assert_eq!(output.report.indirect_dispatches, 1);
+        let launches = device.take_debug_launches();
+        if !debug_build() {
+            assert!(launches.is_empty(), "{launches:?}");
+            continue;
+        }
+        assert_eq!(launches.len(), 1, "execution {execution}: {launches:?}");
+        eprintln!("debug_graph indirect node: {}", launches[0]);
+        check_launch(
+            &launches[0],
+            (execution as u64, 0),
+            "below_hundred",
+            &FAILING_FIRST,
+            "gpu_assert!(input[i] < 100u32);",
+        );
+    }
+}
+
+/// With the switch unset the same graphs give the same values as on main, and the kernels carry no debug facts and no
+/// report is made. (Run in a step of its own, without `GUST_DEBUG`; under the switch the values are the same.)
+#[test]
+fn the_same_graphs_give_the_same_values_with_the_switch_unset() {
+    let device = common::device();
+    let values = input_values();
+    if !debug_build() {
+        assert!(kernels::below_hundred::DESCRIPTOR.debug.is_none());
+        assert!(kernels::below_seven_hundred::DESCRIPTOR.debug.is_none());
+    }
+    let input = words(&device, "off input", &[0u32; COUNT as usize]);
+    let (first, second, third) = (
+        zeros(&device, "off first"),
+        zeros(&device, "off second"),
+        zeros(&device, "off third"),
+    );
+    let arguments = args(&device);
+    let call_first = kernels::below_hundred::call(COUNT, &input, &first);
+    let call_second =
+        kernels::below_seven_hundred::call(0, Independent(&first), Independent(&second));
+    let call_third = kernels::add_one::call(COUNT, &second, &third);
+    let mut graph = StagedGraph::new();
+    graph.write(&input, &values);
+    graph.run(&call_first);
+    graph.run_indirect(&call_second, &arguments);
+    graph.run(&call_third);
+    let read = graph.read(&third);
+    for timed in [false, true] {
+        let output = execute(&device, &graph, timed);
+        assert_eq!(output.readback::<u32>(read).unwrap(), expected_values());
+        let launches = device.take_debug_launches();
+        if !debug_build() {
+            assert!(launches.is_empty(), "{launches:?}");
+        }
+    }
+
+    let out = zeros(&device, "off out");
+    let call = kernels::below_hundred::call(0, Independent(&input), Independent(&out));
+    let mut explicit = StagedGraph::new();
+    let upload = explicit.upload(&input, &values, &[]);
+    let node = explicit.dispatch_indirect((&call).into(), &arguments, &[upload]);
+    let read = explicit.readback(&out, &[node]);
+    let output = device.execute_graph(&explicit).unwrap();
+    let expected: Vec<u32> = values.iter().map(|value| value + 1).collect();
+    assert_eq!(output.readback::<u32>(read).unwrap(), expected);
+    let launches = device.take_debug_launches();
+    if !debug_build() {
+        assert!(launches.is_empty(), "{launches:?}");
+    }
+}

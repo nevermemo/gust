@@ -633,9 +633,10 @@ pub(crate) const DIFFTEST_UNIT_STEPS: [Step; 3] = [DIFFTEST_CLIPPY, DIFFTEST_TES
 const DIFFTEST_GPU: Step = Step::CheckDifftest(&[]);
 /// The `cargo test` call of [`Step::DebugGpu`]: the `gpu_assert!` tests (`debug_assert`, `DEBUG_GPU_TESTS`), the
 /// `gpu_log!` tests (`debug_log`, `DEBUG_LOG_TESTS`) and the generated-kernel tests (`debug_generated`, the last twelve of
-/// `DEBUG_GPU_TESTS`) of `gust-compute-wgpu`, one thread (the default-device tests of `debug_generated` need it), with the
+/// `DEBUG_GPU_TESTS`) and the staged-graph tests (`debug_graph`, the last four of `DEBUG_GPU_TESTS`) of
+/// `gust-compute-wgpu`, one thread (the default-device tests of `debug_generated` need it), with the
 /// output of passing tests shown (the report text is in it).
-pub(crate) const DEBUG_GPU_ARGS: [&str; 13] = [
+pub(crate) const DEBUG_GPU_ARGS: [&str; 15] = [
     "test",
     "--locked",
     "-p",
@@ -646,13 +647,15 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 13] = [
     "debug_log",
     "--test",
     "debug_generated",
+    "--test",
+    "debug_graph",
     "--",
     "--test-threads=1",
     "--show-output",
 ];
 /// The tests of `tests/debug_assert.rs`, then the twelve of `tests/debug_generated.rs` (m15.dbg1a, m15.dbg1b), each of which must
-/// pass under `GUST_DEBUG=1`.
-pub(crate) const DEBUG_GPU_TESTS: [&str; 64] = [
+/// pass under `GUST_DEBUG=1`. The last four are the tests of `tests/debug_graph.rs` (m15.dbg2c).
+pub(crate) const DEBUG_GPU_TESTS: [&str; 68] = [
     "a_failing_assert_reports_its_site_and_element",
     "a_passing_assert_reports_nothing",
     "the_cpu_twin_panics_on_a_failing_element_like_assert",
@@ -719,6 +722,11 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 64] = [
     "a_gpu_task_submit_reports_a_planted_fault_when_its_read_back_completes",
     "a_gpu_task_with_debug_off_has_no_debug_buffer_and_no_report",
     "a_gpu_task_on_the_default_device_reports_on_the_default_device",
+    // m15.dbg2c: staged graphs.
+    "a_graph_with_debug_run_and_run_indirect_nodes_reports_each_node_untimed_and_timed",
+    "a_graph_with_no_debug_node_under_the_switch_reports_nothing_and_takes_no_batch",
+    "a_dispatch_indirect_node_with_a_debug_kernel_reports_its_planted_fault",
+    "the_same_graphs_give_the_same_values_with_the_switch_unset",
 ];
 /// The tests of `tests/debug_log.rs` (m14.g4log), each of which must pass under `GUST_DEBUG=1` in the same call. The last
 /// three are step 2d's: the GPU against the CPU twin's log sink.

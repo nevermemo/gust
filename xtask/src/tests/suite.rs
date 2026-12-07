@@ -2872,20 +2872,30 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     assert_eq!(line, ci_call);
     assert_eq!(
         Step::DebugGpu.label(),
-        "GUST_DEBUG=1 cargo test --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated -- --test-threads=1 --show-output"
+        "GUST_DEBUG=1 cargo test --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_graph -- --test-threads=1 --show-output"
     );
     assert!(Suite::Gpu.steps().contains(&Step::DebugGpu));
     assert!(!Suite::Unit.steps().contains(&Step::DebugGpu));
     // The names are the test file's, every test of it.
     let source = include_str!("../../../crates/gust-wgpu/tests/debug_assert.rs");
     let generated = include_str!("../../../crates/gust-wgpu/tests/debug_generated.rs");
+    let graph = include_str!("../../../crates/gust-wgpu/tests/debug_graph.rs");
     for name in super::DEBUG_GPU_TESTS {
         let needle = format!("fn {name}(");
         assert!(
-            source.contains(&needle) || generated.contains(&needle),
+            source.contains(&needle) || generated.contains(&needle) || graph.contains(&needle),
             "{name}"
         );
     }
+    // The staged-graph tests (m15.dbg2c) are the last four names, in a file of their own, declared `test = false` too.
+    assert!(
+        manifest.contains(
+            "[[test]]\nname = \"debug_graph\"\npath = \"tests/debug_graph.rs\"\ntest = false\n"
+        ),
+        "crates/gust-wgpu/Cargo.toml must declare debug_graph with test = false"
+    );
+    assert!(!GPU_SUITE_CALL.contains(&"debug_graph"));
+    assert!(!ALGO_GPU_CALL.contains(&"debug_graph"));
     // The generated-kernel tests (m15.dbg1a, m15.dbg1b) are the last eleven names, in the file of their own, declared
     // `test = false` the same way.
     assert!(
@@ -2897,7 +2907,9 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     assert!(!GPU_SUITE_CALL.contains(&"debug_generated"));
     assert!(!ALGO_GPU_CALL.contains(&"debug_generated"));
     assert_eq!(
-        source.matches("#[test]").count() + generated.matches("#[test]").count(),
+        source.matches("#[test]").count()
+            + generated.matches("#[test]").count()
+            + graph.matches("#[test]").count(),
         super::DEBUG_GPU_TESTS.len()
     );
     // The same for the log tests (m14.g4log): the second file of the one call, declared `test = false` the same way.

@@ -1,7 +1,10 @@
 //! The graph executor of a [`HeadlessDevice`]: validate a [`StagedGraph`], encode its nodes as one submission, wait
 //! for the readbacks and report what moved, with the pass timestamps of the timed form.
 
-use std::{sync::mpsc, time::Instant};
+use std::{
+    sync::{Arc, mpsc},
+    time::Instant,
+};
 
 use gust::TypeLayout;
 
@@ -9,8 +12,9 @@ use super::{
     GraphOutput, GraphReport, NodeId, NodeKind, StagedGraph, TransferDirection, TransferRecord,
 };
 use crate::{
-    BufferDispatch, Error, HeadlessDevice, PassTimestamps, TIMESTAMP_RESULT_BYTES,
+    BindGroupSlot, BufferDispatch, Error, HeadlessDevice, PassTimestamps, TIMESTAMP_RESULT_BYTES,
     completion::blocking::recv_mapping,
+    debug::{DebugSet, DetachedDebug},
     encode::{encode_indirect_pass, encode_readback_copy, encode_upload},
     pool::Lease,
 };
@@ -30,6 +34,26 @@ fn stamp_slots(pass: usize, total: usize) -> (Option<u32>, Option<u32>) {
     ((pass == 0).then_some(0), (pass + 1 == total).then_some(1))
 }
 
+/// The dispatch a dispatch node runs with, and the bind group slot it uses (m15.dbg2c). `full` holds, in dispatch-node
+/// order, every dispatch of the graph with the debug buffer appended to the bindings of the debug kernels, or is empty
+/// when the graph has none (the node then runs as it always did, with its own kept slot). A debug node gets
+/// `throwaway` instead of its kept slot, because its lease is new on every execution, so a group kept from the last one
+/// would bind a buffer that is no longer the node's. `ordinal` counts the dispatch nodes seen.
+fn node_launch<'b, 'g>(
+    full: &'b [BufferDispatch<'g>],
+    ordinal: &mut usize,
+    dispatch: &'b BufferDispatch<'g>,
+    kept: &'b BindGroupSlot,
+    throwaway: &'b BindGroupSlot,
+) -> (&'b BufferDispatch<'g>, &'b BindGroupSlot) {
+    let at = *ordinal;
+    *ordinal += 1;
+    match full.get(at) {
+        Some(extended) if dispatch.kernel.debug.is_some() => (extended, throwaway),
+        _ => (dispatch, kept),
+    }
+}
+
 impl HeadlessDevice {
     /// Validate, encode, and run a graph, waiting for its readbacks.
     ///
@@ -42,6 +66,19 @@ impl HeadlessDevice {
     /// The staging buffers of the graph's read-backs come from the device's buffer pool, uncleared, and count in its
     /// stats and byte cap; one whose size class is above `STAGING_POOL_CEILING_BYTES` (64 MiB) is a fresh buffer,
     /// dropped after use. Each upload uses a fresh staging buffer.
+    ///
+    /// # Kernels built with `GUST_DEBUG=1`
+    ///
+    /// A node whose kernel has a `gpu_assert!` or automatic checks (`KernelDescriptor::debug`) is supported, in `run`,
+    /// `dispatch`, `run_indirect` and `dispatch_indirect` nodes, and in [`execute_graph_timed`](Self::execute_graph_timed)
+    /// (m15.dbg2c). Give the node its bindings **without** the hidden debug buffer, as for every other path. Each
+    /// execution leases a pooled buffer for every debug node, binds it as the hidden last parameter in a bind group of
+    /// its own (a debug node keeps no bind group from one execution to the next), records one copy of each buffer after
+    /// the last node, and, after the wait the graph already makes, reads and decodes them. The reports are kept on the
+    /// device ([`take_debug_launches`](Self::take_debug_launches)): one execution is one batch, `dispatch` is the
+    /// position of the node among the dispatch nodes of the graph (counting the ones with no debug kernel). A graph with no debug node does none of this. The
+    /// cost is one mapping per execution and a bind group per debug node. A timed graph's `gpu_elapsed` covers the
+    /// instrumented passes. In a wasm32 build the graph does not exist.
     pub fn execute_graph(&self, graph: &StagedGraph<'_>) -> Result<GraphOutput, Error> {
         self.execute_graph_inner(graph, false)
     }
@@ -119,7 +156,25 @@ impl HeadlessDevice {
         timed: bool,
     ) -> Result<GraphOutput, Error> {
         let started = Instant::now();
-        graph.validate(self)?;
+        // A graph with a debug kernel (m15.dbg2c) leases one debug buffer per debug node and validates those nodes with
+        // it appended; a graph with none skips all of this and is validated and run as it always was.
+        let has_debug = graph.has_debug_kernel();
+        let dispatches = if has_debug {
+            graph.dispatch_nodes()
+        } else {
+            Vec::new()
+        };
+        let debug_set = if has_debug {
+            Some(Arc::new(self.lease_debug_set(&dispatches, false)?))
+        } else {
+            None
+        };
+        let extended = debug_set
+            .as_deref()
+            .map(|set| set.extended_bindings(&dispatches))
+            .unwrap_or_default();
+        let full = DebugSet::extended_dispatches(&dispatches, &extended);
+        graph.validate(self, &full)?;
         self.check_not_lost()?;
 
         // A timed run on an adapter with timestamp queries stamps the first and last pass. They are not known while
@@ -131,15 +186,32 @@ impl HeadlessDevice {
         let mut total_passes = 0_usize;
         if stamp {
             let mut all = Vec::with_capacity(graph.nodes.len());
+            let mut ordinal = 0_usize;
             for node in &graph.nodes {
+                // A debug node gets a bind group slot of its own for this one execution, never its kept one.
+                let throwaway = BindGroupSlot::default();
                 let list = match &node.kind {
                     NodeKind::Dispatch(dispatch) => {
-                        self.prepare_node(dispatch, &node.bind_group)?
+                        let (dispatch, slot) = node_launch(
+                            &full,
+                            &mut ordinal,
+                            dispatch,
+                            &node.bind_group,
+                            &throwaway,
+                        );
+                        self.prepare_node(dispatch, slot)?
                     }
                     NodeKind::DispatchIndirect { dispatch, .. } => {
+                        let (dispatch, slot) = node_launch(
+                            &full,
+                            &mut ordinal,
+                            dispatch,
+                            &node.bind_group,
+                            &throwaway,
+                        );
                         let placeholder =
                             BufferDispatch::new(dispatch.kernel, 1, dispatch.bindings);
-                        self.prepare_indirect(&placeholder, &node.bind_group)?
+                        self.prepare_indirect(&placeholder, slot)?
                     }
                     _ => Vec::new(),
                 };
@@ -180,8 +252,10 @@ impl HeadlessDevice {
         let mut dispatches = 0;
         let mut indirect_dispatches = 0;
         let mut workgroups = 0_u64;
+        let mut ordinal = 0_usize;
 
         for (index, node) in graph.nodes.iter().enumerate() {
+            let throwaway = BindGroupSlot::default();
             match &node.kind {
                 NodeKind::Upload { target, bytes, .. } => {
                     staging_uploads.extend(encode_upload(
@@ -198,9 +272,11 @@ impl HeadlessDevice {
                     });
                 }
                 NodeKind::Dispatch(dispatch) => {
+                    let (dispatch, slot) =
+                        node_launch(&full, &mut ordinal, dispatch, &node.bind_group, &throwaway);
                     let list = match pre_prepared.as_mut() {
                         Some(all) => std::mem::take(&mut all[index]),
-                        None => self.prepare_node(dispatch, &node.bind_group)?,
+                        None => self.prepare_node(dispatch, slot)?,
                     };
                     for prepared in list {
                         prepared.encode(
@@ -215,13 +291,15 @@ impl HeadlessDevice {
                     }
                 }
                 NodeKind::DispatchIndirect { dispatch, args } => {
+                    let (dispatch, slot) =
+                        node_launch(&full, &mut ordinal, dispatch, &node.bind_group, &throwaway);
                     // Validation already fixed every binding length; the count is
                     // irrelevant to pipeline and bind-group preparation, and the workgroup count limit
                     // does not apply to it.
                     let placeholder = BufferDispatch::new(dispatch.kernel, 1, dispatch.bindings);
                     let list = match pre_prepared.as_mut() {
                         Some(all) => std::mem::take(&mut all[index]),
-                        None => self.prepare_indirect(&placeholder, &node.bind_group)?,
+                        None => self.prepare_indirect(&placeholder, slot)?,
                     };
                     for prepared in list {
                         encode_indirect_pass(
@@ -260,6 +338,14 @@ impl HeadlessDevice {
             }
         }
 
+        // The copies of the debug buffers come after the last node, so they see every pass. The frame takes the batch
+        // number of the execution; an error above this line drops the lease set without one.
+        let mut debug_frame = debug_set
+            .as_ref()
+            .map(|set| self.detached_debug_frame(Arc::clone(set)));
+        if let Some(frame) = debug_frame.as_mut() {
+            frame.record_copies(self, &mut encoder);
+        }
         if let (Some(profiler), 1..) = (&profiler, total_passes) {
             encoder.resolve_query_set(&profiler.query_set, 0..2, &profiler.resolve_buffer, 0);
             encoder.copy_buffer_to_buffer(
@@ -271,6 +357,7 @@ impl HeadlessDevice {
             );
         }
         let submission = self.submit_counted([encoder.finish()]);
+        let debug_frame = debug_frame.map(DetachedDebug::handed_over);
         // A staging buffer with a mapping requested never goes back to the pool unless it is recycled after the read.
         let receivers: Vec<_> = pending
             .iter_mut()
@@ -316,6 +403,11 @@ impl HeadlessDevice {
                 _ => Vec::new(),
             };
             readbacks.push((readback.node, readback.layout, bytes));
+        }
+
+        // The execution's own wait is over, so the debug buffers are read and decoded without another one.
+        if let Some(frame) = debug_frame {
+            frame.collect_blocking(self)?;
         }
 
         let upload_bytes = transfers

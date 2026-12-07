@@ -85,3 +85,11 @@ test = false
 name = "debug_generated"
 path = "tests/debug_generated.rs"
 test = false
+
+# The staged-graph debug tests (m15.dbg2c, D240): debug kernels in `run`, `run_indirect` and `dispatch_indirect` nodes. The same
+# rules as `debug_assert` above, in the same step (`--test debug_graph`); a step of its own runs the file with the
+# switch unset.
+[[test]]
+name = "debug_graph"
+path = "tests/debug_graph.rs"
+test = false

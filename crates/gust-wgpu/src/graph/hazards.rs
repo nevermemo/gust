@@ -222,8 +222,18 @@ impl<'a> StagedGraph<'a> {
     ///
     /// The hazard part is amortized linear in the number of accesses (a per-buffer history, see [`Touches`]);
     /// reachability is a bitset per node, so the whole check is not linear in the node count.
-    pub(super) fn validate(&self, device: &HeadlessDevice) -> Result<(), Error> {
+    ///
+    /// `full` is empty for a graph with no debug kernel. Otherwise it holds, in dispatch-node order, every dispatch of
+    /// the graph with the hidden debug buffer appended to the bindings of the debug kernels (m15.dbg2c): those nodes
+    /// are validated with it counted, so a debug kernel's one extra parameter is not a binding-count error. The
+    /// hazard check still looks at the node's own bindings; the hidden buffer is the node's alone.
+    pub(super) fn validate(
+        &self,
+        device: &HeadlessDevice,
+        full: &[BufferDispatch<'_>],
+    ) -> Result<(), Error> {
         let device_id = device.id;
+        let mut ordinal = 0_usize;
         let mut ancestors: Vec<NodeSet> = Vec::with_capacity(self.nodes.len());
         // wgpu compares and hashes a buffer or texture by its id, which never changes, whatever its interior state.
         #[allow(clippy::mutable_key_type)]
@@ -258,6 +268,8 @@ impl<'a> StagedGraph<'a> {
                     }
                 }
                 NodeKind::Dispatch(dispatch) => {
+                    let dispatch = full.get(ordinal).unwrap_or(dispatch);
+                    ordinal += 1;
                     // A `pixel` node over an extent is the shape's own refusal, before any binding is looked at.
                     render::check_pixel_extent(dispatch.kernel, dispatch.extent())?;
                     let resources = crate::validate_persistent_dispatch(
@@ -274,6 +286,8 @@ impl<'a> StagedGraph<'a> {
                     )?;
                 }
                 NodeKind::DispatchIndirect { dispatch, args } => {
+                    let dispatch = full.get(ordinal).unwrap_or(dispatch);
+                    ordinal += 1;
                     // A `pixel` kernel has no indirect form: this wins over every binding error below.
                     render::refuse_indirect(dispatch.kernel)?;
                     if args.device_id != device_id {

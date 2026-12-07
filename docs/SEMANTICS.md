@@ -2496,8 +2496,8 @@ report that held a fault or log lines prints one line to stderr (provisional). A
 and `execute_graph_timed`: validation counts the hidden buffer, each execution leases one buffer per debug node and
 binds it in a bind group of its own (a debug node keeps no bind group from one execution to the next), the copies are
 recorded after the last node, and the reports are read after the wait the graph already makes, with one mapping per
-execution. One execution is one batch, and a report's `dispatch` is the position of its node among the dispatch nodes of
-the graph, counting the ones with no debug kernel. A graph with no debug kernel branches before any of this and runs as
+execution; a timed graph's `host_elapsed` includes that read. One execution is one batch, and a report's `dispatch` is the
+position of its node among the dispatch nodes of the graph, counting the ones with no debug kernel. A graph with no debug kernel branches before any of this and runs as
 it did. Still refused with `Error::DebugPath`: a frame stage is inferred to refuse it (not tested for fused stages). A
 wasm32 build keeps `Error::DebugUnsupported`.
 

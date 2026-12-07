@@ -2855,7 +2855,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     }
     assert_eq!(
         named.join(" "),
-        "clippy --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture -- -D warnings"
+        "clippy --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph -- -D warnings"
     );
     // CI runs the same call on its own line: it must stay equal to the constant.
     let ci = include_str!("../../../.github/workflows/ci.yml").replace("\r\n", "\n");
@@ -2891,8 +2891,8 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
             "{name}"
         );
     }
-    // The capture tests (m15.capdbg) are the eleven names before the graph's, in the file of their own, declared `test = false` the
-    // same way; their switch-unset branches run only by hand.
+    // The capture tests (m15.capdbg) are the eleven names before the graph's, in the file of their own, declared
+    // `test = false` the same way; their switch-unset branches run only by hand.
     assert!(
         manifest.contains(
             "[[test]]\nname = \"debug_capture\"\npath = \"tests/debug_capture.rs\"\ntest = false\n"
@@ -2901,7 +2901,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     );
     assert!(!GPU_SUITE_CALL.contains(&"debug_capture"));
     assert!(!ALGO_GPU_CALL.contains(&"debug_capture"));
-    // The staged-graph tests (m15.dbg2c) are the last four names, in a file of their own, declared `test = false` too.
+    // The staged-graph tests (m15.dbg2c) are the last five names, in a file of their own, declared `test = false` too.
     assert!(
         manifest.contains(
             "[[test]]\nname = \"debug_graph\"\npath = \"tests/debug_graph.rs\"\ntest = false\n"
@@ -2910,7 +2910,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     );
     assert!(!GPU_SUITE_CALL.contains(&"debug_graph"));
     assert!(!ALGO_GPU_CALL.contains(&"debug_graph"));
-    // The generated-kernel tests (m15.dbg1a, m15.dbg1b) are the twelve names before them, in the file of their own, declared
+    // The generated-kernel tests (m15.dbg1a, m15.dbg1b) are the twelve names before the capture ones, in the file of their own, declared
     // `test = false` the same way.
     assert!(
         manifest.contains(

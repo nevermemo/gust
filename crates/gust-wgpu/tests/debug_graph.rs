@@ -13,7 +13,10 @@
 mod common;
 
 use gust::Independent;
-use gust_wgpu::{DebugLaunch, GpuBuffer, GpuBufferAccess, HeadlessDevice, StagedGraph};
+use gust_wgpu::{
+    BufferBinding, BufferDispatch, DebugLaunch, Error, GpuBuffer, GpuBufferAccess, HeadlessDevice,
+    StagedGraph,
+};
 
 #[gust::gpu_module]
 mod kernels {
@@ -198,9 +201,34 @@ fn a_graph_with_debug_run_and_run_indirect_nodes_reports_each_node_untimed_and_t
     graph.run(&call_third);
     let read = graph.read(&third);
 
+    // Between two executions a read-back batch holds a debug lease (the same size class), unread, so the pool cannot
+    // hand the next execution the buffer the last one used. A bind group kept from the last execution would then bind
+    // a buffer that holds no lease of this one, and the planted faults would not be reported (the stale-group check).
+    // The held batch takes a batch number of its own, so execution `n` is batch `2n`.
+    let held_input = words(&device, "held input", &values);
+    let held_out = zeros(&device, "held out");
+    let held_bindings = [
+        BufferBinding::read_only(&held_input),
+        BufferBinding::read_write(&held_out),
+    ];
+    let held_batch = [BufferDispatch::new(
+        &kernels::below_hundred::DESCRIPTOR,
+        COUNT,
+        &held_bindings,
+    )];
+
     let before = device.buffer_pool_stats();
+    let mut held = None;
     for (execution, timed) in [false, true, false, true].into_iter().enumerate() {
+        if execution > 0 {
+            held = Some(
+                device
+                    .submit_batch_read(&held_batch, &[], &held_out)
+                    .unwrap(),
+            );
+        }
         let output = execute(&device, &graph, timed);
+        drop(held.take());
         assert_eq!(
             output.readback::<u32>(read).unwrap(),
             expected_values(),
@@ -220,7 +248,7 @@ fn a_graph_with_debug_run_and_run_indirect_nodes_reports_each_node_untimed_and_t
         for launch in &launches {
             eprintln!("debug_graph execution {execution}: {launch}");
         }
-        let batch = execution as u64;
+        let batch = 2 * execution as u64;
         check_launch(
             &launches[0],
             (batch, 0),
@@ -288,6 +316,64 @@ fn a_graph_with_no_debug_node_under_the_switch_reports_nothing_and_takes_no_batc
     }
 }
 
+/// A debug graph that validation refuses gives its leases back and takes no batch number: the pool's outstanding and
+/// retired counts are as before, nothing is reported, and the next good debug graph is batch 0.
+#[test]
+fn a_debug_graph_refused_by_validation_returns_its_leases_and_takes_no_batch() {
+    let device = common::device();
+    let values = input_values();
+    let input = words(&device, "refused input", &values);
+    let (first, second) = (
+        zeros(&device, "refused first"),
+        zeros(&device, "refused second"),
+    );
+    let call_first = kernels::below_hundred::call(COUNT, &input, &first);
+    let call_second = kernels::below_hundred::call(COUNT, &first, &second);
+    // The second node reads what the first writes, with no edge between them: a missing dependency.
+    let mut refused = StagedGraph::new();
+    refused.dispatch((&call_first).into(), &[]);
+    refused.dispatch((&call_second).into(), &[]);
+
+    let before = device.buffer_pool_stats();
+    for timed in [false, true] {
+        let error = if timed {
+            device.execute_graph_timed(&refused).err()
+        } else {
+            device.execute_graph(&refused).err()
+        };
+        assert!(
+            matches!(
+                error,
+                Some(Error::GraphMissingDependency {
+                    node: 1,
+                    producer: 0
+                })
+            ),
+            "{error:?}"
+        );
+    }
+    let after = device.buffer_pool_stats();
+    assert_eq!(after.outstanding, before.outstanding, "{after:?}");
+    assert_eq!(after.retired, before.retired, "{after:?}");
+    assert!(device.take_debug_launches().is_empty());
+    assert_eq!(device.debug_reports_dropped(), 0);
+
+    // The refusals took no batch number: a good debug graph is batch 0.
+    let (good_in, good_out) = (zeros(&device, "good in"), zeros(&device, "good out"));
+    let call = kernels::below_hundred::call(COUNT, &good_in, &good_out);
+    let mut good = StagedGraph::new();
+    good.write(&good_in, &values);
+    good.run(&call);
+    device.execute_graph(&good).unwrap();
+    let launches = device.take_debug_launches();
+    if debug_build() {
+        assert_eq!(launches.len(), 1, "{launches:?}");
+        assert_eq!((launches[0].batch, launches[0].dispatch), (0, 0));
+    } else {
+        assert!(launches.is_empty());
+    }
+}
+
 /// An explicit `dispatch_indirect` node with a debug kernel reports its planted fault, once per execution, with the
 /// values right.
 #[test]
@@ -325,10 +411,11 @@ fn a_dispatch_indirect_node_with_a_debug_kernel_reports_its_planted_fault() {
     }
 }
 
-/// With the switch unset the same graphs give the same values as on main, and the kernels carry no debug facts and no
-/// report is made. (Run in a step of its own, without `GUST_DEBUG`; under the switch the values are the same.)
+/// The same graphs give the same values with the switch unset as on main, and under the switch too: the kernels carry no
+/// debug facts and no report is made without it. `Step::DebugGpu` runs this test only with the switch on; the run without
+/// it is the lane's own step (`d2c_graph_switch_unset`), and the plain Gpu suite's graph tests cover the unset behaviour.
 #[test]
-fn the_same_graphs_give_the_same_values_with_the_switch_unset() {
+fn the_same_graphs_give_the_same_values_with_or_without_the_switch() {
     let device = common::device();
     let values = input_values();
     if !debug_build() {

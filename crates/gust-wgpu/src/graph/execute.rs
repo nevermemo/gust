@@ -70,15 +70,17 @@ impl HeadlessDevice {
     /// # Kernels built with `GUST_DEBUG=1`
     ///
     /// A node whose kernel has a `gpu_assert!` or automatic checks (`KernelDescriptor::debug`) is supported, in `run`,
-    /// `dispatch`, `run_indirect` and `dispatch_indirect` nodes, and in [`execute_graph_timed`](Self::execute_graph_timed)
-    /// (m15.dbg2c). Give the node its bindings **without** the hidden debug buffer, as for every other path. Each
-    /// execution leases a pooled buffer for every debug node, binds it as the hidden last parameter in a bind group of
-    /// its own (a debug node keeps no bind group from one execution to the next), records one copy of each buffer after
-    /// the last node, and, after the wait the graph already makes, reads and decodes them. The reports are kept on the
-    /// device ([`take_debug_launches`](Self::take_debug_launches)): one execution is one batch, `dispatch` is the
-    /// position of the node among the dispatch nodes of the graph (counting the ones with no debug kernel). A graph with no debug node does none of this. The
-    /// cost is one mapping per execution and a bind group per debug node. A timed graph's `gpu_elapsed` covers the
-    /// instrumented passes. In a wasm32 build the graph does not exist.
+    /// `dispatch`, `run_indirect` and `dispatch_indirect` nodes, and in
+    /// [`execute_graph_timed`](Self::execute_graph_timed) (m15.dbg2c). Give the node its bindings **without** the
+    /// hidden debug buffer, as for every other path. Each execution leases a pooled buffer for every debug node, binds
+    /// it as the hidden last parameter in a bind group of its own (a debug node keeps no bind group from one execution
+    /// to the next), records one copy of each buffer after the last node, and, after the wait the graph already makes,
+    /// reads and decodes them. The reports are kept on the device
+    /// ([`take_debug_launches`](Self::take_debug_launches)): one execution is one batch, and `dispatch` is the position
+    /// of the node among the dispatch nodes of the graph (counting the ones with no debug kernel). A graph with no
+    /// debug node does none of this. The cost is one mapping per execution and a bind group per debug node. A timed
+    /// graph's `gpu_elapsed` covers the instrumented passes, and its `host_elapsed` includes the debug read. In a wasm32
+    /// build the graph does not exist.
     pub fn execute_graph(&self, graph: &StagedGraph<'_>) -> Result<GraphOutput, Error> {
         self.execute_graph_inner(graph, false)
     }
@@ -159,21 +161,21 @@ impl HeadlessDevice {
         // A graph with a debug kernel (m15.dbg2c) leases one debug buffer per debug node and validates those nodes with
         // it appended; a graph with none skips all of this and is validated and run as it always was.
         let has_debug = graph.has_debug_kernel();
-        let dispatches = if has_debug {
+        let dispatch_nodes = if has_debug {
             graph.dispatch_nodes()
         } else {
             Vec::new()
         };
         let debug_set = if has_debug {
-            Some(Arc::new(self.lease_debug_set(&dispatches, false)?))
+            Some(Arc::new(self.lease_debug_set(&dispatch_nodes, false)?))
         } else {
             None
         };
         let extended = debug_set
             .as_deref()
-            .map(|set| set.extended_bindings(&dispatches))
+            .map(|set| set.extended_bindings(&dispatch_nodes))
             .unwrap_or_default();
-        let full = DebugSet::extended_dispatches(&dispatches, &extended);
+        let full = DebugSet::extended_dispatches(&dispatch_nodes, &extended);
         graph.validate(self, &full)?;
         self.check_not_lost()?;
 
@@ -405,7 +407,8 @@ impl HeadlessDevice {
             readbacks.push((readback.node, readback.layout, bytes));
         }
 
-        // The execution's own wait is over, so the debug buffers are read and decoded without another one.
+        // The execution's own wait is over, so the debug buffers are read and decoded after it; the mapping of the debug
+        // staging buffer is one more poll.
         if let Some(frame) = debug_frame {
             frame.collect_blocking(self)?;
         }

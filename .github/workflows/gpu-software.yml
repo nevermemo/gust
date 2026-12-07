@@ -364,6 +364,8 @@ jobs:
         env:
           BENCH_TARGET: ${{ runner.temp }}/bench-target
         run: |
+          # The toolchain is installed with `--profile minimal` (no rustfmt, no clippy); only this step needs both.
+          rustup component add --toolchain "$RUSTUP_TOOLCHAIN" rustfmt clippy
           CARGO_TARGET_DIR="$BENCH_TARGET" cargo --locked xtask check-bench --functional --quick
           cargo fmt --manifest-path bench/Cargo.toml -p budget-kit -- --check
           CARGO_TARGET_DIR="$BENCH_TARGET" GUST_PROFILE=dev cargo clippy --locked --manifest-path bench/Cargo.toml -p budget-kit -- -D warnings

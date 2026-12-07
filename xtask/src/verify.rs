@@ -1022,11 +1022,12 @@ pub(crate) const RELEASE_LEDGER_TESTS: [&str; 6] = [
     "a_kernel_without_storage_parameters_runs_on_the_twin",
 ];
 
-/// The clippy call for `crates/gust-wgpu/tests/debug_assert.rs`, `debug_log.rs` and `debug_generated.rs`. Each file is
+/// The clippy call for `crates/gust-wgpu/tests/debug_assert.rs`, `debug_log.rs`, `debug_generated.rs` and
+/// `debug_capture.rs`. Each file is
 /// declared `test = false` in the crate's manifest (so the plain Gpu step never builds it with the switch off, m14.g3a1),
 /// and `--all-targets` selects only targets with `test = true`; this call names them, so the workspace clippy call
 /// before it does not leave them unlinted.
-pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 13] = [
+pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 15] = [
     "clippy",
     "--locked",
     "-p",
@@ -1037,6 +1038,8 @@ pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 13] = [
     "debug_log",
     "--test",
     "debug_generated",
+    "--test",
+    "debug_capture",
     "--",
     "-D",
     "warnings",

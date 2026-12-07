@@ -531,3 +531,12 @@ fn the_generated_host_text_names_the_std140_rule_and_the_uniform_binding_of_a_un
         "{source}"
     );
 }
+
+#[test]
+fn the_hidden_debug_parameter_name_matches_the_one_the_macro_emits() {
+    // `HIDDEN_DEBUG_PARAMETER` copies `gust`'s private name; the capture check drops the hidden parameter by it.
+    assert_eq!(
+        HIDDEN_DEBUG_PARAMETER,
+        KernelDescriptor::__gust_debug_parameter(0).name
+    );
+}

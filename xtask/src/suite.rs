@@ -632,10 +632,11 @@ pub(crate) const DIFFTEST_UNIT_STEPS: [Step; 3] = [DIFFTEST_CLIPPY, DIFFTEST_TES
 /// The Gpu tier's differential batch: all eight seeds on the first adapter, and the `short_circuit` GPU test.
 const DIFFTEST_GPU: Step = Step::CheckDifftest(&[]);
 /// The `cargo test` call of [`Step::DebugGpu`]: the `gpu_assert!` tests (`debug_assert`, `DEBUG_GPU_TESTS`), the
-/// `gpu_log!` tests (`debug_log`, `DEBUG_LOG_TESTS`) and the generated-kernel tests (`debug_generated`, the last twelve of
-/// `DEBUG_GPU_TESTS`) of `gust-compute-wgpu`, one thread (the default-device tests of `debug_generated` need it), with the
-/// output of passing tests shown (the report text is in it).
-pub(crate) const DEBUG_GPU_ARGS: [&str; 13] = [
+/// `gpu_log!` tests (`debug_log`, `DEBUG_LOG_TESTS`), the generated-kernel tests (`debug_generated`, twelve of
+/// `DEBUG_GPU_TESTS`) and the capture tests (`debug_capture`, the last eleven of it) of `gust-compute-wgpu`, one
+/// thread (the default-device tests of `debug_generated` need it), with the output of passing tests shown (the report
+/// text is in it).
+pub(crate) const DEBUG_GPU_ARGS: [&str; 15] = [
     "test",
     "--locked",
     "-p",
@@ -646,13 +647,15 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 13] = [
     "debug_log",
     "--test",
     "debug_generated",
+    "--test",
+    "debug_capture",
     "--",
     "--test-threads=1",
     "--show-output",
 ];
-/// The tests of `tests/debug_assert.rs`, then the twelve of `tests/debug_generated.rs` (m15.dbg1a, m15.dbg1b), each of which must
-/// pass under `GUST_DEBUG=1`.
-pub(crate) const DEBUG_GPU_TESTS: [&str; 64] = [
+/// The tests of `tests/debug_assert.rs`, then the twelve of `tests/debug_generated.rs` (m15.dbg1a, m15.dbg1b), then
+/// the eleven of `tests/debug_capture.rs` (m15.capdbg), each of which must pass under `GUST_DEBUG=1`.
+pub(crate) const DEBUG_GPU_TESTS: [&str; 75] = [
     "a_failing_assert_reports_its_site_and_element",
     "a_passing_assert_reports_nothing",
     "the_cpu_twin_panics_on_a_failing_element_like_assert",
@@ -719,6 +722,18 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 64] = [
     "a_gpu_task_submit_reports_a_planted_fault_when_its_read_back_completes",
     "a_gpu_task_with_debug_off_has_no_debug_buffer_and_no_report",
     "a_gpu_task_on_the_default_device_reports_on_the_default_device",
+    // m15.capdbg: `capture` of a debug kernel's call, in `tests/debug_capture.rs`.
+    "the_switch_decides_whether_the_kernels_are_debug_kernels",
+    "capture_of_a_checked_kernel_succeeds_and_run_element_gives_the_right_values",
+    "run_element_of_a_faulting_element_unwinds_like_the_twin_and_the_next_replay_is_clean",
+    "a_fault_the_gpu_reported_is_replayed_without_a_report_of_the_replay",
+    "capture_and_run_element_work_on_a_gpu_log_kernel_and_open_no_log_scope",
+    "a_wrong_kind_gives_the_error_the_batch_gives",
+    "a_wrong_length_gives_the_error_the_batch_gives",
+    "a_wrong_access_gives_the_error_the_batch_gives",
+    "a_buffer_from_another_device_gives_the_error_the_batch_gives",
+    "a_count_off_by_more_than_the_hidden_binding_is_a_binding_count_error",
+    "a_refused_capture_leaves_no_lease_and_no_report",
 ];
 /// The tests of `tests/debug_log.rs` (m14.g4log), each of which must pass under `GUST_DEBUG=1` in the same call. The last
 /// three are step 2d's: the GPU against the CPU twin's log sink.

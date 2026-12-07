@@ -85,3 +85,10 @@ test = false
 name = "debug_generated"
 path = "tests/debug_generated.rs"
 test = false
+
+# The capture-of-a-debug-kernel tests (m15.capdbg, D240): the same rules as `debug_assert` above, in the same step
+# (`--test debug_capture`) and the same clippy call (`DEBUG_ASSERT_CLIPPY`). The switch-unset branches run only by hand (the slice's builder ran them once).
+[[test]]
+name = "debug_capture"
+path = "tests/debug_capture.rs"
+test = false

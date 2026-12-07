@@ -1791,7 +1791,7 @@ pub(crate) struct GpuSuitePin {
 ///
 /// Step 1a of m15.dbgfin: the pins stay 826 over 85. The step adds eight tests in a new file, `tests/debug_generated.rs`
 /// (`par_for!` and `#[gpu_fn]` kernels under `GUST_DEBUG=1`); it is `test = false` like `debug_assert`, counts in no plain
-/// run, and `DEBUG_GPU_TESTS` names its eight (49 names in all).
+/// run, and `DEBUG_GPU_TESTS` names its eight (after step 2a's 52: 60 names in all).
 ///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature

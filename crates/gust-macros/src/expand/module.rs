@@ -46,6 +46,9 @@ pub(super) struct DebugFacts {
     /// the strict profile): the generator's spelling for a generated kernel, `#[kernel(debug = "off")]` for a written
     /// one (m15.dbg1a, D240). The kernel's `gpu_assert!` and `gpu_log!` stay checked either way.
     pub(super) opt_out: Option<String>,
+    /// Whether the kernel's own `require_artifact(false)` is emitted (the selected body, not routed to the CPU, no
+    /// artifact found): only then does the debug kernel emit its second strict-profile check (proxy Q15).
+    pub(super) strict_check: bool,
 }
 
 /// The split variant of a body: the kernel's Slang with the hidden launch-base uniform (m11.g4a).
@@ -541,6 +544,12 @@ fn expand_kernels(
         if lookup == Lookup::Present && manifest_span.is_none() {
             manifest_span = Some(original_name.span());
         }
+        // The second compile-time check of a debug kernel in a strict profile (m15.dbg1a, proxy Q15) is emitted only
+        // where the kernel's own `require_artifact(false)` is: the body is the selected one, the kernel is not routed to
+        // the CPU, and its lookup found no artifact. So it fails only where `require_artifact` already fails.
+        // A half artifact pair (`Lookup::Incomplete`) gets the artifact error and no opt-out text on purpose: that build
+        // already fails, and Q15 forbids this check from failing anywhere else. Do not widen the condition.
+        let strict_check = is_selected && !routed_cpu && lookup == Lookup::Absent;
         let export_error = match &record_directory {
             Ok(None) => TokenStream::new(),
             Ok(Some(directory)) => {
@@ -700,6 +709,7 @@ fn expand_kernels(
                     sites: debug_sites,
                     log_sites: debug_log_sites,
                     opt_out,
+                    strict_check,
                 }
             }),
             typecheck: typecheck_name.clone(),
@@ -945,6 +955,7 @@ fn expand_kernels(
                 sites: debug_sites,
                 log_sites,
                 opt_out,
+                strict_check,
             }) => {
                 // The log sites are a table of their own, in a second constant, only for a kernel that has some: a
                 // kernel without a `gpu_log!` expands to the tokens it always did (m14.g4log).
@@ -961,6 +972,16 @@ fn expand_kernels(
                     "a debug kernel (built with GUST_DEBUG=1) has no precompiled artifact, so a strict profile (GUST_PROFILE \
                      native or web) cannot build it: {way_out}build with GUST_PROFILE=dev, or unset GUST_DEBUG"
                 );
+                let strict_assert = if *strict_check {
+                    quote! {
+                        const _: () = ::core::assert!(
+                            !::gust::profile::STRICT,
+                            #strict_text
+                        );
+                    }
+                } else {
+                    TokenStream::new()
+                };
                 let log_entries = log_sites.iter().enumerate().map(|(id, site)| {
                     let id = id as u32;
                     let (line, column, format) = (site.line, site.column, &site.format);
@@ -1015,10 +1036,7 @@ fn expand_kernels(
                             ::core::cfg!(debug_assertions),
                             #debug_assertions_text
                         );
-                        const _: () = ::core::assert!(
-                            !::gust::profile::STRICT,
-                            #strict_text
-                        );
+                        #strict_assert
                     },
                     quote! {
                         &[

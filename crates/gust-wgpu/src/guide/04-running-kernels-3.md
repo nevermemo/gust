@@ -99,13 +99,13 @@ for report in gust_wgpu::default_device()?.take_debug_reports() {
 }
 ```
 
-A loop that must not be checked says `debug = "off";` in front of it (`par_for!(debug = "off"; i in 0..n, ..)`), and a map
-function says `#[gpu_fn(debug = "off")]`. `gpu_task!` and `gpu_batch!` kernels still carry `debug = "off"` under the
-switch for now (the clause parses on every such kernel and does nothing yet). Under the switch a debug `par_for!` or `#[gpu_fn]` kernel
-has these loud downsides, each with a text that names the way out: a release-profile build fails to compile (it needs
-debug assertions); a `par_for!` with eight or more storage buffers is GUST-E0762; export mode is GUST-E0763; a wasm32 build
-refuses the kernel at run time (`Error::DebugUnsupported`); and a precompiled or strict-profile build fails to compile,
-because a debug kernel has no precompiled artifact.
+A loop that must not be checked says `debug = "off";` in front of it (`par_for!(debug = "off"; i in 0..n, ..)`), and a
+map function says `#[gpu_fn(debug = "off")]`. `gpu_task!` and `gpu_batch!` kernels still carry `debug = "off"` under the
+switch for now (the clause parses on every such kernel and does nothing yet). Under the switch a debug `par_for!` or
+`#[gpu_fn]` kernel has these loud downsides, each with a text that names the way out: a release-profile build fails to
+compile (it needs debug assertions); a `par_for!` with eight or more storage buffers is GUST-E0762; export mode is
+GUST-E0763; a wasm32 build refuses the kernel at run time (`Error::DebugUnsupported`); and a precompiled or
+strict-profile build fails to compile, because a debug kernel has no precompiled artifact.
 
 A `pixel` kernel has no debug buffer, so under `GUST_DEBUG=1` it cannot be checked, and one with a check site is the
 compile error GUST-E0765 that names `debug = "off"`; it is never skipped silently. The one write of the output at the

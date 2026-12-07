@@ -1844,13 +1844,13 @@ Decision: D240.
 Reached through `#[gpu_module]`, with `GUST_DEBUG=1` and `GUST_EXPORT_DIR`.
 Rejected: a kernel with `gpu_assert!` or `gpu_log!` expanded in export mode under `GUST_DEBUG=1`.
 Write instead: export without `GUST_DEBUG`; add `debug = "off"` to a kernel with no assert and no log; run the debug build through the macro's own descriptor.
-Since m15.dbg1a this holds for the generated kernels of `par_for!` and `#[gpu_fn]` that have a site, and the text names the generator's spelling (`debug = "off";` in front of the loop, `#[gpu_fn(debug = "off")]`). A precompiled or strict-profile build under `GUST_DEBUG=1` meets the same rule from the other side: a debug kernel has no precompiled artifact, so the strict profile refuses it with a text that says so and names the opt-out.
+Since m15.dbg1a this holds for the generated kernels of `par_for!` and `#[gpu_fn]` that have a site, and the text names the generator's spelling (`debug = "off";` in front of the loop, `#[gpu_fn(debug = "off")]`). A precompiled or strict-profile build under `GUST_DEBUG=1` meets the same rule from the other side: a debug kernel has no precompiled artifact, so the strict profile refuses it with a text that says so and names the opt-out where it applies, else `GUST_PROFILE=dev` or unsetting `GUST_DEBUG`.
 Decision: D240.
 
 ### GUST-E0764 malformed `debug` option of `#[kernel]`, `par_for!` or `#[gpu_fn]`
 
 `#[kernel(.., debug = "off")]` (m14.g3fault, provisional, D344) turns the automatic index and zero-divisor checks of `GUST_DEBUG=1` off for one kernel. It is the only accepted form: the value is the string `"off"`. A `debug` with no value, with another value or given twice is refused. With the switch unset the option has no effect, and a `gpu_assert!` in the kernel stays checked. The same option, one spelling per form (m15.dbg1a, provisional, D344): the clause `debug = "off";` in front of the loop of `par_for!` (and of a `gpu_task!` or a stage of a `gpu_batch!`, where it parses and does nothing until their kernels are checked), and the argument `debug = "off"` of `#[gpu_fn]`, at top level and inside a `#[gpu_module]`. Every malformed form is this code, in both builds; a `debug == x` that is a shape is not read as the clause.
-Reached through `#[gpu_module]`, `par_for!` and `#[gpu_fn]`.
+Reached through `#[gpu_module]`, `par_for!`, `#[gpu_fn]`, `gpu_task!` and the stages of `gpu_batch!`.
 Rejected: `#[kernel(debug)]`, `#[kernel(debug = "on")]`, `#[kernel(debug = true)]`, `#[kernel(debug = "off", debug = "off")]`, `par_for!(debug = "on"; ..)`, `par_for!(debug = "off", ..)`, `#[gpu_fn(debug = "on")]`, `#[gpu_fn(debug = "off", debug = "off")]`.
 Fixtures: `tests/ui/debug-option-form`, `tests/ui/debug-option-par-for`, `tests/ui/debug-option-gpu-fn`.
 Write instead: `#[kernel(workgroup_size(64, 1, 1), debug = "off")]`, `par_for!(debug = "off"; i in 0..n, [..] { .. })`, `#[gpu_fn(debug = "off")]`, or no `debug` option.

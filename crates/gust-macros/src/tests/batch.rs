@@ -2079,5 +2079,5 @@ fn the_debug_clause_on_a_batch_stage_is_forwarded_and_changes_no_token_with_the_
     }
     // `debug == x` and `debug => x` are shapes, not the clause.
     let shape = BLOCK.replace("gust::gpu_task!(n, |i|", "gust::gpu_task!(debug == x, |i|");
-    assert!(!batch(&shape).contains("debug = \"off\""));
+    assert!(!batch(&shape).contains(Code::DebugOffForm.text()));
 }

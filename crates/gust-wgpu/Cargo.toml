@@ -85,3 +85,9 @@ test = false
 name = "debug_generated"
 path = "tests/debug_generated.rs"
 test = false
+
+# The step-through trace spike (m15.t1): `Captured::trace_element` under `GUST_DEBUG=1`; the same rules as `debug_assert` above.
+[[test]]
+name = "debug_trace"
+path = "tests/debug_trace.rs"
+test = false

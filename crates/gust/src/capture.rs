@@ -186,6 +186,8 @@ pub enum ReplayError {
     },
     /// The twin refused the captured call.
     Twin(cpu::Error),
+    /// The capture holds no traced body: the build has no `GUST_DEBUG=1`, or the kernel's twin body is a variant's.
+    NotTraced,
 }
 
 impl fmt::Display for ReplayError {
@@ -197,6 +199,10 @@ impl fmt::Display for ReplayError {
                 extent.x, extent.y, extent.z
             ),
             Self::Twin(error) => write!(formatter, "the twin refused the captured call: {error}"),
+            Self::NotTraced => write!(
+                formatter,
+                "this capture has no traced body (build with GUST_DEBUG=1; a kernel whose twin body is a variant has none)"
+            ),
         }
     }
 }
@@ -205,7 +211,7 @@ impl std::error::Error for ReplayError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Twin(error) => Some(error),
-            Self::OutOfExtent { .. } => None,
+            Self::OutOfExtent { .. } | Self::NotTraced => None,
         }
     }
 }
@@ -362,6 +368,8 @@ pub struct Captured<K: Kernel> {
     extent: Extent,
     slots: Vec<Slot>,
     replay: ReplayFn,
+    /// The replay of the traced copy of the twin body (`GUST_DEBUG=1` builds only).
+    traced: Option<ReplayFn>,
     kernel: PhantomData<fn() -> K>,
 }
 
@@ -388,8 +396,36 @@ impl<K: Kernel> Captured<K> {
             extent,
             slots,
             replay,
+            traced: None,
             kernel: PhantomData,
         }
+    }
+
+    /// Give the capture the replay of the traced body, which `trace_element` runs. Macro support.
+    #[doc(hidden)]
+    pub fn with_trace(mut self, traced: ReplayFn) -> Self {
+        self.traced = Some(traced);
+        self
+    }
+
+    /// Run exactly one invocation, `id`, on the traced copy of the twin body and return what it did, statement by
+    /// statement (provisional, spike m15.t1). It changes the buffers as [`run_element`](Self::run_element) does.
+    ///
+    /// Without `GUST_DEBUG=1` at build time there is no traced copy: [`ReplayError::NotTraced`]. An id outside the
+    /// extent is [`ReplayError::OutOfExtent`]. A panic in the body unwinds through this call and the trace is lost.
+    pub fn trace_element(&self, id: [u32; 3]) -> Result<crate::trace::ElementTrace, ReplayError> {
+        self.check(id)?;
+        let traced = self.traced.ok_or(ReplayError::NotTraced)?;
+        let scope = crate::trace::TraceScope::open(&K::DESCRIPTOR, id);
+        self.run_with(
+            traced,
+            &mut core::iter::once(UVec3 {
+                x: id[0],
+                y: id[1],
+                z: id[2],
+            }),
+        )?;
+        Ok(scope.finish())
     }
 
     /// The extent of the captured call.
@@ -491,10 +527,18 @@ impl<K: Kernel> Captured<K> {
     }
 
     fn run(&self, ids: &mut dyn Iterator<Item = UVec3>) -> Result<(), ReplayError> {
+        self.run_with(self.replay, ids)
+    }
+
+    fn run_with(
+        &self,
+        replay: ReplayFn,
+        ids: &mut dyn Iterator<Item = UVec3>,
+    ) -> Result<(), ReplayError> {
         for slot in &self.slots {
             slot.data.restore()?;
         }
-        (self.replay)(&self.device, self.extent, &self.slots, ids)?;
+        replay(&self.device, self.extent, &self.slots, ids)?;
         Ok(())
     }
 }

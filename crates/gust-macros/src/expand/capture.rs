@@ -14,6 +14,7 @@ pub(super) fn capture_items(
     typecheck: &syn::Ident,
     parts: &TwinParts<'_>,
     profile: Profile,
+    traced: Option<&syn::Ident>,
 ) -> TokenStream {
     if profile.is_cpu() {
         return TokenStream::new();
@@ -105,6 +106,40 @@ pub(super) fn capture_items(
     let names = parts.names;
     let acquisitions = parts.acquisitions;
     let arguments = parts.arguments;
+    // The replay function over a body: the twin's own, and under `GUST_DEBUG=1` a second over the traced copy of it
+    // (`trace_element`, spike m15.t1). Without a traced copy the tokens are what they always were.
+    let replay_fn = |name: &syn::Ident, body: &syn::Ident| {
+        quote! {
+            #[allow(unused_variables)]
+            fn #name(
+                __gust_cpu: &::gust::cpu::CpuDevice,
+                __gust_extent: ::gust::Extent,
+                __gust_slots: &[::gust::capture::Slot],
+                __gust_ids: &mut dyn ::core::iter::Iterator<Item = ::gust::UVec3>,
+            ) -> ::core::result::Result<(), ::gust::cpu::Error> {
+                let __gust_call =
+                    ::gust::Call::<::gust::cpu::CpuDevice, #kernel, #count>::new_extent(
+                        __gust_extent,
+                        [#(#rebinds),*],
+                    );
+                ::gust::cpu::validate(__gust_cpu, &__gust_call)?;
+                let [#(#names),*] = *__gust_call.bindings();
+                #(#acquisitions)*
+                for __gust_id in __gust_ids {
+                    #body(#(#arguments),*);
+                }
+                ::core::result::Result::Ok(())
+            }
+        }
+    };
+    let replay = replay_fn(&format_ident!("__gust_replay"), typecheck);
+    let (traced_replay, with_trace) = match traced {
+        Some(traced) => {
+            let name = format_ident!("__gust_replay_traced");
+            (replay_fn(&name, traced), quote!(.with_trace(#name)))
+        }
+        None => (TokenStream::new(), TokenStream::new()),
+    };
     capture_fn(
         kernel,
         count,
@@ -124,26 +159,8 @@ pub(super) fn capture_items(
              not supported yet."
         ),
         quote! {
-            #[allow(unused_variables)]
-            fn __gust_replay(
-                __gust_cpu: &::gust::cpu::CpuDevice,
-                __gust_extent: ::gust::Extent,
-                __gust_slots: &[::gust::capture::Slot],
-                __gust_ids: &mut dyn ::core::iter::Iterator<Item = ::gust::UVec3>,
-            ) -> ::core::result::Result<(), ::gust::cpu::Error> {
-                let __gust_call =
-                    ::gust::Call::<::gust::cpu::CpuDevice, #kernel, #count>::new_extent(
-                        __gust_extent,
-                        [#(#rebinds),*],
-                    );
-                ::gust::cpu::validate(__gust_cpu, &__gust_call)?;
-                let [#(#names),*] = *__gust_call.bindings();
-                #(#acquisitions)*
-                for __gust_id in __gust_ids {
-                    #typecheck(#(#arguments),*);
-                }
-                ::core::result::Result::Ok(())
-            }
+            #replay
+            #traced_replay
             // The device's own dispatch validation first: a call it would refuse is not captured.
             __gust_device
                 .check_call(
@@ -160,7 +177,7 @@ pub(super) fn capture_items(
                 __gust_call.extent(),
                 __gust_slots,
                 __gust_replay,
-            ))
+            ) #with_trace)
         },
     )
 }

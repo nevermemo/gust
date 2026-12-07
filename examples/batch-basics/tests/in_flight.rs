@@ -323,21 +323,19 @@ fn gpu_frame_n_is_pending_when_n_plus_1_is_submitted() {
     // the time the check looks and the pending state cannot be observed there (an adapter property: 0 of 10 in the
     // scheduled run of 2026-12-07). Only the three timing assertions below are skipped on it; every value assertion
     // above ran in every attempt. Hardware adapters keep them. Recorded as a software-tier limitation in
-    // docs/development/VALIDATION.md (D52). The device type is compared by its `Debug` name because this package
-    // has no direct `wgpu` dependency.
+    // docs/development/VALIDATION.md (D52).
     let info = device.adapter_info();
-    let device_type = format!("{:?}", info.device_type);
-    if device_type == "Cpu" {
-        println!(
-            "pending-state assertions skipped: adapter {:?} (device_type {device_type}) is a software adapter; \
+    if info.device_type == gust_wgpu::wgpu::DeviceType::Cpu {
+        eprintln!(
+            "pending-state assertions skipped: adapter {:?} (device_type {:?}) is a software adapter; \
              pending {pending_seen} of {ATTEMPTS}, third begin waited {third_waited}, rollback {rolled_back}",
-            info.name
+            info.name, info.device_type
         );
         return;
     }
-    println!(
-        "pending-state assertions run: adapter {:?} (device_type {device_type})",
-        info.name
+    eprintln!(
+        "pending-state assertions run: adapter {:?} (device_type {:?})",
+        info.name, info.device_type
     );
     assert!(
         pending_seen > 0,

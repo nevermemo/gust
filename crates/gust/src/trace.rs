@@ -274,6 +274,10 @@ pub struct ElementTrace {
     pub events: Vec<TraceEvent>,
     /// How many events came after the cap and were not kept.
     pub dropped: usize,
+    /// The panic message when the body panicked (a failed `gpu_assert!`, an index out of range): the events are those
+    /// up to the panic. A store records its event after the store, so the panicking store itself has none. A
+    /// `panic = "abort"` build cannot keep the trace.
+    pub panicked: Option<String>,
 }
 
 impl fmt::Display for ElementTrace {
@@ -285,6 +289,9 @@ impl fmt::Display for ElementTrace {
         }
         if self.dropped > 0 {
             write!(formatter, "\n... {} more events dropped", self.dropped)?;
+        }
+        if let Some(message) = &self.panicked {
+            write!(formatter, "\npanicked: {message}")?;
         }
         Ok(())
     }
@@ -332,7 +339,12 @@ impl ElementTrace {
             json_string(&event.kind.to_string(), &mut out);
             out.push('}');
         }
-        out.push_str("]}");
+        out.push_str("],\"panicked\":");
+        match &self.panicked {
+            Some(message) => json_string(message, &mut out),
+            None => out.push_str("null"),
+        }
+        out.push('}');
         out
     }
 }
@@ -347,6 +359,17 @@ struct Recorder {
 thread_local! {
     /// The trace being recorded on this thread: a replay runs the traced body on the calling thread.
     static RECORDER: RefCell<Option<Recorder>> = const { RefCell::new(None) };
+}
+
+/// The text of a panic payload.
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_owned()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "<non-text panic payload>".to_owned()
+    }
 }
 
 /// The scope of one traced element: events are recorded on this thread until it is finished or dropped.
@@ -373,7 +396,7 @@ impl TraceScope {
         }
     }
 
-    pub(crate) fn finish(mut self) -> ElementTrace {
+    pub(crate) fn finish(mut self, panicked: Option<String>) -> ElementTrace {
         self.finished = true;
         let _ = self.thread;
         let recorder = RECORDER
@@ -384,6 +407,7 @@ impl TraceScope {
             element: recorder.element,
             events: recorder.events,
             dropped: recorder.dropped,
+            panicked,
         }
     }
 }
@@ -391,7 +415,7 @@ impl TraceScope {
 impl Drop for TraceScope {
     fn drop(&mut self) {
         if !self.finished {
-            // A panic unwinding through the replay: the trace is lost (a gap of the spike), the outer one comes back.
+            // An error return of the replay: the trace is not wanted, the outer one comes back.
             let outer = self.outer.take();
             let _ = RECORDER.try_with(|recorder| *recorder.borrow_mut() = outer);
         }

@@ -9,7 +9,7 @@
 mod common;
 
 use gust::capture::ReplayError;
-use gust_wgpu::{DeviceOptions, GpuBufferAccess, HeadlessDevice};
+use gust_wgpu::{BufferBinding, BufferDispatch, DeviceOptions, GpuBufferAccess, HeadlessDevice};
 
 /// The file as the module's origin records it (the workspace-relative path of this file, the form debug sites use).
 const FILE: &str = "crates/gust-wgpu/tests/debug_trace.rs";
@@ -24,7 +24,7 @@ mod agents {
         pub tag: uint,
     }
 
-    #[kernel(workgroup_size(64, 1, 1), debug = "off")]
+    #[kernel(workgroup_size(64, 1, 1))]
     pub fn step(
         id: SV_DispatchThreadID,
         input: StructuredBuffer<Particle>,
@@ -55,7 +55,7 @@ mod agents {
 const SUMS_AT: u32 = line!();
 #[gust::gpu_module]
 mod sums {
-    #[kernel(workgroup_size(64, 1, 1), debug = "off")]
+    #[kernel(workgroup_size(64, 1, 1))]
     pub fn eight(
         id: SV_DispatchThreadID,
         input: StructuredBuffer<uint>,
@@ -79,7 +79,7 @@ mod shares {
         if n == 0u32 { 0u32 } else { total / n }
     }
 
-    #[kernel(workgroup_size(64, 1, 1), debug = "off")]
+    #[kernel(workgroup_size(64, 1, 1))]
     pub fn split(
         id: SV_DispatchThreadID,
         input: StructuredBuffer<uint>,
@@ -94,6 +94,7 @@ mod shares {
     }
 }
 
+const LOGGED_AT: u32 = line!();
 #[gust::gpu_module]
 mod logged {
     #[kernel(workgroup_size(64, 1, 1))]
@@ -105,9 +106,43 @@ mod logged {
         let i = id.x;
         if i < out.len() && i < input.len() {
             gpu_log!("cell {u} holds {u}", i, input[i]);
-            gpu_assert!(input[i] < 1000u32);
+            gpu_log!("next is {u}", input[i] + 1u32);
             out[i] = input[i] + 1u32;
         }
+    }
+}
+
+const ASSERTS_AT: u32 = line!();
+#[gust::gpu_module]
+mod asserts {
+    #[kernel(workgroup_size(64, 1, 1))]
+    pub fn below(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        if i < out.len() && i < input.len() {
+            gpu_assert!(input[i] < 500u32);
+            out[i] = input[i] + 1u32;
+        }
+    }
+}
+
+/// The planted fault of the end-to-end test: element 9 reads far past the input, on a line that also holds the
+/// statement's branch event (so the trace's last event is on the line the GPU report names).
+const FAULTY_AT: u32 = line!();
+#[rustfmt::skip]
+#[gust::gpu_module]
+mod faulty {
+    #[kernel(workgroup_size(64, 1, 1))]
+    pub fn poke(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        if i == 9u32 { out[i] = input[i + 1000u32]; }
     }
 }
 
@@ -237,6 +272,7 @@ fn agents_step_traces_four_elements_exactly() {
     assert!(json.starts_with(
         "{\"kernel\":\"agents::step\",\"element\":[3,0,0],\"dropped\":0,\"events\":["
     ));
+    assert!(json.ends_with("],\"panicked\":null}"));
     assert_eq!(json.matches("\"kind\":").count(), 7);
     // An id outside the extent runs nothing.
     assert!(matches!(
@@ -329,22 +365,158 @@ fn shares_split_traces_a_helper_call_as_the_value_of_its_let() {
     println!("{}", captured.trace_element([6, 0, 0]).unwrap());
 }
 
-/// A kernel with a `gpu_log!` or a `gpu_assert!` is a debug kernel under the switch, and the device refuses its plain
-/// call (`DebugPath`), so `capture` cannot capture it: the `Log` and `Assert` events of the walker compile (this module
-/// is in the traced build) but cannot be run through a capture yet. Spike finding, not a trace failure.
+/// The standard `uint` input pair of the three small kernels below, their expected statement lines and the trace of the
+/// shared prologue (`let i`, the bounds `if`), whose lines are at offsets 9 and 10 of every kernel module here.
+fn prologue(name: &str, base: u32, e: u32) -> String {
+    let mut want = format!("{name}, element ({e}, 0, 0)");
+    want += &at(base, 9, 9, &format!("let i = {e}"));
+    want += &at(base, 10, 9, "if i < out.len() && i < input.len(): true");
+    want
+}
+
 #[test]
-fn a_debug_kernel_cannot_be_captured_so_log_and_assert_events_are_not_run() {
+fn a_gpu_log_kernel_traces_its_log_events_in_statement_order() {
     let device = capture_device("trace logged");
     let input = device.create_typed_buffer("input", &uint_inputs(), GpuBufferAccess::ReadOnly);
     let out = device.create_typed_buffer("out", &vec![0u32; N], GpuBufferAccess::ReadWrite);
-    let result = logged::run::capture(&device, &logged::run::call(N as u32, &input, &out));
-    if traced_build() {
-        assert!(
-            matches!(result, Err(gust::capture::Error::Call(_))),
-            "{:?}",
-            result.err().map(|error| error.to_string())
+    let captured =
+        logged::run::capture(&device, &logged::run::call(N as u32, &input, &out)).unwrap();
+    if !traced_build() {
+        assert_eq!(
+            captured.trace_element([3, 0, 0]).unwrap_err(),
+            ReplayError::NotTraced
         );
-    } else {
-        assert!(result.is_ok());
+        return;
     }
+    for e in [0u32, 3, 40, 99] {
+        let value = e * 10 + 7;
+        let mut want = prologue("logged::run", LOGGED_AT, e);
+        want += &at(LOGGED_AT, 11, 13, &format!("log: cell {e} holds {value}"));
+        want += &at(LOGGED_AT, 12, 13, &format!("log: next is {}", value + 1));
+        want += &at(LOGGED_AT, 13, 13, &format!("out[{e}] = {}", value + 1));
+        let got = captured.trace_element([e, 0, 0]).unwrap();
+        if e == 40 {
+            println!("{got}");
+        }
+        assert_eq!(got.to_string(), want, "element {e}");
+        assert_eq!(got.panicked, None);
+    }
+}
+
+#[test]
+fn a_gpu_assert_kernel_traces_a_held_assert_and_keeps_the_trace_of_a_failed_one() {
+    let device = capture_device("trace asserts");
+    let input = device.create_typed_buffer("input", &uint_inputs(), GpuBufferAccess::ReadOnly);
+    let out = device.create_typed_buffer("out", &vec![0u32; N], GpuBufferAccess::ReadWrite);
+    let captured =
+        asserts::below::capture(&device, &asserts::below::call(N as u32, &input, &out)).unwrap();
+    if !traced_build() {
+        assert_eq!(
+            captured.trace_element([3, 0, 0]).unwrap_err(),
+            ReplayError::NotTraced
+        );
+        return;
+    }
+    // Element 3 holds 37, which is below 500: the assert holds and the store follows.
+    let mut want = prologue("asserts::below", ASSERTS_AT, 3);
+    want += &at(ASSERTS_AT, 11, 13, "assert input[i] < 500u32: true");
+    want += &at(ASSERTS_AT, 12, 13, "out[3] = 38");
+    let got = captured.trace_element([3, 0, 0]).unwrap();
+    println!("{got}");
+    assert_eq!(got.to_string(), want);
+    assert_eq!(got.panicked, None);
+
+    // Element 60 holds 607: the assert fails, the twin panics, and the trace up to the panic is kept.
+    let mut want = prologue("asserts::below", ASSERTS_AT, 60);
+    want += &at(ASSERTS_AT, 11, 13, "assert input[i] < 500u32: false");
+    want += "\npanicked: assertion failed: input[i] < 500u32";
+    let got = captured.trace_element([60, 0, 0]).unwrap();
+    println!("{got}");
+    assert_eq!(got.to_string(), want);
+    assert_eq!(
+        got.panicked.as_deref(),
+        Some("assertion failed: input[i] < 500u32")
+    );
+    assert!(
+        got.to_json()
+            .ends_with("],\"panicked\":\"assertion failed: input[i] < 500u32\"}")
+    );
+    // The store did not run, and the next trace starts clean.
+    assert_eq!(
+        captured.buffer::<u32>("out").unwrap().read()[60],
+        0,
+        "the panic came before the store"
+    );
+    let again = captured.trace_element([3, 0, 0]).unwrap();
+    assert_eq!(again.to_string(), {
+        let mut want = prologue("asserts::below", ASSERTS_AT, 3);
+        want += &at(ASSERTS_AT, 11, 13, "assert input[i] < 500u32: true");
+        want += &at(ASSERTS_AT, 12, 13, "out[3] = 38");
+        want
+    });
+}
+
+/// The intended workflow: the GPU reports a fault at element N; the user traces element N, and the trace ends at the
+/// reported site with the panic.
+#[test]
+fn a_fault_the_gpu_reports_is_traced_up_to_the_reported_line() {
+    let device = capture_device("trace faulty");
+    let input = device.create_typed_buffer("input", &uint_inputs(), GpuBufferAccess::ReadOnly);
+    let out = device.create_typed_buffer("out", &vec![0u32; N], GpuBufferAccess::ReadWrite);
+    let call = faulty::poke::call(N as u32, &input, &out);
+    let captured = faulty::poke::capture(&device, &call).unwrap();
+
+    // The GPU run of the same call, through `submit_batch`, and its report.
+    let bindings = [
+        BufferBinding::read_only(&input),
+        BufferBinding::read_write(&out),
+    ];
+    device
+        .submit_batch(&[BufferDispatch::new(
+            &faulty::poke::DESCRIPTOR,
+            N as u32,
+            &bindings,
+        )])
+        .unwrap()
+        .wait()
+        .unwrap();
+    let reports = device.take_debug_reports();
+    if !traced_build() {
+        assert!(reports.is_empty(), "{reports:?}");
+        assert_eq!(
+            captured.trace_element([9, 0, 0]).unwrap_err(),
+            ReplayError::NotTraced
+        );
+        return;
+    }
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    println!("GPU report:\n{}", reports[0]);
+    assert_eq!(reports[0].faults.len(), 1, "{}", reports[0]);
+    let fault = &reports[0].faults[0];
+    assert_eq!(fault.kind, gust::debug::FaultKind::Index);
+    assert_eq!(fault.element, [9, 0, 0]);
+    assert_eq!(fault.args, [1009, N as u32]);
+    assert_eq!(fault.site.file, FILE);
+    assert_eq!(fault.site.line, FAULTY_AT + 11);
+
+    // Trace the element the report names.
+    let trace = captured.trace_element(fault.element).unwrap();
+    println!("{trace}");
+    let last = trace.events.last().expect("the trace has events");
+    assert_eq!((last.file, last.line), (fault.site.file, fault.site.line));
+    let message = trace.panicked.clone().expect("the index fault panics");
+    assert_eq!(
+        message,
+        "index out of bounds: the len is 100 but the index is 1009"
+    );
+    let mut want = "faulty::poke, element (9, 0, 0)".to_string();
+    want += &at(FAULTY_AT, 10, 9, "let i = 9");
+    want += &at(FAULTY_AT, 11, 9, "if i == 9u32: true");
+    want += &format!("\npanicked: {message}");
+    assert_eq!(trace.to_string(), want);
+    assert!(
+        trace
+            .to_string()
+            .ends_with(&format!("\npanicked: {message}"))
+    );
 }

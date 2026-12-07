@@ -397,7 +397,9 @@ impl Walker {
                 out.push(syn::parse_quote!({
                     let __gust_c: bool = #condition_expr;
                     ::gust::trace::__assert(#at, #condition, __gust_c);
-                    #path!(__gust_c #(, #rest)*);
+                    // The condition is spelled again, so the failure message is the twin's own (`assertion failed:
+                    // <condition>`), not the name of the local that holds its value.
+                    #path!(#condition_expr #(, #rest)*);
                 }));
             }
             ("gpu_log", Some(arguments)) if !arguments.is_empty() => {

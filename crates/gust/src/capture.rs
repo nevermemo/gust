@@ -412,20 +412,32 @@ impl<K: Kernel> Captured<K> {
     /// statement (provisional, spike m15.t1). It changes the buffers as [`run_element`](Self::run_element) does.
     ///
     /// Without `GUST_DEBUG=1` at build time there is no traced copy: [`ReplayError::NotTraced`]. An id outside the
-    /// extent is [`ReplayError::OutOfExtent`]. A panic in the body unwinds through this call and the trace is lost.
+    /// extent is [`ReplayError::OutOfExtent`]. A panic in the body is caught: the call returns `Ok` with the events up
+    /// to the panic and the message in [`ElementTrace::panicked`](crate::trace::ElementTrace::panicked).
     pub fn trace_element(&self, id: [u32; 3]) -> Result<crate::trace::ElementTrace, ReplayError> {
         self.check(id)?;
         let traced = self.traced.ok_or(ReplayError::NotTraced)?;
         let scope = crate::trace::TraceScope::open(&K::DESCRIPTOR, id);
-        self.run_with(
-            traced,
-            &mut core::iter::once(UVec3 {
-                x: id[0],
-                y: id[1],
-                z: id[2],
-            }),
-        )?;
-        Ok(scope.finish())
+        // The unwind is caught so the events up to the panic are kept. Sound here: the capture's state is `RefCell`
+        // cells (a borrow guard is released by the unwind, never poisoned), the twin runs on this thread, and the
+        // buffers keep whatever the body wrote before it panicked, as with `run_element`.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.run_with(
+                traced,
+                &mut core::iter::once(UVec3 {
+                    x: id[0],
+                    y: id[1],
+                    z: id[2],
+                }),
+            )
+        }));
+        match outcome {
+            Ok(result) => {
+                result?;
+                Ok(scope.finish(None))
+            }
+            Err(payload) => Ok(scope.finish(Some(crate::trace::panic_message(&*payload)))),
+        }
     }
 
     /// The extent of the captured call.

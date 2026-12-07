@@ -8,6 +8,8 @@
 //! The GPU tests are `#[ignore]`d like the example's other GPU tests: they run in full verification, on the adapter the
 //! environment selects. The pending-state test depends on timing by design: frame N is compute-bound (a counted loop
 //! per element, tens of milliseconds on the Radeon 890M), and the check runs microseconds after frame N+1's submission.
+//! On a software adapter (`device_type` `Cpu`) the pending state cannot be observed, so that test skips its three
+//! timing assertions there, prints why, and keeps every value assertion.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -253,6 +255,11 @@ fn gpu_dropped_frames_and_claims() {
 /// which takes tens of milliseconds on the Radeon 890M), so each attempt uses a fresh batch and the pending state has to
 /// be observed in at least one of [`ATTEMPTS`]. What does not depend on timing is asserted in every attempt: frame N+1's
 /// `begin` returns at once, both frames are exact, and each is one counted submission.
+///
+/// On a software adapter (`device_type` `Cpu`, lavapipe) the work runs on the submitting or polling thread and frame N
+/// has resolved before the check looks, so the three timing assertions (`pending_seen`, `third_waited`, `rolled_back`)
+/// are skipped there with one printed line naming the adapter and the counts (D52); the value assertions still run.
+/// Hardware adapters keep all of them and print that they run.
 #[test]
 #[ignore = "example validation runs only in full verification"]
 fn gpu_frame_n_is_pending_when_n_plus_1_is_submitted() {
@@ -311,6 +318,26 @@ fn gpu_frame_n_is_pending_when_n_plus_1_is_submitted() {
     }
     println!(
         "frame N pending at N+1's submission in {pending_seen} of {ATTEMPTS} attempts, a third begin waited in {third_waited}, a second one after the drop in {rolled_back}"
+    );
+    // A software adapter (lavapipe) runs the work on the submitting or polling thread, so frame N has resolved by
+    // the time the check looks and the pending state cannot be observed there (an adapter property: 0 of 10 in the
+    // scheduled run of 2026-12-07). Only the three timing assertions below are skipped on it; every value assertion
+    // above ran in every attempt. Hardware adapters keep them. Recorded as a software-tier limitation in
+    // docs/development/VALIDATION.md (D52). The device type is compared by its `Debug` name because this package
+    // has no direct `wgpu` dependency.
+    let info = device.adapter_info();
+    let device_type = format!("{:?}", info.device_type);
+    if device_type == "Cpu" {
+        println!(
+            "pending-state assertions skipped: adapter {:?} (device_type {device_type}) is a software adapter; \
+             pending {pending_seen} of {ATTEMPTS}, third begin waited {third_waited}, rollback {rolled_back}",
+            info.name
+        );
+        return;
+    }
+    println!(
+        "pending-state assertions run: adapter {:?} (device_type {device_type})",
+        info.name
     );
     assert!(
         pending_seen > 0,

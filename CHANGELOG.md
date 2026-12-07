@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Added (m15.dbg2b, step 2b of the debugging finish, D375; provisional, D344): the frame stages of a `gpu_batch!` (a stage
+- Added (m15.dbg2b, step 2b of the debugging finish, D382; provisional, D344): the frame stages of a `gpu_batch!` (a stage
   over a written kernel or a library op's dispatches, a counted stage's counted kernel included; timed frames too) now
   take a kernel built with `GUST_DEBUG=1`. A stage leases its debug buffers once, when the batch is sealed
   (`HeadlessDevice::prepare_list`, `BatchDevice::prepare`, `CountedDevice::prepare_counted`); each frame resets their

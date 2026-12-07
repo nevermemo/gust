@@ -364,6 +364,14 @@ pub(crate) struct TaskPlan {
     deferred: Option<Deferred>,
 }
 
+impl TaskPlan {
+    /// Whether this is a stage of a `gpu_batch!` (a frame stage, step 1c of m15.dbgfin), and not the standalone
+    /// `gpu_task!`, whose host path (`submit_and_read`, so `submit_batch_read`) binds the debug buffer (m15.dbg1b).
+    pub(crate) fn is_batch_stage(&self) -> bool {
+        self.batch.is_some()
+    }
+}
+
 /// The name of the hidden bin `win` in the kernel of a deferred sync, and of the writer's row values `val` in the list
 /// of the sync (a name no capture can have).
 const WIN: &str = "par_for_win";

@@ -48,6 +48,10 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   browser form and wasm32 refuses a debug kernel.
 - The 890M half of m15.dbg1a (builder-reported GPU runs were on the RTX 5090 only): the eight tests of
   `crates/gust-wgpu/tests/debug_generated.rs` (`par_for!` and `#[gpu_fn]` kernels under `GUST_DEBUG=1`).
+- The 890M half of m15.dbg1b (builder-reported GPU runs were on the RTX 5090 only): the four new tests of
+  `crates/gust-wgpu/tests/debug_generated.rs` (a `gpu_task!` `dispatch` and `submit` that report a planted fault, the
+  `debug = "off";` clause, and a task on the default device) under `GUST_DEBUG=1`. Not GPU-tested under the switch: an
+  in-place `gpu_task!` and a 2-D one (the macro tests show the in-place kernel is instrumented; its host path is not run).
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
   `check-web` on the RTX 5090 (the M13 and M14 closes ran `check-full --skip-web`, D249, D358).
@@ -62,16 +66,16 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
 Never read as "no working program starts failing". After m15.dbg1a a program that built and ran under the switch can
 start failing, loudly and with a text that names the way out, at one of these:
 
-- a release-profile build (no `debug-assertions`) with a `par_for!` or `#[gpu_fn]` kernel that has a site (the const
+- a release-profile build (no `debug-assertions`) with a `par_for!`, `#[gpu_fn]` or `gpu_task!` kernel that has a site (the const
   assert);
-- a `par_for!` with eight or more storage buffers (GUST-E0762);
+- a `par_for!` or `gpu_task!` with eight or more storage buffers (GUST-E0762);
 - export mode, `GUST_EXPORT_DIR` with the switch (GUST-E0763);
 - a wasm32 build (`Error::DebugUnsupported` at run time, as for a written kernel);
 - a precompiled or strict-profile build (`GUST_PROFILE` native or web): a debug kernel has no precompiled artifact. The
   unchanged lane already refused a written debug kernel there (builder-reported: `GUST_DEBUG=1 cargo xtask
   check-precompiled` failed at the fixture's `vector_add`); the gate keeps running with the switch unset.
 
-`gpu_task!` and `gpu_batch!` kernels still carry `debug = "off"` under the switch (steps 1b and 1c of M15 item 1).
+The kernels of `gpu_batch!` stages (a `gpu_task!` written inside the block included) still carry `debug = "off"` under the switch (step 1c of M15 item 1, after 2b). The standalone `gpu_task!` is a debug kernel since m15.dbg1b.
 
 ### Provisional public API (D344)
 
@@ -132,7 +136,8 @@ changed.
 | `CpuDevice::{take_debug_reports, debug_reports_dropped}`; `gust::cpu::log_scope` and `gust::debug::TwinLogScope` (hidden, for the macro) | functions | D371 | 2026-12-06 | the CPU twin's `gpu_log!` sink |
 | GUST-E0777 (the reader of helpers missed a function the call graph reaches; cannot fire today); (no new item) `GUST_DEBUG=1` zero-divisor checks inside helpers, closures and methods; `DebugSite.file` names a `lib` helper's own file; E0765 and E0762 texts name the helper and its line; hidden `__gust_element` global | behaviour | D365, D368 | 2026-12-06 | lane m14.helpers1 S2; an assert or `gpu_log!` in a helper stays GUST-E0761 / GUST-E0776; cost numbers in SEMANTICS 20 are builder-reported |
 | `gust_wgpu::HeadlessDevice::debug_reports_dropped`; (no new item) `GUST_DEBUG=1` kernels on `submit_batch_read`, `encode_batch_read` (with `PendingRead::wait` and `finish`), `encode_dispatch_indirect` and `dispatch_batch_timed`; the device keeps at most 4096 untaken debug reports (`take_debug_launches`), dropping the oldest of an earlier batch | method, behaviour | D376 | 2026-12-06 | lane m15.dbg2a (step 2a); `Error::DebugPath` stays, its text lists the new paths; timings under the switch measure the instrumented kernels |
-| `debug = "off";` clause of `par_for!` (also parsed on `gpu_task!` and `gpu_batch!` stages, inert there until their kernels are checked); `#[gpu_fn(debug = "off")]` (top level and inside a `#[gpu_module]`); the generated kernels of `par_for!` and `#[gpu_fn]` as debug kernels under `GUST_DEBUG=1`; GUST-E0764 for the new places; the generator spellings in GUST-E0762, GUST-E0763, GUST-E0777 and in the const assert text, the texts of `Error::DebugPath` and `Error::DebugUnsupported` naming the generator spellings, and a second compile-time check beside the strict-profile check (`gust::profile`'s own text is unchanged; ratified, proxy Q15; emitted only where the kernel's own `require_artifact(false)` is, so it fails only where that already fails) | macro clause, attribute argument, behaviour under the switch, diagnostic texts | D377 | 2026-12-06 | `debug_generated.rs` under `GUST_DEBUG=1` on the RTX 5090; the 890M half is owed |
+| `debug = "off";` clause of `par_for!` (also parsed on `gpu_task!` and `gpu_batch!` stages; it has an effect on a standalone `gpu_task!` since m15.dbg1b and is inert on a `gpu_batch!` stage until 1c); `#[gpu_fn(debug = "off")]` (top level and inside a `#[gpu_module]`); the generated kernels of `par_for!` and `#[gpu_fn]` as debug kernels under `GUST_DEBUG=1`; GUST-E0764 for the new places; the generator spellings in GUST-E0762, GUST-E0763, GUST-E0777 and in the const assert text, the texts of `Error::DebugPath` and `Error::DebugUnsupported` naming the generator spellings, and a second compile-time check beside the strict-profile check (`gust::profile`'s own text is unchanged; ratified, proxy Q15; emitted only where the kernel's own `require_artifact(false)` is, so it fails only where that already fails) | macro clause, attribute argument, behaviour under the switch, diagnostic texts | D377 | 2026-12-06 | `debug_generated.rs` under `GUST_DEBUG=1` on the RTX 5090; the 890M half is owed |
+| (no new item) the kernel of a standalone `gpu_task!` as a debug kernel under `GUST_DEBUG=1` (reports read in `Task::dispatch` or the future `Task::submit` returns; the clause `debug = "off";` in front of its shape is its opt-out and now has an effect); the `Error::DebugPath` text adds `gpu_log!` | behaviour under the switch, diagnostic text | m15.dbg1b (row by the coordinator) | 2026-12-07 | `debug_generated.rs` under `GUST_DEBUG=1` on the RTX 5090; the 890M half is owed; the stages of `gpu_batch!` stay `debug = "off"` until step 1c |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

@@ -374,7 +374,7 @@ impl fmt::Display for Error {
             ),
             Self::DebugPath { kernel } => write!(
                 formatter,
-                "kernel `{kernel}` was built with GUST_DEBUG=1 and has a hidden debug buffer that this launch path does not bind; run it through `submit_batch`, `dispatch_batch`, `dispatch_batch_timed`, `encode_batch`, `encode_dispatch_indirect`, `submit_batch_read`, `encode_batch_read`, a prepared batch (`prepare_batch` with `encode_prepared` or `submit_prepared`) or a `PairedBatch`, or, for a kernel with no `gpu_assert!`, build it with `#[kernel(debug = \"off\")]` (the automatic index and divisor checks of `GUST_DEBUG=1` then leave it a plain kernel); a generated kernel takes `debug = \"off\";` in front of the `par_for!` loop or `#[gpu_fn(debug = \"off\")]`",
+                "kernel `{kernel}` was built with GUST_DEBUG=1 and has a hidden debug buffer that this launch path does not bind; run it through `submit_batch`, `dispatch_batch`, `dispatch_batch_timed`, `encode_batch`, `encode_dispatch_indirect`, `submit_batch_read`, `encode_batch_read`, a prepared batch (`prepare_batch` with `encode_prepared` or `submit_prepared`) or a `PairedBatch`, or, for a kernel with no `gpu_assert!` or `gpu_log!`, build it with `#[kernel(debug = \"off\")]` (the automatic index and divisor checks of `GUST_DEBUG=1` then leave it a plain kernel); a generated kernel takes `debug = \"off\";` in front of the `par_for!` loop or `#[gpu_fn(debug = \"off\")]`",
             ),
             Self::DebugBatch { dispatches } => write!(
                 formatter,

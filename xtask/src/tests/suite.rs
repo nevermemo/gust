@@ -2886,7 +2886,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
             "{name}"
         );
     }
-    // The generated-kernel tests (m15.dbg1a) are the last eight names, in the file of their own, declared
+    // The generated-kernel tests (m15.dbg1a, m15.dbg1b) are the last eleven names, in the file of their own, declared
     // `test = false` the same way.
     assert!(
         manifest.contains(

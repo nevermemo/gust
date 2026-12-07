@@ -676,6 +676,13 @@ fn the_launch_paths_that_cannot_bind_the_debug_buffer_still_name_it() {
                     error.to_string().contains("debug = \"off\""),
                     "{path}: {error}"
                 );
+                // A kernel with a `gpu_log!` is not offered the opt-out either (m15.dbg1b).
+                assert!(
+                    error
+                        .to_string()
+                        .contains("for a kernel with no `gpu_assert!` or `gpu_log!`, build it"),
+                    "{path}: {error}"
+                );
                 // And the paths that work now.
                 let text = error.to_string();
                 for supported in [

@@ -17,7 +17,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   `HeadlessDevice::debug_reports_dropped()`. `Error::DebugPath` stays as a variant and only its text changes (it lists
   the new paths); staged graphs and the stages of `gpu_task!` and `gpu_batch!` frames still refuse a debug kernel. No
   existing signature changes, and with `GUST_DEBUG` unset nothing changes.
-- Added (m15.dbg1a, provisional, D344; owner D240): with `GUST_DEBUG=1` the kernels that `par_for!` and `#[gpu_fn]`
+- Added (m15.dbg1a, D377; provisional, D344; owner D240): with `GUST_DEBUG=1` the kernels that `par_for!` and `#[gpu_fn]`
   generate are debug kernels, checked like a written kernel (index and zero-divisor faults, `GUST-R0001` and
   `GUST-R0002`, with the user's own line for the body and for the `#[gpu_fn]` function; the scaffold's accesses are
   checked too). New opt-outs: the clause `debug = "off";` in front of a `par_for!` loop (also parsed in front of a

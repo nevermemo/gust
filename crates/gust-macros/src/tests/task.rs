@@ -1207,15 +1207,137 @@ fn only_the_elided_kernel_carries_the_allow_attribute_on_its_unstored_parameter(
     assert!(!kept.contains(ALLOW), "{kept}");
 }
 
+/// The expansion of a `gpu_task!` with no export directory (export mode refuses a debug kernel, GUST-E0763).
+fn expand_without_export(input: &str) -> String {
+    let environment = Environment {
+        manifest_dir: None,
+        export_dir: None,
+        package: Some("demo".to_owned()),
+        reported_file: Some("src/demo.rs".to_owned()),
+    };
+    let tokens: TokenStream = input.parse().unwrap();
+    gpu_task_in(tokens, &environment, Profile::Other, 1).to_string()
+}
+
+const CHECKED_SHAPE: &str = "n, [a: &[f32]], |i| -> f32 { a[i] * 2.0 }";
+
 #[test]
-fn the_kernel_of_a_gpu_task_is_not_instrumented_under_the_switch() {
-    // A generated kernel carries `debug = "off"` (m14.g3fault): with the switch on its Slang has no debug buffer, no
-    // check helper, and it exports (a debug kernel would be GUST-E0763 in export mode).
+fn the_kernel_of_a_gpu_task_is_a_debug_kernel_under_the_switch_unless_it_opts_out() {
+    // m15.dbg1b (D240, owner proxy ruling): with `GUST_DEBUG=1` a standalone `gpu_task!` kernel is checked like a
+    // written one (its host path reads the reports before the values return); `debug = "off";` leaves it plain.
     let _on = crate::slang::debug::force_switch(true);
-    let text = slang_of("n, [a: &[f32]], |i| -> f32 { a[i] * 2.0 }", Profile::Other);
-    for needle in ["__gust_debug", "__gust_chk", "__gust_zchk"] {
-        assert!(!text.contains(needle), "{needle}:\n{text}");
+    let checked = expand_without_export(CHECKED_SHAPE);
+    assert!(!failed(&checked), "{checked}");
+    for needle in ["__gust_debug", "DebugInfo", "__gust_chk"] {
+        assert!(checked.contains(needle), "{needle} in:\n{checked}");
     }
+    // The inert marker is read and removed by the module expansion.
+    assert!(!checked.contains("__gust_generated"), "{checked}");
+    let off = expand_without_export(&format!("debug = \"off\"; {CHECKED_SHAPE}"));
+    assert!(!failed(&off), "{off}");
+    for needle in [
+        "__gust_debug",
+        "DebugInfo",
+        "__gust_chk",
+        "__gust_generated",
+    ] {
+        assert!(!off.contains(needle), "{needle} in:\n{off}");
+    }
+    // An in-place stage is the same kernel.
+    let in_place = expand_without_export(IN_PLACE);
+    assert!(
+        !failed(&in_place) && in_place.contains("__gust_debug"),
+        "{in_place}"
+    );
+}
+
+#[test]
+fn with_the_switch_unset_a_gpu_task_keeps_its_forced_opt_out_and_the_clause_changes_nothing() {
+    // m15.dbg1b: with the switch unset the generator emits `debug = "off"` as on main (it has no effect there), so the
+    // expansion carries it, no marker, and the clause is inert: the two texts are the same, byte for byte.
+    let _off = crate::slang::debug::force_switch(false);
+    let plain = expand_without_export(CHECKED_SHAPE);
+    let with = expand_without_export(&format!("debug = \"off\"; {CHECKED_SHAPE}"));
+    assert!(!failed(&plain), "{plain}");
+    assert_eq!(plain, with);
+    assert!(
+        !plain.contains("__gust_debug") && !plain.contains("__gust_generated"),
+        "{plain}"
+    );
+    // Exporting is unaffected: the kernel's Slang has no debug buffer.
+    let slang = slang_of(CHECKED_SHAPE, Profile::Other);
+    assert!(!slang.contains("__gust_debug"), "{slang}");
+}
+
+#[test]
+fn the_strict_profile_check_and_the_const_assert_of_a_gpu_task_name_its_clause_under_the_switch_only()
+ {
+    // m15.dbg1b: the two compile-time checks of a debug kernel (Q14, Q15) name the generator's spelling, and with the
+    // switch unset (or the clause given) neither is emitted.
+    let on = {
+        let _on = crate::slang::debug::force_switch(true);
+        expand_without_export(CHECKED_SHAPE)
+    };
+    assert!(on.contains("STRICT"), "{on}");
+    assert!(on.contains("debug-assertions = true"), "{on}");
+    assert_eq!(
+        on.matches("in front of this `gpu_task!`").count(),
+        2,
+        "{on}"
+    );
+    assert!(
+        !on.contains("add `debug = \\\"off\\\"` to this kernel's `#[kernel(..)]`"),
+        "{on}"
+    );
+    for (switch, input) in [
+        (false, CHECKED_SHAPE.to_owned()),
+        (true, format!("debug = \"off\"; {CHECKED_SHAPE}")),
+    ] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        let text = expand_without_export(&input);
+        assert!(
+            !text.contains("STRICT") && !text.contains("debug-assertions"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_gpu_task_with_eight_buffers_under_the_switch_is_e0762_naming_its_own_clause() {
+    let _on = crate::slang::debug::force_switch(true);
+    let input = "n, [a0: &[f32], a1: &[f32], a2: &[f32], a3: &[f32], a4: &[f32], a5: &[f32], a6: &[f32]], |i| -> f32 { a0[i] + a1[i] + a2[i] + a3[i] + a4[i] + a5[i] + a6[i] }";
+    let text = expand_without_export(input);
+    assert!(failed(&text), "{text}");
+    assert_rendered_code(&text, Code::DebugBindingBudget);
+    assert!(
+        text.contains("in front of this `gpu_task!`"),
+        "the generator's spelling: {text}"
+    );
+    assert!(!text.contains("#[kernel"), "{text}");
+    let opted = expand_without_export(&format!("debug = \"off\"; {input}"));
+    assert!(!failed(&opted), "{opted}");
+}
+
+#[test]
+fn export_mode_refuses_a_gpu_task_debug_kernel_with_e0763_naming_its_own_clause() {
+    let _on = crate::slang::debug::force_switch(true);
+    let scratch = Scratch::new("export refused");
+    let text = expand(CHECKED_SHAPE, &scratch, 1, Profile::Other);
+    assert!(failed(&text), "{text}");
+    assert_rendered_code(&text, Code::DebugWithExport);
+    assert!(text.contains("in front of this `gpu_task!`"), "{text}");
+    assert!(scratch.files("").is_empty(), "{:?}", scratch.files(""));
+    // With the clause it exports, and the Slang has no debug buffer.
+    let opted = expand(
+        &format!("debug = \"off\"; {CHECKED_SHAPE}"),
+        &scratch,
+        1,
+        Profile::Other,
+    );
+    assert!(!failed(&opted), "{opted}");
+    let slang = scratch.files(".slang");
+    assert_eq!(slang.len(), 1, "{slang:?}");
+    assert!(!scratch.read(&slang[0]).contains("__gust_debug"));
 }
 
 #[test]
@@ -1233,21 +1355,23 @@ fn a_gpu_log_in_a_gpu_task_closure_is_refused_with_the_switch_on_or_off() {
 }
 
 #[test]
-fn the_debug_clause_on_a_gpu_task_is_parsed_and_changes_no_token_with_the_switch_on_or_off() {
-    // m15.dbg1a: the clause goes through `parse_options`; the kernel of a `gpu_task!` keeps `debug = "off"` under the
-    // switch until step 1b, so the clause is inert and the expansion is the same text in both switch states.
+fn the_debug_clause_on_a_gpu_task_is_parsed_and_leaves_the_kernel_plain_in_both_switch_states() {
+    // m15.dbg1a/1b: the clause goes through `parse_options`. A `gpu_task!` kernel is a debug kernel under the switch
+    // unless the clause says otherwise (step 1b), so the clause's expansion is the switch-off text in both states.
     const SHAPE: &str = "n, [a: &[f32]], |i| -> f32 { a[i] * 2.0 }";
     let with_clause = format!("debug = \"off\"; {SHAPE}");
     let mut texts = Vec::new();
-    for switch in [false, true] {
+    for (switch, input) in [
+        (false, SHAPE),
+        (false, with_clause.as_str()),
+        (true, with_clause.as_str()),
+    ] {
         let _forced = crate::slang::debug::force_switch(switch);
-        for input in [SHAPE, with_clause.as_str()] {
-            let scratch = Scratch::new("debug clause");
-            let text = expand(input, &scratch, 1, Profile::Other);
-            assert!(!failed(&text), "{text}");
-            assert!(!text.contains("__gust_generated"), "{text}");
-            texts.push(text);
-        }
+        let scratch = Scratch::new("debug clause");
+        let text = expand(input, &scratch, 1, Profile::Other);
+        assert!(!failed(&text), "{text}");
+        assert!(!text.contains("__gust_generated"), "{text}");
+        texts.push(text);
     }
     assert!(
         texts.windows(2).all(|pair| pair[0] == pair[1]),

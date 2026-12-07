@@ -85,7 +85,8 @@ runs as the GPU runs it. Only the kernel's own body is checked, not a helper, a 
 not be checked takes `#[kernel(.., debug = "off")]`. Any divisor that is not a literal counts as a check (the macro sees
 no types): in a grid kernel a float division is wrapped like the others but never records a fault.
 
-The kernels that `par_for!` and `#[gpu_fn]` generate are debug kernels under the switch too (m15.dbg1a, provisional): the
+The kernels that `par_for!`, `#[gpu_fn]` and a standalone `gpu_task!` generate are debug kernels under the switch too
+(m15.dbg1a and m15.dbg1b, provisional): the
 body's accesses and divisors are checked, and so are the generated scaffold's own reads and stores. **A fault is not an
 error:** `launch` and `map` return `Ok`, and the reports wait on the device the call ran on, which for `par_for!`
 without `on(..)` and for the map calls without a device is `gust_wgpu::default_device()`. Take them there:
@@ -100,10 +101,14 @@ for report in gust_wgpu::default_device()?.take_debug_reports() {
 ```
 
 A loop that must not be checked says `debug = "off";` in front of it (`par_for!(debug = "off"; i in 0..n, ..)`), and a
-map function says `#[gpu_fn(debug = "off")]`. `gpu_task!` and `gpu_batch!` kernels still carry `debug = "off"` under the
-switch for now (the clause parses on every such kernel and does nothing yet). Under the switch a debug `par_for!` or
-`#[gpu_fn]` kernel has these loud downsides, each with a text that names the way out: a release-profile build fails to
-compile (it needs debug assertions); a `par_for!` with eight or more storage buffers is GUST-E0762; export mode is
+map function says `#[gpu_fn(debug = "off")]`, a `gpu_task!` says `gpu_task!(debug = "off"; n, [..], |i| -> T { .. })`. A
+`gpu_task!` is read before its values return: `Task::dispatch`, and the future that `Task::submit` returns, read the
+reports before they hand back the values; they then wait on the device the task ran on, so take them there with
+`take_debug_reports()` as above. The kernels of the stages of a `gpu_batch!` still carry `debug = "off"` under the
+switch for now (the clause parses on every such stage and does nothing yet). Under the switch a debug `par_for!`,
+`gpu_task!` or `#[gpu_fn]` kernel has these loud downsides, each with a text that names the way out: a release-profile
+build fails to compile (it needs debug assertions); a `par_for!` or `gpu_task!` with eight or more storage buffers is
+GUST-E0762; export mode is
 GUST-E0763; a wasm32 build refuses the kernel at run time (`Error::DebugUnsupported`); and a precompiled or
 strict-profile build fails to compile, because a debug kernel has no precompiled artifact.
 
@@ -178,8 +183,15 @@ batch, never one of the batch being read. `debug_reports_dropped()` counts the d
 that held a fault or log lines prints one line to stderr. Take the reports often (`take_debug_launches`) in a loop that
 runs for long.
 
-Not yet (each still returns `Error::DebugPath`): `StagedGraph` nodes. A wasm32 build refuses a debug kernel with
-`Error::DebugUnsupported`, a stage of a batch included.
+A `StagedGraph` takes a debug kernel in its `run`, `dispatch`, `run_indirect` and `dispatch_indirect` nodes, with
+`execute_graph` and `execute_graph_timed` (provisional, D344). Give a node its bindings without the hidden buffer, as
+everywhere. Each execution leases one buffer per debug node, binds it in a bind group of its own (a debug node keeps no
+bind group from one execution to the next, so a graph run again never binds a buffer that went back to the pool),
+records the copies after the last node and reads them after the wait the graph already makes: one mapping per
+execution. One execution is one `batch`, and a report's `dispatch` is the position of its node among the dispatch nodes
+of the graph, counting the ones with no debug kernel. A graph with no debug kernel is run exactly as before.
+
+A wasm32 build refuses a debug kernel with `Error::DebugUnsupported`, a stage of a batch included.
 
 ## Staged graphs
 

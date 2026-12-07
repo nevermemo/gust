@@ -965,13 +965,24 @@ impl Plan {
     ///
     /// With the switch unset the options are `, debug = "off"`, today's tokens exactly (it has no effect there), and
     /// there is no marker. With the switch on, a `par_for!` kernel is a debug kernel (no option, a marker) unless the
-    /// loop says `debug = "off";`. The kernels of `gpu_task!` and `gpu_batch!` stages keep `debug = "off"` until their
-    /// host paths bind the debug buffer (steps 1b and 1c); the clause parses on every one of them (in `parse_options`, and in `batch::StageInput`) and is inert there.
+    /// loop says `debug = "off";`. A standalone `gpu_task!` kernel is a debug kernel the same way (m15.dbg1b: its host
+    /// path reads the reports before the values return), its marker naming `gpu_task!`. The kernels of `gpu_batch!`
+    /// stages keep `debug = "off"` until their frame path binds the debug buffer (steps 2b and 1c); the clause parses on
+    /// every one of them (in `parse_options`, and in `batch::StageInput`) and is inert there.
     fn debug_tokens(&self) -> (TokenStream, Vec<syn::Attribute>) {
+        let batch_stage = self
+            .task
+            .as_ref()
+            .is_some_and(crate::task::TaskPlan::is_batch_stage);
         let instrumented =
-            crate::slang::debug::switch_on() && self.task.is_none() && !self.options.debug_off;
+            crate::slang::debug::switch_on() && !batch_stage && !self.options.debug_off;
         if instrumented {
-            let marker = crate::slang::debug::generated_marker("par_for!");
+            let form = if self.task.is_some() {
+                "gpu_task!"
+            } else {
+                "par_for!"
+            };
+            let marker = crate::slang::debug::generated_marker(form);
             (
                 TokenStream::new(),
                 vec![syn::parse_quote!(#[doc = #marker])],

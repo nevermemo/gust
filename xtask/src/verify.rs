@@ -1022,11 +1022,12 @@ pub(crate) const RELEASE_LEDGER_TESTS: [&str; 6] = [
     "a_kernel_without_storage_parameters_runs_on_the_twin",
 ];
 
-/// The clippy call for `crates/gust-wgpu/tests/debug_assert.rs`, `debug_log.rs` and `debug_generated.rs`. Each file is
+/// The clippy call for `crates/gust-wgpu/tests/debug_assert.rs`, `debug_log.rs`, `debug_generated.rs`,
+/// `debug_capture.rs` and `debug_graph.rs`. Each file is
 /// declared `test = false` in the crate's manifest (so the plain Gpu step never builds it with the switch off, m14.g3a1),
 /// and `--all-targets` selects only targets with `test = true`; this call names them, so the workspace clippy call
 /// before it does not leave them unlinted.
-pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 13] = [
+pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 17] = [
     "clippy",
     "--locked",
     "-p",
@@ -1037,6 +1038,10 @@ pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 13] = [
     "debug_log",
     "--test",
     "debug_generated",
+    "--test",
+    "debug_capture",
+    "--test",
+    "debug_graph",
     "--",
     "-D",
     "warnings",
@@ -1793,16 +1798,31 @@ pub(crate) struct GpuSuitePin {
 /// (`par_for!` and `#[gpu_fn]` kernels under `GUST_DEBUG=1`); it is `test = false` like `debug_assert`, counts in no plain
 /// run, and `DEBUG_GPU_TESTS` names its eight (after step 2a's 52: 60 names in all).
 ///
-/// Step 2b of m15.dbgfin: 826 over 85 became 830 over 85, counted: the four unit tests of the library's `debug::tests`
-/// module (the shared read of a frame's debug reports, no device), on the library's line. The step also adds eleven
-/// tests to `tests/debug_assert.rs` (debug kernels in the frame stages of a batch), which is `test = false` and counts
-/// in no plain run; `DEBUG_GPU_TESTS` names them (71 names in all). The Gpu suite on the RTX 5090 measures the pin.
+/// Step 1b of m15.dbgfin: the pins stay 826 over 85. The step adds four tests to `tests/debug_generated.rs` (a `gpu_task!`
+/// `dispatch` and `submit` that report a planted fault, the `debug = "off";` clause, and a task on the default device);
+/// the file is `test = false`, so they count in no plain run, and `DEBUG_GPU_TESTS` names them (64 names in all).
+///
+/// Slice m15.capdbg (2026-12-07): 826 over 85 became 827 over 85, measured by the Gpu suite of merge gate t168 on the
+/// RTX 5090. The slice adds one unit test of `gust-compute-wgpu`'s library (the hidden debug parameter's name in
+/// `check/validation/tests.rs`); its eleven GPU tests are in a new file, `tests/debug_capture.rs` (`test = false`),
+/// counted in no plain run (75 `DEBUG_GPU_TESTS` names in all after the merge).
+///
+/// Step 2c of m15.dbgfin (slice m15.dbg2c, 2026-12-07): the pins stay 827 over 85, measured by the slice's Gpu suite
+/// on the RTX 5090. The step adds a new file, `tests/debug_graph.rs` (`test = false`), counted in no plain
+/// run, with five tests; it also replaces one test of `tests/debug_assert.rs` with two (the file is `test = false`
+/// too). `DEBUG_GPU_TESTS` names them all (81 names in all).
+///
+/// Step 2b of m15.dbgfin (slice m15.dbg2b, 2026-12-07): 827 over 85 becomes 831 over 85, counted: the four unit
+/// tests of the library's `debug::tests` module (the shared read of a frame's debug reports, no device), on the
+/// library's line (the lane measured 826 to 830 on its own base). The step also adds eleven tests to
+/// `tests/debug_assert.rs` (debug kernels in the frame stages of a batch), which is `test = false` and counts in no
+/// plain run; `DEBUG_GPU_TESTS` names them (92 names in all after the merge).
 ///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 830,
+    passed: 831,
     result_lines: 85,
 };
 
@@ -1891,10 +1911,13 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// Fix round of step 2b (2026-12-05): the one new `tests/share.rs` test (a nested shared `#[pad]` uniform, see
 /// [`GPU_SUITE_PIN`]) takes it from 838 to 839 over 86, counted.
 ///
-/// Step 2b of m15.dbgfin: the four unit tests of the library's `debug::tests` (see [`GPU_SUITE_PIN`]) take it from 839
-/// to 843 over 86, counted.
+/// Slice m15.capdbg (2026-12-07): its one library unit test (see [`GPU_SUITE_PIN`]) takes it from 839 to 840 over 86,
+/// counted, not yet run; the next `GpuRoute` run checks it.
+///
+/// Step 2b of m15.dbgfin (slice m15.dbg2b): the four unit tests of the library's `debug::tests` (see
+/// [`GPU_SUITE_PIN`]) take it from 840 to 844 over 86, counted.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 843,
+    passed: 844,
     result_lines: 86,
 };
 

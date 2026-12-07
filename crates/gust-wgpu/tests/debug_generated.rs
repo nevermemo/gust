@@ -1,4 +1,4 @@
-//! `par_for!` and `#[gpu_fn]` kernels under `GUST_DEBUG=1` (m15.dbg1a, D240): the generated kernel is a debug kernel like
+//! `par_for!`, `#[gpu_fn]` and `gpu_task!` kernels under `GUST_DEBUG=1` (m15.dbg1a, D240): the generated kernel is a debug kernel like
 //! a written one, so an index past a buffer and a zero integer divisor are reported with the source line they stand on
 //! and the element that hit them, and `debug = "off";` (or `#[gpu_fn(debug = "off")]`) leaves a generated kernel plain.
 //!
@@ -303,6 +303,134 @@ fn a_gpu_fn_in_a_module_takes_debug_off_too() {
         vec![1.0, 2.0]
     );
     // Clean dispatches still make a report entry (no faults) when the kernel is a debug kernel.
+    let reports = device.take_debug_reports();
+    assert_eq!(reports.len(), usize::from(debug_build()), "{reports:?}");
+    assert!(reports.iter().all(|report| report.faults.is_empty()));
+}
+
+// ---- gpu_task! (m15.dbg1b) ----
+
+/// A read one past the end for the last element: `values[i + 1]` is outside `values` for `i == n - 1`. The extent is
+/// `n`, the length of `values`.
+fn task_shifted_read<'a>(
+    device: &'a gust_wgpu::HeadlessDevice,
+    values: &'a [u32],
+) -> gust::task::Task<'a, Vec<u32>> {
+    let n = values.len() as u32;
+    gust::gpu_task!(on(device); n, [values: &[u32]], |i| -> u32 {
+        values[i + 1u32] * 2u32
+    })
+}
+
+/// The same stage with its kernel left plain.
+fn task_shifted_read_plain<'a>(
+    device: &'a gust_wgpu::HeadlessDevice,
+    values: &'a [u32],
+) -> gust::task::Task<'a, Vec<u32>> {
+    let n = values.len() as u32;
+    gust::gpu_task!(on(device); debug = "off"; n, [values: &[u32]], |i| -> u32 {
+        values[i + 1u32] * 2u32 + 1u32
+    })
+}
+
+/// What a `gpu_task!` report of `task_shifted_read` over nine values says: one fault, the last element, the index and the
+/// length, the body's own line.
+fn check_task_report(reports: &[gust::debug::DebugReport], what: &str) {
+    assert_eq!(reports.len(), 1, "{what}: {reports:?}");
+    let report = &reports[0];
+    eprintln!("debug_generated {what} report:\n{report}");
+    assert_eq!(report.attempts, 1, "{what}");
+    assert_eq!(report.faults.len(), 1, "{what}");
+    let fault = &report.faults[0];
+    assert_eq!(fault.kind, gust::debug::FaultKind::Index, "{what}");
+    assert_eq!(fault.element, [8, 0, 0], "{what}");
+    assert_eq!([fault.args[0], fault.args[1]], [9, 9], "{what}");
+    let (line, _) = position_of("values[i + 1u32] * 2u32\n    })\n}");
+    assert_eq!(fault.site.line, line, "{what}: the body's own line");
+}
+
+#[test]
+fn a_gpu_task_dispatch_reports_a_planted_fault_before_the_values_return() {
+    let device = handle();
+    drain(&device);
+    let values: Vec<u32> = (0..9).collect();
+    let doubled = task_shifted_read(&device, &values).dispatch().unwrap();
+    // Record, then run unchanged: the in-bounds elements are right whatever the switch says.
+    for i in 0..8 {
+        assert_eq!(doubled[i], values[i + 1] * 2, "element {i}");
+    }
+    let reports = device.take_debug_reports();
+    if !debug_build() {
+        assert!(reports.is_empty(), "{reports:?}");
+        return;
+    }
+    check_task_report(&reports, "dispatch");
+}
+
+#[test]
+fn a_gpu_task_submit_reports_a_planted_fault_when_its_read_back_completes() {
+    let device = handle();
+    drain(&device);
+    let values: Vec<u32> = (0..9).collect();
+    let pending = task_shifted_read(&device, &values).submit().unwrap();
+    let doubled = common::drive(pending).unwrap();
+    for i in 0..8 {
+        assert_eq!(doubled[i], values[i + 1] * 2, "element {i}");
+    }
+    let reports = device.take_debug_reports();
+    if !debug_build() {
+        assert!(reports.is_empty(), "{reports:?}");
+        return;
+    }
+    check_task_report(&reports, "submit");
+}
+
+#[test]
+fn a_gpu_task_on_the_default_device_reports_on_the_default_device() {
+    let device = default_device().expect("a default device");
+    drain(&device);
+    let values: Vec<u32> = (0..9).collect();
+    let n = values.len() as u32;
+    // No `on(..)`: the task runs on `gust_wgpu::default_device()`, so its reports wait there.
+    let doubled = gust::gpu_task!(n, [values: &[u32]], |i| -> u32 { values[i + 1u32] * 2u32 })
+        .dispatch()
+        .unwrap();
+    for i in 0..8 {
+        assert_eq!(doubled[i], values[i + 1] * 2, "element {i}");
+    }
+    let reports = device.take_debug_reports();
+    if !debug_build() {
+        assert!(reports.is_empty(), "{reports:?}");
+        return;
+    }
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].faults.len(), 1, "{:?}", reports[0]);
+    let fault = &reports[0].faults[0];
+    assert_eq!(fault.kind, gust::debug::FaultKind::Index);
+    assert_eq!(fault.element, [8, 0, 0]);
+    assert_eq!([fault.args[0], fault.args[1]], [9, 9]);
+}
+
+#[test]
+fn a_gpu_task_with_debug_off_has_no_debug_buffer_and_no_report() {
+    let device = handle();
+    drain(&device);
+    let values: Vec<u32> = (0..9).collect();
+    let doubled = task_shifted_read_plain(&device, &values)
+        .dispatch()
+        .unwrap();
+    for i in 0..8 {
+        assert_eq!(doubled[i], values[i + 1] * 2 + 1, "element {i}");
+    }
+    assert!(device.take_debug_reports().is_empty());
+    // A healthy checked stage is a debug kernel too: its dispatch makes a report entry with no faults.
+    let healthy = {
+        let n = values.len() as u32;
+        gust::gpu_task!(on(&*device); n, [values: &[u32]], |i| -> u32 { values[i] + 1u32 })
+            .dispatch()
+            .unwrap()
+    };
+    assert_eq!(healthy[3], 4);
     let reports = device.take_debug_reports();
     assert_eq!(reports.len(), usize::from(debug_build()), "{reports:?}");
     assert!(reports.iter().all(|report| report.faults.is_empty()));

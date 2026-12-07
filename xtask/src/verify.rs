@@ -1800,11 +1800,16 @@ pub(crate) struct GpuSuitePin {
 /// `dispatch` and `submit` that report a planted fault, the `debug = "off";` clause, and a task on the default device);
 /// the file is `test = false`, so they count in no plain run, and `DEBUG_GPU_TESTS` names them (64 names in all).
 ///
+/// Slice m15.capdbg (2026-12-07): 826 over 85 became 827 over 85, measured by the Gpu suite of merge gate t168 on the
+/// RTX 5090. The slice adds one unit test of `gust-compute-wgpu`'s library (the hidden debug parameter's name in
+/// `check/validation/tests.rs`); its eleven GPU tests are in a new file, `tests/debug_capture.rs` (`test = false`),
+/// counted in no plain run (75 `DEBUG_GPU_TESTS` names in all after the merge).
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 826,
+    passed: 827,
     result_lines: 85,
 };
 
@@ -1892,8 +1897,11 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///
 /// Fix round of step 2b (2026-12-05): the one new `tests/share.rs` test (a nested shared `#[pad]` uniform, see
 /// [`GPU_SUITE_PIN`]) takes it from 838 to 839 over 86, counted.
+///
+/// Slice m15.capdbg (2026-12-07): its one library unit test (see [`GPU_SUITE_PIN`]) takes it from 839 to 840 over 86,
+/// counted, not yet run; the next `GpuRoute` run checks it.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 839,
+    passed: 840,
     result_lines: 86,
 };
 

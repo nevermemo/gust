@@ -478,6 +478,10 @@ impl<D: BatchDevice> FrameRun<D> {
         device
             .frame_uploads(&mut frame, &mut encoder)
             .map_err(device_error::<D>)?;
+        // A spare sync is a frame too: the device sees its stage before it is recorded (`frame_stages_begin`).
+        device
+            .frame_stages_begin(&mut frame, &mut encoder, &[&*prepared])
+            .map_err(device_error::<D>)?;
         device
             .frame_stage(&mut encoder, &prepared)
             .map_err(device_error::<D>)?;

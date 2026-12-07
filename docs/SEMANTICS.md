@@ -2507,10 +2507,14 @@ batch number (taken when the frame is recorded, one per frame that has a debug s
 among the dispatches of the frame's stages, in stage order. A frame recorded into the caller's encoder and dropped before
 `Encoded::submitted` retires the leases of its stages, and a frame reported with a submission that did not carry its
 encoder (its epoch word says so) is not read and retires them. A frame nobody waits for loses its reports and prints the
-"dropped unread" line. A stage run by a spare sync (a deferred target's merge before a resize) runs its debug kernels,
-but its reports are not read. The kernels that `gpu_batch!` generates for its own stages
-are still `debug = "off"` under the switch (step 1c), so today the stages that report are a library op's and the
-written kernels a stage holds. Cost, builder-reported on one RTX 5090 over six processes of 20 timed rounds each, on a
+"dropped unread" line. While a `finished()` future that began a read is held and not polled, a `wait` on the same
+submission blocks, so drive it to its end or drop it. A spare sync (the merge of a deferred target that `set` runs on
+its own before a resize) is a kernel `gpu_batch!` generates, so it is still `debug = "off"` (step 1c); the batch calls
+the hook for it too, and its submission is not waited for. The kernels that `gpu_batch!` generates for its own stages
+are still `debug = "off"` under the switch, so today the stages that report are those an `Op` prepares with
+`prepare_list` over written kernels, as `gust-algo`'s ops do (a written kernel reaches a stage only through a
+hand-written `Op`, D111). Frames of `gust-algo` ops ran under the switch with their buffers leased, but those tests
+never wait for their submissions, so no report of a `gust-algo` op was read. Cost, builder-reported on one RTX 5090 over six processes of 20 timed rounds each, on a
 machine shared with other work (a measurement, not a promise): the read of a frame's reports, timed alone after the GPU
 was idle, was 4 to 8 microseconds per debug dispatch in a frame of 8 stages and 30 to 59 microseconds for a frame of one;
 the whole frame (recording, GPU run, copies and read) took 24 to 73 microseconds more per debug dispatch than the same

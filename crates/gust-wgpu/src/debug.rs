@@ -510,9 +510,9 @@ impl DetachedDebug {
 
     /// Reads and decodes every buffer, and keeps the reports on the device in dispatch order. Call it after the
     /// batch's submission has completed. A batch that recorded no pass has no copies in a submission, so the copies
-    /// are made here in a submission of their own. The frame counts as read before the staging buffer is mapped, so a
-    /// failed read still returns the leases to the pool (and prints no "dropped unread" line); the reports not yet
-    /// read are lost.
+    /// are made here in a submission of their own. The frame counts as read once it is decoded, so a read that fails
+    /// before that still returns the leases to the pool but prints the "dropped unread" line; the reports not yet read
+    /// are lost.
     pub(crate) fn collect_blocking(mut self, device: &HeadlessDevice) -> Result<(), Error> {
         let Some(readback) = self.start_read(device)? else {
             return Ok(());
@@ -576,11 +576,11 @@ impl DetachedDebug {
         Ok(self.map_recorded(&device.lost))
     }
 
-    /// Takes the staging buffer the copies were recorded into, counts the frame as read and requests the mapping. `None`
-    /// when no copy was recorded (nothing to read).
+    /// Takes the staging buffer the copies were recorded into, hands the frame over and requests the mapping. The frame
+    /// counts as read only once it is decoded ([`keep`](Self::keep)), so a read that is dropped or fails midway prints
+    /// the "dropped unread" line. `None` when no copy was recorded (nothing to read).
     fn map_recorded(&mut self, lost: &LostSlot) -> Option<TypedReadback<u32>> {
         self.handed_over = true;
-        self.read = true;
         let staging = self.staging.take()?;
         let mapped = Completion::new();
         let callback = mapped.clone();
@@ -599,7 +599,8 @@ impl DetachedDebug {
 
     /// The second half of a read: decodes every lease from `all_words` and keeps the reports on `state`, in dispatch
     /// order, in one locked pass. A report that fails to decode drops the ones after it; the ones before it are kept.
-    fn keep(&self, state: &DebugInner, all_words: &[u32]) -> Result<(), Error> {
+    fn keep(&mut self, state: &DebugInner, all_words: &[u32]) -> Result<(), Error> {
+        self.read = true;
         let mut rest = all_words;
         let mut decoded = Vec::with_capacity(self.lease_count());
         let mut failure = None;

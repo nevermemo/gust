@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Added (m15.dbg1b, step 1b of the debugging finish; provisional, D344; owner D240): with `GUST_DEBUG=1` the kernel of a
+- Added (m15.dbg1b, step 1b of the debugging finish, D378; provisional, D344; owner D240): with `GUST_DEBUG=1` the kernel of a
   standalone `gpu_task!` is a debug kernel, checked like a written one (`GUST-R0001`, `GUST-R0002`, the user's own line
   for the body). Its reports are read in `Task::dispatch` or in the future `Task::submit` returns, before the values
   come back, through `submit_batch_read` (one extra staging read per call); a fault is not an error. The opt-out is the

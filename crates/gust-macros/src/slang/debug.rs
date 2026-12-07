@@ -563,6 +563,60 @@ pub(crate) fn debug_off(attrs: &[syn::Attribute]) -> bool {
     off
 }
 
+/// The prefix of the inert marker a generator puts on the kernel it builds under `GUST_DEBUG=1` (m15.dbg1a): a doc
+/// attribute that no pass reads but the error texts of E0762, E0763 and E0777 and that the module expansion removes
+/// ([`is_generated_marker`]), so it is in no Slang, key, record or rustdoc. It exists only with the switch on.
+pub(crate) const GENERATED_MARKER: &str = "__gust_generated:";
+
+/// The text of the marker for the generator `form`: `par_for!`, `gpu_task!`, `gpu_batch!` or `#[gpu_fn]`.
+pub(crate) fn generated_marker(form: &str) -> String {
+    format!("{GENERATED_MARKER}{form}")
+}
+
+fn marker_text(attribute: &syn::Attribute) -> Option<String> {
+    let syn::Meta::NameValue(pair) = &attribute.meta else {
+        return None;
+    };
+    let syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(text),
+        ..
+    }) = &pair.value
+    else {
+        return None;
+    };
+    let text = text.value();
+    (pair.path.is_ident("doc") && text.starts_with(GENERATED_MARKER)).then_some(text)
+}
+
+/// Whether `attribute` is the marker of [`generated_marker`].
+pub(crate) fn is_generated_marker(attribute: &syn::Attribute) -> bool {
+    marker_text(attribute).is_some()
+}
+
+/// The generator whose marker is among `attrs`, if any.
+pub(crate) fn generated_form(attrs: &[syn::Attribute]) -> Option<String> {
+    attrs.iter().find_map(marker_text).map(|text| {
+        text.strip_prefix(GENERATED_MARKER)
+            .unwrap_or_default()
+            .to_owned()
+    })
+}
+
+/// The sentence that tells how to opt a generated kernel out of the automatic checks, in the spelling of the generator
+/// that built it (D240: the error names `debug = "off"` in the form the user wrote); `None` for a kernel that carries no
+/// marker, whose texts name `#[kernel(..)]`.
+pub(crate) fn generated_opt_out(attrs: &[syn::Attribute]) -> Option<String> {
+    let form = generated_form(attrs)?;
+    Some(match form.as_str() {
+        "#[gpu_fn]" => "add `debug = \"off\"` to this `#[gpu_fn(..)]`".to_owned(),
+        "gpu_batch!" => {
+            "add `debug = \"off\";` in front of this stage of the `gpu_batch!`".to_owned()
+        }
+        "gpu_task!" => "add `debug = \"off\";` in front of this `gpu_task!`".to_owned(),
+        _ => "add `debug = \"off\";` in front of the loop of this `par_for!`".to_owned(),
+    })
+}
+
 /// The one definition of a divisor site that is a binary expression (m14.helpers1): a `/`, `%`, `/=` or `%=` whose divisor
 /// is not a literal. [`count_checks`] (the kernel's own body) and [`divisor_lines`] (the helpers) both ask it, so the two
 /// cannot drift: a form one counted and the other did not would be a silent skip.
@@ -824,12 +878,14 @@ fn reader_gap(mut missed: Vec<String>, kernel: &syn::ItemFn) -> Option<syn::Erro
         return None;
     }
     missed.sort();
+    let opt_out = generated_opt_out(&kernel.attrs)
+        .unwrap_or_else(|| "add `debug = \"off\"` to this kernel's `#[kernel(..)]`".to_owned());
     Some(diagnostics::error(
         Code::DebugReaderGap,
         &kernel.sig,
         format!(
             "the call graph reaches `{}` from this kernel but the `GUST_DEBUG` reader of helpers does not, so its divisor \
-             checks would be skipped (D240): add `debug = \"off\"` to this kernel's `#[kernel(..)]` or build without \
+             checks would be skipped (D240): {opt_out} or build without \
              `GUST_DEBUG`, and report the call form",
             missed.join("`, `")
         ),

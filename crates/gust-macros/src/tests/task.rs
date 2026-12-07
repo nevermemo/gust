@@ -1231,3 +1231,31 @@ fn a_gpu_log_in_a_gpu_task_closure_is_refused_with_the_switch_on_or_off() {
         }
     }
 }
+
+#[test]
+fn the_debug_clause_on_a_gpu_task_is_parsed_and_changes_no_token_with_the_switch_on_or_off() {
+    // m15.dbg1a: the clause goes through `parse_options`; the kernel of a `gpu_task!` keeps `debug = "off"` under the
+    // switch until step 1b, so the clause is inert and the expansion is the same text in both switch states.
+    const SHAPE: &str = "n, [a: &[f32]], |i| -> f32 { a[i] * 2.0 }";
+    let with_clause = format!("debug = \"off\"; {SHAPE}");
+    let mut texts = Vec::new();
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        for input in [SHAPE, with_clause.as_str()] {
+            let scratch = Scratch::new("debug clause");
+            let text = expand(input, &scratch, 1, Profile::Other);
+            assert!(!failed(&text), "{text}");
+            assert!(!text.contains("__gust_generated"), "{text}");
+            texts.push(text);
+        }
+    }
+    assert!(
+        texts.windows(2).all(|pair| pair[0] == pair[1]),
+        "{texts:#?}"
+    );
+    // A malformed clause is GUST-E0764 here too.
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        rejected(&format!("debug = \"on\"; {SHAPE}"), Code::DebugOffForm);
+    }
+}

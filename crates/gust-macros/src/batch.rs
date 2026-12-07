@@ -270,10 +270,31 @@ impl Parse for StageInput {
         let mut krate = false;
         let mut count = None;
         while let Some((keyword, _)) = input.cursor().ident() {
+            let text = keyword.to_string();
+            if text == "debug"
+                && input.peek2(Token![=])
+                && !input.peek2(Token![==])
+                && !input.peek2(Token![=>])
+            {
+                // `debug = "off";` (m15.dbg1a, D240; provisional, D344): forwarded as written so that
+                // `par_for::parse_options` validates it (GUST-E0764). `debug` then `=` is no shape (`debug == x` and
+                // `debug => x` are not this clause).
+                let ident: syn::Ident = input.parse()?;
+                let equals: Token![=] = input.parse()?;
+                let value: proc_macro2::TokenTree = input.parse()?;
+                let semicolon: Token![;] = input.parse().map_err(|_| {
+                    diagnostics::error(
+                        Code::DebugOffForm,
+                        &ident,
+                        "the only form of the `debug` clause is `debug = \"off\";`",
+                    )
+                })?;
+                options.extend(quote!(#ident #equals #value #semicolon));
+                continue;
+            }
             if !input.peek2(syn::token::Paren) {
                 break;
             }
-            let text = keyword.to_string();
             if !matches!(
                 text.as_str(),
                 "workgroup_size" | "on" | "crate" | "descriptor" | "count"

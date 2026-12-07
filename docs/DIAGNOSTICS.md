@@ -1835,6 +1835,7 @@ Reached through `#[gpu_module]`, with `GUST_DEBUG=1`.
 Rejected: a kernel with eight storage buffer parameters and a `gpu_assert!`, a `gpu_log!`, or an indexed access of a buffer, under `GUST_DEBUG=1`.
 Fixtures: `tests/ui/gpu-assert-budget` (built with `GUST_DEBUG=1`, see its `env.txt`). Inside an instance of a generic kernel the error ends in the instance's name, its generic kernel and its type map (D315, m14.g3a2); a kernel written by hand keeps the plain text.
 Write instead: pass fewer buffers to the kernel for the debug run, remove the `gpu_assert!` or `gpu_log!`, build without `GUST_DEBUG`, or, for a kernel with no assert and no log, add `debug = "off"` to its `#[kernel(..)]` (the text names it).
+A `par_for!` or `#[gpu_fn]` kernel is a debug kernel under the switch too (m15.dbg1a), and the text names the spelling the user can write: `debug = "off";` in front of the loop of a `par_for!`, `#[gpu_fn(debug = "off")]` on a `#[gpu_fn]`. Fixture: `tests/ui/debug-budget-par-for` (a `par_for!` with eight buffers, built with `GUST_DEBUG=1`).
 Decision: D240.
 
 ### GUST-E0763 `GUST_DEBUG=1` with an export record
@@ -1843,15 +1844,16 @@ Decision: D240.
 Reached through `#[gpu_module]`, with `GUST_DEBUG=1` and `GUST_EXPORT_DIR`.
 Rejected: a kernel with `gpu_assert!` or `gpu_log!` expanded in export mode under `GUST_DEBUG=1`.
 Write instead: export without `GUST_DEBUG`; add `debug = "off"` to a kernel with no assert and no log; run the debug build through the macro's own descriptor.
+Since m15.dbg1a this holds for the generated kernels of `par_for!` and `#[gpu_fn]` that have a site, and the text names the generator's spelling (`debug = "off";` in front of the loop, `#[gpu_fn(debug = "off")]`). A precompiled or strict-profile build under `GUST_DEBUG=1` meets the same rule from the other side: a debug kernel has no precompiled artifact, so the strict profile refuses it with a text that says so and names the opt-out where it applies, else `GUST_PROFILE=dev` or unsetting `GUST_DEBUG`.
 Decision: D240.
 
-### GUST-E0764 malformed `debug` option of `#[kernel]`
+### GUST-E0764 malformed `debug` option of `#[kernel]`, `par_for!` or `#[gpu_fn]`
 
-`#[kernel(.., debug = "off")]` (m14.g3fault, provisional, D344) turns the automatic index and zero-divisor checks of `GUST_DEBUG=1` off for one kernel. It is the only accepted form: the value is the string `"off"`. A `debug` with no value, with another value or given twice is refused. With the switch unset the option has no effect, and a `gpu_assert!` in the kernel stays checked.
-Reached through `#[gpu_module]`.
-Rejected: `#[kernel(debug)]`, `#[kernel(debug = "on")]`, `#[kernel(debug = true)]`, `#[kernel(debug = "off", debug = "off")]`.
-Fixtures: `tests/ui/debug-option-form`.
-Write instead: `#[kernel(workgroup_size(64, 1, 1), debug = "off")]`, or no `debug` option.
+`#[kernel(.., debug = "off")]` (m14.g3fault, provisional, D344) turns the automatic index and zero-divisor checks of `GUST_DEBUG=1` off for one kernel. It is the only accepted form: the value is the string `"off"`. A `debug` with no value, with another value or given twice is refused. With the switch unset the option has no effect, and a `gpu_assert!` in the kernel stays checked. The same option, one spelling per form (m15.dbg1a, provisional, D344): the clause `debug = "off";` in front of the loop of `par_for!` (and of a `gpu_task!` or a stage of a `gpu_batch!`, where it parses and does nothing until their kernels are checked), and the argument `debug = "off"` of `#[gpu_fn]`, at top level and inside a `#[gpu_module]`. Every malformed form is this code, in both builds; a `debug == x` that is a shape is not read as the clause.
+Reached through `#[gpu_module]`, `par_for!`, `#[gpu_fn]`, `gpu_task!` and the stages of `gpu_batch!`.
+Rejected: `#[kernel(debug)]`, `#[kernel(debug = "on")]`, `#[kernel(debug = true)]`, `#[kernel(debug = "off", debug = "off")]`, `par_for!(debug = "on"; ..)`, `par_for!(debug = "off", ..)`, `#[gpu_fn(debug = "on")]`, `#[gpu_fn(debug = "off", debug = "off")]`.
+Fixtures: `tests/ui/debug-option-form`, `tests/ui/debug-option-par-for`, `tests/ui/debug-option-gpu-fn`.
+Write instead: `#[kernel(workgroup_size(64, 1, 1), debug = "off")]`, `par_for!(debug = "off"; i in 0..n, [..] { .. })`, `#[gpu_fn(debug = "off")]`, or no `debug` option.
 Decision: D240.
 
 ### GUST-E0765 a pixel kernel that `GUST_DEBUG=1` cannot instrument
@@ -1937,7 +1939,7 @@ An invariant of the macro, not a rule about your code (m14.helpers1, provisional
 Unreachable through `#[gpu_module]`: defence in depth. The validator's call graph and the reader of helpers agree on every call form of the dialect today.
 Rejected: nothing today. A unit test builds the error from a made-up set.
 Fixtures: none (it cannot be reached from source).
-Write instead: `#[kernel(.., debug = "off")]` on the kernel, or build without `GUST_DEBUG`, and report the call form.
+Write instead: `#[kernel(.., debug = "off")]` on the kernel, or build without `GUST_DEBUG`, and report the call form. For a generated kernel (m15.dbg1a) the text names the generator's spelling instead: `debug = "off";` in front of the `par_for!` loop, `#[gpu_fn(debug = "off")]`.
 Decision: D240, D344.
 
 ### GUST-R0003 assertion failed (run time)
@@ -1947,12 +1949,12 @@ Decision: D240.
 
 ### GUST-R0001 index out of bounds (run time)
 
-Not a macro code: the text of an indexed access of a storage buffer, in a kernel's own body, whose index was not below the buffer's length, recorded by a `GUST_DEBUG=1` dispatch (m14.g3fault, provisional, D344): `GUST-R0001 index out of bounds: index I, length L, in `<expression>` at <file>:<line>:<column>, element (x, y, z)`. `DebugFault::kind` is `FaultKind::Index` and `args[0]`, `args[1]` are the index and the length. The access runs on as the GPU runs it (record, then run unchanged), so the CPU twin's panic and the GPU's continuation are an edge-case difference (D39). A negative signed index shows as its `u32` value. The check covers the accesses written in the kernel function itself (a `grid` kernel). An access of a storage buffer cannot stand in a helper function, a closure or a method (D154), so this code is a kernel-body code; the divisor checks of GUST-R0002 do reach them. Not instrumented: the kernels `par_for!`, `gpu_task!`, `gpu_batch!` and `#[map]` generate, which carry `debug = "off"`; a `pixel` kernel with `debug = "off"` (it has no debug buffer: without the option a pixel kernel with a check site is GUST-E0765 under the switch); an index into a local, workgroup or uniform array; and the inner index of `buf[i][j]`. A `buf[i] = [e; N]` with `N` over the repeat limit checks `i` once for each of the `N` stores the lowering writes, so one site can record up to `N` faults of one element. Record-then-run is safe only because wgpu's own run-time checks keep the access in bounds: on a device opened with `DeviceOptions::unchecked_kernels` (D339) the access that follows a GUST-R0001 record is undefined behaviour. The same record limits as GUST-R0003 apply.
+Not a macro code: the text of an indexed access of a storage buffer, in a kernel's own body, whose index was not below the buffer's length, recorded by a `GUST_DEBUG=1` dispatch (m14.g3fault, provisional, D344): `GUST-R0001 index out of bounds: index I, length L, in `<expression>` at <file>:<line>:<column>, element (x, y, z)`. `DebugFault::kind` is `FaultKind::Index` and `args[0]`, `args[1]` are the index and the length. The access runs on as the GPU runs it (record, then run unchanged), so the CPU twin's panic and the GPU's continuation are an edge-case difference (D39). A negative signed index shows as its `u32` value. The check covers the accesses written in the kernel function itself (a `grid` kernel). An access of a storage buffer cannot stand in a helper function, a closure or a method (D154), so this code is a kernel-body code; the divisor checks of GUST-R0002 do reach them. Not instrumented: the kernels `gpu_task!` and `gpu_batch!` generate, which still carry `debug = "off"` (the kernels of `par_for!` and `#[gpu_fn]` are checked under the switch since m15.dbg1a, their scaffold included); a `pixel` kernel with `debug = "off"` (it has no debug buffer: without the option a pixel kernel with a check site is GUST-E0765 under the switch); an index into a local, workgroup or uniform array; and the inner index of `buf[i][j]`. A `buf[i] = [e; N]` with `N` over the repeat limit checks `i` once for each of the `N` stores the lowering writes, so one site can record up to `N` faults of one element. Record-then-run is safe only because wgpu's own run-time checks keep the access in bounds: on a device opened with `DeviceOptions::unchecked_kernels` (D339) the access that follows a GUST-R0001 record is undefined behaviour. The same record limits as GUST-R0003 apply.
 Decision: D240.
 
 ### GUST-R0002 zero divisor (run time)
 
-Not a macro code: the text of an integer `/`, `%`, `/=`, `%=` or `rem_euclid` in a kernel's own body, or in a helper function, a method or a closure that the kernel reaches (m14.helpers1; the fault names the helper's own line, not the call's), whose divisor was zero (a component of a vector divisor counts), recorded by a `GUST_DEBUG=1` dispatch (m14.g3fault, provisional, D344): `GUST-R0002 zero divisor: `<expression>` at <file>:<line>:<column>, element (x, y, z)`; `DebugFault::kind` is `FaultKind::ZeroDivisor`. A literal divisor is not checked, a float division is not a fault, and `i32::MIN / -1` is not checked. The division runs on as the GPU runs it. The generated-kernel limitation of GUST-R0001 holds here too, and so does its `pixel` kernel rule (GUST-E0765 under the switch unless the kernel says `debug = "off"`).
+Not a macro code: the text of an integer `/`, `%`, `/=`, `%=` or `rem_euclid` in a kernel's own body, or in a helper function, a method or a closure that the kernel reaches (m14.helpers1; the fault names the helper's own line, not the call's), whose divisor was zero (a component of a vector divisor counts), recorded by a `GUST_DEBUG=1` dispatch (m14.g3fault, provisional, D344): `GUST-R0002 zero divisor: `<expression>` at <file>:<line>:<column>, element (x, y, z)`; `DebugFault::kind` is `FaultKind::ZeroDivisor`. A literal divisor is not checked, a float division is not a fault, and `i32::MIN / -1` is not checked. The division runs on as the GPU runs it. The generated-kernel limitation of GUST-R0001 (`gpu_task!` and `gpu_batch!` kernels) holds here too, and so does its `pixel` kernel rule (GUST-E0765 under the switch unless the kernel says `debug = "off"`).
 Decision: D240.
 
 ### GUST-R0004 log lines dropped (run time)

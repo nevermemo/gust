@@ -1,0 +1,6 @@
+# Keys matched against the one error of `cargo check --message-format json` (see barrier-in-helper/expected.txt). A macro
+# error is a `compile_error!` and has no rustc code, so `code: none`; the line is the argument.
+code: none
+file: debug-option-gpu-fn/src/main.rs
+line: 4
+message: [GUST-E0764] the only form of the `debug` argument is

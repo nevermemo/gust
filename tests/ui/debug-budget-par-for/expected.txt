@@ -1,0 +1,7 @@
+# Keys matched against the one error of `cargo check --message-format json` (see barrier-in-helper/expected.txt). A macro
+# error is a `compile_error!` and has no rustc code, so `code: none`; the line is the call of `par_for!`. The macro
+# test `a_par_for_with_eight_buffers_under_the_switch_is_e0762_naming_its_own_clause` pins the spelling in the text.
+code: none
+file: debug-budget-par-for/src/main.rs
+line: 21
+message: [GUST-E0762] `GUST_DEBUG=1` adds one storage buffer

@@ -2034,3 +2034,50 @@ fn a_gpu_log_in_a_stage_of_a_batch_is_refused_with_the_switch_on_or_off() {
         );
     }
 }
+
+#[test]
+fn the_debug_clause_on_a_batch_stage_is_forwarded_and_changes_no_token_with_the_switch_on_or_off() {
+    // m15.dbg1a, ruling 3.3: `debug = "off";` parses on a stage of a `gpu_batch!` (it is forwarded as written, for
+    // `parse_options` to validate) and is inert until step 1c.
+    let with_clause = BLOCK.replace(
+        "gust::gpu_task!(&size, |x, y|",
+        "gust::gpu_task!(debug = \"off\"; &size, |x, y|",
+    );
+    assert_ne!(with_clause, BLOCK);
+    let mut texts = Vec::new();
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        let text = batch(&with_clause);
+        assert!(!failed(&text), "{text}");
+        assert!(text.contains("debug = \"off\" ;"), "{text}");
+        assert!(!text.contains("__gust_generated"), "{text}");
+        texts.push(text);
+    }
+    assert_eq!(texts[0], texts[1]);
+    // The clause that reaches the stage is validated there: `debug = "on";` is GUST-E0764, in both switch states, and a
+    // clause with no `;` is refused by the batch itself.
+    let wrong = BLOCK.replace(
+        "gust::gpu_task!(&size, |x, y|",
+        "gust::gpu_task!(debug = \"on\"; &size, |x, y|",
+    );
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        let text = batch(&wrong);
+        assert!(text.contains("debug = \"on\" ;"), "{text}");
+        stage_rejected(
+            "debug = \"on\"; &size, [pixels: &[f32]], |x, y| -> f32 { pixels[x] }",
+            Code::DebugOffForm,
+        );
+        let no_semicolon = BLOCK.replace(
+            "gust::gpu_task!(&size, |x, y|",
+            "gust::gpu_task!(debug = \"off\" &size, |x, y|",
+        );
+        // The stage that fails is not a handle, so the block also says that of `lum`: the first error is the clause's.
+        let text = batch(&no_semicolon);
+        assert!(failed(&text), "{text}");
+        assert_rendered_code(&text, Code::DebugOffForm);
+    }
+    // `debug == x` and `debug => x` are shapes, not the clause.
+    let shape = BLOCK.replace("gust::gpu_task!(n, |i|", "gust::gpu_task!(debug == x, |i|");
+    assert!(!batch(&shape).contains(Code::DebugOffForm.text()));
+}

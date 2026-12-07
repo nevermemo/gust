@@ -59,6 +59,21 @@ fn expansion(source: &str, profile: Profile) -> TokenStream {
     crate::gpu_impl_with(TokenStream::new(), item, profile)
 }
 
+/// [`expansion`] with the arguments `attribute` on the function, as the proc macro gets them.
+fn expansion_with(attribute: &str, source: &str, profile: Profile) -> TokenStream {
+    let item: TokenStream = source.parse().unwrap();
+    crate::gpu_impl_with(attribute.parse().unwrap(), item, profile)
+}
+
+/// [`expanded`] with the arguments `attribute` on the function.
+fn expanded_with(attribute: &str, source: &str, profile: Profile) -> String {
+    expansion_with(attribute, source, profile)
+        .to_string()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
 /// [`expansion`] with all whitespace removed, so assertions do not depend on token spacing.
 fn expanded(source: &str, profile: Profile) -> String {
     expansion(source, profile)
@@ -1098,16 +1113,265 @@ fn a_tuple_map_counts_its_outputs_against_the_portable_storage_buffer_floor() {
 }
 
 #[test]
-fn the_generated_kernel_carries_debug_off_so_gust_debug_never_instruments_it() {
-    // m14.g3fault: the kernel of `#[map]` is generated code, with its own bounds guard; `GUST_DEBUG=1` checks only the
-    // kernels written by hand.
+fn the_generated_kernel_is_a_debug_kernel_under_the_switch_unless_it_opts_out() {
+    // m15.dbg1a (D240, owner proxy ruling): with `GUST_DEBUG=1` the kernel of `#[gpu_fn]` is checked like a written one
+    // (its scaffold reads and stores included, and the divisions of the user's function as a helper); `debug = "off"`
+    // leaves it plain. With the switch unset the clause is inert.
     let _on = crate::slang::debug::force_switch(true);
-    let text = expanded(SAXPY, Profile::Other);
+    let checked = expanded(SAXPY, Profile::Other);
     assert!(
-        text.contains("gpu_saxpy_map_kernel"),
-        "the kernel's Slang is in the expansion: {text}"
+        checked.contains("gpu_saxpy_map_kernel"),
+        "the kernel's Slang is in the expansion: {checked}"
     );
-    for needle in ["__gust_debug", "__gust_chk", "__gust_zchk"] {
-        assert!(!text.contains(needle), "{needle} in the expansion");
+    for needle in ["__gust_debug", "DebugInfo"] {
+        assert!(checked.contains(needle), "{needle} in the expansion");
     }
+    // The inert marker is removed by the module expansion.
+    assert!(!checked.contains("__gust_generated"), "{checked}");
+    let off = expanded_with("debug = \"off\"", SAXPY, Profile::Other);
+    assert!(off.contains("gpu_saxpy_map_kernel"), "{off}");
+    for needle in [
+        "__gust_debug",
+        "DebugInfo",
+        "__gust_chk",
+        "__gust_zchk",
+        "__gust_generated",
+    ] {
+        assert!(!off.contains(needle), "{needle} in the expansion");
+    }
+    drop(_on);
+    let _unset = crate::slang::debug::force_switch(false);
+    assert_eq!(
+        expanded(SAXPY, Profile::Other),
+        expanded_with("debug = \"off\"", SAXPY, Profile::Other)
+    );
+}
+
+#[test]
+fn a_gpu_fn_in_a_module_takes_debug_off_and_nothing_else() {
+    let _on = crate::slang::debug::force_switch(true);
+    let module = |attribute: &str| {
+        format!(
+            "mod m {{ {attribute} pub fn f(x: f32, y: f32) -> f32 {{ x / y }} #[gpu_fn] pub fn g(x: f32) -> f32 {{ x }} }}"
+        )
+    };
+    let kernels = |attribute: &str| {
+        let module: syn::ItemMod = parse_str(&module(attribute)).unwrap();
+        module_kernel_slang(module)
+    };
+    let with = kernels("#[gpu_fn(debug = \"off\")]");
+    let without = kernels("#[gpu_fn]");
+    let slang = |kernels: &[(String, String)], name: &str| {
+        kernels
+            .iter()
+            .find(|(function, _)| function == name)
+            .unwrap()
+            .1
+            .clone()
+    };
+    // `f` opted out: no debug buffer; `g` did not: its scaffold reads are checked.
+    assert!(!slang(&with, "f").contains("__gust_debug"));
+    assert!(slang(&with, "g").contains("__gust_debug"));
+    // Without the argument, `f` is checked, and its division is a helper site.
+    assert!(slang(&without, "f").contains("__gust_debug"));
+    assert_module_rejected(&module("#[gpu_fn(route = \"x\")]"), Code::GpuArguments);
+    for malformed in [
+        "#[gpu_fn(debug = \"on\")]",
+        "#[gpu_fn(debug)]",
+        "#[gpu_fn(debug = 1)]",
+        "#[gpu_fn(debug = \"off\", debug = \"off\")]",
+    ] {
+        assert_module_rejected(&module(malformed), Code::DebugOffForm);
+    }
+}
+
+#[test]
+fn a_free_gpu_fn_takes_debug_off_and_a_gpu_module_refuses_it() {
+    for malformed in [
+        "debug = \"on\"",
+        "debug",
+        "debug = 1",
+        "debug = \"off\", debug = \"off\"",
+    ] {
+        let output = crate::gpu_impl_with(
+            malformed.parse().unwrap(),
+            "pub fn f(x: f32) -> f32 { x }".parse().unwrap(),
+            Profile::Other,
+        )
+        .to_string();
+        assert!(output.starts_with(":: core :: compile_error !"), "{output}");
+        assert_rendered_code(&output, Code::DebugOffForm);
+        assert!(output.contains("pub fn f"), "{output}");
+    }
+    // Beside `route` and `crate`, in any order.
+    let both = crate::gpu_impl_with(
+        "debug = \"off\", crate = ::gust".parse().unwrap(),
+        "pub fn f(x: f32) -> f32 { x }".parse().unwrap(),
+        Profile::Other,
+    )
+    .to_string();
+    assert!(!both.starts_with(":: core :: compile_error !"), "{both}");
+    // A module's own kernels are written: the argument is refused there.
+    let output = crate::gpu_impl_routed(
+        crate::Form::Module,
+        "debug = \"off\"".parse().unwrap(),
+        "mod m { #[kernel] pub fn k(id: SV_DispatchThreadID) { } }"
+            .parse()
+            .unwrap(),
+        Profile::Other,
+        &|_| None,
+    )
+    .to_string();
+    assert!(output.starts_with(":: core :: compile_error !"), "{output}");
+    assert_rendered_code(&output, Code::GpuArguments);
+}
+
+#[test]
+fn a_map_kernel_that_cannot_be_instrumented_names_gpu_fn_in_its_errors() {
+    // Export mode refuses a debug kernel (GUST-E0763), and the text names the opt-out the user can write.
+    let _on = crate::slang::debug::force_switch(true);
+    let scratch = std::env::temp_dir().join(format!("gust map export {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let environment = crate::expand::Environment {
+        manifest_dir: None,
+        export_dir: Some(scratch.clone()),
+        package: Some("demo".to_owned()),
+        reported_file: Some("src/demo.rs".to_owned()),
+    };
+    let function: syn::ItemFn = parse_str(SAXPY).unwrap();
+    let error = crate::expand::expand_map_in_routed(
+        function,
+        &environment,
+        Profile::Other,
+        &crate::expand::routing::Request::none(),
+    )
+    .expect_err("export mode refuses a debug kernel");
+    let _ = std::fs::remove_dir_all(&scratch);
+    let text = error.to_string();
+    assert!(text.contains(Code::DebugWithExport.text()), "{text}");
+    assert!(
+        text.contains("add `debug = \"off\"` to this `#[gpu_fn(..)]`"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_scaffold_of_a_map_kernel_has_its_own_sites_under_the_switch() {
+    // m15.dbg1a, ruling Q5: the generated reads and stores are checked like any access (no exemption). The site text
+    // is the generated expression, and the kernel is a debug kernel through its scaffold alone: `saxpy` has no
+    // division.
+    let _on = crate::slang::debug::force_switch(true);
+    let function: syn::ItemFn = parse_str(SAXPY).unwrap();
+    let generated = map_kernel(&function, Profile::Other).unwrap();
+    let (_, items) = generated.module.content.as_ref().unwrap();
+    let kernel = items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Fn(function) if function.sig.ident == "map_kernel" => Some(function),
+            _ => None,
+        })
+        .unwrap();
+    let options = kernel_options(kernel).unwrap().unwrap();
+    let emitted = emit_kernel(&generated.module, kernel, options).unwrap();
+    let texts: Vec<String> = emitted
+        .sites
+        .iter()
+        .map(|site| site.text.replace(' ', ""))
+        .collect();
+    assert!(
+        texts.iter().any(|text| text == "__gust_out[__gust_j]"),
+        "{texts:?}"
+    );
+    assert!(emitted.source.contains("__gust_debug"));
+    assert!(
+        emitted
+            .sites
+            .iter()
+            .all(|site| site.kind != crate::slang::debug::SiteKind::Divisor),
+        "saxpy has no division, so the scaffold is the only reason for the debug buffer: {texts:?}"
+    );
+}
+
+#[test]
+fn the_in_module_gpu_fn_with_the_switch_unset_is_the_same_with_and_without_the_opt_out() {
+    let _off = crate::slang::debug::force_switch(false);
+    let module = |attribute: &str| {
+        format!("mod m {{ {attribute} pub fn f(x: f32, y: f32) -> f32 {{ x + y }} }}")
+    };
+    let expand_module = |attribute: &str| {
+        crate::gpu_impl_with(
+            TokenStream::new(),
+            module(attribute).parse().unwrap(),
+            Profile::Other,
+        )
+        .to_string()
+    };
+    let plain = expand_module("#[gpu_fn]");
+    assert!(!plain.starts_with(":: core :: compile_error"), "{plain}");
+    assert_eq!(plain, expand_module("#[gpu_fn(debug = \"off\")]"));
+    assert!(!plain.contains("__gust_generated") && !plain.contains("__gust_debug"));
+}
+
+#[test]
+fn the_refusals_of_gpu_fn_arguments_name_debug_off_where_it_is_taken() {
+    let _off = crate::slang::debug::force_switch(false);
+    // Inside a module: anything but `debug = "off"` is the in-module refusal, whatever the parser said first.
+    for attribute in [
+        "#[gpu_fn(foo)]",
+        "#[gpu_fn(route = \"x\")]",
+        "#[gpu_fn(crate = ::gust)]",
+        "#[gpu_fn(debug = \"off\", foo)]",
+    ] {
+        let source = format!("mod m {{ {attribute} pub fn f(x: f32) -> f32 {{ x }} }}");
+        let text = assert_module_rejected(&source, Code::GpuArguments);
+        assert!(
+            text.contains(
+                "takes no arguments but `debug = \\\"off\\\"`: the module's own `route` and `crate` apply to it"
+            ),
+            "{attribute}: {text}"
+        );
+    }
+    // At top level: the list of the arguments names it.
+    let output = crate::gpu_impl_with(
+        "workgroup(4)".parse().unwrap(),
+        "pub fn f(x: f32) -> f32 { x }".parse().unwrap(),
+        Profile::Other,
+    )
+    .to_string();
+    assert!(
+        output.contains("`#[gpu_fn]` also takes `debug = \\\"off\\\"`"),
+        "{output}"
+    );
+}
+
+#[test]
+fn the_strict_profile_check_and_the_const_assert_of_a_generated_kernel_are_emitted_under_the_switch_only()
+ {
+    // m15.dbg1a, Q14: the tokens of the second compile-time check beside the strict-profile check, and the text of the
+    // const assert, name `#[gpu_fn(..)]`; with the switch unset neither is emitted.
+    let on = {
+        let _on = crate::slang::debug::force_switch(true);
+        expansion(SAXPY, Profile::Other).to_string()
+    };
+    assert!(
+        on.contains("const _ : () = :: core :: assert ! (! :: gust :: profile :: STRICT ,"),
+        "{on}"
+    );
+    assert!(
+        on.contains("has no precompiled artifact, so a strict profile (GUST_PROFILE native or web) cannot build it: add `debug = \\\"off\\\"` to this `#[gpu_fn(..)]` (it then has no automatic checks), build with GUST_PROFILE=dev, or unset GUST_DEBUG"),
+        "{on}"
+    );
+    assert!(
+        on.contains("debug-assertions = true, add `debug = \\\"off\\\"` to this `#[gpu_fn(..)]` (it then has no automatic checks), or unset GUST_DEBUG"),
+        "{on}"
+    );
+    let off = {
+        let _off = crate::slang::debug::force_switch(false);
+        expansion(SAXPY, Profile::Other).to_string()
+    };
+    assert!(
+        !off.contains("STRICT") && !off.contains("debug-assertions"),
+        "{off}"
+    );
 }

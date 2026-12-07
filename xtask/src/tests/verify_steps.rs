@@ -660,7 +660,7 @@ fn the_full_mode_runs_the_bench_adapter_tests_once_after_the_profile_gpu_pass() 
 #[test]
 fn the_full_mode_runs_the_debug_adapter_tests_once_after_the_bench_adapter_tests() {
     use crate::suite::{DEBUG_GPU_CHECK, DEBUG_GPU_TESTS};
-    assert_eq!(DEBUG_GPU_TESTS.len(), 52);
+    assert_eq!(DEBUG_GPU_TESTS.len(), 60);
     assert!(DEBUG_GPU_CHECK.contains("GUST_DEBUG=1"));
     let source = include_str!("../verify.rs").replace("\r\n", "\n");
     let body = &source[source.find("fn verify_inner(").expect("verify_inner")..];

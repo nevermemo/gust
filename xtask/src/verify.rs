@@ -1022,10 +1022,11 @@ pub(crate) const RELEASE_LEDGER_TESTS: [&str; 6] = [
     "a_kernel_without_storage_parameters_runs_on_the_twin",
 ];
 
-/// The clippy call for `crates/gust-wgpu/tests/debug_assert.rs`. The file is declared `test = false` in the crate's
-/// manifest (so the plain Gpu step never builds it with the switch off, m14.g3a1), and `--all-targets` selects only
-/// targets with `test = true`; this call names it, so the workspace clippy call before it does not leave it unlinted.
-pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 11] = [
+/// The clippy call for `crates/gust-wgpu/tests/debug_assert.rs`, `debug_log.rs` and `debug_generated.rs`. Each file is
+/// declared `test = false` in the crate's manifest (so the plain Gpu step never builds it with the switch off, m14.g3a1),
+/// and `--all-targets` selects only targets with `test = true`; this call names them, so the workspace clippy call
+/// before it does not leave them unlinted.
+pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 13] = [
     "clippy",
     "--locked",
     "-p",
@@ -1034,6 +1035,8 @@ pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 11] = [
     "debug_assert",
     "--test",
     "debug_log",
+    "--test",
+    "debug_generated",
     "--",
     "-D",
     "warnings",
@@ -1785,6 +1788,10 @@ pub(crate) struct GpuSuitePin {
 /// Step 2c of m14.g1inc (2026-12-05): the pins stay 826 over 85. The step adds one test to `tests/debug_assert.rs` (an
 /// importer kernel of a shared module under `GUST_DEBUG=1` reports its own failing assert) and removes none; the file is
 /// `test = false` and counts in no plain run, it has 34 tests now and `DEBUG_GPU_TESTS` names all of them.
+///
+/// Step 1a of m15.dbgfin: the pins stay 826 over 85. The step adds eight tests in a new file, `tests/debug_generated.rs`
+/// (`par_for!` and `#[gpu_fn]` kernels under `GUST_DEBUG=1`); it is `test = false` like `debug_assert`, counts in no plain
+/// run, and `DEBUG_GPU_TESTS` names its eight (after step 2a's 52: 60 names in all).
 ///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature

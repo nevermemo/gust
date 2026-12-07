@@ -1678,3 +1678,25 @@ fn a_routed_module_forwards_the_facade_under_each_route() {
         );
     }
 }
+
+#[test]
+fn a_debug_kernel_routed_to_the_cpu_emits_no_strict_profile_check() {
+    // m15.dbg1a, proxy Q15: the second compile-time check of a debug kernel is emitted only where the kernel's own
+    // `require_artifact(false)` is, so a kernel routed to the CPU (which has no artifact to require) gets none.
+    let _on = crate::slang::debug::force_switch(true);
+    let scratch = Crate::new("cpu-routed-debug", "physics = {}");
+    let routed = text(
+        VECTOR_ADD,
+        scratch.path(),
+        Profile::Other,
+        Some("physics"),
+        &[(PHYSICS, "cpu")],
+    );
+    assert!(routed.contains("__gust_debug"), "a debug kernel: {routed}");
+    assert!(!routed.contains("require_artifact"), "{routed}");
+    assert!(!routed.contains(":: gust :: profile :: STRICT"), "{routed}");
+    // The control: the same kernel routed to the GPU is the case that does emit it, beside `require_artifact (false)`.
+    let gpu = text(VECTOR_ADD, scratch.path(), Profile::Other, None, &[]);
+    assert!(gpu.contains("require_artifact (false)"), "{gpu}");
+    assert!(gpu.contains(":: gust :: profile :: STRICT"), "{gpu}");
+}

@@ -492,10 +492,17 @@ fn emit_kernel_with(
                 String::new()
             };
             let advice = if asserts > 0 || logs > 0 {
-                "remove a buffer, remove the `gpu_assert!` or `gpu_log!`, or build without `GUST_DEBUG`"
+                "remove a buffer, remove the `gpu_assert!` or `gpu_log!`, or build without `GUST_DEBUG`".to_owned()
+            } else if let Some(opt_out) = super::debug::generated_opt_out(&kernel.attrs) {
+                // A generated kernel: the user never wrote `#[kernel(..)]`, so the text names the generator's spelling
+                // (m15.dbg1a, D240).
+                format!(
+                    "{opt_out} (it then has no automatic checks), pass fewer buffers, or build without `GUST_DEBUG`"
+                )
             } else {
                 "add `debug = \"off\"` to this kernel's `#[kernel(..)]` (it then has no automatic checks), remove a \
                  buffer, or build without `GUST_DEBUG`"
+                    .to_owned()
             };
             return Err(diagnostics::error(
                 Code::DebugBindingBudget,

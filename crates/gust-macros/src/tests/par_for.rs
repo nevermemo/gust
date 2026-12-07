@@ -677,18 +677,177 @@ fn a_directory_that_cannot_be_written_is_a_coded_export_error() {
 }
 
 #[test]
-fn the_generated_kernel_carries_debug_off_so_gust_debug_never_instruments_it() {
-    // m14.g3fault: a `par_for!` kernel is generated code; `GUST_DEBUG=1` checks only the kernels written by hand.
+fn the_generated_kernel_is_a_debug_kernel_under_the_switch_unless_it_opts_out() {
+    // m15.dbg1a (D240, owner proxy ruling): with `GUST_DEBUG=1` a `par_for!` kernel is checked like a written one; the
+    // clause `debug = "off";` leaves it plain. The environment has no export directory: export mode refuses a debug
+    // kernel (GUST-E0763, below).
     let _on = crate::slang::debug::force_switch(true);
-    let scratch = Scratch::new("debug off");
+    let environment = Environment {
+        manifest_dir: None,
+        export_dir: None,
+        package: Some("demo".to_owned()),
+        reported_file: Some("src/demo.rs".to_owned()),
+    };
+    let run = |input: &str| {
+        let tokens: TokenStream = input.parse().unwrap();
+        par_for_in(tokens, &environment, Profile::Other, 1).to_string()
+    };
+    let checked = run(BODY);
+    assert!(!failed(&checked), "{checked}");
+    // The body indexes two buffers: the debug buffer, its descriptor and the sites of the body's own lines.
+    for needle in ["__gust_debug", "DebugInfo", "__gust_chk"] {
+        assert!(checked.contains(needle), "{needle} in:\n{checked}");
+    }
+    // The inert marker is read and removed: it is in no Slang, key, record or rustdoc, so nowhere in the expansion.
+    assert!(!checked.contains("__gust_generated"), "{checked}");
+    let off = run(&format!("debug = \"off\"; {BODY}"));
+    assert!(!failed(&off), "{off}");
+    for needle in [
+        "__gust_debug",
+        "DebugInfo",
+        "__gust_chk",
+        "__gust_generated",
+    ] {
+        assert!(!off.contains(needle), "{needle} in:\n{off}");
+    }
+}
+
+#[test]
+fn with_the_switch_unset_the_clause_changes_nothing_and_the_tokens_are_todays() {
+    // m15.dbg1a: with the switch unset the generator emits `debug = "off"` as before, so the clause is inert and the two
+    // expansions (the module name is the hash of the lowered Slang) are the same text, byte for byte.
+    let _off = crate::slang::debug::force_switch(false);
+    let scratch = Scratch::new("debug clause off");
+    let plain = expand(BODY, &scratch, "src/demo.rs", 1, Profile::Other);
+    let with = expand(
+        &format!("debug = \"off\"; {BODY}"),
+        &scratch,
+        "src/demo.rs",
+        1,
+        Profile::Other,
+    );
+    assert!(!failed(&plain), "{plain}");
+    assert_eq!(plain, with);
+    assert!(!plain.contains("__gust_debug") && !plain.contains("__gust_generated"));
+}
+
+#[test]
+fn the_debug_clause_is_read_only_as_debug_equals_a_string_and_a_semicolon() {
+    /// The clauses in front of a loop and the text of the rest.
+    struct Read(crate::par_for::Options, String);
+    impl syn::parse::Parse for Read {
+        fn parse(stream: syn::parse::ParseStream) -> syn::Result<Self> {
+            let options = crate::par_for::parse_options(stream)?;
+            let rest: TokenStream = stream.parse()?;
+            Ok(Self(options, rest.to_string()))
+        }
+    }
+    let read = |input: &str| {
+        let tokens: TokenStream = input.parse().unwrap();
+        crate::diagnostics::parse2::<Read>(Code::ParForForm, tokens)
+            .map(|Read(options, rest)| (options, rest))
+    };
+    let (options, rest) = read("debug = \"off\"; i in 0..n, [] { }").unwrap();
+    assert!(options.debug_off);
+    assert!(rest.starts_with("i in"), "{rest}");
+    // The clause may stand among the others, in any order.
+    let (options, _) = read("workgroup_size(8, 1, 1); debug = \"off\"; i in 0..n, [] { }").unwrap();
+    assert!(options.debug_off && options.workgroup == Some([8, 1, 1]));
+    // `debug == x` (a shape that is a comparison) and `debug => x` are not the clause: `peek2` of `=` matches the first
+    // character of `==` too.
+    for input in ["debug == x, [] { }", "debug => x"] {
+        let (options, rest) = read(input).unwrap();
+        assert!(!options.debug_off, "{input}");
+        assert!(rest.starts_with("debug"), "{rest}");
+    }
+    // Every malformed clause is GUST-E0764.
+    for input in [
+        "debug = \"on\"; i in 0..n, [] { }",
+        "debug = 1; i in 0..n, [] { }",
+        "debug = \"off\", i in 0..n, [] { }",
+        "debug = \"off\" i in 0..n, [] { }",
+        "debug = ; i in 0..n, [] { }",
+        "debug = \"off\"; debug = \"off\"; i in 0..n, [] { }",
+    ] {
+        let error = read(input).err().expect(input);
+        assert!(
+            error.to_string().contains(Code::DebugOffForm.text()),
+            "{input}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_malformed_debug_clause_is_e0764_with_the_switch_on_or_off() {
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        for input in [
+            format!("debug = \"on\"; {BODY}"),
+            format!("debug = \"off\", {BODY}"),
+            format!("debug = \"off\"; debug = \"off\"; {BODY}"),
+        ] {
+            rejected(&input, Profile::Other, Code::DebugOffForm);
+        }
+    }
+}
+
+#[test]
+fn a_par_for_with_eight_buffers_under_the_switch_is_e0762_naming_its_own_clause() {
+    let _on = crate::slang::debug::force_switch(true);
+    let input = "i in 0..n, [a0: &[f32], a1: &[f32], a2: &[f32], a3: &[f32], a4: &[f32], a5: &[f32], a6: &[f32], out: &mut [f32]] {\n    out[i] = a0[i] + a1[i] + a2[i] + a3[i] + a4[i] + a5[i] + a6[i];\n}";
+    let (message, _) = error_line(input);
+    assert!(
+        message.contains(Code::DebugBindingBudget.text()),
+        "{message}"
+    );
+    assert!(
+        message.contains("`debug = \"off\";` in front of the loop of this `par_for!`"),
+        "{message}"
+    );
+    assert!(!message.contains("#[kernel"), "{message}");
+    // With the clause it is a plain kernel, and with the switch unset there is nothing to say.
+    let scratch = Scratch::new("budget off");
+    let opted = expand(
+        &format!("debug = \"off\"; {input}"),
+        &scratch,
+        "src/lib.rs",
+        1,
+        Profile::Other,
+    );
+    assert!(!failed(&opted), "{opted}");
+}
+
+#[test]
+fn export_mode_refuses_a_generated_debug_kernel_with_e0763_naming_its_own_clause() {
+    let _on = crate::slang::debug::force_switch(true);
+    let scratch = Scratch::new("export refused");
     let expansion = expand(BODY, &scratch, "src/demo.rs", 1, Profile::Other);
-    assert!(!failed(&expansion), "{expansion}");
+    assert!(failed(&expansion), "{expansion}");
+    assert_rendered_code(&expansion, Code::DebugWithExport);
+    assert!(
+        expansion.contains("in front of the loop of this `par_for!`"),
+        "{expansion}"
+    );
+    // Nothing is written for a call that is refused.
+    assert!(scratch.files("").is_empty(), "{:?}", scratch.files(""));
+    // With the clause it exports, and its record has no debug buffer.
+    let opted = expand(
+        &format!("debug = \"off\"; {BODY}"),
+        &scratch,
+        "src/demo.rs",
+        1,
+        Profile::Other,
+    );
+    assert!(!failed(&opted), "{opted}");
     let slang = scratch.files(".slang");
     assert_eq!(slang.len(), 1, "{slang:?}");
-    // The body indexes two buffers, so a kernel without the attribute would have the debug buffer and two sites.
-    let text = scratch.read(&slang[0]);
-    for needle in ["__gust_debug", "__gust_chk", "__gust_zchk"] {
-        assert!(!text.contains(needle), "{needle} in:\n{text}");
+    for needle in [
+        "__gust_debug",
+        "__gust_chk",
+        "__gust_zchk",
+        "__gust_generated",
+    ] {
+        assert!(!scratch.read(&slang[0]).contains(needle), "{needle}");
     }
 }
 
@@ -703,4 +862,31 @@ fn a_gpu_log_in_a_par_for_body_is_refused_with_the_switch_on_or_off() {
         assert_eq!(line, 2, "{message}");
         rejected(input, Profile::Other, Code::GpuLogPlace);
     }
+}
+
+#[test]
+fn the_const_assert_and_strict_texts_of_a_par_for_name_its_own_clause() {
+    // m15.dbg1a, Q14: for a generated `par_for!` kernel the two texts name `debug = "off";` in front of the loop.
+    let _on = crate::slang::debug::force_switch(true);
+    let environment = Environment {
+        manifest_dir: None,
+        export_dir: None,
+        package: Some("demo".to_owned()),
+        reported_file: Some("src/demo.rs".to_owned()),
+    };
+    let tokens: TokenStream = BODY.parse().unwrap();
+    let text = par_for_in(tokens, &environment, Profile::Other, 1).to_string();
+    assert!(!failed(&text), "{text}");
+    assert!(
+        text.contains("debug-assertions = true, add `debug = \\\"off\\\";` in front of the loop of this `par_for!` (it then has no automatic checks), or unset GUST_DEBUG"),
+        "{text}"
+    );
+    assert!(
+        text.contains("cannot build it: add `debug = \\\"off\\\";` in front of the loop of this `par_for!` (it then has no automatic checks), build with GUST_PROFILE=dev, or unset GUST_DEBUG"),
+        "{text}"
+    );
+    assert!(
+        text.contains("const _ : () = :: core :: assert ! (! :: gust :: profile :: STRICT ,"),
+        "{text}"
+    );
 }

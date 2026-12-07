@@ -2004,17 +2004,22 @@ fn a_gpu_assert_in_a_stage_of_a_batch_is_refused_with_the_switch_on_or_off() {
 
 #[test]
 fn the_kernel_of_a_batch_stage_is_not_instrumented_under_the_switch() {
+    // A free stage, a fused pair and a counted stage: none is a debug kernel (m15.dbg1b pins the predicate that tells a
+    // stage from a standalone `gpu_task!`).
     let _on = crate::slang::debug::force_switch(true);
-    let scratch = Scratch::new();
-    let text = stage(
+    for input in [
         "batch(b, \"s\"); n, [h: Stage<f32>], |i| -> f32 { h[i] }",
-        &scratch,
-    );
-    assert!(!failed(&text), "{text}");
-    let slang = scratch.slang();
-    assert!(!slang.is_empty(), "the stage exports one kernel");
-    for needle in ["__gust_debug", "__gust_chk", "__gust_zchk"] {
-        assert!(!slang.contains(needle), "{needle}:\n{slang}");
+        "batch(b, \"a\"); fused(\"c\"); N, [src: Stage<u32>], |i| -> u32 { src[i] }, N, [src: Stage<u32>], |i| -> u32 { src[i] }",
+        "batch(b, \"s\"); count(n); 8u32, [n: Stage<u32>, src: Stage<f32>], |i| -> f32 { src[i] }",
+    ] {
+        let scratch = Scratch::new();
+        let text = stage(input, &scratch);
+        assert!(!failed(&text), "{input}\n{text}");
+        let slang = scratch.slang();
+        assert!(!slang.is_empty(), "the stage exports a kernel: {input}");
+        for needle in ["__gust_debug", "__gust_chk", "__gust_zchk"] {
+            assert!(!slang.contains(needle), "{needle}: {input}\n{slang}");
+        }
     }
 }
 

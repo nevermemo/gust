@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Added (m15.dbg2a, step 2a of the debugging finish; provisional, D344): a kernel built with `GUST_DEBUG=1` now runs on
+- Added (m15.dbg2a, step 2a of the debugging finish, D376; provisional, D344): a kernel built with `GUST_DEBUG=1` now runs on
   `HeadlessDevice::submit_batch_read`, `encode_batch_read` (the reports are read by `PendingRead::wait` or `finish`, after
   the values), `encode_dispatch_indirect` (read at the job's wait, dispatch index 0) and `dispatch_batch_timed` (the
   copies come after the last pass, so `gpu_elapsed` covers the instrumented passes only and timings under the switch

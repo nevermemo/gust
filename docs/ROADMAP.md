@@ -97,7 +97,7 @@ Done 2026-12-06: zero-divisor checks in helpers, closures and methods (D373). Ne
 
 **M15, engine readiness** (the owner, 2026-12-06, D375; no stabilisation milestone yet, the provisional list stays open), in order:
 
-1. Finish the debugging system (D238, D240): kernels that GUST generates are checked under `GUST_DEBUG` like written ones, with an opt-out that is a compile error naming it; the batch and graph paths that refuse debug kernels today; the step-through view of one element on the CPU twin. Done 2026-12-07: read-back, indirect and timed batches take debug kernels (step 2a, D376).
+1. Finish the debugging system (D238, D240): kernels that GUST generates are checked under `GUST_DEBUG` like written ones, with an opt-out that is a compile error naming it; the batch and graph paths that refuse debug kernels today; the step-through view of one element on the CPU twin. Done 2026-12-07: read-back, indirect and timed batches take debug kernels (step 2a, D376); `par_for!` and `#[gpu_fn]` kernels are checked, with the opt-out (step 1a, D377); a standalone `gpu_task!` is checked (step 1b, D378).
 2. Textures as resident engine resources, with more formats.
 3. Breeze gap G13, parallel CPU dispatch for routed kernels: the spike only; the build waits for a ruling on its numbers (D372).
 4. The hand-splice spike that gates runtime fusion of batch stages ("After the first release", item 1).

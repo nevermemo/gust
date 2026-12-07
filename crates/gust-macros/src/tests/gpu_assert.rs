@@ -1404,6 +1404,29 @@ fn a_function_the_graph_reaches_and_the_reader_misses_is_a_coded_error_naming_th
 }
 
 #[test]
+fn the_reader_gap_error_names_the_opt_out_in_the_spelling_of_each_generator() {
+    for (marker, wanted) in [
+        ("par_for!", "in front of the loop of this `par_for!`"),
+        ("gpu_task!", "in front of this `gpu_task!`"),
+        ("#[gpu_fn]", "to this `#[gpu_fn(..)]`"),
+    ] {
+        let source = format!(
+            "mod m {{\n#[doc = \"__gust_generated:{marker}\"]\n#[kernel]\npub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {{\n    out[id.x] = id.x;\n}}\n}}"
+        );
+        let module: syn::ItemMod = crate::diagnostics::testing::parse_str(&source).unwrap();
+        let kernel = match &module.content.as_ref().unwrap().1[0] {
+            syn::Item::Fn(function) => function,
+            other => panic!("{other:?}"),
+        };
+        let error = crate::slang::debug::reader_gap_for_test(&["alpha"], kernel).unwrap();
+        let text = error.to_string();
+        assert_code(&error, Code::DebugReaderGap);
+        assert!(text.contains(wanted), "{marker}: {text}");
+        assert!(!text.contains("`#[kernel(..)]`"), "{marker}: {text}");
+    }
+}
+
+#[test]
 fn the_kernel_and_a_helper_count_the_same_divisor_forms() {
     // One predicate for both readers (`is_divisor_binary`, `is_divisor_method`): a form that one counted and the other did
     // not would be a silent skip.

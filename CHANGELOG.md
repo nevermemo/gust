@@ -7,6 +7,23 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.dbg1b, step 1b of the debugging finish, D378; provisional, D344; owner D240): with `GUST_DEBUG=1` the kernel of a
+  standalone `gpu_task!` is a debug kernel, checked like a written one (`GUST-R0001`, `GUST-R0002`, the user's own line
+  for the body). Its reports are read in `Task::dispatch` or in the future `Task::submit` returns, before the values
+  come back, through `submit_batch_read` (one extra staging read per call); a fault is not an error. The opt-out is the
+  clause `debug = "off";` in front of the shape, which already parsed. The texts of `GUST-E0762`, `GUST-E0763`,
+  `GUST-E0777`, the const assert and the second strict-profile check name it for a `gpu_task!`, and the `Error::DebugPath`
+  text now says "no `gpu_assert!` or `gpu_log!`". Changed: under the switch a `gpu_task!` can now fail to build where it
+  built before, for the reasons listed under m15.dbg1a (release profile, eight or more storage buffers, export mode,
+  precompiled or strict profile, wasm32 at run time), all loud. The stages of a `gpu_batch!` (a `gpu_task!` written
+  inside the block included) still carry `debug = "off"`. With `GUST_DEBUG` unset the expansion is the tokens of before.
+- Changed (m15.capdbg, M15 item 1, D379; provisional, D344): with `GUST_DEBUG=1` the generated `capture` of a debug kernel now
+  accepts the call, so `run_element` and `run_until` replay a debug kernel on the CPU twin (they were refused with
+  `Error::DebugPath` for every debug kernel). The call check leaves the kernel's hidden debug buffer out, because a
+  capture launches nothing: no buffer is leased, no report is made and nothing is dispatched. Every other mistake keeps
+  its error (a wrong kind, length, access or device gives what `submit_batch` gives, and a wrong count is
+  `Error::BindingCount`). A replay of a debug kernel makes no GPU fault report and opens no log scope. No signature
+  changes, `Error::DebugPath` stays as a variant, and with `GUST_DEBUG` unset nothing changes.
 - Added (m15.dbg2a, step 2a of the debugging finish, D376; provisional, D344): a kernel built with `GUST_DEBUG=1` now runs on
   `HeadlessDevice::submit_batch_read`, `encode_batch_read` (the reports are read by `PendingRead::wait` or `finish`, after
   the values), `encode_dispatch_indirect` (read at the job's wait, dispatch index 0) and `dispatch_batch_timed` (the
@@ -17,7 +34,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   `HeadlessDevice::debug_reports_dropped()`. `Error::DebugPath` stays as a variant and only its text changes (it lists
   the new paths); staged graphs and the stages of `gpu_task!` and `gpu_batch!` frames still refuse a debug kernel. No
   existing signature changes, and with `GUST_DEBUG` unset nothing changes.
-- Added (m15.dbg1a, provisional, D344; owner D240): with `GUST_DEBUG=1` the kernels that `par_for!` and `#[gpu_fn]`
+- Added (m15.dbg1a, D377; provisional, D344; owner D240): with `GUST_DEBUG=1` the kernels that `par_for!` and `#[gpu_fn]`
   generate are debug kernels, checked like a written kernel (index and zero-divisor faults, `GUST-R0001` and
   `GUST-R0002`, with the user's own line for the body and for the `#[gpu_fn]` function; the scaffold's accesses are
   checked too). New opt-outs: the clause `debug = "off";` in front of a `par_for!` loop (also parsed in front of a

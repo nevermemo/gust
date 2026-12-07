@@ -78,7 +78,7 @@ name = "debug_log"
 path = "tests/debug_log.rs"
 test = false
 
-# The generated-kernel debug tests (m15.dbg1a, D240): `par_for!` and `#[gpu_fn]` kernels under `GUST_DEBUG=1`. The same
+# The generated-kernel debug tests (m15.dbg1a, D240): `par_for!`, `#[gpu_fn]` and `gpu_task!` kernels under `GUST_DEBUG=1`. The same
 # rules as `debug_assert` above, in the same step (`--test debug_generated`) and the same clippy call
 # (`DEBUG_ASSERT_CLIPPY`).
 [[test]]
@@ -90,4 +90,11 @@ test = false
 [[test]]
 name = "debug_trace"
 path = "tests/debug_trace.rs"
+test = false
+
+# The capture-of-a-debug-kernel tests (m15.capdbg, D240): the same rules as `debug_assert` above, in the same step
+# (`--test debug_capture`) and the same clippy call (`DEBUG_ASSERT_CLIPPY`). The switch-unset branches run only by hand (the slice's builder ran them once).
+[[test]]
+name = "debug_capture"
+path = "tests/debug_capture.rs"
 test = false

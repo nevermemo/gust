@@ -2495,6 +2495,14 @@ report that held a fault or log lines prints one line to stderr (provisional). S
 staged graphs; a frame stage is inferred to refuse it too (not tested for fused stages). A wasm32 build keeps
 `Error::DebugUnsupported`.
 
+`capture` takes a debug kernel's call too (m15.capdbg, provisional, D344). It launches nothing, so the hidden debug buffer
+is not the call's to bind: the call check leaves it out and judges the buffers the call does bind. Every per-binding
+check is the launch's own (kind, layout, device, access, length, aliasing). A wrong count is `Error::BindingCount`. No buffer is leased, no
+report entry is made and nothing is dispatched. `run_element` and `run_until` then replay the kernel's CPU twin as for
+any kernel. A replay of a debug kernel makes no GPU fault report and opens no log scope: a fault that the twin hits
+unwinds as a panic through the replay call, and the GPU fault reports of the real launch are the ones
+`take_debug_reports` returns. Tests: `crates/gust-wgpu/tests/debug_capture.rs`.
+
 **Limits of this slice.** A kernel built with `GUST_DEBUG=1` runs on a native device only. It has no split variant, so a
 launch past the device's per-dimension workgroup limit is refused as for any kernel without one. A `grid` kernel only; a
 kernel that already has eight storage buffers is refused (GUST-E0762) because the buffer would be the ninth; export mode
@@ -2553,7 +2561,8 @@ the switch unset nothing changes: no Slang, no binding, every golden and record 
   switch (`an_importer_kernel_of_a_shared_module_reports_its_own_assert` and
   `a_zero_divisor_in_a_lib_helper_reports_the_libs_own_line` of `tests/debug_assert.rs`). `GUST_DEBUG=1` with an export
   is still GUST-E0763.
-- The kernels that `par_for!` and `#[gpu_fn]` generate are debug kernels under the switch (m15.dbg1a, provisional, D344;
+- The kernels that `par_for!`, `#[gpu_fn]` and a standalone `gpu_task!` generate are debug kernels under the switch
+  (m15.dbg1a and m15.dbg1b, provisional, D344;
   owner D240): they are checked like a written kernel, so every indexed storage access and every non-literal divisor in
   the body is a site, and so are the scaffold's own accesses (a map kernel's input reads and output stores are in bounds
   by construction and can fire only on a GUST bug; they are checked, with no exemption). A `#[gpu_fn]` function is a
@@ -2574,13 +2583,17 @@ the switch unset nothing changes: no Slang, no binding, every golden and record 
   only where the kernel's own `require_artifact(false)` is, so it fails only where that already fails); for a written
   kernel with a `gpu_assert!` or `gpu_log!` those two texts leave the opt-out out, because `debug = "off"` does not stop
   such a kernel being a debug kernel. The texts of `Error::DebugPath` and `Error::DebugUnsupported` name the generator
-  spellings too. The kernels that `gpu_task!` and `gpu_batch!` generate still carry `debug = "off"` under the switch:
-  their host paths do not bind the debug buffer yet (the clause parses on every `gpu_task!` and `gpu_batch!` stage and
-  does nothing until then); that is a documented limit, not a skip that D240 allows to stay. A kernel with a
-  `gpu_assert!` keeps the assert's own check either way.
-- Known downsides of a debug `par_for!` or `#[gpu_fn]` kernel (m15.dbg1a, owner proxy ruling 3.1 and the Q14 follow-up;
-  all loud, none silent): a release-profile build (`debug-assertions` off) fails to compile through the const assert; a
-  `par_for!` with eight or more storage buffers is GUST-E0762; export mode (`GUST_EXPORT_DIR`) is GUST-E0763; a wasm32 build
+  spellings too. A standalone `gpu_task!` is the same kind of kernel (m15.dbg1b): `debug = "off";` in front of its shape
+  is the opt-out, its errors say to add it in front of this `gpu_task!`, and its reports are read in `Task::dispatch` or
+  in the future `Task::submit` returns, before the values come back (its host path is `submit_batch_read`, so a task
+  under the switch takes the extra staging read of a read-back batch). A fault is not an error there either: the task
+  returns its values and the reports wait on the device it ran on. The kernels of the stages of a `gpu_batch!` still
+  carry `debug = "off"` under the switch: a frame stage does not bind the debug buffer yet (the clause parses on every
+  `gpu_batch!` stage and does nothing until then); that is a documented limit, not a skip that D240 allows to stay. A
+  kernel with a `gpu_assert!` keeps the assert's own check either way.
+- Known downsides of a debug `par_for!`, standalone `gpu_task!` or `#[gpu_fn]` kernel (m15.dbg1a, m15.dbg1b, owner proxy
+  ruling 3.1 and the Q14 follow-up; all loud, none silent): a release-profile build (`debug-assertions` off) fails to
+  compile through the const assert; a `par_for!` or `gpu_task!` with eight or more storage buffers is GUST-E0762; export mode (`GUST_EXPORT_DIR`) is GUST-E0763; a wasm32 build
   fails at run time with `Error::DebugUnsupported`; a precompiled or strict-profile build (`GUST_PROFILE` native or web)
   fails to compile, because a debug kernel has no precompiled artifact (its content key is its own, and export refuses
   it). The gate that checks precompiled builds runs with the switch unset. Each text names the opt-out or unsetting

@@ -2855,7 +2855,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     }
     assert_eq!(
         named.join(" "),
-        "clippy --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture -- -D warnings"
+        "clippy --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph -- -D warnings"
     );
     // CI runs the same call on its own line: it must stay equal to the constant.
     let ci = include_str!("../../../.github/workflows/ci.yml").replace("\r\n", "\n");
@@ -2872,7 +2872,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     assert_eq!(line, ci_call);
     assert_eq!(
         Step::DebugGpu.label(),
-        "GUST_DEBUG=1 cargo test --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture -- --test-threads=1 --show-output"
+        "GUST_DEBUG=1 cargo test --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph -- --test-threads=1 --show-output"
     );
     assert!(Suite::Gpu.steps().contains(&Step::DebugGpu));
     assert!(!Suite::Unit.steps().contains(&Step::DebugGpu));
@@ -2880,15 +2880,19 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     let source = include_str!("../../../crates/gust-wgpu/tests/debug_assert.rs");
     let generated = include_str!("../../../crates/gust-wgpu/tests/debug_generated.rs");
     let captures = include_str!("../../../crates/gust-wgpu/tests/debug_capture.rs");
+    let graph = include_str!("../../../crates/gust-wgpu/tests/debug_graph.rs");
     for name in super::DEBUG_GPU_TESTS {
         let needle = format!("fn {name}(");
         assert!(
-            source.contains(&needle) || generated.contains(&needle) || captures.contains(&needle),
+            source.contains(&needle)
+                || generated.contains(&needle)
+                || captures.contains(&needle)
+                || graph.contains(&needle),
             "{name}"
         );
     }
-    // The capture tests (m15.capdbg) are the last eleven names, in the file of their own, declared `test = false` the
-    // same way; their switch-unset branches run only by hand.
+    // The capture tests (m15.capdbg) are the eleven names before the graph's, in the file of their own, declared
+    // `test = false` the same way; their switch-unset branches run only by hand.
     assert!(
         manifest.contains(
             "[[test]]\nname = \"debug_capture\"\npath = \"tests/debug_capture.rs\"\ntest = false\n"
@@ -2897,7 +2901,16 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     );
     assert!(!GPU_SUITE_CALL.contains(&"debug_capture"));
     assert!(!ALGO_GPU_CALL.contains(&"debug_capture"));
-    // The generated-kernel tests (m15.dbg1a, m15.dbg1b) are the twelve names before them, in the file of their own, declared
+    // The staged-graph tests (m15.dbg2c) are the last five names, in a file of their own, declared `test = false` too.
+    assert!(
+        manifest.contains(
+            "[[test]]\nname = \"debug_graph\"\npath = \"tests/debug_graph.rs\"\ntest = false\n"
+        ),
+        "crates/gust-wgpu/Cargo.toml must declare debug_graph with test = false"
+    );
+    assert!(!GPU_SUITE_CALL.contains(&"debug_graph"));
+    assert!(!ALGO_GPU_CALL.contains(&"debug_graph"));
+    // The generated-kernel tests (m15.dbg1a, m15.dbg1b) are the twelve names before the capture ones, in the file of their own, declared
     // `test = false` the same way.
     assert!(
         manifest.contains(
@@ -2910,7 +2923,8 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     assert_eq!(
         source.matches("#[test]").count()
             + generated.matches("#[test]").count()
-            + captures.matches("#[test]").count(),
+            + captures.matches("#[test]").count()
+            + graph.matches("#[test]").count(),
         super::DEBUG_GPU_TESTS.len()
     );
     // The same for the log tests (m14.g4log): the second file of the one call, declared `test = false` the same way.

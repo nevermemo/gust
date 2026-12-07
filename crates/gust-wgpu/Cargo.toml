@@ -92,6 +92,14 @@ name = "debug_trace"
 path = "tests/debug_trace.rs"
 test = false
 
+# The staged-graph debug tests (m15.dbg2c, D240): debug kernels in `run`, `run_indirect` and `dispatch_indirect` nodes. The same
+# rules as `debug_assert` above, in the same step (`--test debug_graph`); a step of its own runs the file with the
+# switch unset.
+[[test]]
+name = "debug_graph"
+path = "tests/debug_graph.rs"
+test = false
+
 # The capture-of-a-debug-kernel tests (m15.capdbg, D240): the same rules as `debug_assert` above, in the same step
 # (`--test debug_capture`) and the same clippy call (`DEBUG_ASSERT_CLIPPY`). The switch-unset branches run only by hand (the slice's builder ran them once).
 [[test]]

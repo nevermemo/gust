@@ -647,11 +647,10 @@ fn take_debug_reports_keeps_its_behaviour_for_a_single_dispatch() {
     assert!(device.take_debug_reports().is_empty());
 }
 
-/// The launch paths that still cannot bind the debug buffer name it, each with the error it had before batches. (The
-/// prepared batch is no longer one of them: m14.prepdbg. Neither are the read-back batches, the indirect encoding and
-/// the timed batch: m15.dbg2a, the tests below. What is left is the staged graph.)
+/// A staged graph runs a debug kernel (m15.dbg2c): the report comes with the node's dispatch index and the batch of
+/// the execution. The kernel is clean over `input_values()` (`below_thousand`), so its report holds no fault.
 #[test]
-fn the_launch_paths_that_cannot_bind_the_debug_buffer_still_name_it() {
+fn a_staged_graph_runs_a_debug_kernel_and_reports_its_fault() {
     let handle = common::device_handle();
     let device: &HeadlessDevice = &handle;
     let values = input_values();
@@ -659,43 +658,50 @@ fn the_launch_paths_that_cannot_bind_the_debug_buffer_still_name_it() {
     let call = assertions::below_thousand::call(COUNT, &input, &outs[0]);
     let mut graph = StagedGraph::new();
     graph.run(&call);
-    let staged = device.execute_graph(&graph);
+    let _output = device.execute_graph(&graph).unwrap();
+    assert_eq!(
+        device.read_typed_buffer(&outs[0]).unwrap(),
+        written_values()
+    );
+    let launches = device.take_debug_launches();
     if !debug_build() {
-        assert!(staged.is_ok());
+        assert!(launches.is_empty(), "{launches:?}");
         return;
     }
-    for (path, error) in [("execute_graph", staged.err())] {
-        match error {
-            Some(error @ Error::DebugPath { .. }) => {
-                let Error::DebugPath { kernel } = &error else {
-                    unreachable!()
-                };
-                assert!(kernel.ends_with("below_thousand"), "{path}: {kernel}");
-                // The text names the way out, for a kernel with no assert.
-                assert!(
-                    error.to_string().contains("debug = \"off\""),
-                    "{path}: {error}"
-                );
-                // A kernel with a `gpu_log!` is not offered the opt-out either (m15.dbg1b).
-                assert!(
-                    error
-                        .to_string()
-                        .contains("for a kernel with no `gpu_assert!` or `gpu_log!`, build it"),
-                    "{path}: {error}"
-                );
-                // And the paths that work now.
-                let text = error.to_string();
-                for supported in [
-                    "dispatch_batch_timed",
-                    "encode_dispatch_indirect",
-                    "submit_batch_read",
-                    "encode_batch_read",
-                ] {
-                    assert!(text.contains(supported), "{path}: {text}");
-                }
-            }
-            other => panic!("{path}: expected DebugPath, got {other:?}"),
-        }
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert_eq!((launches[0].batch, launches[0].dispatch), (0, 0));
+    assert!(
+        launches[0].report.kernel.ends_with("below_thousand"),
+        "{}",
+        launches[0]
+    );
+    assert!(launches[0].report.is_clean(), "{}", launches[0]);
+}
+
+/// The `DebugPath` text names the way out and the supported paths. No path refuses a debug kernel any more, so the
+/// error is built here and no GPU is needed.
+#[test]
+fn the_debug_path_error_names_the_way_out_and_the_supported_paths() {
+    let error = Error::DebugPath {
+        kernel: "assertions::below_thousand".to_owned(),
+    };
+    let text = error.to_string();
+    // The text names the way out, for a kernel with no assert.
+    assert!(text.contains("debug = \"off\""), "{text}");
+    // A kernel with a `gpu_log!` is not offered the opt-out either (m15.dbg1b).
+    assert!(
+        text.contains("for a kernel with no `gpu_assert!` or `gpu_log!`, build it"),
+        "{text}"
+    );
+    // And the paths that work.
+    for supported in [
+        "dispatch_batch_timed",
+        "encode_dispatch_indirect",
+        "submit_batch_read",
+        "encode_batch_read",
+        "execute_graph",
+    ] {
+        assert!(text.contains(supported), "{text}");
     }
 }
 

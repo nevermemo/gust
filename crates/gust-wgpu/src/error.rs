@@ -523,9 +523,10 @@ pub enum Error {
     /// it) and `encode_batch`, in a batch of any length, through a prepared batch (`prepare_batch`,
     /// `encode_prepared`, `submit_prepared`, `PairedBatch`; slices m14.g3a1, m14.assertbatch and m14.prepdbg), and
     /// through `encode_batch_read`, `submit_batch_read`, `encode_dispatch_indirect` and the timed batch (slice
-    /// m15.dbg2a). Staged graphs refuse it (tested). That the stages of `gpu_task!` and `gpu_batch!` frames refuse it
-    /// too is inferred from the shared validation for unfused stages and not tested for fused ones. The variant also
-    /// stays for a hand-built dispatch that omits the hidden binding.
+    /// m15.dbg2a), and through staged graphs, `execute_graph` and `execute_graph_timed` (slice m15.dbg2c). That the
+    /// stages of `gpu_task!` and `gpu_batch!` frames refuse it too is inferred from the shared validation for unfused
+    /// stages and not tested for fused ones. The variant also stays for a hand-built dispatch that omits the hidden
+    /// binding.
     DebugPath {
         /// The kernel's `module::name`.
         kernel: String,

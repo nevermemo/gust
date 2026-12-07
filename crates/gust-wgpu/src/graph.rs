@@ -450,6 +450,30 @@ impl<'a> StagedGraph<'a> {
             .sum()
     }
 
+    /// Whether any dispatch node runs a kernel built with `GUST_DEBUG=1` (one with a hidden debug buffer, m15.dbg2c).
+    fn has_debug_kernel(&self) -> bool {
+        self.nodes.iter().any(|node| match &node.kind {
+            NodeKind::Dispatch(dispatch) | NodeKind::DispatchIndirect { dispatch, .. } => {
+                dispatch.kernel.debug.is_some()
+            }
+            NodeKind::Upload { .. } | NodeKind::Readback { .. } => false,
+        })
+    }
+
+    /// The dispatch of every dispatch node, in node order: what a debug kernel's report calls its `dispatch` index is
+    /// the position in this list.
+    fn dispatch_nodes(&self) -> Vec<BufferDispatch<'a>> {
+        self.nodes
+            .iter()
+            .filter_map(|node| match &node.kind {
+                NodeKind::Dispatch(dispatch) | NodeKind::DispatchIndirect { dispatch, .. } => {
+                    Some(*dispatch)
+                }
+                NodeKind::Upload { .. } | NodeKind::Readback { .. } => None,
+            })
+            .collect()
+    }
+
     fn resident_bytes(&self) -> u64 {
         let transferred: Vec<Raw<'_>> = self
             .nodes

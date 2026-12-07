@@ -7,6 +7,15 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.dbg2c, step 2c of the debugging finish; provisional, D344; owner D240): a kernel built with `GUST_DEBUG=1`
+  now runs in the `run`, `dispatch`, `run_indirect` and `dispatch_indirect` nodes of a `StagedGraph`, with
+  `execute_graph` and `execute_graph_timed`. Graph validation counts the hidden debug buffer; each execution leases one
+  buffer per debug node and binds it in a bind group of its own (a debug node keeps no bind group between executions),
+  records the copies after the last node and reads them after the wait the graph already makes, with one mapping per
+  execution. One execution is one batch, and a report's `dispatch` is the position of its node among the dispatch nodes
+  of the graph. It reuses the detached debug frame of m15.dbg2a. `Error::DebugPath` stays as a variant; its text now
+  lists the staged graph among the supported paths, and its rustdoc no longer says graphs refuse. No existing signature changes, and with `GUST_DEBUG` unset, or for a
+  graph with no debug kernel, nothing changes.
 - Added (m15.dbg1b, step 1b of the debugging finish, D378; provisional, D344; owner D240): with `GUST_DEBUG=1` the kernel of a
   standalone `gpu_task!` is a debug kernel, checked like a written one (`GUST-R0001`, `GUST-R0002`, the user's own line
   for the body). Its reports are read in `Task::dispatch` or in the future `Task::submit` returns, before the values

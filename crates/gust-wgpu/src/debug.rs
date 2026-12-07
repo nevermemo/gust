@@ -39,13 +39,16 @@ pub struct DebugLaunch {
     /// Which debug batch of the device this was: a number taken, in the order of the calls, by each call of
     /// [`HeadlessDevice::submit_batch`], [`HeadlessDevice::encode_batch`], [`HeadlessDevice::encode_prepared`],
     /// [`HeadlessDevice::submit_prepared`], [`HeadlessDevice::submit_batch_read`],
-    /// [`HeadlessDevice::encode_batch_read`], [`HeadlessDevice::encode_dispatch_indirect`] or
-    /// [`HeadlessDevice::dispatch_batch_timed`] whose batch includes a debug kernel and passes validation, counted from 0
-    /// on each device (each frame of a prepared batch takes one). The numbers increase but can skip: a call that fails
-    /// after validation, and an encoding that is never submitted, still use one up.
+    /// [`HeadlessDevice::encode_batch_read`], [`HeadlessDevice::encode_dispatch_indirect`],
+    /// [`HeadlessDevice::dispatch_batch_timed`], [`HeadlessDevice::execute_graph`] or
+    /// [`HeadlessDevice::execute_graph_timed`] whose batch or graph includes a debug kernel and passes validation,
+    /// counted from 0 on each device (each frame of a prepared batch and each execution of a graph takes one). The
+    /// numbers increase but can skip: a call that fails after validation, and an encoding that is never submitted,
+    /// still use one up.
     pub batch: u64,
     /// The index of the dispatch in the slice given to `submit_batch`, `encode_batch`, `prepare_batch`,
-    /// `submit_batch_read`, `encode_batch_read` or `dispatch_batch_timed` (0 for `encode_dispatch_indirect`).
+    /// `submit_batch_read`, `encode_batch_read` or `dispatch_batch_timed` (0 for `encode_dispatch_indirect`). For a
+    /// staged graph, the position of the node among the graph's dispatch nodes, counting those with no debug kernel.
     pub dispatch: usize,
     /// What the dispatch reported; its `kernel` names the kernel.
     pub report: DebugReport,

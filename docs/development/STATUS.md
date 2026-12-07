@@ -46,6 +46,10 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   `debug_assert` tests (debug kernels on `submit_batch_read`, `encode_batch_read`, `encode_dispatch_indirect` and
   `dispatch_batch_timed`, the 4096 report bound) under `GUST_DEBUG=1`. Native only: `encode_dispatch_indirect` has no
   browser form and wasm32 refuses a debug kernel.
+- The 890M half of m15.dbg2c (step 2c; builder-reported GPU runs were on the RTX 5090 only): the four tests of
+  `crates/gust-wgpu/tests/debug_graph.rs` (debug kernels in `run`, `run_indirect` and `dispatch_indirect` graph nodes,
+  untimed and timed, a graph with no debug node under the switch, and the same graphs with the switch unset). Native
+  only: a graph does not exist in a wasm32 build.
 - The 890M half of m15.dbg1a (builder-reported GPU runs were on the RTX 5090 only): the eight tests of
   `crates/gust-wgpu/tests/debug_generated.rs` (`par_for!` and `#[gpu_fn]` kernels under `GUST_DEBUG=1`).
 - The 890M half of m15.dbg1b (builder-reported GPU runs were on the RTX 5090 only): the four new tests of

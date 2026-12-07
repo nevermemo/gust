@@ -231,8 +231,9 @@ fn validate_extent_inner(
     }
     if resource_parameters.len() != bindings.len() {
         // A `GUST_DEBUG=1` kernel's hidden buffer is the host's to bind: the batch paths do (`submit_batch`,
-        // `encode_batch`, prepared batches, the read-back forms, the indirect encoding and the timed batch), before this
-        // check. Another path that comes up one binding short says so (m14.g3a1; staged graphs and frame stages today).
+        // `encode_batch`, prepared batches, the read-back forms, the indirect encoding, the timed batch and the staged
+        // graph, m15.dbg2c), before this check. Another path that comes up one binding short says so (m14.g3a1; frame
+        // stages today).
         if !hidden_debug_is_host_supplied
             && kernel.debug.is_some()
             && resource_parameters.len() == bindings.len() + 1

@@ -163,7 +163,15 @@ batch, never one of the batch being read. `debug_reports_dropped()` counts the d
 that held a fault or log lines prints one line to stderr. Take the reports often (`take_debug_launches`) in a loop that
 runs for long.
 
-Not yet (each still returns `Error::DebugPath`): `StagedGraph` nodes; the stages of `gpu_batch!` frames, which
+A `StagedGraph` takes a debug kernel in its `run`, `dispatch`, `run_indirect` and `dispatch_indirect` nodes, with
+`execute_graph` and `execute_graph_timed` (provisional, D344). Give a node its bindings without the hidden buffer, as
+everywhere. Each execution leases one buffer per debug node, binds it in a bind group of its own (a debug node keeps no
+bind group from one execution to the next, so a graph run again never binds a buffer that went back to the pool),
+records the copies after the last node and reads them after the wait the graph already makes: one mapping per
+execution. One execution is one `batch`, and a report's `dispatch` is the position of its node among the dispatch nodes
+of the graph, counting the ones with no debug kernel. A graph with no debug kernel is run exactly as before.
+
+Not yet (still returns `Error::DebugPath`): the stages of `gpu_batch!` frames, which
 a `gpu_task!` written inside the block is one of (that refusal is inferred from the shared validation for unfused stages, and not established for fused ones: no
 test places a debug kernel in a stage). A wasm32 build refuses a debug kernel with `Error::DebugUnsupported`.
 

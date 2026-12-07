@@ -3,4 +3,4 @@
 code: E0080
 file: debug-without-assertions/src/main.rs
 line: 5
-message: GUST_DEBUG=1 builds a kernel with a gpu_assert! and needs debug assertions
+message: GUST_DEBUG=1 builds a debug kernel (a kernel with a gpu_assert!, a gpu_log! or an index or divisor to check) and needs debug assertions

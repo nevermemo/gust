@@ -1496,3 +1496,40 @@ fn a_kernel_with_checks_and_no_assert_is_refused_in_export_mode_with_the_way_out
     assert!(text.contains("an index or a divisor"), "{text}");
     assert!(text.contains("debug = \"off\""), "{text}");
 }
+
+#[test]
+fn the_const_assert_and_strict_texts_of_an_assert_kernel_leave_the_opt_out_out() {
+    // m15.dbg1a: `debug = "off"` leaves a kernel with a `gpu_assert!` a debug kernel, so the two texts that refuse a
+    // debug kernel in a release or a strict build must not advise it; a kernel with only automatic checks gets the advice.
+    let _on = crate::slang::debug::force_switch(true);
+    let expand_module = |source: &str| {
+        crate::gpu_impl_with(
+            proc_macro2::TokenStream::new(),
+            source.parse().unwrap(),
+            crate::expand::Profile::Other,
+        )
+        .to_string()
+    };
+    let asserting = expand_module(ASSERT_KERNEL);
+    assert!(
+        asserting.contains("needs debug assertions: build with a profile that has debug-assertions = true, or unset GUST_DEBUG"),
+        "{asserting}"
+    );
+    assert!(
+        asserting.contains("cannot build it: build with GUST_PROFILE=dev, or unset GUST_DEBUG"),
+        "{asserting}"
+    );
+    assert!(
+        !asserting.contains("then has no automatic checks"),
+        "{asserting}"
+    );
+    let checked = expand_module(DIVIDE_KERNEL);
+    assert!(
+        checked.contains("debug-assertions = true, add `debug = \\\"off\\\"` to this kernel's `#[kernel(..)]` (it then has no automatic checks), or unset GUST_DEBUG"),
+        "{checked}"
+    );
+    assert!(
+        checked.contains("cannot build it: add `debug = \\\"off\\\"` to this kernel's `#[kernel(..)]` (it then has no automatic checks), build with GUST_PROFILE=dev, or unset GUST_DEBUG"),
+        "{checked}"
+    );
+}

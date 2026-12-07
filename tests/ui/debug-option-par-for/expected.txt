@@ -1,0 +1,6 @@
+# Keys matched against the one error of `cargo check --message-format json` (see barrier-in-helper/expected.txt). A macro
+# error is a `compile_error!` and has no rustc code, so `code: none`; the line is the clause.
+code: none
+file: debug-option-par-for/src/main.rs
+line: 8
+message: [GUST-E0764] the only form of the `debug` clause is

@@ -77,3 +77,11 @@ test = false
 name = "debug_log"
 path = "tests/debug_log.rs"
 test = false
+
+# The generated-kernel debug tests (m15.dbg1a, D240): `par_for!` and `#[gpu_fn]` kernels under `GUST_DEBUG=1`. The same
+# rules as `debug_assert` above, in the same step (`--test debug_generated`) and the same clippy call
+# (`DEBUG_ASSERT_CLIPPY`).
+[[test]]
+name = "debug_generated"
+path = "tests/debug_generated.rs"
+test = false

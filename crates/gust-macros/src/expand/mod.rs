@@ -67,7 +67,7 @@ pub(crate) mod pad;
 mod map;
 #[cfg(test)]
 pub(crate) use map::expand_map_in_routed;
-pub(crate) use map::{ElementReject, element_types, expand_map_routed};
+pub(crate) use map::{ElementReject, element_types, expand_map_fn_routed, expand_map_routed};
 #[cfg(test)]
 pub(crate) use map::{expand_module_in_routed, map_kernel, map_module_kernels};
 

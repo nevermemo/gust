@@ -33,6 +33,8 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   eight storage buffers, so it is a debug kernel through its own body and already hit E0762 on main. Its helper chain
   (`draw2`, `hash`, `mix`) has no divisor. The error shows twice in the lane log because the example instantiates
   `life_program!` twice; main's short-format log folded the two into one.
+- The 890M half of m15.dbg1a (builder-reported GPU runs were on the RTX 5090 only): the eight tests of
+  `crates/gust-wgpu/tests/debug_generated.rs` (`par_for!` and `#[gpu_fn]` kernels under `GUST_DEBUG=1`).
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
   `check-web` on the RTX 5090 (the M13 and M14 closes ran `check-full --skip-web`, D249, D358).
@@ -41,6 +43,22 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   and the walker step (two signals at 2^20: median at most 4.0 ms, p95 at most 8.0 ms, creation order rotated).
 - Breeze gap G16 (host overhead per batch): a quiet rerun with at least 15 runs, and the `hostcost` example of D356
   on the HX370 host (D356 measured the RTX 5090 host only).
+
+### Known downsides of `GUST_DEBUG=1` for generated kernels (m15.dbg1a, owner proxy ruling 3.1 and the Q14 follow-up)
+
+Never read as "no working program starts failing". After m15.dbg1a a program that built and ran under the switch can
+start failing, loudly and with a text that names the way out, at one of these:
+
+- a release-profile build (no `debug-assertions`) with a `par_for!` or `#[gpu_fn]` kernel that has a site (the const
+  assert);
+- a `par_for!` with eight or more storage buffers (GUST-E0762);
+- export mode, `GUST_EXPORT_DIR` with the switch (GUST-E0763);
+- a wasm32 build (`Error::DebugUnsupported` at run time, as for a written kernel);
+- a precompiled or strict-profile build (`GUST_PROFILE` native or web): a debug kernel has no precompiled artifact. The
+  unchanged lane already refused a written debug kernel there (builder-reported: `GUST_DEBUG=1 cargo xtask
+  check-precompiled` failed at the fixture's `vector_add`); the gate keeps running with the switch unset.
+
+`gpu_task!` and `gpu_batch!` kernels still carry `debug = "off"` under the switch (steps 1b and 1c of M15 item 1).
 
 ### Provisional public API (D344)
 
@@ -100,6 +118,7 @@ changed.
 | `gpu_log!` (prelude), `gust::debug::{DebugLogSite, DebugLogLine, LOG_ARGUMENT_WORDS, LOG_WORDS, LOG_CAPACITY, LOG_BUFFER_WORDS, header_with_logs, initial_words_with_logs, decode_with_logs}`, `KernelDescriptor::debug_logs`, `with_debug_logs`, `DebugReport::{logs, log_attempts, has_logs}` and `DebugReport` `#[non_exhaustive]` (changed); GUST-E0775, GUST-E0776; texts GUST-R0004, GUST-R0005 | macro, types, functions, changed struct, diagnostics, texts | D369 | 2026-12-06 | `gpu_log!` steps 2a and 2b; cost and docs (2c) and the CPU twin's sink (2d) follow |
 | `CpuDevice::{take_debug_reports, debug_reports_dropped}`; `gust::cpu::log_scope` and `gust::debug::TwinLogScope` (hidden, for the macro) | functions | D371 | 2026-12-06 | the CPU twin's `gpu_log!` sink |
 | GUST-E0777 (the reader of helpers missed a function the call graph reaches; cannot fire today); (no new item) `GUST_DEBUG=1` zero-divisor checks inside helpers, closures and methods; `DebugSite.file` names a `lib` helper's own file; E0765 and E0762 texts name the helper and its line; hidden `__gust_element` global | behaviour | D365, D368 | 2026-12-06 | lane m14.helpers1 S2; an assert or `gpu_log!` in a helper stays GUST-E0761 / GUST-E0776; cost numbers in SEMANTICS 20 are builder-reported |
+| `debug = "off";` clause of `par_for!` (also parsed on `gpu_task!` and `gpu_batch!` stages, inert there until their kernels are checked); `#[gpu_fn(debug = "off")]` (top level and inside a `#[gpu_module]`); the generated kernels of `par_for!` and `#[gpu_fn]` as debug kernels under `GUST_DEBUG=1`; GUST-E0764 for the new places; the generator spellings in GUST-E0762, GUST-E0763, GUST-E0777 and in the const assert text, and a second compile-time check beside the strict-profile check (`gust::profile`'s own text is unchanged; the coordinator has asked the proxy to ratify it) | macro clause, attribute argument, behaviour under the switch, diagnostic texts | m15.dbg1a (row by the coordinator) | 2026-12-06 | `debug_generated.rs` under `GUST_DEBUG=1` on the RTX 5090; the 890M half is owed |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

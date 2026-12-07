@@ -115,6 +115,8 @@ pub(crate) struct Options {
     pub(crate) krate: Option<syn::Path>,
     /// `count(<name>);`: the stage of a `gpu_batch!` is counted by the buffer `name` (D278). Read by [`crate::task`].
     pub(crate) count: Option<syn::Ident>,
+    /// `debug = "off";`: no automatic checks for this kernel under `GUST_DEBUG=1` (m15.dbg1a, D240; provisional, D344).
+    pub(crate) debug_off: bool,
 }
 
 /// What [`expand_input`] learned about the call besides its expansion, for the value that follows an error.
@@ -359,6 +361,33 @@ pub(crate) fn parse_options(input: ParseStream) -> syn::Result<Options> {
                     ));
                 }
                 options.count = Some(name);
+            } else if text == "debug"
+                && input.peek2(Token![=])
+                && !input.peek2(Token![==])
+                && !input.peek2(Token![=>])
+            {
+                // `debug = "off";` (m15.dbg1a, D240; provisional, D344): the generated kernel is left without automatic
+                // checks under `GUST_DEBUG=1`. `debug` then `=` is no loop pattern and no shape (and `debug == x` is
+                // not this clause: `peek2` of `=` also matches the first character of `==`). Every malformed form is
+                // GUST-E0764, as for `#[kernel(..)]`.
+                let form = "the only form of the `debug` clause is `debug = \"off\";`";
+                input.parse::<syn::Ident>()?;
+                input.parse::<Token![=]>()?;
+                let value = input
+                    .parse::<syn::LitStr>()
+                    .ok()
+                    .filter(|value| value.value() == "off");
+                if value.is_none() || input.parse::<Token![;]>().is_err() {
+                    return Err(diagnostics::error(Code::DebugOffForm, &keyword, form));
+                }
+                if options.debug_off {
+                    return Err(diagnostics::error(
+                        Code::DebugOffForm,
+                        &keyword,
+                        "`debug` given twice",
+                    ));
+                }
+                options.debug_off = true;
             } else if text == "descriptor" && input.peek2(Token![;]) {
                 input.parse::<syn::Ident>()?;
                 input.parse::<Token![;]>()?;
@@ -849,6 +878,7 @@ impl Plan {
             .map_or_else(Vec::new, crate::task::TaskPlan::type_items);
         // The args kernel of a counted stage: one invocation turns `min(n, capacity)` rows into the grid of groups,
         // `x = min(g, 65535)` and `y = ceil(g / 65535)` (neither sum can overflow a `u32`).
+        let (debug_option, debug_marker) = self.debug_tokens();
         let args_kernel: Vec<syn::Item> = match &self.options.count {
             Some(count) => {
                 let args = format_ident!("{}", names.args);
@@ -856,7 +886,8 @@ impl Plan {
                 let step = Literal::u32_suffixed(self.workgroup[0].saturating_sub(1));
                 vec![syn::parse_quote! {
                     #[allow(clippy::manual_div_ceil)]
-                    #[kernel(workgroup_size(1, 1, 1), debug = "off")]
+                    #(#debug_marker)*
+                    #[kernel(workgroup_size(1, 1, 1) #debug_option)]
                     pub fn run_args(
                         #gid: SV_DispatchThreadID,
                         #ext: Uniform<#record>,
@@ -914,7 +945,8 @@ impl Plan {
 
                 #(#scatter_marker)*
                 #(#reach_marker)*
-                #[kernel(workgroup_size(#x, #y, #z), debug = "off")]
+                #(#debug_marker)*
+                #[kernel(workgroup_size(#x, #y, #z) #debug_option)]
                 pub fn run(#gid: SV_DispatchThreadID, #ext: Uniform<#record>, #(#parameters,)*) {
                     if #guard {
                         #(#axis_lets)*
@@ -925,6 +957,27 @@ impl Plan {
 
                 #(#args_kernel)*
             }
+        }
+    }
+
+    /// What the generated kernel says about `GUST_DEBUG=1` (m15.dbg1a, D240): the rest of its `#[kernel(..)]` options and
+    /// the inert marker that names the generator in the errors of a debug kernel.
+    ///
+    /// With the switch unset the options are `, debug = "off"`, today's tokens exactly (it has no effect there), and
+    /// there is no marker. With the switch on, a `par_for!` kernel is a debug kernel (no option, a marker) unless the
+    /// loop says `debug = "off";`. The kernels of `gpu_task!` and `gpu_batch!` stages keep `debug = "off"` until their
+    /// host paths bind the debug buffer (steps 1b and 1c); the clause parses on every one of them (in `parse_options`, and in `batch::StageInput`) and is inert there.
+    fn debug_tokens(&self) -> (TokenStream, Vec<syn::Attribute>) {
+        let instrumented =
+            crate::slang::debug::switch_on() && self.task.is_none() && !self.options.debug_off;
+        if instrumented {
+            let marker = crate::slang::debug::generated_marker("par_for!");
+            (
+                TokenStream::new(),
+                vec![syn::parse_quote!(#[doc = #marker])],
+            )
+        } else {
+            (quote!(, debug = "off"), Vec::new())
         }
     }
 

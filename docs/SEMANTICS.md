@@ -2543,8 +2543,35 @@ the switch unset nothing changes: no Slang, no binding, every golden and record 
   switch (`an_importer_kernel_of_a_shared_module_reports_its_own_assert` and
   `a_zero_divisor_in_a_lib_helper_reports_the_libs_own_line` of `tests/debug_assert.rs`). `GUST_DEBUG=1` with an export
   is still GUST-E0763.
-- The kernels that `par_for!`, `gpu_task!`, `gpu_batch!` and `#[map]` generate carry `debug = "off"` and are not
-  instrumented. A kernel with a `gpu_assert!` keeps the assert's own check either way.
+- The kernels that `par_for!` and `#[gpu_fn]` generate are debug kernels under the switch (m15.dbg1a, provisional, D344;
+  owner D240): they are checked like a written kernel, so every indexed storage access and every non-literal divisor in
+  the body is a site, and so are the scaffold's own accesses (a map kernel's input reads and output stores are in
+  bounds by construction and can fire only on a GUST bug; they are checked, with no exemption). A `#[gpu_fn]` function is
+  a helper of its generated module, so its divisions are helper sites that name the function's own line. A fault in the
+  body names the user's file and line (the body's own tokens); a fault in the scaffold names the line of the macro call,
+  and its text is the generated expression (`__gust_out[__gust_j]`). The element is the dispatch-thread id (from 1c, in a
+  counted `gpu_batch!` stage it will be the 2-D grid id, not the row). A fault is not an error: `launch` and `map` still return `Ok`, and the
+  reports wait on the device the call ran on (`gust_wgpu::default_device()` for `launch_default` and the map calls
+  without a device); `map_async` blocks inside `submit` under the switch, as a debug `submit_batch` waits and reads
+  before it returns. The opt-out is `debug = "off";` in front of the loop of a `par_for!` and
+  `#[gpu_fn(debug = "off")]` (also inside a `#[gpu_module]`); with the switch unset the generators emit exactly the
+  tokens they always did, `debug = "off"` included, so the clause changes nothing there. A malformed clause is
+  GUST-E0764 in both builds. GUST-E0762, GUST-E0763 and GUST-E0777 name the generator's spelling (an inert marker the
+  generator adds under the switch and the module expansion removes: it is in no Slang, key, record or rustdoc). The text
+  of the const assert (release profile) names it too, and a second compile-time check beside the strict-profile check
+  names the opt-out (`gust::profile`'s own text is unchanged); for a written kernel with a `gpu_assert!` or `gpu_log!`
+  those two texts leave the opt-out out, because `debug = "off"` does not stop such a kernel being a debug kernel. The
+  kernels that `gpu_task!`
+  and `gpu_batch!` generate still carry `debug = "off"` under the switch: their host paths do not bind the debug buffer
+  yet (the clause parses on every `gpu_task!` and `gpu_batch!` stage and does nothing until then); that is a documented limit, not a skip that D240 allows
+  to stay. A kernel with a `gpu_assert!` keeps the assert's own check either way.
+- Known downsides of a debug `par_for!` or `#[gpu_fn]` kernel (m15.dbg1a, owner proxy ruling 3.1 and the Q14 follow-up;
+  all loud, none silent): a release-profile build (`debug-assertions` off) fails to compile through the const assert; a
+  `par_for!` with eight or more storage buffers is GUST-E0762; export mode (`GUST_EXPORT_DIR`) is GUST-E0763; a wasm32 build
+  fails at run time with `Error::DebugUnsupported`; a precompiled or strict-profile build (`GUST_PROFILE` native or web)
+  fails to compile, because a debug kernel has no precompiled artifact (its content key is its own, and export refuses
+  it). The gate that checks precompiled builds runs with the switch unset. Each text names the opt-out or unsetting
+  `GUST_DEBUG`. A program that worked under the switch before can therefore start failing, loudly, at one of these.
 - A `pixel` kernel cannot be instrumented: it has no debug buffer. Under the switch a `pixel` kernel with at least one
   check site, one in a helper, a method or a closure that it reaches included (the message then names the helper and
   its line), is GUST-E0765, naming `debug = "off"` (D240: never a silent skip); with the option it builds as a plain

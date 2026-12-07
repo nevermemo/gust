@@ -42,6 +42,10 @@ pub(super) struct DebugFacts {
     pub(super) sites: Vec<crate::slang::debug::AssertSite>,
     /// The `gpu_log!` sites, a table of their own.
     pub(super) log_sites: Vec<crate::slang::debug::LogSite>,
+    /// How to leave this kernel without automatic checks, for the texts that refuse a debug kernel (the const assert and
+    /// the strict profile): the generator's spelling for a generated kernel, `#[kernel(debug = "off")]` for a written
+    /// one (m15.dbg1a, D240). The kernel's `gpu_assert!` and `gpu_log!` stay checked either way.
+    pub(super) opt_out: Option<String>,
 }
 
 /// The split variant of a body: the kernel's Slang with the hidden launch-base uniform (m11.g4a).
@@ -414,13 +418,22 @@ fn expand_kernels(
         let debug_log_sites = emitted.log_sites;
         let is_debug_kernel = !debug_sites.is_empty() || !debug_log_sites.is_empty();
         if is_debug_kernel && export_mode {
+            let opt_out = match crate::slang::debug::generated_opt_out(&function.attrs) {
+                // A generated kernel: the generator's spelling (m15.dbg1a, D240).
+                Some(spelling) => format!(
+                    "{spelling}, which has no `gpu_assert!` or `gpu_log!` of its own, to leave it without automatic checks"
+                ),
+                None => "add `debug = \"off\"` to a kernel that has no `gpu_assert!` or `gpu_log!`"
+                    .to_owned(),
+            };
             return Err(diagnostics::error(
                 Code::DebugWithExport,
                 &function.sig,
-                "`GUST_DEBUG=1` and `GUST_EXPORT_DIR` together: the export record has no layout for the hidden debug \
-                 buffer yet, so a kernel with a `gpu_assert!` or a `gpu_log!`, or with an index or a divisor that \
-                 `GUST_DEBUG=1` checks, cannot be exported: build without `GUST_DEBUG` to export (or add \
-                 `debug = \"off\"` to a kernel that has no `gpu_assert!` or `gpu_log!`)",
+                format!(
+                    "`GUST_DEBUG=1` and `GUST_EXPORT_DIR` together: the export record has no layout for the hidden debug \
+                     buffer yet, so a kernel with a `gpu_assert!` or a `gpu_log!`, or with an index or a divisor that \
+                     `GUST_DEBUG=1` checks, cannot be exported: build without `GUST_DEBUG` to export (or {opt_out})"
+                ),
             ));
         }
         let debug_binding = if !is_debug_kernel {
@@ -670,11 +683,23 @@ fn expand_kernels(
                         manifest_dir.and_then(Path::to_str),
                     );
                 }
+                // A kernel with a `gpu_assert!` or a `gpu_log!` stays a debug kernel under `debug = "off"`, so the
+                // opt-out is no way out for it and the texts leave it out (as GUST-E0762 and GUST-E0763 do).
+                let has_assert_or_log = debug_sites
+                    .iter()
+                    .any(|site| site.kind == crate::slang::debug::SiteKind::Assert)
+                    || !debug_log_sites.is_empty();
+                let opt_out = (!has_assert_or_log).then(|| {
+                    crate::slang::debug::generated_opt_out(&function.attrs).unwrap_or_else(|| {
+                        "add `debug = \"off\"` to this kernel's `#[kernel(..)]`".to_owned()
+                    })
+                });
                 DebugFacts {
                     binding,
                     file: recorded,
                     sites: debug_sites,
                     log_sites: debug_log_sites,
+                    opt_out,
                 }
             }),
             typecheck: typecheck_name.clone(),
@@ -919,10 +944,23 @@ fn expand_kernels(
                 file: recorded,
                 sites: debug_sites,
                 log_sites,
+                opt_out,
             }) => {
                 // The log sites are a table of their own, in a second constant, only for a kernel that has some: a
                 // kernel without a `gpu_log!` expands to the tokens it always did (m14.g4log).
                 let log_ident = format_ident!("__GUST_LOGS_{}", name);
+                let way_out = opt_out.as_ref().map_or_else(String::new, |opt_out| {
+                    format!("{opt_out} (it then has no automatic checks), ")
+                });
+                let debug_assertions_text = format!(
+                    "GUST_DEBUG=1 builds a debug kernel (a kernel with a gpu_assert!, a gpu_log! or an index or divisor to \
+                     check) and needs debug assertions: build with a profile that has debug-assertions = true, {way_out}or \
+                     unset GUST_DEBUG"
+                );
+                let strict_text = format!(
+                    "a debug kernel (built with GUST_DEBUG=1) has no precompiled artifact, so a strict profile (GUST_PROFILE \
+                     native or web) cannot build it: {way_out}build with GUST_PROFILE=dev, or unset GUST_DEBUG"
+                );
                 let log_entries = log_sites.iter().enumerate().map(|(id, site)| {
                     let id = id as u32;
                     let (line, column, format) = (site.line, site.column, &site.format);
@@ -969,10 +1007,17 @@ fn expand_kernels(
                         #log_item
                         // `GUST_DEBUG=1` is a debug build's switch: the buffer's checks and the host's reading of it
                         // belong to `debug_assertions`, so a build without them refuses it (design 3.3).
+                        //
+                        // m15.dbg1a (ruling Q14, D240): the texts name the way out. A debug kernel has no precompiled
+                        // artifact (its key is its own, and export mode refuses it: GUST-E0763), so a strict profile
+                        // refuses it too, and says so beside the artifact check's own text.
                         const _: () = ::core::assert!(
                             ::core::cfg!(debug_assertions),
-                            "GUST_DEBUG=1 builds a kernel with a gpu_assert! and needs debug assertions: build with a \
-                             profile that has debug-assertions = true, or unset GUST_DEBUG"
+                            #debug_assertions_text
+                        );
+                        const _: () = ::core::assert!(
+                            !::gust::profile::STRICT,
+                            #strict_text
                         );
                     },
                     quote! {
@@ -1125,7 +1170,9 @@ fn expand_kernels(
 /// host function is never offered, and no `#[kernel]` for rustc to ask about.
 pub(super) fn retire_kernel(function: &mut syn::ItemFn, typecheck: syn::Ident) {
     function.attrs.retain(|attribute| {
-        !attribute.path().is_ident("kernel") && !crate::fusion::is_reach_marker(attribute)
+        !attribute.path().is_ident("kernel")
+            && !crate::fusion::is_reach_marker(attribute)
+            && !crate::slang::debug::is_generated_marker(attribute)
     });
     function.sig.ident = typecheck;
     function.vis = syn::Visibility::Inherited;

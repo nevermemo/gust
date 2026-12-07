@@ -603,8 +603,8 @@ pub(crate) fn gpu_impl_routed(
 ) -> proc_macro2::TokenStream {
     // `syn` words the parse failure itself; the code is added in front.
     let parsed = diagnostics::parse2::<syn::Item>(Code::ItemNotModule, item.clone());
-    let (tag, krate, lib, include) = if attribute.is_empty() {
-        (None, None, None, None)
+    let (tag, krate, lib, include, debug_off) = if attribute.is_empty() {
+        (None, None, None, None, None)
     } else {
         match expand::routing::parse_attribute(attribute.clone()) {
             Ok(attribute) => (
@@ -612,6 +612,7 @@ pub(crate) fn gpu_impl_routed(
                 attribute.krate,
                 attribute.lib,
                 attribute.include,
+                attribute.debug_off,
             ),
             Err(error) => {
                 // A function that names `lib` gets the words of a function, not those of a module's combination.
@@ -648,11 +649,29 @@ pub(crate) fn gpu_impl_routed(
         }
     };
     let request = expand::routing::Request { tag, variables };
+    // `debug = "off"` belongs to a `#[gpu_fn]`: a module's own kernels are written, and each takes its own option.
+    if let (Form::Module, Some(span)) = (form, debug_off) {
+        let error = diagnostics::error_at(
+            Code::GpuArguments,
+            span,
+            "`debug = \"off\"` goes on a `#[gpu_fn]` function (or on a `#[kernel(..)]` of the module), not on a \
+             `#[gpu_module]`",
+        );
+        let module = match parsed {
+            Ok(syn::Item::Mod(module)) => Some(without_nested_gpu(module)),
+            _ => None,
+        };
+        let recovered = recover::beside_error(error, &item, module);
+        return match krate {
+            Some(path) => forward::forward_crate(recovered, &path),
+            None => recovered,
+        };
+    }
     // The sharing options (m14.g1inc) belong to a module: `lib` makes the module a shared one, `include(..)` makes it an
     // importer of one. A `#[gpu_fn]` function takes neither.
     let expansion = match (form, lib, include) {
         (Form::Function, None, None) | (Form::Module, None, None) => {
-            expand_item(form, parsed, &item, profile, &request)
+            expand_item(form, parsed, &item, profile, &request, debug_off.is_some())
         }
         (Form::Function, lib, include) => {
             // At the option that was written: `lib`, or the path of `include(..)`.
@@ -685,6 +704,7 @@ fn expand_item(
     item: &proc_macro2::TokenStream,
     profile: expand::Profile,
     request: &expand::routing::Request<'_>,
+    debug_off: bool,
 ) -> proc_macro2::TokenStream {
     match parsed {
         // A module with `#[gpu_fn]` functions in it (m14.mapw1, D221): they are the module's own element-wise maps and
@@ -713,7 +733,7 @@ fn expand_item(
                     None,
                 );
             }
-            match expand::expand_map_routed(syn::Item::Fn(function), profile, request) {
+            match expand::expand_map_fn_routed(function, profile, request, debug_off) {
                 Ok(tokens) => tokens,
                 Err(error) => recover::beside_error(error, item, None),
             }

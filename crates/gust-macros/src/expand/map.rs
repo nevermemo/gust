@@ -155,7 +155,7 @@ pub(crate) struct MapKernel {
 pub(crate) fn map_kernel(function: &syn::ItemFn, profile: Profile) -> syn::Result<MapKernel> {
     let signature = check_signature(function, &HashSet::new(), format_ident!("{}", KERNEL))?;
     validate(function)?;
-    let (module, host) = build(function, &signature, profile);
+    let (module, host) = build(function, &signature, profile, false);
     Ok(MapKernel { module, host })
 }
 
@@ -194,6 +194,17 @@ pub(crate) fn expand_map_routed(
             "`#[gpu_fn]` goes on a free scalar function, or inside a `#[gpu_module]` module",
         )),
     }
+}
+
+/// [`expand_map_routed`] for a free function whose attribute says `debug = "off"` or not (`debug_off`, m15.dbg1a).
+pub(crate) fn expand_map_fn_routed(
+    function: syn::ItemFn,
+    profile: Profile,
+    request: &routing::Request<'_>,
+    debug_off: bool,
+) -> syn::Result<TokenStream> {
+    let environment = Environment::from_process();
+    expand_map_in_routed_with(function, &environment, profile, request, debug_off)
 }
 
 /// The profile the host functions of a map are built for: the build's, or the one the route resolves to (the `cpu`
@@ -236,9 +247,21 @@ pub(crate) fn expand_map_in_routed(
     profile: Profile,
     request: &routing::Request<'_>,
 ) -> syn::Result<TokenStream> {
+    expand_map_in_routed_with(function, environment, profile, request, false)
+}
+
+/// [`expand_map_in_routed`] for a function whose attribute says `debug = "off"` (`debug_off`, m15.dbg1a): its generated
+/// kernel has no automatic checks under `GUST_DEBUG=1`.
+pub(crate) fn expand_map_in_routed_with(
+    function: syn::ItemFn,
+    environment: &Environment,
+    profile: Profile,
+    request: &routing::Request<'_>,
+    debug_off: bool,
+) -> syn::Result<TokenStream> {
     let signature = check_signature(&function, &HashSet::new(), format_ident!("{}", KERNEL))?;
     validate(&function)?;
-    let (module, host) = build(&function, &signature, profile);
+    let (module, host) = build(&function, &signature, profile, debug_off);
     // The portable floor (m11.floor): the generated kernel binds one storage buffer per parameter and one for the
     // result. Checked before the route is resolved and whatever it says, as for a written kernel (m8.r1); the kernel
     // item does not depend on the profile, only the module's documentation does.
@@ -252,7 +275,7 @@ pub(crate) fn expand_map_in_routed(
     let (module, host) = if built_for == profile {
         (module, host)
     } else {
-        build(&function, &signature, built_for)
+        build(&function, &signature, built_for, debug_off)
     };
     let expanded = expand_validated_routed(
         module,
@@ -278,9 +301,45 @@ fn is_map_attribute(attribute: &syn::Attribute) -> bool {
     crate::validate::gpu_attribute_name(attribute) == Some("gpu_fn")
 }
 
+/// The one argument a `#[gpu_fn]` inside a `#[gpu_module]` module takes, `debug = "off"` (m15.dbg1a, D240; provisional,
+/// D344): whether it is there. Any other argument is GUST-E0701, as before, and a malformed `debug` is GUST-E0764.
+fn debug_off_argument(attribute: &syn::Attribute) -> syn::Result<bool> {
+    let refused = || {
+        diagnostics::error(
+            Code::GpuArguments,
+            attribute,
+            "`#[gpu_fn]` inside a `#[gpu_module]` module takes no arguments but `debug = \"off\"`: the module's own \
+             `route` and `crate` apply to it",
+        )
+    };
+    let syn::Meta::List(list) = &attribute.meta else {
+        return if matches!(attribute.meta, syn::Meta::Path(_)) {
+            Ok(false)
+        } else {
+            Err(refused())
+        };
+    };
+    // A malformed `debug` is GUST-E0764; anything else the attribute says is the old in-module refusal, in its old words.
+    let parsed = routing::parse_attribute(list.tokens.clone()).map_err(|error| {
+        if error.to_string().contains(Code::DebugOffForm.text()) {
+            error
+        } else {
+            refused()
+        }
+    })?;
+    if parsed.tag.is_some()
+        || parsed.krate.is_some()
+        || parsed.lib.is_some()
+        || parsed.include.is_some()
+    {
+        return Err(refused());
+    }
+    Ok(parsed.debug_off.is_some())
+}
+
 /// Takes the `#[gpu_fn]` attribute off every function of `module` and returns those functions (as written, without
 /// it). They stay in the module as helpers, which is what the module's validation and lowering see.
-fn lift(module: &mut syn::ItemMod) -> syn::Result<Vec<syn::ItemFn>> {
+fn lift(module: &mut syn::ItemMod) -> syn::Result<Vec<(syn::ItemFn, bool)>> {
     let mut lifted = Vec::new();
     let Some((_, items)) = module.content.as_mut() else {
         return Ok(lifted);
@@ -304,14 +363,7 @@ fn lift(module: &mut syn::ItemMod) -> syn::Result<Vec<syn::ItemFn>> {
                 "`#[gpu_fn]` is written once on a function",
             ));
         }
-        if !matches!(attribute.meta, syn::Meta::Path(_)) {
-            return Err(diagnostics::error(
-                Code::GpuArguments,
-                &attribute,
-                "`#[gpu_fn]` inside a `#[gpu_module]` module takes no arguments: the module's own `route` and \
-                 `crate` apply to it",
-            ));
-        }
+        let debug_off = debug_off_argument(&attribute)?;
         if function
             .attrs
             .iter()
@@ -324,7 +376,7 @@ fn lift(module: &mut syn::ItemMod) -> syn::Result<Vec<syn::ItemFn>> {
                  module instead",
             ));
         }
-        lifted.push(function.clone());
+        lifted.push((function.clone(), debug_off));
     }
     Ok(lifted)
 }
@@ -377,7 +429,7 @@ fn prepare_module(
     let structs = module_structs(&module);
     let names = module_item_names(&module);
     let mut signatures = Vec::new();
-    for function in &functions {
+    for (function, _) in &functions {
         let kernel = format_ident!("{}_map_kernel", function.sig.ident.unraw());
         if let Some((_, items)) = &module.content
             && items
@@ -413,8 +465,8 @@ fn prepare_module(
     }
     let (mut module, plan, mut extra, attribution) =
         super::prepare_user_module(module, environment)?;
-    for (function, signature) in functions.iter().zip(&signatures) {
-        let kernel = kernel_function(signature);
+    for ((function, debug_off), signature) in functions.iter().zip(&signatures) {
+        let kernel = kernel_function(signature, *debug_off);
         let probe: syn::ItemMod = syn::parse_quote!(mod __gust_probe { #kernel });
         crate::validate::limits::check_generated(
             &probe,
@@ -813,6 +865,7 @@ fn build(
     function: &syn::ItemFn,
     signature: &Signature,
     profile: Profile,
+    debug_off: bool,
 ) -> (syn::ItemMod, TokenStream) {
     let name = &signature.name;
 
@@ -821,7 +874,7 @@ fn build(
     helper.attrs.clear();
     helper.vis = syn::Visibility::Inherited;
 
-    let kernel = kernel_function(signature);
+    let kernel = kernel_function(signature, debug_off);
     let module_name = name.clone();
     let visibility = &function.vis;
     let attributes = module_attributes(function, signature, profile);
@@ -839,7 +892,7 @@ fn build(
 
 /// The generated kernel of `signature`: the grid-stride loop over the output that calls the user's function with the
 /// element of each argument at the invocation's index (an argument of length 1 is a broadcast and is read at 0).
-fn kernel_function(signature: &Signature) -> syn::ItemFn {
+fn kernel_function(signature: &Signature, debug_off: bool) -> syn::ItemFn {
     let name = &signature.name;
     let kernel = &signature.kernel;
     let kernel_parameters = signature.parameters.iter().map(|parameter| {
@@ -907,8 +960,24 @@ fn kernel_function(signature: &Signature) -> syn::ItemFn {
             }
         });
     let ceiling = Literal::u32_suffixed(CEILING);
+    // `GUST_DEBUG=1` (m15.dbg1a, D240): with the switch unset the kernel says `debug = "off"`, today's tokens exactly (it
+    // has no effect there). With it on the kernel is a debug kernel, with an inert marker that names `#[gpu_fn]` in the
+    // errors, unless the function says `debug = "off"`.
+    let instrumented = crate::slang::debug::switch_on() && !debug_off;
+    let debug_option = if instrumented {
+        TokenStream::new()
+    } else {
+        quote!(, debug = "off")
+    };
+    let debug_marker: Vec<syn::Attribute> = if instrumented {
+        let marker = crate::slang::debug::generated_marker("#[gpu_fn]");
+        vec![syn::parse_quote!(#[doc = #marker])]
+    } else {
+        Vec::new()
+    };
     syn::parse_quote! {
-        #[kernel(workgroup_size(256, 1, 1), debug = "off")]
+        #(#debug_marker)*
+        #[kernel(workgroup_size(256, 1, 1) #debug_option)]
         pub fn #kernel(
             __gust_gid: SV_DispatchThreadID,
             #(#kernel_parameters,)*

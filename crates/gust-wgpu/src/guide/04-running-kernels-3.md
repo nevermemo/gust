@@ -85,6 +85,28 @@ runs as the GPU runs it. Only the kernel's own body is checked, not a helper, a 
 not be checked takes `#[kernel(.., debug = "off")]`. Any divisor that is not a literal counts as a check (the macro sees
 no types): in a grid kernel a float division is wrapped like the others but never records a fault.
 
+The kernels that `par_for!` and `#[gpu_fn]` generate are debug kernels under the switch too (m15.dbg1a, provisional): the
+body's accesses and divisors are checked, and so are the generated scaffold's own reads and stores. **A fault is not an
+error:** `launch` and `map` return `Ok`, and the reports wait on the device the call ran on, which for `par_for!`
+without `on(..)` and for the map calls without a device is `gust_wgpu::default_device()`. Take them there:
+
+```text
+gust::par_for!(i in 0..n, [values: &[u32], out: &mut [u32]] {
+    out[i + 1u32] = values[i]; // the last element is past `out`
+})?;
+for report in gust_wgpu::default_device()?.take_debug_reports() {
+    eprintln!("{report}"); // GUST-R0001 index out of bounds ... at src/main.rs:2:5, element (n-1, 0, 0)
+}
+```
+
+A loop that must not be checked says `debug = "off";` in front of it (`par_for!(debug = "off"; i in 0..n, ..)`), and a map
+function says `#[gpu_fn(debug = "off")]`. `gpu_task!` and `gpu_batch!` kernels still carry `debug = "off"` under the
+switch for now (the clause parses on every such kernel and does nothing yet). Under the switch a debug `par_for!` or `#[gpu_fn]` kernel
+has these loud downsides, each with a text that names the way out: a release-profile build fails to compile (it needs
+debug assertions); a `par_for!` with eight or more storage buffers is GUST-E0762; export mode is GUST-E0763; a wasm32 build
+refuses the kernel at run time (`Error::DebugUnsupported`); and a precompiled or strict-profile build fails to compile,
+because a debug kernel has no precompiled artifact.
+
 A `pixel` kernel has no debug buffer, so under `GUST_DEBUG=1` it cannot be checked, and one with a check site is the
 compile error GUST-E0765 that names `debug = "off"`; it is never skipped silently. The one write of the output at the
 kernel's own index that the shape requires is not a site (it is in bounds by construction: the host refuses a pixel

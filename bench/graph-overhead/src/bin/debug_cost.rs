@@ -40,7 +40,7 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use gust::{Access, KernelDescriptor};
+use gust::{Access, KernelDescriptor, ParameterKind};
 use gust_wgpu::wgpu;
 use gust_wgpu::{
     BufferBinding, BufferDispatch, GpuBuffer, GpuBufferAccess, HeadlessDevice, PreparedBatch,
@@ -702,8 +702,13 @@ fn raw_kernels(
             binding: parameter.binding.unwrap().binding,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage {
-                    read_only: parameter.access == Access::ReadOnly,
+                // The extent record of a `par_for!` kernel is a uniform (m15.dbg1a, spike S1g); every other binding of
+                // the kernels here is a storage buffer.
+                ty: match parameter.kind {
+                    ParameterKind::Uniform => wgpu::BufferBindingType::Uniform,
+                    _ => wgpu::BufferBindingType::Storage {
+                        read_only: parameter.access == Access::ReadOnly,
+                    },
                 },
                 has_dynamic_offset: false,
                 min_binding_size: None,
@@ -1517,6 +1522,10 @@ fn main() {
         log_main(&device, debug_build);
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("generated") {
+        generated_main(&device);
+        return;
+    }
     assert!(agents::update_plain::DESCRIPTOR.debug.is_none());
     println!(
         "automatic check sites in update: {}",
@@ -1821,6 +1830,385 @@ fn helper_pair(
         println!(
             "    ratio {name} / {name}_plain (medians) {:.3}",
             debug.median() / plain.median()
+        );
+    }
+}
+
+// --- spike S1g (m15.dbg1a): the cost of instrumenting generated kernels ---
+//
+// `debug_cost generated` (run it with `GUST_DEBUG=1` only, the same release profile with debug assertions as above)
+// measures a pair of generated kernels in the one build: the kernel as the generator makes it under the switch and the
+// same kernel with its opt-out, `debug = "off";` on a `par_for!` and `#[gpu_fn(debug = "off")]` on a map function.
+//
+// - g1: a `par_for!` whose body is the shape of `update`'s: the same table reads, the same divisions and the same
+//   arithmetic. `par_for!` takes no struct element, so the agent is split into a `Vec4` of position and velocity, a
+//   `u32` state and an `f32` energy; the number of sites is printed, it is not `update`'s thirteen.
+// - g2: a `#[gpu_fn]` of a scalar function with two divisions by a value that is not a literal (its scaffold reads and
+//   stores are sites too, and the divisions are helper sites).
+//
+// Kernel time as above (hardware timestamps around one raw pass; one dispatch and a batch of eight; three repeats, the
+// median of the repeat medians), cells of 256, 2^16 and 2^20 elements. The kill rule 2 of the spike is printed: any cell
+// above 1.5x.
+
+/// The body of g1, once for the checked kernel and once for the one with the opt-out.
+macro_rules! g1_kernel {
+    ($($clause:tt)*) => {
+        gust::par_for!(
+            descriptor; $($clause)* i in 0..1024u32,
+            [pos: &[Vec4], state: &[u32], energy: &[f32], cells: &[u32],
+             out_pos: &mut [Vec4], out_state: &mut [u32], out_energy: &mut [f32]] {
+                let a = pos[i];
+                let st = state[i];
+                let e = energy[i];
+                let m = cells.len();
+                let j = (st ^ (i * 2654435761u32)) % m;
+                let c1 = cells[j];
+                let k = (j + c1 * 7u32 + 13u32) & (m - 1u32);
+                let c2 = cells[k];
+                let l = (k * 3u32 + c2) & (m - 1u32);
+                let c3 = cells[l];
+                let n2 = (l + c3 * 5u32 + 1u32) & (m - 1u32);
+                let c4 = cells[n2];
+                let p = (n2 * 11u32 + c4) & (m - 1u32);
+                let c5 = cells[p];
+                let r = (p + c5 * 3u32 + i) & (m - 1u32);
+                let c6 = cells[r];
+                let nb = (i + 1u32) % out_state.len();
+                let bst = state[nb];
+                let q = (st >> 3u32) / c2;
+                let q2 = (bst >> 5u32) / c6;
+                let w = (q & 255u32) as f32 * 0.00390625;
+                let ax = (w - 0.5) * 0.2 + c1 as f32 * 0.001;
+                let ay = (0.5 - w) * 0.15 - c3 as f32 * 0.0005;
+                let vx = (a.z + ax * 0.016) * 0.999;
+                let vy = (a.w + ay * 0.016) * 0.999;
+                let speed2 = vx * vx + vy * vy;
+                let drag = 1.0 - speed2 * 0.01;
+                let nvx = vx * drag;
+                let nvy = vy * drag;
+                let speed = speed2.sqrt();
+                out_pos[i] = Vec4::new(a.x + nvx * 0.016, a.y + nvy * 0.016, nvx, nvy);
+                out_energy[i] = e * 0.9995 + speed * 0.0005 + w * 0.001 + (q2 & 15u32) as f32 * 0.00001;
+                out_state[i] = (st * 1664525u32 + 1013904223u32) ^ (q << 5u32) ^ (c4 + c5);
+            }
+        )
+    };
+}
+
+#[allow(clippy::too_many_arguments)]
+fn g1_checked() -> KernelDescriptor {
+    g1_kernel!()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn g1_plain() -> KernelDescriptor {
+    g1_kernel!(debug = "off";)
+}
+
+#[allow(dead_code)]
+mod g2_kernels {
+    /// Two divisions by a value that is not a literal; the inputs are never zero.
+    #[gust::gpu_fn]
+    pub fn mix(a: u32, b: u32, c: u32) -> u32 {
+        (a / b) ^ (a % c)
+    }
+
+    /// The same function with the generated kernel left plain.
+    #[gust::gpu_fn(debug = "off")]
+    pub fn mix_plain(a: u32, b: u32, c: u32) -> u32 {
+        (a / b) ^ (a % c)
+    }
+}
+
+/// The raw buffers of a generated kernel in the order of its descriptor: the uniform record, the storage buffers in the
+/// order given and, last, the hidden debug buffer of a debug kernel.
+fn generated_buffers<'a>(
+    descriptor: &KernelDescriptor,
+    uniform: &'a wgpu::Buffer,
+    storage: &[&'a wgpu::Buffer],
+    debug: &'a wgpu::Buffer,
+) -> Vec<&'a wgpu::Buffer> {
+    let mut storage = storage.iter();
+    descriptor
+        .parameters
+        .iter()
+        .filter(|parameter| parameter.binding.is_some())
+        .map(|parameter| match parameter.kind {
+            ParameterKind::Uniform => uniform,
+            _ if parameter.name == "__gust_debug" => debug,
+            _ => *storage
+                .next()
+                .expect("one buffer for each storage parameter"),
+        })
+        .collect()
+}
+
+/// One cell of the spike: the checked kernel and its opt-out over the buffers of `n` elements, exactness, then the kernel
+/// time of one dispatch and of a batch of eight. Returns the largest ratio of the cell's two batch shapes.
+#[allow(clippy::too_many_arguments)]
+fn generated_pair(
+    device: &HeadlessDevice,
+    stamps: Option<&Stamps>,
+    name: &str,
+    n: usize,
+    checked: &KernelDescriptor,
+    plain: &KernelDescriptor,
+    uniform: &wgpu::Buffer,
+    storage_checked: &[&wgpu::Buffer],
+    storage_plain: &[&wgpu::Buffer],
+    debug: &GpuBuffer<u32>,
+    read_checked: &dyn Fn() -> Vec<u32>,
+    read_plain: &dyn Fn() -> Vec<u32>,
+) -> f64 {
+    let raw_checked = raw_kernel(
+        device,
+        checked,
+        &generated_buffers(checked, uniform, storage_checked, debug.as_wgpu_buffer()),
+        n as u32,
+    );
+    let raw_plain = raw_kernel(
+        device,
+        plain,
+        &generated_buffers(plain, uniform, storage_plain, debug.as_wgpu_buffer()),
+        n as u32,
+    );
+    let header: Vec<u8> = gust::debug::initial_words()
+        .iter()
+        .flat_map(|word| word.to_ne_bytes())
+        .collect();
+    device
+        .wgpu_queue()
+        .write_buffer(debug.as_wgpu_buffer(), 0, &header);
+    run_raw(device, stamps, &raw_checked, 1);
+    run_raw(device, stamps, &raw_plain, 1);
+    let (a, b) = (read_checked(), read_plain());
+    assert!(a == b, "{name} n = {n}: the two kernels' outputs differ");
+    assert!(
+        a.iter().any(|word| *word != 0),
+        "{name} n = {n}: the kernel wrote nothing"
+    );
+    if let Some(facts) = checked.debug {
+        let words = device.read_typed_buffer(debug).expect("read");
+        let report = gust::debug::decode("s1g raw debug", facts, &words)
+            .expect("the raw debug buffer decodes");
+        assert!(
+            report.is_clean(),
+            "{name} n = {n}: the raw debug buffer shows a fault"
+        );
+    }
+    // The clocks leave idle (as for the rows above).
+    for _ in 0..CLOCK_RAMP {
+        run_raw(device, stamps, &raw_plain, 1);
+    }
+    println!("\n{name} n = {n}: outputs of both kernels equal; no fault recorded");
+    let mut worst = 0.0_f64;
+    for &(dispatches, label) in &[(1, "1 dispatch"), (BATCH, "8 dispatches")] {
+        let (debug_series, plain_series) = paired(
+            || run_raw(device, stamps, &raw_checked, dispatches),
+            || run_raw(device, stamps, &raw_plain, dispatches),
+        );
+        let ratio = debug_series.median() / plain_series.median();
+        worst = worst.max(ratio);
+        let runs = |series: &Series| -> String {
+            series
+                .repeat_medians()
+                .iter()
+                .map(|value| format!("{value:.2}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        println!(
+            "S1G {name} n={n} {label}: checked runs [{}] median {:.2} us; opted out runs [{}] median {:.2} us; ratio {ratio:.3}",
+            runs(&debug_series),
+            debug_series.median(),
+            runs(&plain_series),
+            plain_series.median()
+        );
+    }
+    worst
+}
+
+fn generated_main(device: &HeadlessDevice) {
+    let debug_build = g1_checked().debug.is_some();
+    let g2_checked = <g2_kernels::mix::map_kernel as gust::Kernel>::DESCRIPTOR;
+    let g2_plain = <g2_kernels::mix_plain::map_kernel as gust::Kernel>::DESCRIPTOR;
+    let (g1_checked, g1_plain) = (g1_checked(), g1_plain());
+    assert!(g1_plain.debug.is_none() && g2_plain.debug.is_none());
+    assert_eq!(
+        g1_checked.debug.is_some(),
+        debug_build,
+        "the two generators agree on the switch"
+    );
+    assert_eq!(g2_checked.debug.is_some(), debug_build);
+    println!(
+        "S1G build: GUST_DEBUG={:?} at compile time; g1 debug kernel {} with {} sites; g2 debug kernel {} with {} sites",
+        option_env!("GUST_DEBUG"),
+        g1_checked.debug.is_some(),
+        g1_checked.debug.map_or(0, |facts| facts.sites.len()),
+        g2_checked.debug.is_some(),
+        g2_checked.debug.map_or(0, |facts| facts.sites.len()),
+    );
+    println!(
+        "S1G text: g1 {} bytes checked, {} bytes opted out; g2 {} bytes checked, {} bytes opted out",
+        g1_checked.slang_source.len(),
+        g1_plain.slang_source.len(),
+        g2_checked.slang_source.len(),
+        g2_plain.slang_source.len()
+    );
+    let stamps = Stamps::new(device);
+    println!(
+        "kernel time: {}; {WARM_UP} warm-up and {TIMED} timed rounds, {REPEATS} repeats, the two arms of a pair in alternating order; batch arm = {BATCH} dispatches",
+        if stamps.is_some() {
+            "hardware timestamps around one raw compute pass"
+        } else {
+            "host wall time of a raw submission and its wait (no timestamp queries)"
+        }
+    );
+    let gpu = device.wgpu_device();
+    let debug = device.create_typed_buffer(
+        "s1g debug",
+        &gust::debug::initial_words(),
+        GpuBufferAccess::ReadWrite,
+    );
+    let mut worst_g1 = 0.0_f64;
+    let mut worst_g2 = 0.0_f64;
+    for &n in &SIZES {
+        // g1: position and velocity, state, energy, the table, and the outputs of each arm.
+        let agents = make_agents(n);
+        let pos_values: Vec<f32> = agents
+            .iter()
+            .flat_map(|agent| [agent.x, agent.y, agent.vx, agent.vy])
+            .collect();
+        let state_values: Vec<u32> = agents.iter().map(|agent| agent.state).collect();
+        let pos = device.create_typed_buffer("s1g pos", &pos_values, GpuBufferAccess::ReadOnly);
+        let state =
+            device.create_typed_buffer("s1g state", &state_values, GpuBufferAccess::ReadOnly);
+        let energy =
+            device.create_typed_buffer("s1g energy", &vec![1.0f32; n], GpuBufferAccess::ReadOnly);
+        let cells =
+            device.create_typed_buffer("s1g cells", &make_cells(), GpuBufferAccess::ReadOnly);
+        let zero_pos = vec![0.0f32; 4 * n];
+        let zero_words = vec![0u32; n];
+        let zero_floats = vec![0.0f32; n];
+        let out_pos = [
+            device.create_typed_buffer("s1g out pos a", &zero_pos, GpuBufferAccess::ReadWrite),
+            device.create_typed_buffer("s1g out pos b", &zero_pos, GpuBufferAccess::ReadWrite),
+        ];
+        let out_state = [
+            device.create_typed_buffer("s1g out state a", &zero_words, GpuBufferAccess::ReadWrite),
+            device.create_typed_buffer("s1g out state b", &zero_words, GpuBufferAccess::ReadWrite),
+        ];
+        let out_energy = [
+            device.create_typed_buffer(
+                "s1g out energy a",
+                &zero_floats,
+                GpuBufferAccess::ReadWrite,
+            ),
+            device.create_typed_buffer(
+                "s1g out energy b",
+                &zero_floats,
+                GpuBufferAccess::ReadWrite,
+            ),
+        ];
+        let extent = gpu.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("s1g extent"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let record: Vec<u8> = [n as u32, 1, 1, 0]
+            .iter()
+            .flat_map(|word| word.to_ne_bytes())
+            .collect();
+        device.wgpu_queue().write_buffer(&extent, 0, &record);
+        let storage = |which: usize| {
+            [
+                pos.as_wgpu_buffer(),
+                state.as_wgpu_buffer(),
+                energy.as_wgpu_buffer(),
+                cells.as_wgpu_buffer(),
+                out_pos[which].as_wgpu_buffer(),
+                out_state[which].as_wgpu_buffer(),
+                out_energy[which].as_wgpu_buffer(),
+            ]
+        };
+        let read_g1 = |which: usize| -> Vec<u32> {
+            let mut words: Vec<u32> = device
+                .read_typed_buffer(&out_pos[which])
+                .expect("read")
+                .iter()
+                .map(|value| value.to_bits())
+                .collect();
+            words.extend(device.read_typed_buffer(&out_state[which]).expect("read"));
+            words.extend(
+                device
+                    .read_typed_buffer(&out_energy[which])
+                    .expect("read")
+                    .iter()
+                    .map(|value| value.to_bits()),
+            );
+            words
+        };
+        worst_g1 = worst_g1.max(generated_pair(
+            device,
+            stamps.as_ref(),
+            "g1 par_for",
+            n,
+            &g1_checked,
+            &g1_plain,
+            &extent,
+            &storage(0),
+            &storage(1),
+            &debug,
+            &|| read_g1(0),
+            &|| read_g1(1),
+        ));
+
+        // g2: three inputs (never zero) and one output for each arm.
+        let a_values: Vec<u32> = (0..n as u32)
+            .map(|i| i.wrapping_mul(2_654_435_761) | 1)
+            .collect();
+        let b_values: Vec<u32> = (0..n as u32).map(|i| 1 + (i * 7) % 97).collect();
+        let c_values: Vec<u32> = (0..n as u32).map(|i| 1 + (i * 13) % 89).collect();
+        let a = device.create_typed_buffer("s1g a", &a_values, GpuBufferAccess::ReadOnly);
+        let b = device.create_typed_buffer("s1g b", &b_values, GpuBufferAccess::ReadOnly);
+        let c = device.create_typed_buffer("s1g c", &c_values, GpuBufferAccess::ReadOnly);
+        let out = [
+            device.create_typed_buffer("s1g out a", &zero_words, GpuBufferAccess::ReadWrite),
+            device.create_typed_buffer("s1g out b", &zero_words, GpuBufferAccess::ReadWrite),
+        ];
+        let storage2 = |which: usize| {
+            [
+                a.as_wgpu_buffer(),
+                b.as_wgpu_buffer(),
+                c.as_wgpu_buffer(),
+                out[which].as_wgpu_buffer(),
+            ]
+        };
+        worst_g2 = worst_g2.max(generated_pair(
+            device,
+            stamps.as_ref(),
+            "g2 gpu_fn",
+            n,
+            &g2_checked,
+            &g2_plain,
+            &extent,
+            &storage2(0),
+            &storage2(1),
+            &debug,
+            &|| device.read_typed_buffer(&out[0]).expect("read"),
+            &|| device.read_typed_buffer(&out[1]).expect("read"),
+        ));
+    }
+    println!("\nS1G worst ratio g1 {worst_g1:.3}, g2 {worst_g2:.3}");
+    for (name, worst) in [("g1", worst_g1), ("g2", worst_g2)] {
+        println!(
+            "S1G rule 2 {name}: {} (a cell above 1.5x fires it; worst {worst:.3})",
+            if worst > 1.5 {
+                "FIRES"
+            } else {
+                "does not fire"
+            }
         );
     }
 }

@@ -151,6 +151,9 @@ pub(crate) struct Attribute {
     pub lib: Option<Span>,
     /// `include(<path>)`: the module imports the shared module at `path`, which starts with `crate`.
     pub include: Option<syn::Path>,
+    /// `debug = "off"` (m15.dbg1a, D240; provisional, D344): a `#[gpu_fn]` whose generated kernel has no automatic
+    /// checks under `GUST_DEBUG=1`. The span is the `debug` keyword's. A `#[gpu_module]` refuses it.
+    pub debug_off: Option<Span>,
 }
 
 /// The arguments `#[gpu_module]` takes: `route = "<tag>"` and `crate = <path>`, in either order, each at most once,
@@ -158,7 +161,7 @@ pub(crate) struct Attribute {
 struct Arguments(Attribute);
 
 const ARGUMENTS_TEXT: &str = "`#[gpu_module]` and `#[gpu_fn]` take `route = \"<tag>\"` and `crate = <path>` (for example `crate = ::inner::gust`), \
-                                  each at most once, separated by commas; `#[gpu_module]` also takes `lib` or `include(<path>)`";
+                                  each at most once, separated by commas; `#[gpu_module]` also takes `lib` or `include(<path>)`, and `#[gpu_fn]` also takes `debug = \"off\"`";
 
 /// The one error of the sharing options (GUST-E0771).
 fn sharing_error(span: Span, message: &str) -> syn::Error {
@@ -172,6 +175,7 @@ impl Parse for Arguments {
             krate: None,
             lib: None,
             include: None,
+            debug_off: None,
         };
         let mut route_span = None;
         let mut include_span = None;
@@ -207,6 +211,25 @@ impl Parse for Arguments {
                     }
                     include_span = Some(name.span());
                     attribute.include = Some(include_path(input)?);
+                } else if name == "debug" {
+                    // `debug = "off"`: every malformed form is GUST-E0764, as for `#[kernel(..)]`.
+                    let form = "the only form of the `debug` argument is `debug = \"off\"`";
+                    if attribute.debug_off.is_some() {
+                        return Err(diagnostics::error_at(
+                            Code::DebugOffForm,
+                            name.span(),
+                            "`debug` given twice",
+                        ));
+                    }
+                    let off = input
+                        .parse::<syn::Token![=]>()
+                        .ok()
+                        .and_then(|_| input.parse::<syn::LitStr>().ok())
+                        .is_some_and(|value| value.value() == "off");
+                    if !off {
+                        return Err(diagnostics::error_at(Code::DebugOffForm, name.span(), form));
+                    }
+                    attribute.debug_off = Some(name.span());
                 } else {
                     if name != "route" {
                         return Err(diagnostics::error_at(

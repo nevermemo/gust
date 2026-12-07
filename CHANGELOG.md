@@ -17,7 +17,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   built before, for the reasons listed under m15.dbg1a (release profile, eight or more storage buffers, export mode,
   precompiled or strict profile, wasm32 at run time), all loud. The stages of a `gpu_batch!` (a `gpu_task!` written
   inside the block included) still carry `debug = "off"`. With `GUST_DEBUG` unset the expansion is the tokens of before.
-- Changed (m15.capdbg, M15 item 1; provisional, D344): with `GUST_DEBUG=1` the generated `capture` of a debug kernel now
+- Changed (m15.capdbg, M15 item 1, D379; provisional, D344): with `GUST_DEBUG=1` the generated `capture` of a debug kernel now
   accepts the call, so `run_element` and `run_until` replay a debug kernel on the CPU twin (they were refused with
   `Error::DebugPath` for every debug kernel). The call check leaves the kernel's hidden debug buffer out, because a
   capture launches nothing: no buffer is leased, no report is made and nothing is dispatched. Every other mistake keeps

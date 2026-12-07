@@ -7,6 +7,15 @@ that mention those lines are history. The `semver` CI job is retired until the f
 
 Work lands on `main` from 2026-12-04 (D348); `dev` is kept on GitHub as it was at the merge.
 
+CI fix (2026-12-07, m15.lpflake): the scheduled `gpu-software` run (the nightly list, which adds `check-examples`
+on lavapipe) had failed every night since the dev merge (2026-12-05 to 12-07) while every push run passed. Two
+causes came with the merge. The batch-basics test `gpu_frame_n_is_pending_when_n_plus_1_is_submitted` never saw
+frame N pending on lavapipe (0 of 10 attempts in the CI log); it now skips only its three timing assertions on a
+`DeviceType::Cpu` adapter and prints why, every value check still runs, as the async read-back test does (D52;
+docs/development/VALIDATION.md). The nightly bench step ran `cargo fmt` and `cargo clippy` on a minimal toolchain;
+it now adds both components first. A manual nightly run on the lane branch passed, every example included. Opus
+review: merge after fixes (compare with `wgpu::DeviceType`), fixed.
+
 CI fix (2026-12-04, m14.cisort): the `ci` workflow had failed on every push since the deferred-write slice (D298,
 2026-11-29). Two batch golden tests in gust-compute-macros joined the exported Slang files in `read_dir` order, which is
 sorted on NTFS and hash order on ext4, so the goldens written on Windows failed only on the Linux runner (the

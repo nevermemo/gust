@@ -145,6 +145,19 @@ impl BatchDevice for HeadlessDevice {
         Ok(())
     }
 
+    fn frame_stages_begin(
+        &self,
+        frame: &mut GpuFrame,
+        encoder: &mut wgpu::CommandEncoder,
+        stages: &[&GpuStage],
+    ) -> Result<(), Error> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.begin_stages(frame, encoder, stages);
+        #[cfg(target_arch = "wasm32")]
+        let _ = (frame, encoder, stages);
+        Ok(())
+    }
+
     fn frame_stage(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -222,7 +235,7 @@ impl BatchDevice for HeadlessDevice {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn wait(&self, submission: &GpuSubmission) -> Result<(), Error> {
-        self.wait_for_submission(submission.index.clone())
+        self.wait_submission(submission)
     }
 
     fn timing_open(
@@ -274,4 +287,41 @@ impl BatchDevice for HeadlessDevice {
 /// The map error of a failure of this device, for the futures of a frame.
 fn map_error(error: Error) -> map::Error {
     <HeadlessDevice as MapHost>::map_error(error)
+}
+
+/// The auto traits of the public frame types, checked at compile time (m15.dbg2b: the debug buffers of a frame ride in
+/// `GpuFrame`, `GpuEncoded` and `GpuSubmission` and must add nothing to what they were; each check also holds on the
+/// tree before that slice). A stage was never `Send` or `Sync` (it keeps a `Box<dyn Any>`), and still is not. The
+/// future `BatchDevice::completion` returns is `BoxFuture`, which is `Send` by its type, so the trait impl would not
+/// compile if the debug read made it otherwise.
+#[cfg(not(target_arch = "wasm32"))]
+mod auto_traits {
+    use super::{GpuEncoded, GpuFrame, GpuStage, GpuSubmission};
+
+    const fn send_and_sync<T: Send + Sync>() {}
+
+    /// Ambiguous (a compile error) for a type that is `Send`: the usual trick for "must not be".
+    trait AmbiguousIfSend<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+    impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+
+    trait AmbiguousIfSync<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSync<()> for T {}
+    impl<T: ?Sized + Sync> AmbiguousIfSync<u8> for T {}
+
+    const _: () = {
+        send_and_sync::<GpuFrame>();
+        send_and_sync::<GpuEncoded>();
+        send_and_sync::<GpuSubmission>();
+    };
+
+    #[allow(dead_code)]
+    fn a_stage_is_neither_send_nor_sync() {
+        <GpuStage as AmbiguousIfSend<_>>::check();
+        <GpuStage as AmbiguousIfSync<_>>::check();
+    }
 }

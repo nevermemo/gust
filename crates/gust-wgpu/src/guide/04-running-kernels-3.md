@@ -158,6 +158,31 @@ at the job's `wait`; its report has dispatch index 0. `dispatch_batch_timed` rec
 **Timings under the switch measure the instrumented kernels**, so do not compare them with a build without it. Each of
 these paths adds one copy per debug dispatch and one mapping per call.
 
+The stages of a `gpu_batch!` frame take a debug kernel too (m15.dbg2b, provisional, D344): a stage over a written kernel
+or over the dispatches of a library op (`prepare_list`) leases its debug buffers once, when the batch is sealed, and
+keeps them until the stage is dropped (a `set` that resizes prepares the stage again, with new leases; one buffer per debug dispatch and one constant header per stage, a counted
+stage's counted kernel included). A frame resets the headers with copies at the start of its encoder, before its
+passes, and copies the buffers out after them, one staging buffer and one mapping per frame, so a frame reports only its
+own faults, also when frames are in flight. The reports are read when the frame's submission is waited for
+(`Submitted::wait`, blocking) or completes (`Submitted::finished`, and the `begin` that waits for the oldest frame when
+the batch has `in_flight(n)` frames in flight), by the first waiter; a submission is `Clone`, and a second waiter returns
+after that read ends and gets `Ok` whatever the read gave. Drive a `finished()` future to its end or drop it: while one
+that began the read is held and not polled, a `wait` on the same submission blocks. A frame that nobody waits for loses its reports and prints
+the "dropped unread" line. In a report, `batch` is the frame's own number (one per frame that has a debug stage, taken
+when it is recorded) and `dispatch` is the index among the dispatches of the stages the frame recorded, in stage order.
+A timed frame reads the same way: its timestamps cover the instrumented passes, and the copies come after the last one.
+A frame recorded into your own encoder (`FrameRun::encode`) and dropped before `Encoded::submitted` retires the stages'
+buffers (the encoder may still bind them), and one reported with a submission that did not carry its encoder is not read.
+A spare sync (the merge of a deferred target that `set` runs on its own before a resize) is a kernel `gpu_batch!`
+generates, so it is still `debug = "off"` (step 1c); the batch calls the hook for it too, and its submission is not
+waited for. The kernels that `gpu_batch!` generates for its own stages are still `debug = "off"` under the switch, so
+today the stages that report are those an `Op` prepares with `prepare_list` over written kernels, as `gust-algo`'s ops
+do (a written kernel reaches a stage only through a hand-written `Op`, D111). Frames of `gust-algo` ops ran under the
+switch with their buffers leased, but those tests never wait for their submissions, so no report of a `gust-algo` op was
+read. The device that runs the batch
+needs the new `BatchDevice::frame_stages_begin` hook (the GPU device has it; a device that does not override it behaves
+as before).
+
 The device keeps at most 4096 untaken reports. A report that would pass the limit drops the oldest report of an earlier
 batch, never one of the batch being read. `debug_reports_dropped()` counts the dropped ones, and the first dropped report
 that held a fault or log lines prints one line to stderr. Take the reports often (`take_debug_launches`) in a loop that
@@ -171,9 +196,7 @@ records the copies after the last node and reads them after the wait the graph a
 execution. One execution is one `batch`, and a report's `dispatch` is the position of its node among the dispatch nodes
 of the graph, counting the ones with no debug kernel. A graph with no debug kernel is run exactly as before.
 
-Not yet (still returns `Error::DebugPath`): the stages of `gpu_batch!` frames, which
-a `gpu_task!` written inside the block is one of (that refusal is inferred from the shared validation for unfused stages, and not established for fused ones: no
-test places a debug kernel in a stage). A wasm32 build refuses a debug kernel with `Error::DebugUnsupported`.
+A wasm32 build refuses a debug kernel with `Error::DebugUnsupported`, a stage of a batch included.
 
 ## Staged graphs
 

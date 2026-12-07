@@ -10,6 +10,9 @@ use gust::{Access, GpuPod, LengthRule, Resource, pod_slice_as_bytes};
 
 use super::counted::record_indirect;
 use super::{GpuStage, map_error};
+use crate::debug::DetachedDebug;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::debug::FrameDebug;
 use crate::encode::{record_upload_copy, stage_upload};
 use crate::pool::EPOCH;
 use crate::{
@@ -120,6 +123,13 @@ struct Upload {
 pub struct GpuFrame {
     uploads: Vec<Upload>,
     staging: Vec<wgpu::Buffer>,
+    /// The debug buffers of the stages the frame recorded (`GUST_DEBUG=1`, m15.dbg2b), once there is one. `None` for a
+    /// frame with no debug kernel, which is every frame without the switch.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    debug: Option<DetachedDebug>,
+    /// How many dispatches the stages recorded so far hold: where the next stage's first dispatch sits in the frame.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    dispatched: usize,
 }
 
 /// A frame recorded into a caller's encoder: what it keeps alive until the caller reports its submission, and the
@@ -128,6 +138,9 @@ pub struct GpuFrame {
 pub struct GpuEncoded {
     staging: Vec<wgpu::Buffer>,
     epoch: wgpu::Buffer,
+    /// The frame's debug buffers: dropping this before the caller's submission is reported retires them.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    debug: Option<DetachedDebug>,
 }
 
 /// A frame that was submitted: the queue's index of it, whether the queue has finished it, what it must keep alive until
@@ -140,6 +153,10 @@ pub struct GpuSubmission {
     done: Arc<Done>,
     pub(super) epoch: Option<Arc<Epoch>>,
     _staging: Arc<Vec<wgpu::Buffer>>,
+    /// The frame's debug reports, shared by the clones of the submission: read by the first wait or completion, and
+    /// waited for by the others (`GUST_DEBUG=1`, m15.dbg2b). `None` for a frame with no debug kernel.
+    #[cfg(not(target_arch = "wasm32"))]
+    debug: Option<Arc<FrameDebug>>,
 }
 
 impl HeadlessDevice {
@@ -294,14 +311,48 @@ impl HeadlessDevice {
         Ok(())
     }
 
+    /// The stages of a frame are about to be recorded, in this order (m15.dbg2b, `BatchDevice::frame_stages_begin`): a
+    /// stage that holds `GUST_DEBUG=1` buffers joins the frame's debug set, and the copies that reset the headers of its
+    /// buffers go into `encoder` now, before any pass. The frame takes a batch number of the device at its first debug
+    /// stage. A frame with no such stage does nothing here (one scan of the stages).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn begin_stages(
+        &self,
+        frame: &mut GpuFrame,
+        encoder: &mut wgpu::CommandEncoder,
+        stages: &[&GpuStage],
+    ) {
+        for stage in stages {
+            for part in &stage.debug {
+                let debug = frame
+                    .debug
+                    .get_or_insert_with(|| self.detached_debug_empty());
+                debug.add_stage(part, frame.dispatched, encoder);
+            }
+            frame.dispatched += stage.dispatches.len();
+        }
+    }
+
     /// Finish the encoder and make the frame's one counted queue submission.
     pub(super) fn submit_one(
         &self,
         frame: GpuFrame,
-        encoder: wgpu::CommandEncoder,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))] mut encoder: wgpu::CommandEncoder,
     ) -> GpuSubmission {
+        #[cfg(not(target_arch = "wasm32"))]
+        let debug = frame.debug.map(|mut debug| {
+            // After the stages and the tickets' copies: the frame's own submission carries them.
+            debug.record_copies(self, &mut encoder);
+            debug
+        });
         let index = self.submit_counted([encoder.finish()]);
-        self.submission_of(index, frame.staging, None)
+        self.submission_of(
+            index,
+            frame.staging,
+            None,
+            #[cfg(not(target_arch = "wasm32"))]
+            debug,
+        )
     }
 
     /// The caller's encoder holds the frame: record the epoch copy, and keep the staging buffers alive.
@@ -310,6 +361,15 @@ impl HeadlessDevice {
         frame: GpuFrame,
         encoder: &mut wgpu::CommandEncoder,
     ) -> GpuEncoded {
+        // The copies of the debug buffers come before the epoch copy: the epoch word is the last step of the encoder, so
+        // a word that says the encoder ran says the copies ran too.
+        #[cfg(not(target_arch = "wasm32"))]
+        let debug = frame.debug.map(|mut debug| {
+            debug.record_copies(self, encoder);
+            debug
+        });
+        #[cfg(target_arch = "wasm32")]
+        let debug = frame.debug;
         // One source buffer per device; only the buffer the encoder copies it into is the frame's own.
         let source = self.pool.epoch_source(&self.device);
         let epoch = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -322,6 +382,7 @@ impl HeadlessDevice {
         GpuEncoded {
             staging: frame.staging,
             epoch,
+            debug,
         }
     }
 
@@ -331,8 +392,19 @@ impl HeadlessDevice {
         encoded: GpuEncoded,
         index: &wgpu::SubmissionIndex,
     ) -> GpuSubmission {
-        let GpuEncoded { staging, epoch } = encoded;
-        self.submission_of(index.clone(), staging, Some(Epoch::start(epoch)))
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+        let GpuEncoded {
+            staging,
+            epoch,
+            debug,
+        } = encoded;
+        self.submission_of(
+            index.clone(),
+            staging,
+            Some(Epoch::start(epoch)),
+            #[cfg(not(target_arch = "wasm32"))]
+            debug,
+        )
     }
 
     fn submission_of(
@@ -340,6 +412,7 @@ impl HeadlessDevice {
         index: wgpu::SubmissionIndex,
         staging: Vec<wgpu::Buffer>,
         epoch: Option<Arc<Epoch>>,
+        #[cfg(not(target_arch = "wasm32"))] debug: Option<DetachedDebug>,
     ) -> GpuSubmission {
         // The callback is registered right after the submission, so it fires when this frame has run, not when a later
         // one has: a batch with frames in flight waits for the oldest of them.
@@ -355,6 +428,8 @@ impl HeadlessDevice {
             done,
             epoch,
             _staging: staging,
+            #[cfg(not(target_arch = "wasm32"))]
+            debug: debug.map(|debug| Arc::new(FrameDebug::new(debug))),
         }
     }
 
@@ -375,18 +450,91 @@ impl HeadlessDevice {
 
     /// A future that completes when `submission` has run: the queue's callback of that submission, completed while the
     /// future's polls poll the device (as a read-back's mapping is). It never waits.
+    ///
+    /// A frame with `GUST_DEBUG=1` stages also reads its debug reports before the future completes (m15.dbg2b): the
+    /// first completion of the submission (or the first wait) reads them, and the others complete after that read ends.
+    /// A read that fails is the error of the future that read.
     pub(super) fn completion_of(
         &self,
         submission: &GpuSubmission,
     ) -> BoxFuture<Result<(), gust::map::Error>> {
         let device = self.device.clone();
         let done = Arc::clone(&submission.done);
-        Box::pin(core::future::poll_fn(move |cx| {
+        let completed = core::future::poll_fn(move |cx| {
             if let Err(error) = device.poll(wgpu::PollType::Poll) {
                 return Poll::Ready(Err(map_error(Error::Poll(error.to_string()))));
             }
             done.poll(cx.waker()).map(Ok)
-        }))
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(debug) = submission.debug.clone() {
+            let handles = self.debug_handles();
+            let epoch = submission.epoch.clone();
+            let polling = self.device.clone();
+            return Box::pin(async move {
+                completed.await?;
+                // A frame recorded into a caller's encoder is read only if its epoch word says the encoder ran.
+                let ran = async move {
+                    let Some(epoch) = epoch else {
+                        return true;
+                    };
+                    core::future::poll_fn(move |cx| {
+                        if polling.poll(wgpu::PollType::Poll).is_err() {
+                            return Poll::Ready(false);
+                        }
+                        epoch.poll(cx.waker()).map(|word| word.unwrap_or(false))
+                    })
+                    .await
+                };
+                FrameDebug::collect_async(debug, move |frame| async move {
+                    if ran.await {
+                        return frame.collect_recorded_async(handles).await;
+                    }
+                    frame.retire_silently();
+                    Ok(())
+                })
+                .await
+                .map_err(map_error)
+            });
+        }
+        Box::pin(completed)
+    }
+
+    /// Block until `submission` has run, and then read its debug reports if it has any (m15.dbg2b): the first wait reads
+    /// them, and a wait that comes while that read is going returns when it ends. A read that fails is the error of the
+    /// wait that read; the other waits return `Ok`, as the waits of one job do.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn wait_submission(&self, submission: &GpuSubmission) -> Result<(), Error> {
+        self.wait_for_submission(submission.index.clone())?;
+        let Some(debug) = &submission.debug else {
+            return Ok(());
+        };
+        debug.collect_blocking(|frame| {
+            let ran = submission
+                .epoch
+                .as_ref()
+                .is_none_or(|epoch| self.epoch_ran_blocking(epoch));
+            if ran {
+                return frame.collect_recorded_blocking(&self.debug_handles());
+            }
+            frame.retire_silently();
+            Ok(())
+        })
+    }
+
+    /// Whether the encoder of a frame recorded into a caller's encoder ran, once its epoch word has been read: polls the
+    /// device until the word lands. A device that fails to poll (a lost one) answers `false`, the safe answer.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn epoch_ran_blocking(&self, epoch: &Epoch) -> bool {
+        loop {
+            if let Some(word) = epoch.peek() {
+                return word.unwrap_or(false);
+            }
+            if self.device.poll(wgpu::PollType::Poll).is_err() {
+                return false;
+            }
+            std::thread::yield_now();
+        }
     }
 }
 

@@ -26,8 +26,8 @@ use crate::{Error, GpuBuffer, HeadlessDevice};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
-    BufferBinding, BufferDispatch, Completion, EncodedJob, PendingMapping, PreparedDispatch,
-    TypedReadback, WgpuJob, completion::blocking::block_on_mapping, pool::Fill,
+    BufferBinding, BufferDispatch, Completion, EncodedJob, LostSlot, PendingMapping,
+    PreparedDispatch, TypedReadback, WgpuJob, completion::blocking::block_on_mapping, pool::Fill,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use std::marker::PhantomData;
@@ -69,9 +69,22 @@ impl fmt::Display for DebugLaunch {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) const REPORT_LIMIT: usize = 4096;
 
-/// The device's record of its debug launches.
+/// The device's record of its debug launches: a handle to shared state, so the future of a frame's completion (which
+/// has no lifetime, and cannot borrow the device) can keep the record it pushes its reports to (m15.dbg2b).
 #[derive(Default)]
-pub(crate) struct DebugState {
+pub(crate) struct DebugState(Arc<DebugInner>);
+
+impl std::ops::Deref for DebugState {
+    type Target = DebugInner;
+
+    fn deref(&self) -> &DebugInner {
+        &self.0
+    }
+}
+
+/// What a device's debug record holds.
+#[derive(Default)]
+pub(crate) struct DebugInner {
     /// The reports not yet taken, oldest first, at most [`REPORT_LIMIT`] (apart from one batch that is longer).
     pub(crate) launches: std::sync::Mutex<VecDeque<DebugLaunch>>,
     /// How many debug batches this device has submitted or encoded.
@@ -85,7 +98,7 @@ pub(crate) struct DebugState {
     warned: AtomicBool,
 }
 
-impl DebugState {
+impl DebugInner {
     /// Keeps the reports of one batch, in one locked pass, so the reports of two batches read at once are never mixed
     /// and a later push cannot drop what this one just added. Past [`REPORT_LIMIT`] the oldest report of another batch
     /// goes, so every report of the batch being read stays; the first dropped report that holds a fault or log lines
@@ -176,14 +189,56 @@ impl HeadlessDevice {
     /// set, so the buffers stay out of the pool until it is read or dropped.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn detached_debug_frame(&self, set: Arc<DebugSet>) -> DetachedDebug {
+        let mut frame = self.detached_debug_empty();
+        frame.parts.push(StageDebug { set, first: 0 });
+        frame
+    }
+
+    /// A frame with no stage yet (m15.dbg2b): takes the next batch number of the device, and the stages of the frame are
+    /// added as they are recorded ([`DetachedDebug::add_stage`]).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn detached_debug_empty(&self) -> DetachedDebug {
         DetachedDebug {
             batch: self.debug.batches.fetch_add(1, Ordering::Relaxed),
-            set,
+            parts: Vec::new(),
             staging: None,
             handed_over: false,
             read: false,
         }
     }
+
+    /// What a read of a detached frame needs of this device, owned, so that a future with no lifetime can hold it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn debug_handles(&self) -> DebugHandles {
+        DebugHandles {
+            device: self.device.clone(),
+            lost: self.lost.clone(),
+            state: Arc::clone(&self.debug.0),
+        }
+    }
+}
+
+/// What a read of a [`DetachedDebug`] needs of its device (m15.dbg2b): the wgpu device to poll, the record of its loss,
+/// and the list the reports are kept on. All owned, so the future of a frame's completion can carry it.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub(crate) struct DebugHandles {
+    device: wgpu::Device,
+    lost: LostSlot,
+    state: Arc<DebugInner>,
+}
+
+/// The leased buffers a stage of a batch holds (m15.dbg2b), and where its first dispatch sits.
+///
+/// A stage made with a debug kernel keeps one of these per set it leased, sealed once. A frame that records the stage
+/// takes the set for its own [`DetachedDebug`], with `first` made the index of the stage's first dispatch among the
+/// dispatches the frame recorded, so a report names the dispatch of the frame.
+#[derive(Clone)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) struct StageDebug {
+    pub(crate) set: Arc<DebugSet>,
+    /// The index of the first dispatch of the set: within its stage as sealed, and within the frame once a frame took it.
+    pub(crate) first: usize,
 }
 
 /// One dispatch's leased buffer and what is needed to decode it.
@@ -305,7 +360,9 @@ impl PendingDebug<'_> {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) struct DetachedDebug {
     batch: u64,
-    set: Arc<DebugSet>,
+    /// The sets of the frame, in dispatch order: one for a batch of one call, one per debug stage for a frame of a
+    /// `gpu_batch!` (m15.dbg2b). Their copies share the one staging buffer, in this order.
+    parts: Vec<StageDebug>,
     /// The one staging buffer of the frame's copies, once they were recorded.
     staging: Option<wgpu::Buffer>,
     handed_over: bool,
@@ -325,19 +382,34 @@ impl DetachedDebug {
     pub(crate) fn abandon(mut self) {
         self.read = true;
     }
+
+    /// Gives the buffers up without reading them and without a line, retiring them (they leave the pool when their last
+    /// owner goes): for a frame whose caller's encoder did not run, which the caller may still submit.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn retire_silently(mut self) {
+        for part in &self.parts {
+            part.set.retire_on_drop.store(true, Ordering::Relaxed);
+        }
+        self.read = true;
+    }
+
+    /// How many buffers the frame will read.
+    fn lease_count(&self) -> usize {
+        self.parts.iter().map(|part| part.set.leases.len()).sum()
+    }
 }
 
 impl Drop for DetachedDebug {
     fn drop(&mut self) {
-        if self.read || self.set.leases.is_empty() {
+        let leases = self.lease_count();
+        if self.read || leases == 0 {
             return;
         }
-        eprintln!(
-            "{} GUST_DEBUG reports dropped unread",
-            self.set.leases.len()
-        );
+        eprintln!("{leases} GUST_DEBUG reports dropped unread");
         if !self.handed_over {
-            self.set.retire_on_drop.store(true, Ordering::Relaxed);
+            for part in &self.parts {
+                part.set.retire_on_drop.store(true, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -370,13 +442,11 @@ impl DetachedDebug {
         device: &HeadlessDevice,
         encoder: &mut wgpu::CommandEncoder,
     ) {
-        if self.set.leases.is_empty() {
+        if self.lease_count() == 0 {
             return;
         }
-        let total: u64 = self
-            .set
-            .leases
-            .iter()
+        let leases = || self.parts.iter().flat_map(|part| part.set.leases.iter());
+        let total: u64 = leases()
             .map(|lease| lease.buffer.len as u64 * size_of::<u32>() as u64)
             .sum();
         let staging = device.device.create_buffer(&wgpu::BufferDescriptor {
@@ -386,7 +456,7 @@ impl DetachedDebug {
             mapped_at_creation: false,
         });
         let mut offset = 0;
-        for lease in &self.set.leases {
+        for lease in leases() {
             let bytes = lease.buffer.len as u64 * size_of::<u32>() as u64;
             encoder.copy_buffer_to_buffer(&lease.buffer.raw, 0, &staging, offset, bytes);
             offset += bytes;
@@ -394,18 +464,41 @@ impl DetachedDebug {
         self.staging = Some(staging);
     }
 
+    /// Adds a stage's set to the frame (m15.dbg2b) and records into `encoder` the copies that reset its headers, which
+    /// must go in before the passes of the stage. `first` is the index of the stage's first dispatch among the
+    /// dispatches the frame records; `part.first` (the place of the set within its stage) is added to it.
+    pub(crate) fn add_stage(
+        &mut self,
+        part: &StageDebug,
+        first: usize,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        Self::record_resets_of(&part.set, encoder);
+        self.parts.push(StageDebug {
+            set: Arc::clone(&part.set),
+            first: first + part.first,
+        });
+    }
+
     /// Records into `encoder`, before the batch's passes, one copy of the constant header over every lease of a
     /// prepared batch, so a frame starts clean whatever the frame before it left (a copy in the frame's own encoder is
     /// ordered with its passes; a queue write would run at the start of the next submission, before every frame of
     /// it). Nothing for a one-shot batch, whose buffers were written when leased.
     pub(crate) fn record_resets(&self, encoder: &mut wgpu::CommandEncoder) {
+        for part in &self.parts {
+            Self::record_resets_of(&part.set, encoder);
+        }
+    }
+
+    /// The copies of [`record_resets`](Self::record_resets) for one set.
+    fn record_resets_of(set: &DebugSet, encoder: &mut wgpu::CommandEncoder) {
         // Each lease takes the header of its own kind: only the header is copied, so the records of an earlier frame stay
         // in the buffer past the cursors, which a decode never reads.
-        for lease in &self.set.leases {
+        for lease in &set.leases {
             let header = if lease.logs.is_empty() {
-                &self.set.header
+                &set.header
             } else {
-                &self.set.log_header
+                &set.log_header
             };
             let Some(header) = header else {
                 continue;
@@ -417,16 +510,16 @@ impl DetachedDebug {
 
     /// Reads and decodes every buffer, and keeps the reports on the device in dispatch order. Call it after the
     /// batch's submission has completed. A batch that recorded no pass has no copies in a submission, so the copies
-    /// are made here in a submission of their own. The frame counts as read before the staging buffer is mapped, so a
-    /// failed read still returns the leases to the pool (and prints no "dropped unread" line); the reports not yet
-    /// read are lost.
+    /// are made here in a submission of their own. The frame counts as read once it is decoded, so a read that fails
+    /// before that still returns the leases to the pool but prints the "dropped unread" line; the reports not yet read
+    /// are lost.
     pub(crate) fn collect_blocking(mut self, device: &HeadlessDevice) -> Result<(), Error> {
         let Some(readback) = self.start_read(device)? else {
             return Ok(());
         };
         readback.wait(&device.device)?;
         let all_words = block_on_mapping(readback.finish(&device.device))?;
-        self.keep(device, &all_words)
+        self.keep(&device.debug, &all_words)
     }
 
     /// [`collect_blocking`](Self::collect_blocking) as a future, for [`PendingRead::finish`](crate::PendingRead::finish):
@@ -436,14 +529,38 @@ impl DetachedDebug {
             return Ok(());
         };
         let all_words = readback.finish(&device.device).await?;
-        self.keep(device, &all_words)
+        self.keep(&device.debug, &all_words)
+    }
+
+    /// [`collect_blocking`](Self::collect_blocking) for a frame whose copies were recorded with it (m15.dbg2b), with
+    /// the handles of its device instead of a borrow of the device.
+    pub(crate) fn collect_recorded_blocking(mut self, handles: &DebugHandles) -> Result<(), Error> {
+        let Some(readback) = self.map_recorded(&handles.lost) else {
+            return Ok(());
+        };
+        readback.wait(&handles.device)?;
+        let all_words = block_on_mapping(readback.finish(&handles.device))?;
+        self.keep(&handles.state, &all_words)
+    }
+
+    /// [`collect_async`](Self::collect_async) for a frame whose copies were recorded with it (m15.dbg2b): the future owns
+    /// its handles, so it has no lifetime.
+    pub(crate) async fn collect_recorded_async(
+        mut self,
+        handles: DebugHandles,
+    ) -> Result<(), Error> {
+        let Some(readback) = self.map_recorded(&handles.lost) else {
+            return Ok(());
+        };
+        let all_words = readback.finish(&handles.device).await?;
+        self.keep(&handles.state, &all_words)
     }
 
     /// The first half of a read: makes the copies when the batch recorded none, takes the staging buffer, counts the
     /// frame as read and requests the mapping. `None` when there is nothing to read.
     fn start_read(&mut self, device: &HeadlessDevice) -> Result<Option<TypedReadback<u32>>, Error> {
         self.handed_over = true;
-        if self.set.leases.is_empty() {
+        if self.lease_count() == 0 {
             return Ok(None);
         }
         if self.staging.is_none() {
@@ -456,50 +573,196 @@ impl DetachedDebug {
             self.record_copies(device, &mut encoder);
             device.submit_counted([encoder.finish()]);
         }
-        let staging = self
-            .staging
-            .take()
-            .expect("the copies were recorded above or by the batch");
-        self.read = true;
+        Ok(self.map_recorded(&device.lost))
+    }
+
+    /// Takes the staging buffer the copies were recorded into, hands the frame over and requests the mapping. The frame
+    /// counts as read only once it is decoded ([`keep`](Self::keep)), so a read that is dropped or fails midway prints
+    /// the "dropped unread" line. `None` when no copy was recorded (nothing to read).
+    fn map_recorded(&mut self, lost: &LostSlot) -> Option<TypedReadback<u32>> {
+        self.handed_over = true;
+        let staging = self.staging.take()?;
         let mapped = Completion::new();
         let callback = mapped.clone();
         staging.map_async(wgpu::MapMode::Read, .., move |result| {
             let _ = callback.complete(result.map_err(|error| error.to_string()));
         });
-        let readback = TypedReadback::<u32> {
+        Some(TypedReadback::<u32> {
             mapping: Some(PendingMapping {
                 readback: staging,
                 mapped,
             }),
             element: PhantomData,
-            lost: device.lost.clone(),
-        };
-        Ok(Some(readback))
+            lost: lost.clone(),
+        })
     }
 
-    /// The second half of a read: decodes every lease from `all_words` and keeps the reports on `device`, in dispatch
+    /// The second half of a read: decodes every lease from `all_words` and keeps the reports on `state`, in dispatch
     /// order, in one locked pass. A report that fails to decode drops the ones after it; the ones before it are kept.
-    fn keep(&self, device: &HeadlessDevice, all_words: &[u32]) -> Result<(), Error> {
+    fn keep(&mut self, state: &DebugInner, all_words: &[u32]) -> Result<(), Error> {
+        self.read = true;
         let mut rest = all_words;
-        let mut decoded = Vec::with_capacity(self.set.leases.len());
+        let mut decoded = Vec::with_capacity(self.lease_count());
         let mut failure = None;
-        for lease in &self.set.leases {
-            let (words, tail) = rest.split_at(lease.buffer.len);
-            rest = tail;
-            match gust::debug::decode_with_logs(&lease.kernel, lease.info, lease.logs, words) {
-                Ok(report) => decoded.push(DebugLaunch {
-                    batch: self.batch,
-                    dispatch: lease.dispatch,
-                    report,
-                }),
-                Err(error) => {
-                    failure = Some(Error::DebugReadback(error));
-                    break;
+        'parts: for part in &self.parts {
+            for lease in &part.set.leases {
+                let (words, tail) = rest.split_at(lease.buffer.len);
+                rest = tail;
+                match gust::debug::decode_with_logs(&lease.kernel, lease.info, lease.logs, words) {
+                    Ok(report) => decoded.push(DebugLaunch {
+                        batch: self.batch,
+                        dispatch: part.first + lease.dispatch,
+                        report,
+                    }),
+                    Err(error) => {
+                        failure = Some(Error::DebugReadback(error));
+                        break 'parts;
+                    }
                 }
             }
         }
-        device.debug.push_batch(self.batch, decoded);
+        state.push_batch(self.batch, decoded);
         failure.map_or(Ok(()), Err)
+    }
+}
+
+/// The debug reports of one frame of a batch, shared by every clone of the frame's submission (m15.dbg2b): the first
+/// waiter reads and decodes them, and a waiter that comes while that read is going waits until it ends. A frame's
+/// reports are read once.
+///
+/// The submission is `Clone`, so the state is shared. A blocking waiter parks on a condition variable and an async
+/// waiter registers its waker; both are released when the read ends, whether it succeeded, failed or its future was
+/// dropped. Only the waiter that reads gets the error of a failed read, as for a job (D355).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct FrameDebug {
+    state: std::sync::Mutex<Collect>,
+    ended: std::sync::Condvar,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum Collect {
+    /// Nobody has read yet.
+    Waiting(DetachedDebug),
+    /// A waiter is reading; the async waiters that came meanwhile are woken when it ends.
+    Reading(Vec<std::task::Waker>),
+    /// The read ended.
+    Done,
+}
+
+/// Ends the read when it goes out of scope, however it ends (a panic and a dropped future included).
+#[cfg(not(target_arch = "wasm32"))]
+struct EndRead<'a>(&'a FrameDebug);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for EndRead<'_> {
+    fn drop(&mut self) {
+        self.0.finish();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FrameDebug {
+    /// The reports of a frame that was submitted.
+    pub(crate) fn new(frame: DetachedDebug) -> Self {
+        Self {
+            state: std::sync::Mutex::new(Collect::Waiting(frame.handed_over())),
+            ended: std::sync::Condvar::new(),
+        }
+    }
+
+    /// Calls `read` with the frame if no waiter has read it, else waits until the waiter that is reading has finished
+    /// and returns `Ok`. `read` decides what reading is (the caller asks whether the encoder that carried the frame ran
+    /// and reads the frame, or gives it up): it runs on the waiter that came first only, outside the lock.
+    pub(crate) fn collect_blocking(
+        &self,
+        read: impl FnOnce(DetachedDebug) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            match &*state {
+                Collect::Waiting(_) => {
+                    let Collect::Waiting(frame) =
+                        std::mem::replace(&mut *state, Collect::Reading(Vec::new()))
+                    else {
+                        unreachable!("matched above");
+                    };
+                    drop(state);
+                    let _end = EndRead(self);
+                    return read(frame);
+                }
+                Collect::Reading(_) => {
+                    state = self
+                        .ended
+                        .wait(state)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                Collect::Done => return Ok(()),
+            }
+        }
+    }
+
+    /// [`collect_blocking`](Self::collect_blocking) as a future: nothing blocks. A waiter that finds the read going
+    /// registers its waker and is woken when it ends. `this` is owned, so the future has no lifetime.
+    pub(crate) async fn collect_async<Read>(
+        this: Arc<Self>,
+        read: impl FnOnce(DetachedDebug) -> Read,
+    ) -> Result<(), Error>
+    where
+        Read: std::future::Future<Output = Result<(), Error>>,
+    {
+        let claimed = std::future::poll_fn(|cx| this.claim(cx.waker())).await;
+        let Some(frame) = claimed else {
+            return Ok(());
+        };
+        let _end = EndRead(&this);
+        read(frame).await
+    }
+
+    /// The frame, if nobody has taken it (the caller now reads it); `Pending` while another waiter is reading, with
+    /// `waker` kept to be woken when that ends; `None` once the read ended.
+    fn claim(&self, waker: &std::task::Waker) -> std::task::Poll<Option<DetachedDebug>> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &mut *state {
+            Collect::Waiting(_) => {
+                let Collect::Waiting(frame) =
+                    std::mem::replace(&mut *state, Collect::Reading(Vec::new()))
+                else {
+                    unreachable!("matched above");
+                };
+                std::task::Poll::Ready(Some(frame))
+            }
+            Collect::Reading(wakers) => {
+                if !wakers.iter().any(|stored| stored.will_wake(waker)) {
+                    wakers.push(waker.clone());
+                }
+                std::task::Poll::Pending
+            }
+            Collect::Done => std::task::Poll::Ready(None),
+        }
+    }
+
+    /// The read ended: release every waiter.
+    fn finish(&self) {
+        let wakers = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match std::mem::replace(&mut *state, Collect::Done) {
+                Collect::Reading(wakers) => wakers,
+                Collect::Waiting(_) | Collect::Done => Vec::new(),
+            }
+        };
+        self.ended.notify_all();
+        for waker in wakers {
+            waker.wake();
+        }
     }
 }
 
@@ -521,6 +784,54 @@ impl HeadlessDevice {
             self.prepare_extent_batch(&full)?
         };
         Ok((prepared, Arc::new(set)))
+    }
+
+    /// Prepares the dispatches of one stage of a `gpu_batch!` (m15.dbg2b): `prepare_extent_batch`, or, when one of them
+    /// is a debug kernel, [`prepare_debug_batch`](Self::prepare_debug_batch) with the constant header, which leases the
+    /// stage's buffers once and returns them as the stage's [`StageDebug`]. A stage with no debug kernel branches here,
+    /// before anything is leased, and is what it was.
+    pub(crate) fn prepare_stage_dispatches(
+        &self,
+        dispatches: &[BufferDispatch<'_>],
+    ) -> Result<(Vec<PreparedDispatch>, Vec<StageDebug>), Error> {
+        if !dispatches
+            .iter()
+            .any(|dispatch| dispatch.kernel.debug.is_some())
+        {
+            return Ok((self.prepare_extent_batch(dispatches)?, Vec::new()));
+        }
+        let (prepared, set) = self.prepare_debug_batch(dispatches, true)?;
+        Ok((prepared, vec![StageDebug { set, first: 0 }]))
+    }
+
+    /// [`prepare_stage_dispatches`](Self::prepare_stage_dispatches) for the counted kernel of an indirectly launched
+    /// counted stage: prepared as an indirect dispatch (the workgroup count is read on the GPU), with the debug buffer
+    /// leased and bound as the hidden last parameter when the kernel is a debug kernel.
+    pub(crate) fn prepare_stage_indirect(
+        &self,
+        dispatch: &BufferDispatch<'_>,
+    ) -> Result<(Vec<PreparedDispatch>, Vec<StageDebug>), Error> {
+        if dispatch.kernel.debug.is_none() {
+            return Ok((
+                self.prepare_indirect(dispatch, &crate::BindGroupSlot::default())?,
+                Vec::new(),
+            ));
+        }
+        let set = self.lease_debug_set(std::slice::from_ref(dispatch), true)?;
+        let prepared = {
+            let extended = set.extended_bindings(std::slice::from_ref(dispatch));
+            let bindings = extended[0].as_deref().expect("a debug kernel has a lease");
+            let full = BufferDispatch::new_extent(dispatch.kernel, dispatch.extent(), bindings)
+                .with_samplers(dispatch.samplers());
+            self.prepare_indirect(&full, &crate::BindGroupSlot::default())?
+        };
+        Ok((
+            prepared,
+            vec![StageDebug {
+                set: Arc::new(set),
+                first: 0,
+            }],
+        ))
     }
 
     /// The leases of a batch that includes a debug kernel, with the constant headers when `reset_header` is set. Nothing
@@ -689,6 +1000,20 @@ impl HeadlessDevice {
 
 #[cfg(target_arch = "wasm32")]
 impl HeadlessDevice {
+    /// A debug kernel needs the blocking wait of a native build: a stage with one is [`Error::DebugUnsupported`].
+    pub(crate) fn prepare_stage_dispatches(
+        &self,
+        dispatches: &[crate::BufferDispatch<'_>],
+    ) -> Result<(Vec<crate::PreparedDispatch>, Vec<StageDebug>), Error> {
+        if dispatches
+            .iter()
+            .any(|dispatch| dispatch.kernel.debug.is_some())
+        {
+            return Err(Error::DebugUnsupported);
+        }
+        Ok((self.prepare_extent_batch(dispatches)?, Vec::new()))
+    }
+
     /// A debug kernel needs the blocking wait of a native build.
     pub(crate) fn submit_debug_batch<'device>(
         &'device self,
@@ -732,5 +1057,210 @@ impl HeadlessDevice {
         _set: &Arc<DebugSet>,
     ) -> Result<crate::EncodedJob<'device>, Error> {
         Err(Error::DebugUnsupported)
+    }
+}
+
+/// The rules of the shared read of a frame's reports, without a device (m15.dbg2b): which waiter reads, and that the
+/// others do not return before that read ends.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::time::Duration;
+
+    fn frame_with_nothing() -> Arc<FrameDebug> {
+        Arc::new(FrameDebug::new(DetachedDebug {
+            batch: 0,
+            parts: Vec::new(),
+            staging: None,
+            handed_over: false,
+            read: false,
+        }))
+    }
+
+    /// Counts its wakes.
+    #[derive(Default)]
+    struct Wakes(AtomicUsize);
+
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Pending until `open` is set; keeps the waker of its last poll in `waker`.
+    struct Gate {
+        open: Arc<AtomicBool>,
+        waker: Arc<Mutex<Option<Waker>>>,
+    }
+
+    impl Future for Gate {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            if self.open.load(Ordering::SeqCst) {
+                return Poll::Ready(());
+            }
+            *self.waker.lock().unwrap() = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+
+    #[test]
+    fn a_second_blocking_waiter_returns_only_after_the_read_that_began_has_ended() {
+        let frame = frame_with_nothing();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (started, has_started) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let first = {
+            let (frame, reads) = (Arc::clone(&frame), Arc::clone(&reads));
+            std::thread::spawn(move || {
+                frame.collect_blocking(|_| {
+                    reads.fetch_add(1, Ordering::SeqCst);
+                    started.send(()).unwrap();
+                    released.recv().unwrap();
+                    Ok(())
+                })
+            })
+        };
+        has_started.recv().unwrap();
+        let returned = Arc::new(AtomicBool::new(false));
+        let second = {
+            let (frame, returned) = (Arc::clone(&frame), Arc::clone(&returned));
+            std::thread::spawn(move || {
+                let result = frame
+                    .collect_blocking(|_| panic!("the second waiter must not read the reports"));
+                returned.store(true, Ordering::SeqCst);
+                result
+            })
+        };
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(
+            !returned.load(Ordering::SeqCst),
+            "the second waiter returned while the first was still reading"
+        );
+        release.send(()).unwrap();
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+        assert!(returned.load(Ordering::SeqCst));
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "the reports are read once");
+        // A waiter that comes after the read returns at once and reads nothing.
+        frame
+            .collect_blocking(|_| panic!("the reports were read already"))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_failed_read_gives_its_error_to_the_reader_and_releases_the_others() {
+        let frame = frame_with_nothing();
+        let failure = frame.collect_blocking(|_| Err(Error::WouldBlock("a test")));
+        assert!(matches!(failure, Err(Error::WouldBlock("a test"))));
+        frame.collect_blocking(|_| panic!("read once")).unwrap();
+    }
+
+    #[test]
+    fn a_second_async_waiter_is_pending_until_the_read_that_began_ends() {
+        let frame = frame_with_nothing();
+        let open = Arc::new(AtomicBool::new(false));
+        let gate_waker = Arc::new(Mutex::new(None));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut first = Box::pin(FrameDebug::collect_async(Arc::clone(&frame), {
+            let (open, waker, reads) = (
+                Arc::clone(&open),
+                Arc::clone(&gate_waker),
+                Arc::clone(&reads),
+            );
+            move |_| async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Gate { open, waker }.await;
+                Ok(())
+            }
+        }));
+        let mut second = Box::pin(FrameDebug::collect_async(Arc::clone(&frame), |_| async {
+            panic!("the second waiter must not read the reports")
+        }));
+        let (first_wakes, second_wakes) = (Arc::new(Wakes::default()), Arc::new(Wakes::default()));
+        let first_waker = Waker::from(Arc::clone(&first_wakes));
+        let second_waker = Waker::from(Arc::clone(&second_wakes));
+        assert!(
+            first
+                .as_mut()
+                .poll(&mut Context::from_waker(&first_waker))
+                .is_pending(),
+            "the first waiter is reading"
+        );
+        for _ in 0..3 {
+            assert!(
+                second
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&second_waker))
+                    .is_pending(),
+                "the second waiter came while the first was reading"
+            );
+        }
+        assert_eq!(second_wakes.0.load(Ordering::SeqCst), 0);
+        open.store(true, Ordering::SeqCst);
+        gate_waker.lock().unwrap().take().unwrap().wake();
+        assert!(matches!(
+            first.as_mut().poll(&mut Context::from_waker(&first_waker)),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(
+            second_wakes.0.load(Ordering::SeqCst),
+            1,
+            "the end of the read wakes the second waiter"
+        );
+        assert!(matches!(
+            second
+                .as_mut()
+                .poll(&mut Context::from_waker(&second_waker)),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "the reports are read once");
+    }
+
+    #[test]
+    fn a_dropped_async_reader_releases_the_waiters() {
+        let frame = frame_with_nothing();
+        let open = Arc::new(AtomicBool::new(false));
+        let mut first = Box::pin(FrameDebug::collect_async(Arc::clone(&frame), {
+            let open = Arc::clone(&open);
+            move |_| async move {
+                Gate {
+                    open,
+                    waker: Arc::new(Mutex::new(None)),
+                }
+                .await;
+                Ok(())
+            }
+        }));
+        let mut second = Box::pin(FrameDebug::collect_async(Arc::clone(&frame), |_| async {
+            panic!("the second waiter must not read the reports")
+        }));
+        let wakes = Arc::new(Wakes::default());
+        let waker = Waker::from(Arc::clone(&wakes));
+        assert!(
+            first
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        assert!(
+            second
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        drop(first);
+        assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            second.as_mut().poll(&mut Context::from_waker(&waker)),
+            Poll::Ready(Ok(()))
+        ));
     }
 }

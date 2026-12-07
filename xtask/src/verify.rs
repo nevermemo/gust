@@ -1812,11 +1812,17 @@ pub(crate) struct GpuSuitePin {
 /// run, with five tests; it also replaces one test of `tests/debug_assert.rs` with two (the file is `test = false`
 /// too). `DEBUG_GPU_TESTS` names them all (81 names in all).
 ///
+/// Step 2b of m15.dbgfin (slice m15.dbg2b, 2026-12-07): 827 over 85 becomes 831 over 85, counted: the four unit
+/// tests of the library's `debug::tests` module (the shared read of a frame's debug reports, no device), on the
+/// library's line (the lane measured 826 to 830 on its own base). The step also adds eleven tests to
+/// `tests/debug_assert.rs` (debug kernels in the frame stages of a batch), which is `test = false` and counts in no
+/// plain run; `DEBUG_GPU_TESTS` names them (92 names in all after the merge).
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 827,
+    passed: 831,
     result_lines: 85,
 };
 
@@ -1907,8 +1913,11 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///
 /// Slice m15.capdbg (2026-12-07): its one library unit test (see [`GPU_SUITE_PIN`]) takes it from 839 to 840 over 86,
 /// counted, not yet run; the next `GpuRoute` run checks it.
+///
+/// Step 2b of m15.dbgfin (slice m15.dbg2b): the four unit tests of the library's `debug::tests` (see
+/// [`GPU_SUITE_PIN`]) take it from 840 to 844 over 86, counted.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 840,
+    passed: 844,
     result_lines: 86,
 };
 

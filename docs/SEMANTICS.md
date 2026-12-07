@@ -2501,6 +2501,14 @@ the graph, counting the ones with no debug kernel. A graph with no debug kernel 
 it did. Still refused with `Error::DebugPath`: a frame stage is inferred to refuse it (not tested for fused stages). A
 wasm32 build keeps `Error::DebugUnsupported`.
 
+`capture` takes a debug kernel's call too (m15.capdbg, provisional, D344). It launches nothing, so the hidden debug buffer
+is not the call's to bind: the call check leaves it out and judges the buffers the call does bind. Every per-binding
+check is the launch's own (kind, layout, device, access, length, aliasing). A wrong count is `Error::BindingCount`. No buffer is leased, no
+report entry is made and nothing is dispatched. `run_element` and `run_until` then replay the kernel's CPU twin as for
+any kernel. A replay of a debug kernel makes no GPU fault report and opens no log scope: a fault that the twin hits
+unwinds as a panic through the replay call, and the GPU fault reports of the real launch are the ones
+`take_debug_reports` returns. Tests: `crates/gust-wgpu/tests/debug_capture.rs`.
+
 **Limits of this slice.** A kernel built with `GUST_DEBUG=1` runs on a native device only. It has no split variant, so a
 launch past the device's per-dimension workgroup limit is refused as for any kernel without one. A `grid` kernel only; a
 kernel that already has eight storage buffers is refused (GUST-E0762) because the buffer would be the ninth; export mode

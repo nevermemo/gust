@@ -205,7 +205,7 @@ that does not guard them can write from; `run_element` takes only ids inside the
 captured values of the read-write buffers, so runs do not add up; inputs (read-only buffers and uniforms) are not
 restored, so you can edit one with `captured.buffer(..).unwrap().write(..)` to ask what a different input would give. An
 id outside the launch extent is an error and runs nothing. A call the device would refuse (for example one buffer bound
-as an input and an output) is refused by `capture` with the same error the dispatch gives. Four things to know:
+as an input and an output) is refused by `capture` with the same error the dispatch gives. Five things to know:
 
 - **Read-only buffers need an option.** A read-only storage buffer can only be copied if the device was opened with
   `DeviceOptions::default().with_capture(true)`; without it the capture fails with `PersistentBufferNotReadable` and a
@@ -213,6 +213,11 @@ as an input and an output) is refused by `capture` with the same error the dispa
 - **Not supported yet:** a kernel with a texture or a sampler returns an `Unsupported` error, and a kernel with
   `cpu = "unsupported"` (or none of whose bodies runs without a capability) returns `NoTwin`, because there is no twin
   to replay on.
+- **A debug kernel can be replayed.** Under `GUST_DEBUG=1` most kernels are debug kernels, and `capture` accepts their
+  call: the hidden debug buffer is not part of the call, and a capture launches nothing. The replay of a debug kernel
+  makes no GPU fault report and opens no log scope, so a `gpu_log!` in the body records nothing during it. A fault that
+  the twin hits (an index past a buffer, say) panics through `run_element`, which is where a debugger breaks; the
+  reports of the real launch stay the ones `take_debug_reports` returns.
 - **The replay runs the twin's body.** For a kernel with variants that is the portable variant, not necessarily the
   body the GPU ran.
 - **A replay reproduces the twin's order, not the GPU's schedule** (the GPU has none). For a kernel without races and

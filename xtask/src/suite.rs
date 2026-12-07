@@ -636,7 +636,7 @@ const DIFFTEST_GPU: Step = Step::CheckDifftest(&[]);
 /// `DEBUG_GPU_TESTS`), the capture tests (`debug_capture`, eleven of it) and the staged-graph tests (`debug_graph`,
 /// the last four of it) of `gust-compute-wgpu`, one thread (the default-device tests of `debug_generated` need it),
 /// with the output of passing tests shown (the report text is in it).
-pub(crate) const DEBUG_GPU_ARGS: [&str; 15] = [
+pub(crate) const DEBUG_GPU_ARGS: [&str; 17] = [
     "test",
     "--locked",
     "-p",

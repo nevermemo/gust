@@ -48,6 +48,9 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   browser form and wasm32 refuses a debug kernel.
 - The 890M half of m15.dbg1a (builder-reported GPU runs were on the RTX 5090 only): the eight tests of
   `crates/gust-wgpu/tests/debug_generated.rs` (`par_for!` and `#[gpu_fn]` kernels under `GUST_DEBUG=1`).
+- The 890M half of m15.capdbg (builder-reported GPU runs were on the RTX 5090 only): the eleven tests of
+  `crates/gust-wgpu/tests/debug_capture.rs` (`capture` and `run_element` of debug kernels under `GUST_DEBUG=1`; the
+  switch-unset branches run only by hand, and the slice's builder ran them once).
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
   `check-web` on the RTX 5090 (the M13 and M14 closes ran `check-full --skip-web`, D249, D358).

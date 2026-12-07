@@ -18,22 +18,17 @@ const NOT_CAPTURABLE_HINT: &str = "open the device with `DeviceOptions::default(
      buffers can be captured, or create the buffer with `GpuBufferAccess::ReadWrite`";
 
 impl CaptureDevice for HeadlessDevice {
-    /// The dispatch's own validation (`validate_dispatch_extent`: kind, layout, device, access, length, aliasing).
+    /// The dispatch's own validation (`validate_dispatch_extent`: kind, layout, device, access, length, aliasing). A
+    /// `GUST_DEBUG=1` debug kernel's hidden buffer is not counted: a launch supplies it, a capture launches nothing, so
+    /// no buffer is leased, no report is made and the check is judged over the buffers the call binds (m15.capdbg).
     fn check_call(
         &self,
         kernel: &KernelDescriptor,
         extent: Extent,
         bindings: &[BufferBinding<'_>],
     ) -> Result<(), Error> {
-        crate::validate_dispatch_extent(
-            self.id,
-            self.float32_filterable(),
-            kernel,
-            extent,
-            bindings,
-            &[],
-        )
-        .map(|_| ())
+        crate::validate_capture_extent(self.id, self.float32_filterable(), kernel, extent, bindings)
+            .map(|_| ())
     }
 
     fn capture_buffer<T: GpuPod>(

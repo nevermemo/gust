@@ -7,6 +7,13 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed (m15.capdbg, M15 item 1; provisional, D344): with `GUST_DEBUG=1` the generated `capture` of a debug kernel now
+  accepts the call, so `run_element` and `run_until` replay a debug kernel on the CPU twin (they were refused with
+  `Error::DebugPath` for every debug kernel). The call check leaves the kernel's hidden debug buffer out, because a
+  capture launches nothing: no buffer is leased, no report is made and nothing is dispatched. Every other mistake keeps
+  its error (a wrong kind, length, access or device gives what `submit_batch` gives, and a wrong count is
+  `Error::BindingCount`). A replay of a debug kernel makes no GPU fault report and opens no log scope. No signature
+  changes, `Error::DebugPath` stays as a variant, and with `GUST_DEBUG` unset nothing changes.
 - Added (m15.dbg2a, step 2a of the debugging finish, D376; provisional, D344): a kernel built with `GUST_DEBUG=1` now runs on
   `HeadlessDevice::submit_batch_read`, `encode_batch_read` (the reports are read by `PendingRead::wait` or `finish`, after
   the values), `encode_dispatch_indirect` (read at the job's wait, dispatch index 0) and `dispatch_batch_timed` (the

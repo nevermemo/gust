@@ -11,6 +11,9 @@ use gust::{
     ResourceLayout, Shape,
 };
 
+/// The name of a debug kernel's hidden last parameter (`gust`'s own constant is private).
+const HIDDEN_DEBUG_PARAMETER: &str = "__gust_debug";
+
 pub(crate) fn validate_binding_layout(
     parameter: &ParameterDescriptor,
     actual: ResourceLayout,
@@ -153,6 +156,50 @@ pub(crate) fn validate_dispatch_extent(
     bindings: &[BufferBinding<'_>],
     samplers: &[GpuSamplerBinding<'_>],
 ) -> Result<Vec<&'static ParameterDescriptor>, Error> {
+    validate_extent_inner(
+        device_id,
+        float32_filterable,
+        kernel,
+        extent,
+        bindings,
+        samplers,
+        false,
+    )
+}
+
+/// [`validate_dispatch_extent`] for a call that is only checked and copied, never launched (`capture`, m15.capdbg): a
+/// debug kernel's hidden last buffer (`GUST_DEBUG=1`) is the host's to supply on a launch, and a capture has none to
+/// supply, so a call that binds every parameter but that one is judged over the parameters it does bind. Every other
+/// check is the dispatch's own, so a wrong kind, layout, device, access, length or aliasing gives the error a batch
+/// gives. A count off by anything but the hidden binding is [`Error::BindingCount`]. Nothing is leased or recorded.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn validate_capture_extent(
+    device_id: u64,
+    float32_filterable: bool,
+    kernel: &KernelDescriptor,
+    extent: Extent,
+    bindings: &[BufferBinding<'_>],
+) -> Result<Vec<&'static ParameterDescriptor>, Error> {
+    validate_extent_inner(
+        device_id,
+        float32_filterable,
+        kernel,
+        extent,
+        bindings,
+        &[],
+        true,
+    )
+}
+
+fn validate_extent_inner(
+    device_id: u64,
+    float32_filterable: bool,
+    kernel: &KernelDescriptor,
+    extent: Extent,
+    bindings: &[BufferBinding<'_>],
+    samplers: &[GpuSamplerBinding<'_>],
+    hidden_debug_is_host_supplied: bool,
+) -> Result<Vec<&'static ParameterDescriptor>, Error> {
     let resources = validate_kernel(kernel)?;
     // A `pixel` call is one-dimensional (the fragment index is `y * 8192 + x` of the attachment, not a call's y).
     render::check_pixel_extent(kernel, extent)?;
@@ -163,18 +210,33 @@ pub(crate) fn validate_dispatch_extent(
     // A product above `usize::MAX` is longer than any buffer: it saturates, so the length check fails for all of them.
     let expected = usize::try_from(total).unwrap_or(usize::MAX);
     // The resource parameters (buffers and textures) pair with `bindings`, the sampler parameters with `samplers`.
-    let (sampler_parameters, resource_parameters): (
+    let (sampler_parameters, mut resource_parameters): (
         Vec<&ParameterDescriptor>,
         Vec<&ParameterDescriptor>,
     ) = resources
         .iter()
         .copied()
         .partition(|parameter| parameter.kind == ParameterKind::Sampler);
+    // The hidden debug buffer is the last parameter (`KernelDescriptor::debug`). When the host supplies it, leave it
+    // out of the list that pairs with `bindings`, whatever the count: the call's count is then judged against the
+    // parameters it can bind (so one binding too many is `BindingCount`, not taken for the hidden one), and every
+    // per-binding check runs as for a launch.
+    if hidden_debug_is_host_supplied
+        && kernel.debug.is_some()
+        && resource_parameters
+            .last()
+            .is_some_and(|parameter| parameter.name == HIDDEN_DEBUG_PARAMETER)
+    {
+        resource_parameters.pop();
+    }
     if resource_parameters.len() != bindings.len() {
         // A `GUST_DEBUG=1` kernel's hidden buffer is the host's to bind: the batch paths do (`submit_batch`,
         // `encode_batch`, prepared batches, the read-back forms, the indirect encoding and the timed batch), before this
         // check. Another path that comes up one binding short says so (m14.g3a1; staged graphs and frame stages today).
-        if kernel.debug.is_some() && resource_parameters.len() == bindings.len() + 1 {
+        if !hidden_debug_is_host_supplied
+            && kernel.debug.is_some()
+            && resource_parameters.len() == bindings.len() + 1
+        {
             return Err(Error::DebugPath {
                 kernel: kernel.qualified_name().to_string(),
             });

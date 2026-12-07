@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Added (m15.dbg2c, step 2c of the debugging finish; provisional, D344; owner D240): a kernel built with `GUST_DEBUG=1`
+- Added (m15.dbg2c, step 2c of the debugging finish, D380; provisional, D344; owner D240): a kernel built with `GUST_DEBUG=1`
   now runs in the `run`, `dispatch`, `run_indirect` and `dispatch_indirect` nodes of a `StagedGraph`, with
   `execute_graph` and `execute_graph_timed`. Graph validation counts the hidden debug buffer; each execution leases one
   buffer per debug node and binds it in a bind group of its own (a debug node keeps no bind group between executions),

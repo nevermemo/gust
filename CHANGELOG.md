@@ -7,6 +7,15 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.dbg1d, step 1d of the debugging finish, first half; provisional, D344; owner D240): a `gpu_assert!` or a
+  `gpu_log!` may stand as a statement in the body of a `par_for!`. With `GUST_DEBUG=1` it records a site like one in a
+  written kernel; with the switch unset the kernel is the one it was. `debug = "off";` removes only the automatic
+  checks, so a kernel with an assert or a log stays a debug kernel, and `GUST-E0763` then tells you to remove the
+  assert or log. A closure written inside the body still gets `GUST-E0761` or `GUST-E0776`. The closure of a
+  `gpu_task!` and a stage of a `gpu_batch!` still refuse both macros in this half. Nothing existing changes. This entry
+  does not claim that no working program fails: a `par_for!` body that held one of these macros was refused before and
+  is accepted now, and the other way round no program is newly refused.
+
 - Added (m15.tex0, M15 item 2 slice T0, D383; provisional, D344): `GpuTexture2d::as_wgpu_view`, the texture's default view, so a
   render pass of your own can sample a GUST texture or render into it. A texture made with sampled, storage and
   render-target uses serves a kernel and your pass in one frame, one encoder, one submission, no copy (shown for

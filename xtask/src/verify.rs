@@ -1836,6 +1836,8 @@ pub(crate) struct GpuSuitePin {
 /// `tests/debug_generated.rs` (`test = false`, in no plain run) and one test file to `gust-algo`
 /// (`tests/debug_frame.rs`), which runs in the call of `gust-algo` (no pin) and, with the switch on, in the same call
 /// as `DEBUG_GPU_TESTS` (107 names in all with m15.t1's nine, `DEBUG_GPU_ARGS` names `-p gust-algo --test debug_frame` too).
+/// Step 1d of m15.dbgfin (slice m15.dbg1d): the slice moves no pin. It adds tests to `tests/debug_generated.rs`
+/// (`test = false`, in no plain run), which `DEBUG_GPU_TESTS` names (the `par_for!` half: four, 111 names in all).
 ///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature

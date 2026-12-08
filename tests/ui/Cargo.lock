@@ -1122,6 +1122,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpu-assert-par-for-ok"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
 name = "gpu-assert-task"
 version = "0.0.0"
 dependencies = [
@@ -1193,6 +1200,13 @@ dependencies = [
 
 [[package]]
 name = "gpu-log-par-for"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
+name = "gpu-log-par-for-ok"
 version = "0.0.0"
 dependencies = [
  "gust-compute",

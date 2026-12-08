@@ -635,22 +635,217 @@ fn a_dialect_error_in_the_body_is_reported_at_the_body() {
     rejected(input, Profile::Other, Code::WhileNotSupported);
 }
 
+/// The expansion of a `par_for!` with no export directory (export mode refuses a debug kernel, GUST-E0763).
+fn expand_without_export(input: &str) -> String {
+    let environment = Environment {
+        manifest_dir: None,
+        export_dir: None,
+        package: Some("demo".to_owned()),
+        reported_file: Some("src/demo.rs".to_owned()),
+    };
+    let tokens: TokenStream = input.parse().unwrap();
+    par_for_in(tokens, &environment, Profile::Other, 1).to_string()
+}
+
+/// The line and the condition text of every site in the debug facts of an expansion (`DebugSite { .. line: L ..
+/// text: "T" }`), in site order. The assert's own site is the one whose text holds the condition.
+fn sites_of(expansion: &str) -> Vec<(u32, String)> {
+    expansion
+        .match_indices("DebugSite {")
+        .map(|(at, _)| {
+            let rest = &expansion[at..];
+            let line = rest.split_once("line :").expect(rest).1.trim_start();
+            let digits: String = line.chars().take_while(char::is_ascii_digit).collect();
+            let text = rest.split_once("text : \"").expect(rest).1;
+            (
+                digits.parse().expect(&digits),
+                text.split('"').next().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// A `par_for!` whose body is `body` (on line 2).
+fn with_body(body: &str) -> String {
+    format!("i in 0..n, [a: &[f32], out: &mut [f32]] {{\n    {body}\n    out[i] = a[i];\n}}")
+}
+
 #[test]
-fn a_gpu_assert_in_a_par_for_body_is_refused_with_the_switch_on_or_off() {
-    // The kernel of a `par_for!` is generated, so the first stage has no place for a debug assertion (m14.g3b).
-    let input = "i in 0..n, [a: &[f32], out: &mut [f32]] {\n    gpu_assert!(a[i] < 10.0);\n    out[i] = a[i];\n}";
+fn a_gpu_assert_or_gpu_log_in_a_par_for_body_is_accepted_with_the_switch_on_or_off() {
+    // m15.dbg1d: the body is the kernel's own, so the validator judges the macros as in a written kernel. With the
+    // switch unset the Slang is the body's without the macro; with it set the kernel is a debug kernel and the assert's
+    // site names its own line.
+    for body in ["gpu_assert!(a[i] < 10.0);", "gpu_log!(\"{f}\", a[i]);"] {
+        let input = with_body(body);
+        {
+            let _off = crate::slang::debug::force_switch(false);
+            let text = expand_without_export(&input);
+            assert!(!failed(&text), "{text}");
+            assert!(!text.contains("__gust_debug"), "{body}\n{text}");
+        }
+        let _on = crate::slang::debug::force_switch(true);
+        let text = expand_without_export(&input);
+        assert!(!failed(&text), "{body}\n{text}");
+        for needle in ["__gust_debug", "DebugInfo"] {
+            assert!(text.contains(needle), "{needle}: {body}\n{text}");
+        }
+        assert!(!text.contains("__gust_generated"), "{text}");
+    }
+    let _on = crate::slang::debug::force_switch(true);
+    // The assert's site is on its own line, and an assert inside an `if` of the body is accepted too.
+    let text = expand_without_export(&with_body("gpu_assert!(a[i] < 10.0);"));
+    let asserts: Vec<_> = sites_of(&text)
+        .into_iter()
+        .filter(|(_, text)| text.contains("< 10.0"))
+        .collect();
+    assert_eq!(asserts.len(), 1, "{text}");
+    assert_eq!(asserts[0].0, 2, "{text}");
+    let nested = expand_without_export(&with_body(
+        "if a[i] > 0.0 {\n        gpu_assert!(a[i] < 10.0);\n    }",
+    ));
+    assert!(!failed(&nested), "{nested}");
+    assert!(
+        sites_of(&nested)
+            .iter()
+            .any(|(line, text)| *line == 3 && text.contains("< 10.0")),
+        "{nested}"
+    );
+}
+
+#[test]
+fn a_par_for_with_an_assert_has_the_slang_and_the_module_name_of_the_body_without_it_with_the_switch_off()
+ {
+    // The assert is no Slang with the switch unset, so the lowered text and its hash are those of the body alone.
+    let _off = crate::slang::debug::force_switch(false);
+    let plain = with_body("");
+    for body in ["gpu_assert!(a[i] < 10.0);", "gpu_log!(\"{f}\", a[i]);"] {
+        let (with, without) = (Scratch::new("assert key"), Scratch::new("assert key"));
+        let one = expand(&with_body(body), &with, "src/demo.rs", 1, Profile::Other);
+        let two = expand(&plain, &without, "src/demo.rs", 1, Profile::Other);
+        assert!(!failed(&one) && !failed(&two), "{one}\n{two}");
+        assert_eq!(with.files(".slang").len(), 1);
+        assert_eq!(
+            with.read(&with.files(".slang")[0]),
+            without.read(&without.files(".slang")[0])
+        );
+        assert_eq!(module_name(&one), module_name(&two), "{body}");
+        assert!(!with.read(&with.files(".slang")[0]).contains("__gust_debug"));
+    }
+}
+
+#[test]
+fn an_opted_out_par_for_with_an_assert_or_a_log_is_a_debug_kernel_with_that_site_only() {
+    // D240 and the ruling of Q19: `debug = "off";` removes the automatic checks, never an assert or a log the user wrote.
+    let _on = crate::slang::debug::force_switch(true);
+    let assert = expand_without_export(&format!(
+        "debug = \"off\"; {}",
+        with_body("gpu_assert!(a[i] < 10.0);")
+    ));
+    assert!(!failed(&assert), "{assert}");
+    assert!(assert.contains("__gust_debug"), "{assert}");
+    // The one site is the assert: the index of `a[i]` and of `out[i]` have no automatic site.
+    let sites = sites_of(&assert);
+    assert_eq!(sites.len(), 1, "{assert}");
+    assert_eq!(sites[0].0, 2, "{assert}");
+    assert!(sites[0].1.contains("< 10.0"), "{assert}");
+    let log = expand_without_export(&format!(
+        "debug = \"off\"; {}",
+        with_body("gpu_log!(\"{f}\", a[i]);")
+    ));
+    assert!(!failed(&log), "{log}");
+    assert!(
+        log.contains("__gust_debug") && log.contains("DebugLogSite"),
+        "{log}"
+    );
+    assert!(sites_of(&log).is_empty(), "{log}");
+    // Without an assert or a log the clause leaves the kernel plain, as it did.
+    let plain = expand_without_export(&format!("debug = \"off\"; {}", with_body("let _u = 1.0;")));
+    assert!(!plain.contains("__gust_debug"), "{plain}");
+}
+
+#[test]
+fn a_gpu_assert_or_gpu_log_stays_refused_where_a_written_kernel_refuses_it() {
+    // m15.dbg1d, facts of the step: the validator's own answers, the same with the switch on or off, at the user's line.
+    // A closure (or a helper, or a method) is E0761 and E0776; an expression position is E0313 (a macro in a module,
+    // as in a written kernel); a malformed call is E0760 and E0775; a block in the condition has no lowering (E0811).
     for switch in [false, true] {
         let _forced = crate::slang::debug::force_switch(switch);
-        let (message, line) = error_line(input);
-        assert!(message.contains(Code::GpuAssertPlace.text()), "{message}");
-        assert_eq!(line, 2, "{message}");
-        rejected(input, Profile::Other, Code::GpuAssertPlace);
+        for (body, code) in [
+            (
+                "let f = |q: f32| -> f32 { gpu_assert!(q < 1.0); q }; out[i] = f(a[i]);",
+                Code::GpuAssertPlace,
+            ),
+            (
+                "let f = |q: f32| -> f32 { gpu_log!(\"{f}\", q); q }; out[i] = f(a[i]);",
+                Code::GpuLogPlace,
+            ),
+            ("let _x = gpu_assert!(a[i] < 10.0);", Code::MacroInModule),
+            ("let _x = gpu_log!(\"{f}\", a[i]);", Code::MacroInModule),
+            (
+                "gpu_assert!(a[i] < 10.0, \"message\");",
+                Code::GpuAssertForm,
+            ),
+            ("gpu_log!(a[i]);", Code::GpuLogForm),
+            (
+                "gpu_assert!({ out[i] = 1.0; true });",
+                Code::UnsupportedExpression,
+            ),
+            (
+                "gpu_log!(\"{u}\", { out[i] = 1.0; 3u32 });",
+                Code::UnsupportedExpression,
+            ),
+        ] {
+            let input = with_body(body);
+            let (message, line) = error_line(&input);
+            assert!(message.contains(code.text()), "{body}: {message}");
+            assert_eq!(line, 2, "{body}: {message}");
+            rejected(&input, Profile::Other, code);
+        }
     }
-    // Nested in a block of the body, too.
-    let nested = "i in 0..n, [a: &[f32], out: &mut [f32]] {\n    if a[i] > 0.0 {\n        gpu_assert!(a[i] < 10.0);\n    }\n    out[i] = a[i];\n}";
-    let (message, line) = error_line(nested);
-    assert!(message.contains(Code::GpuAssertPlace.text()), "{message}");
-    assert_eq!(line, 3, "{message}");
+}
+
+#[test]
+fn the_texts_of_a_par_for_with_an_assert_leave_the_opt_out_out() {
+    // m15.dbg1d, plan question 6: a kernel with an assert or a log stays a debug kernel under `debug = "off";`, so export
+    // mode offers removing the macro (the opt-out is no way out); the text of a kernel without one is as it was.
+    let _on = crate::slang::debug::force_switch(true);
+    let scratch = Scratch::new("export assert");
+    let refused = expand(
+        &with_body("gpu_assert!(a[i] < 10.0);"),
+        &scratch,
+        "src/demo.rs",
+        1,
+        Profile::Other,
+    );
+    assert!(failed(&refused), "{refused}");
+    assert_rendered_code(&refused, Code::DebugWithExport);
+    assert!(
+        refused.contains("remove the `gpu_assert!` or `gpu_log!`"),
+        "{refused}"
+    );
+    assert!(
+        !refused.contains("in front of the loop of this `par_for!`"),
+        "{refused}"
+    );
+    let opted = expand(
+        &format!("debug = \"off\"; {}", with_body("gpu_log!(\"{f}\", a[i]);")),
+        &scratch,
+        "src/demo.rs",
+        1,
+        Profile::Other,
+    );
+    assert!(failed(&opted), "{opted}");
+    assert!(
+        opted.contains("remove the `gpu_assert!` or `gpu_log!`"),
+        "{opted}"
+    );
+    assert!(scratch.files("").is_empty(), "{:?}", scratch.files(""));
+    // The opted-out kernel has no traced copy either (Gap B of the plan: a generated kernel is never traced).
+    let plain = expand_without_export(&format!(
+        "debug = \"off\"; {}",
+        with_body("gpu_assert!(a[i] < 10.0);")
+    ));
+    assert!(!plain.contains("__gust_trace"), "{plain}");
 }
 
 #[test]
@@ -848,19 +1043,6 @@ fn export_mode_refuses_a_generated_debug_kernel_with_e0763_naming_its_own_clause
         "__gust_generated",
     ] {
         assert!(!scratch.read(&slang[0]).contains(needle), "{needle}");
-    }
-}
-
-#[test]
-fn a_gpu_log_in_a_par_for_body_is_refused_with_the_switch_on_or_off() {
-    // The kernel of a `par_for!` is generated, so the first stage has no place for a debug log (m14.g4log).
-    let input = "i in 0..n, [a: &[f32], out: &mut [f32]] {\n    gpu_log!(\"{f}\", a[i]);\n    out[i] = a[i];\n}";
-    for switch in [false, true] {
-        let _forced = crate::slang::debug::force_switch(switch);
-        let (message, line) = error_line(input);
-        assert!(message.contains(Code::GpuLogPlace.text()), "{message}");
-        assert_eq!(line, 2, "{message}");
-        rejected(input, Profile::Other, Code::GpuLogPlace);
     }
 }
 

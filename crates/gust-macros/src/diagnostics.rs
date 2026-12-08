@@ -548,8 +548,8 @@ codes! {
     /// grammar, a different number of arguments than placeholders, more than four argument words, or an argument that
     /// calls a barrier or a subgroup operation or leaves itself with `return`, `break` or `continue`.
     GpuLogForm = 775 => "GUST-E0775";
-    /// A `gpu_log!` outside a kernel body: in a helper function, a method or a closure, or in a generated kernel
-    /// (`par_for!`, `gpu_task!`, a stage of `gpu_batch!`).
+    /// A `gpu_log!` outside a kernel body: in a helper function, a method or a closure, or in the closure of a
+    /// `gpu_task!` or `gpu_batch!` stage (the body of a `par_for!` is a kernel body, since m15.dbg1d).
     GpuLogPlace = 776 => "GUST-E0776";
     // E0777: the reader of helpers of `GUST_DEBUG=1` (m14.helpers1, S2; provisional, D344).
     /// A function the call graph reaches from a kernel that the `GUST_DEBUG` reader of helpers does not: its divisor

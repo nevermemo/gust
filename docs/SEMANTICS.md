@@ -2550,8 +2550,12 @@ unwinds as a panic through the replay call, and the GPU fault reports of the rea
 launch past the device's per-dimension workgroup limit is refused as for any kernel without one. A `grid` kernel only; a
 kernel that already has eight storage buffers is refused (GUST-E0762) because the buffer would be the ninth; export mode
 refuses a kernel with an assert (GUST-E0763) until its record has a layout. A fault in a helper is not reported:
-`gpu_assert!` stands in the kernel body (GUST-E0761), and the generated kernel of a `par_for!`, a `gpu_task!` or a stage
-of a `gpu_batch!` has no place for one either (GUST-E0761, with the switch on or off). A pixel kernel with an assert is
+`gpu_assert!` stands in the kernel body (GUST-E0761). The body of a `par_for!` is a kernel body (m15.dbg1d): an assert
+there is checked and reported like one in a written kernel, and with `debug = "off";` in front of the loop the kernel
+stays a debug kernel with the assert's own site only (the clause removes the automatic checks, never an assert the
+user wrote). In a closure inside that body it is GUST-E0761 as in a written kernel, and in an expression position
+GUST-E0313. The closure of a `gpu_task!` or a stage of a `gpu_batch!` has no place for one yet (GUST-E0761, with the
+switch on or off). A pixel kernel with an assert is
 refused by the shape classifier as GUST-E0723 in both builds; the emitter keeps its own refusal (GUST-E0761) as a
 defence, which no source reaches through `#[gpu_module]`. In an instance of a generic kernel (section 19) each of these
 errors names the instance, its generic kernel and its type map. Known limit (m15.dbg1c, D column: none yet, the
@@ -2573,7 +2577,7 @@ the switch unset nothing changes: no Slang, no binding, every golden and record 
   `GUST-R0002` like the same division in the kernel's own body. An access of a storage buffer cannot stand in a helper
   (D154), so a helper has divisor sites only, and an array parameter of a helper is never index checked.
   `gpu_assert!` still cannot stand in a helper, a method or a closure (GUST-E0761). The generated kernels of `par_for!`,
-  `gpu_task!`, `gpu_batch!` and `#[map]` are the exception below.
+  `gpu_task!`, `gpu_batch!` and `#[map]` are the exception below (the body of a `par_for!` may hold an assert, m15.dbg1d).
 - How a helper knows the element: a kernel with a helper site declares a private global `static uint3 __gust_element;`,
   and its entry stores the invocation into it before any statement. A helper's check reads that global. A kernel with no
   reachable helper site declares neither: its Slang is what it was without this feature, byte for byte, and with the
@@ -2741,8 +2745,8 @@ statement of a kernel body that records one formatted line under `GUST_DEBUG=1` 
 (D238, D240: a bounded `printf`-style log read back by the host).
 
 - **Where it is allowed.** In the body of a grid (`compute`) kernel, anywhere a statement may stand, an `if` or a `for`
-  included. In a helper function, a method, a closure, or the generated kernel of a `par_for!`, a `gpu_task!` or a stage
-  of a `gpu_batch!` it is GUST-E0776, with the switch on or off (a helper is emitted before the debug declarations, so a
+  included, and in the body of a `par_for!` (m15.dbg1d). In a helper function, a method, a closure, or the closure of a
+  `gpu_task!` or a stage of a `gpu_batch!` it is GUST-E0776, with the switch on or off (a helper is emitted before the debug declarations, so a
   log there would have no buffer; D240 says an explicit request is never silently skipped). In a `pixel` kernel the
   shape classifier refuses the kernel first, as GUST-E0723, in both builds. A kernel with a `gpu_log!` and nothing else
   is a debug kernel under the switch, also with `debug = "off"` (the option removes only the automatic checks), and it

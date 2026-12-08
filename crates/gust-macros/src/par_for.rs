@@ -191,9 +191,6 @@ impl Parse for Raw {
             .into_iter()
             .collect();
         let body: syn::Block = input.parse()?;
-        if let Some(assertion) = first_gpu_assert(&body) {
-            return Err(gpu_assert_refused(assertion));
-        }
         if !input.is_empty() {
             return Err(diagnostics::error(
                 Code::ParForForm,
@@ -212,9 +209,8 @@ impl Parse for Raw {
     }
 }
 
-/// The first `gpu_assert!` or `gpu_log!` anywhere in a syntax tree, if there is one (m14.g3b: a debug assertion is a
-/// kernel's, and the kernel of a `par_for!` or a `gpu_task!` is generated; the first stage refuses it. A debug log is
-/// the same, m14.g4log).
+/// The first `gpu_assert!` or `gpu_log!` anywhere in a syntax tree, if there is one. Since m15.dbg1d a `par_for!` body
+/// holds both, so only the closure of a `gpu_task!` stage still asks (until the stage half of that step lands).
 struct SeekAssert(Option<syn::Macro>);
 
 impl<'ast> syn::visit::Visit<'ast> for SeekAssert {
@@ -225,13 +221,6 @@ impl<'ast> syn::visit::Visit<'ast> for SeekAssert {
             self.0 = Some(mac.clone());
         }
     }
-}
-
-/// The first `gpu_assert!` anywhere in the body of a `par_for!`.
-fn first_gpu_assert(body: &syn::Block) -> Option<syn::Macro> {
-    let mut seek = SeekAssert(None);
-    syn::visit::Visit::visit_block(&mut seek, body);
-    seek.0
 }
 
 /// The first `gpu_assert!` anywhere in the closure body of a `gpu_task!` stage (and so of a `gpu_batch!` stage).

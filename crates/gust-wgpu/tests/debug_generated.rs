@@ -192,6 +192,212 @@ fn a_par_for_reports_on_the_device_it_ran_on_and_not_on_the_default_one() {
     assert_eq!(reports.len(), usize::from(debug_build()), "{reports:?}");
 }
 
+// ---- gpu_assert! and gpu_log! in a par_for! body (m15.dbg1d) ----
+
+/// Five values, two of them (elements 1 and 3) failing `values[i] < 10`.
+const PLANTED: [u32; 5] = [1, 50, 3, 60, 5];
+
+/// A `par_for!` that asserts on its own element.
+fn assert_planted(
+    device: &gust_wgpu::HeadlessDevice,
+    values: &[u32],
+    out: &mut [u32],
+) -> Result<(), gust::map::Error> {
+    let n = values.len() as u32;
+    gust::par_for!(on(device); i in 0..n, [values: &[u32], out: &mut [u32]] {
+        gpu_assert!(values[i] < 10u32);
+        out[i] = values[i] * 2u32;
+    })
+}
+
+/// What the report of `assert_planted` over `PLANTED` says: the two failing elements in ascending order, the condition
+/// text, and the assert's own line and column.
+fn check_assert_report(reports: &[gust::debug::DebugReport], what: &str) {
+    assert_eq!(reports.len(), 1, "{what}: {reports:?}");
+    let report = &reports[0];
+    eprintln!("debug_generated {what} report:\n{report}");
+    // The automatic checks pass (every index is inside), so the only failures are the asserts.
+    assert_eq!(report.attempts, 2, "{what}");
+    let (line, column) = position_of("gpu_assert!(values[i] < 10u32);");
+    let mut rows: Vec<_> = report
+        .faults
+        .iter()
+        .map(|fault| {
+            (
+                fault.kind,
+                fault.element,
+                fault.site.line,
+                fault.site.column,
+            )
+        })
+        .collect();
+    rows.sort_by_key(|row| row.1);
+    let kind = gust::debug::FaultKind::Assert;
+    assert_eq!(
+        rows,
+        vec![
+            (kind, [1, 0, 0], line, column),
+            (kind, [3, 0, 0], line, column)
+        ],
+        "{what}"
+    );
+    assert!(
+        report.faults[0]
+            .site
+            .text
+            .replace(' ', "")
+            .contains("values[i]<10u32"),
+        "{what}: {:?}",
+        report.faults[0].site.text
+    );
+}
+
+#[test]
+fn a_par_for_gpu_assert_reports_r0003_at_the_planted_elements_with_its_own_line() {
+    let device = handle();
+    drain(&device);
+    let mut out = [0u32; 5];
+    assert_planted(&device, &PLANTED, &mut out).unwrap();
+    // The assert records and the launch runs on: every element stored its value.
+    assert_eq!(out, [2, 100, 6, 120, 10]);
+    let reports = device.take_debug_reports();
+    if !debug_build() {
+        assert!(reports.is_empty(), "{reports:?}");
+        return;
+    }
+    check_assert_report(&reports, "par_for assert");
+    // A clean launch reports no fault.
+    drain(&device);
+    assert_planted(&device, &[1, 2, 3], &mut [0u32; 3]).unwrap();
+    let reports = device.take_debug_reports();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(reports[0].is_clean(), "{:?}", reports[0]);
+}
+
+#[test]
+fn a_par_for_gpu_assert_on_the_default_device_reports_on_the_default_device() {
+    let device = default_device().expect("a default device");
+    drain(&device);
+    let values = PLANTED;
+    let mut out = [0u32; 5];
+    // No `on(..)`: `launch_default`, so the reports wait on `gust_wgpu::default_device()`.
+    gust::par_for!(i in 0..5u32, [values: &[u32], out: &mut [u32]] {
+        gpu_assert!(values[i] < 20u32);
+        out[i] = values[i];
+    })
+    .unwrap();
+    assert_eq!(out, PLANTED);
+    let reports = device.take_debug_reports();
+    if !debug_build() {
+        assert!(reports.is_empty(), "{reports:?}");
+        return;
+    }
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    let elements: Vec<[u32; 3]> = {
+        let mut elements: Vec<_> = reports[0]
+            .faults
+            .iter()
+            .map(|fault| fault.element)
+            .collect();
+        elements.sort();
+        elements
+    };
+    assert_eq!(elements, vec![[1, 0, 0], [3, 0, 0]]);
+    let (line, _) = position_of("gpu_assert!(values[i] < 20u32);");
+    assert!(
+        reports[0]
+            .faults
+            .iter()
+            .all(|fault| fault.site.line == line)
+    );
+}
+
+#[test]
+fn a_par_for_gpu_log_records_the_lines_in_element_order() {
+    let device = handle();
+    drain(&device);
+    let values = PLANTED;
+    let mut out = [0u32; 5];
+    gust::par_for!(on(&*device); i in 0..5u32, [values: &[u32], out: &mut [u32]] {
+        gpu_log!("value {u} at {u}", values[i], i);
+        out[i] = values[i];
+    })
+    .unwrap();
+    assert_eq!(out, PLANTED);
+    let reports = device.take_debug_reports();
+    if !debug_build() {
+        assert!(reports.is_empty(), "{reports:?}");
+        return;
+    }
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    let report = &reports[0];
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(report.log_attempts, 5, "{report:?}");
+    let elements: Vec<u32> = report.logs.iter().map(|line| line.element[0]).collect();
+    assert_eq!(elements, vec![0, 1, 2, 3, 4]);
+    let texts: Vec<String> = report.logs.iter().map(|line| line.text()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "value 1 at 0",
+            "value 50 at 1",
+            "value 3 at 2",
+            "value 60 at 3",
+            "value 5 at 4"
+        ]
+    );
+    let (line, _) = position_of("gpu_log!(\"value {u} at {u}\", values[i], i);");
+    assert!(report.logs.iter().all(|entry| entry.site.line == line));
+}
+
+#[test]
+fn an_opted_out_par_for_still_reports_its_assert_and_nothing_automatic() {
+    // D240 and the ruling of Q19: `debug = "off";` removes the automatic checks, never an assert the user wrote.
+    let device = handle();
+    drain(&device);
+    let descriptor = gust::par_for!(descriptor; debug = "off"; i in 0..5u32, [values: &[u32], out: &mut [u32]] {
+        gpu_assert!(values[i] < 10u32); // the planted assert of the descriptor
+        out[i] = values[i];
+    });
+    assert_eq!(
+        descriptor.debug.is_some(),
+        debug_build(),
+        "an assert keeps the kernel a debug kernel under the switch"
+    );
+    if let Some(info) = descriptor.debug {
+        assert_eq!(
+            info.sites.len(),
+            1,
+            "the assert is the only site: {:?}",
+            info.sites
+        );
+    }
+    let num = [10u32, 20, 30, 40, 50];
+    let den = [2u32, 0, 5, 0, 10];
+    let mut out = [0u32; 5];
+    gust::par_for!(on(&*device); debug = "off"; i in 0..5u32, [num: &[u32], den: &[u32], out: &mut [u32]] {
+        gpu_assert!(den[i] != 0u32);
+        out[i] = num[i] / den[i];
+    })
+    .unwrap();
+    assert_eq!((out[0], out[2], out[4]), (5, 6, 5));
+    let reports = device.take_debug_reports();
+    if !debug_build() {
+        assert!(reports.is_empty(), "{reports:?}");
+        return;
+    }
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    // Two asserts fail; the two zero divisors beside them are not reported (no automatic check).
+    let mut rows: Vec<_> = reports[0]
+        .faults
+        .iter()
+        .map(|fault| (fault.kind, fault.element))
+        .collect();
+    rows.sort_by_key(|row| row.1);
+    let kind = gust::debug::FaultKind::Assert;
+    assert_eq!(rows, vec![(kind, [1, 0, 0]), (kind, [3, 0, 0])]);
+}
+
 // ---- #[gpu_fn] ----
 
 /// A function that divides by an argument that is zero for some elements.

@@ -446,6 +446,17 @@ fn gpu_assert_is_refused_in_a_closure_a_method_and_a_pixel_kernel() {
 }
 
 #[test]
+fn a_store_inside_an_assert_condition_is_refused_with_the_switch_on_or_off() {
+    // m15.dbg1d, Q4 item 2: the written kernel's answer, which the stages of `par_for!`, `gpu_task!` and `gpu_batch!`
+    // share (a block with a store has no lowering in a condition). A store in an assert is never invisible.
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        let source = with_kernel("", "gpu_assert!({ out[id.x] = 1u32; true });");
+        assert_rejected(&source, Code::UnsupportedExpression);
+    }
+}
+
+#[test]
 fn a_gpu_assert_condition_cannot_hold_a_barrier_or_a_subgroup_call() {
     // The barrier and uniformity rules read the syntax tree, not a macro's tokens, so the condition is refused.
     for switch in [false, true] {

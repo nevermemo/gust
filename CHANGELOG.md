@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Added (m15.dbg1d, step 1d of the debugging finish, first half; provisional, D344; owner D240): a `gpu_assert!` or a
+- Added (m15.dbg1d, step 1d of the debugging finish, first half, D390; provisional, D344; owner D240): a `gpu_assert!` or a
   `gpu_log!` may stand as a statement in the body of a `par_for!`. With `GUST_DEBUG=1` it records a site like one in a
   written kernel; with the switch unset the kernel is the one it was. `debug = "off";` removes only the automatic
   checks, so a kernel with an assert or a log stays a debug kernel, and `GUST-E0763` then tells you to remove the

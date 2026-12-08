@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Added (m15.texsub, M15 item 2 slice T4; provisional, D344): mip levels and array layers as bindable sub-resources.
+- Added (m15.texsub, M15 item 2 slice T4, D391; provisional, D344): mip levels and array layers as bindable sub-resources.
   `GpuSubTexture2d<'a, F>` (a borrowed one-level one-layer view of a texture, a `Resource` of kind texture with the level's own
   size), made by `level(k)`, `layer(i)` and `sub(level, layer)` on `GpuTexture2d` and `OwnedTexture2d`; the texture's
   `mip_levels()` and `layers()`; `HeadlessDevice::create_texture_2d_with`, `write_subtexture`, `read_subtexture` and

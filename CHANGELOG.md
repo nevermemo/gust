@@ -7,6 +7,12 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.tex0, M15 item 2 slice T0; provisional, D344): `GpuTexture2d::as_wgpu_view`, the texture's default view, so a
+  render pass of your own can sample a GUST texture or render into it. A texture made with sampled, storage and
+  render-target uses serves a kernel and your pass in one frame, one encoder, one submission, no copy (shown for
+  `R32Float`, `R32Uint` and `Rgba32Float`; `Rgba16Float` allows the same uses by wgpu's table and is not tested here). The guide's chapter 5 states the order contract: on the encode paths GUST tracks
+  nothing across calls and reorders nothing, and the caller's encoder order is the dependency order. Evidence is on the
+  RTX 5090 (Vulkan) only; the 890M and the browser are owed. Nothing existing changes.
 - Added (m15.dbg2b, step 2b of the debugging finish, D382; provisional, D344): the frame stages of a `gpu_batch!` (a stage
   over a written kernel or a library op's dispatches, a counted stage's counted kernel included; timed frames too) now
   take a kernel built with `GUST_DEBUG=1`. A stage leases its debug buffers once, when the batch is sealed

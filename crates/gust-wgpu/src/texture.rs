@@ -188,6 +188,33 @@ impl<F: TextureFormat> GpuTexture2d<F> {
     pub fn as_wgpu_texture(&self) -> &wgpu::Texture {
         &self.raw
     }
+
+    /// The texture's default view: the whole texture, one level, one layer, its own format. It is the view GUST binds
+    /// for its kernels, and it is yours to bind in a raw `wgpu` pass of your own, in the same encoder as a GUST
+    /// batch, so one texture can serve a kernel and a renderer in one frame with no copy. Provisional (D344).
+    ///
+    /// What the texture must have been created with ([`uses`](Self::uses)) depends on the use:
+    ///
+    /// | Your use of the view | Needs |
+    /// | --- | --- |
+    /// | Bound as a sampled texture in a render or compute pass | [`TextureUse::SAMPLED`] |
+    /// | Bound as a storage texture in a pass of your own | [`TextureUse::STORAGE`] |
+    /// | Colour attachment of a render pass | [`TextureUse::TARGET`] |
+    ///
+    /// A format allows only some uses on a device ([`HeadlessDevice::create_texture_2d`] refuses the others):
+    /// `R32Float` and `R32Uint` allow all three on one texture, with read-write storage; `Rgba32Float` and
+    /// `Rgba16Float` allow all three, with write-only storage. Blending into a 32-bit float target needs a device that
+    /// has the `FLOAT32_BLENDABLE` feature, which you request when you open the device you adopt
+    /// ([`HeadlessDevice::adopt`]).
+    ///
+    /// Within one pass a texture can be in one role only (wgpu's usage scopes): do not sample a texture in the pass
+    /// that renders into it. Across passes of one encoder, wgpu orders the roles for you, in the order you record
+    /// them. A texture from `create_texture_2d` starts as zeros. Do not rely on that for a texture GUST did not create
+    /// for you fresh (a pooled or adopted one, later slices): reading such a texture before writing it is a caller
+    /// error on both sides, and the contents are unspecified (D39).
+    pub fn as_wgpu_view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
 }
 
 /// A sampler, owned by one [`HeadlessDevice`]: the argument of a typed call for a kernel's `Sampler` parameter.

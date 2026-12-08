@@ -3,7 +3,9 @@
 //! [`HeadlessDevice::encode_dispatch_indirect`] (m14.indenc, native only) records one indirect dispatch beside
 //! them and returns the same job.
 
+use super::prepared::texture_leases;
 use crate::debug::PendingDebug;
+use crate::pool::TextureLease;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
     BindGroupSlot, BufferBinding, GpuBuffer, encode::encode_indirect_pass, is_indirect_args_layout,
@@ -96,6 +98,15 @@ impl HeadlessDevice {
     ///   the `read` and `clear` buffers of [`encode_batch_read`](Self::encode_batch_read). A pooled buffer you drop
     ///   before your submission can be handed out again and written (`queue.write_buffer` lands before the
     ///   submission), and the batch then overwrites that data.
+    /// - **Pooled textures are held by the job.** The returned [`EncodedJob`] holds the pool lease of every pooled
+    ///   texture ([`OwnedTexture2d`](crate::OwnedTexture2d)) the batch binds and hands it to the job that
+    ///   [`submitted`](EncodedJob::submitted) returns, so the texture stays out of the pool until that job is dropped.
+    ///   So **keep the `EncodedJob`, then its job, until the submission has run**: an `OwnedTexture2d` you drop while
+    ///   you still hold them is safe. If you drop the `EncodedJob` before your `queue.submit` (or never call
+    ///   `submitted`), the hold ends then, the texture goes back to the pool, and its next owner's write or readback
+    ///   runs before your unsubmitted batch. A command of your own in the same encoder, recorded through
+    ///   [`as_wgpu_view`](crate::OwnedTexture2d::as_wgpu_view), is not held by anything: keep the `OwnedTexture2d`
+    ///   until you have submitted.
     /// - **GUST cannot check that `encoder` belongs to this device.** Like the one-instance rule of
     ///   [`adopt`](Self::adopt), an encoder made on another device, or on another instance, is the caller's to
     ///   avoid: wgpu reports it at `finish` or `submit`, far from this call, or panics. The resources must be this
@@ -128,11 +139,15 @@ impl HeadlessDevice {
             .iter()
             .any(|dispatch| dispatch.kernel.debug.is_some())
         {
-            return self.encode_debug_batch(encoder, dispatches);
+            return self
+                .encode_debug_batch(encoder, dispatches)
+                .map(|job| job.with_textures(texture_leases(dispatches)));
         }
         let prepared = self.prepare_extent_batch(dispatches)?;
         self.record_prepared(encoder, &prepared)?;
-        Ok(self.encoded_job(!prepared.is_empty()))
+        Ok(self
+            .encoded_job(!prepared.is_empty())
+            .with_textures(texture_leases(dispatches)))
     }
 
     /// Record one indirect compute dispatch into `encoder` as a compute pass of its own, and never submit it: the
@@ -334,6 +349,7 @@ impl HeadlessDevice {
             device: self,
             recorded,
             debug: None,
+            textures: Vec::new(),
         }
     }
 }
@@ -344,6 +360,9 @@ impl HeadlessDevice {
 /// Dropping it, or the encoder, without a submission runs nothing and makes no job. **Keep the `EncodedJob` until your
 /// `queue.submit` and call `submitted`:** the debug buffers of a batch with `GUST_DEBUG=1` kernels travel with it, and
 /// dropping it earlier retires them (they leave the pool, `PoolStats::retired`) because your encoder still binds them.
+/// It also holds the pool lease of every pooled texture the batch binds, and [`submitted`](Self::submitted) hands those
+/// to the job it returns, so a texture is not handed out again while the job lives; dropping the `EncodedJob` before
+/// `submitted` ends that hold at once.
 #[must_use = "call `submitted` with the index of the submission that carries the encoder"]
 pub struct EncodedJob<'device> {
     device: &'device HeadlessDevice,
@@ -351,9 +370,17 @@ pub struct EncodedJob<'device> {
     recorded: bool,
     /// The debug buffers of the batch's `GUST_DEBUG=1` dispatches, read when the job is waited for.
     debug: Option<PendingDebug<'device>>,
+    /// The pool leases of the pooled textures the batch binds, handed to the job by `submitted`.
+    textures: Vec<Arc<TextureLease>>,
 }
 
 impl<'device> EncodedJob<'device> {
+    /// This job, holding the leases of the pooled textures its batch binds.
+    pub(crate) fn with_textures(mut self, textures: Vec<Arc<TextureLease>>) -> Self {
+        self.textures = textures;
+        self
+    }
+
     /// This job, carrying the debug buffers of its batch.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_debug(mut self, pending: PendingDebug<'device>) -> Self {
@@ -379,6 +406,7 @@ impl<'device> EncodedJob<'device> {
             device: &self.device.device,
             submission: Some(index.clone()),
             debug: Mutex::new(self.debug.map(PendingDebug::handed_over)),
+            textures: self.textures,
             lost: &self.device.lost,
             #[cfg(target_arch = "wasm32")]
             done,
@@ -391,6 +419,8 @@ impl<'device> EncodedJob<'device> {
             device: &self.device.device,
             submission: None,
             debug: Mutex::new(self.debug.map(PendingDebug::handed_over)),
+            // Nothing was recorded, so nothing runs: the textures are free at once.
+            textures: Vec::new(),
             lost: &self.device.lost,
             #[cfg(target_arch = "wasm32")]
             done: Arc::new(std::sync::atomic::AtomicBool::new(true)),

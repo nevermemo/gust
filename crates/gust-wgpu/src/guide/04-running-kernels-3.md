@@ -109,7 +109,7 @@ stage says `debug = "off";` in front of its extent to opt out (`gpu_task!(debug 
 the block), and its reports are read when its frame's submission is waited for (see the frame stages below). Under the
 switch a debug `par_for!`, `gpu_task!`, `gpu_batch!` stage or `#[gpu_fn]` kernel has these loud downsides, each with a
 text that names the way out: a release-profile build fails to compile (it needs debug assertions); a `par_for!`,
-`gpu_task!` or batch stage with eight or more storage buffers is GUST-E0762 (two stages that `fuse(on);` would join and
+`gpu_task!` or batch stage with eight or more storage buffers is GUST-E0762 (two stages that the grouping would join and
 that need a ninth binding together are simply not joined, and neither are two stages whose debug settings differ); export mode is
 GUST-E0763; a wasm32 build refuses the kernel at run time (`Error::DebugUnsupported`); and a precompiled or
 strict-profile build fails to compile, because a debug kernel has no precompiled artifact.
@@ -178,9 +178,11 @@ buffers (the encoder may still bind them), and one reported with a submission th
 The kernels that `gpu_batch!` generates for its own stages report the same way (m15.dbg1c), as do the stages an `Op`
 prepares with `prepare_list` over written kernels, as `gust-algo`'s ops do (a written kernel reaches a stage only
 through a hand-written `Op`, D111). The syncs a batch generates for a deferred target stay plain kernels under the
-switch: the spare one (the merge of a carried target that a ticket or `set` runs on its own, in a submission that
-nobody waits for) would have its report read by nobody, and none of them holds an expression of yours to check; the
-writer stage that holds your body is a debug kernel. No `gust-algo` op can fault from a caller's input, so its frames
+switch: none of them holds an expression of yours to check, and the spare one (the merge of a carried target, recorded
+at the end of a frame that reads the target and also run by `set` on its own before a resize, in a submission nobody
+waits for) would there have its report read by nobody; the syncs in the list are the same kernel, so they stay plain
+too. That is a known limit of the switch: the deferred sync kernel stays plain, and a fault inside a sync (only a GUST
+bug could cause one) is not reported. The writer stage that holds your body is a debug kernel. No `gust-algo` op can fault from a caller's input, so its frames
 report clean; `crates/gust-algo/tests/debug_frame.rs` waits for the frames of a sum, a scan and a compaction and finds
 their reports. The device that runs the batch
 needs the new `BatchDevice::frame_stages_begin` hook (the GPU device has it; a device that does not override it behaves

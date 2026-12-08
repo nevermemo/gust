@@ -2505,7 +2505,10 @@ pub(crate) fn check_fused(input: TokenStream, environment: &Environment) -> Resu
             // m15.dbg1c: under `GUST_DEBUG=1` a fused kernel that would need the hidden debug buffer as a ninth storage
             // buffer is not one kernel (the pair runs as two stages); it is never GUST-E0762 on a kernel the user did
             // not write.
-            if error.to_string().contains(Code::DebugBindingBudget.text()) {
+            if error
+                .to_string()
+                .starts_with(&format!("[{}]", Code::DebugBindingBudget.text()))
+            {
                 "binding cap".to_owned()
             } else {
                 reason(error)

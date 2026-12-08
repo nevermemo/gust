@@ -2510,9 +2510,10 @@ encoder (its epoch word says so) is not read and retires them. A frame nobody wa
 "dropped unread" line. While a `finished()` future that began a read is held and not polled, a `wait` on the same
 submission blocks, so drive it to its end or drop it. A spare sync (the merge of a deferred target that `set` runs on
 its own before a resize) is a kernel `gpu_batch!` generates, and it stays a plain kernel under the switch (m15.dbg1c):
-the batch calls the hook for it too, but its submission is not waited for, so a report it made would be read by nobody
-(a silent skip, which D240 forbids), and it has no caller-supplied index to fault on (one thread per cell merges the
-bins). The syncs in the list of stages are plain kernels for the same reason. The writer stage, which holds the
+the batch calls the hook for it too, but that run is a submission of its own that nobody waits for, so a report it
+made would be read by nobody (a silent skip, which D240 forbids), and it has no caller-supplied index to fault on (one
+thread per cell merges the bins). The syncs in the list of stages and a spare sync that a ticket records at the end of a
+frame are the same generated kernel, so they are plain too, although their frame is waited for. The writer stage, which holds the
 caller's body, is a debug kernel like any other stage: in a test of a carried target each frame reports its reader and
 its writer only (dispatches 1 and 2, the list sync being dispatch 0), the batch numbers run on without a gap, and the
 debug buffers return to the pool when the batch is dropped. The kernels that `gpu_batch!` generates for its stages are debug kernels under the switch since m15.dbg1c (the
@@ -2553,7 +2554,9 @@ refuses a kernel with an assert (GUST-E0763) until its record has a layout. A fa
 of a `gpu_batch!` has no place for one either (GUST-E0761, with the switch on or off). A pixel kernel with an assert is
 refused by the shape classifier as GUST-E0723 in both builds; the emitter keeps its own refusal (GUST-E0761) as a
 defence, which no source reaches through `#[gpu_module]`. In an instance of a generic kernel (section 19) each of these
-errors names the instance, its generic kernel and its type map.
+errors names the instance, its generic kernel and its type map. Known limit (m15.dbg1c, D column: none yet, the
+coordinator adds it): the deferred sync kernel of a `gpu_batch!` stays plain under the switch, so a fault inside a sync
+(only a GUST bug could cause one) is not reported.
 
 **Automatic index and divisor checks (m14.g3fault, provisional, D344).** With `GUST_DEBUG=1` a kernel is also checked
 without any assert: each indexed access of a storage buffer (`buf[i]`, read, write, compound or atomic) records
@@ -2607,7 +2610,8 @@ the switch unset nothing changes: no Slang, no binding, every golden and record 
   kernels under the switch (m15.dbg1a, m15.dbg1b and m15.dbg1c, provisional, D344;
   owner D240): they are checked like a written kernel, so every indexed storage access and every non-literal divisor in
   the body is a site, and so are the scaffold's own accesses (a map kernel's input reads and output stores are in bounds
-  by construction and can fire only on a GUST bug; they are checked, with no exemption). A `#[gpu_fn]` function is a
+  by construction and can fire only on a GUST bug; they are checked, with no exemption (the syncs of a `gpu_batch!`
+  excepted, see the frame stages above)). A `#[gpu_fn]` function is a
   helper of its generated module, so its divisions are helper sites that name the function's own line. A fault in the
   body names the user's file and line (the body's own tokens); a fault in the scaffold is reported with the generated
   expression as its text (`__gust_out[__gust_j]`, pinned by a macro test that reads the site) and, inferred from the
@@ -2634,7 +2638,7 @@ the switch unset nothing changes: no Slang, no binding, every golden and record 
   this stage of the `gpu_batch!`, and its reports are read when its frame's submission is waited for (see the frame
   stages above). The rules that are particular to a batch, all under the switch only (with it unset every expansion
   is the one it always was, and no decision of the grouping changes):
-  - Two stages that `fuse(on);` would join into one kernel are joined only when both have the same debug setting. A
+  - Two stages that the grouping would join into one kernel are joined only when both have the same debug setting. A
     checked stage beside an opted-out one runs as two kernels, and only the checked one reports; the grouping's
     decision line says so ("the two stages of a fused kernel have one debug setting under `GUST_DEBUG=1`").
   - The hidden debug buffer is one more storage binding. A fused pair that would need a ninth binding under the
@@ -2644,7 +2648,7 @@ the switch unset nothing changes: no Slang, no binding, every golden and record 
   - The syncs a batch generates (the list's and the spare one) stay plain kernels; see the frame stages above.
   - Export mode (`GUST_EXPORT_DIR`) refuses a checked stage as GUST-E0763 like any kernel with checks, and GUST-E0777
     names the same opt-out, both in the spelling of the `gpu_batch!` stage.
-  - The count of a counted stage must be one element, and a frame resized to an empty count buffer is refused before
+  - The count of a counted stage is one element when the batch is built, and a frame resized to an empty count buffer is refused before
     anything runs (`NotCount` at build, a device error at the resize), so the args kernel of a counted stage cannot be
     made to index past its count from a caller's input. The args kernel and the counted kernel are the dispatches 0 and
     1 of the stage and report clean, also for a count above the capacity (which is clamped).

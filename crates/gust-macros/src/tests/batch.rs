@@ -2078,17 +2078,39 @@ fn with_the_switch_unset_a_batch_stage_keeps_its_forced_opt_out_and_the_clause_c
             assert!(!text.contains(needle), "{needle}: {input}\n{text}");
         }
     }
-    let plain = stage_without_export(STAGES[0]);
-    let with = stage_without_export(
-        "batch(b, \"s\"); debug = \"off\"; n, [h: Stage<f32>], |i| -> f32 { h[i] }",
-    );
-    assert_eq!(plain, with);
+    // The free stage, the fused pair (the clause on both members, and on the second only: it takes the first's options)
+    // and the counted stage expand as they do without the clause.
+    let pairs = [
+        (
+            STAGES[0],
+            "batch(b, \"s\"); debug = \"off\"; n, [h: Stage<f32>], |i| -> f32 { h[i] }",
+        ),
+        (
+            STAGES[1],
+            "batch(b, \"a\"); fused(\"c\"); debug = \"off\"; N, [src: Stage<u32>], |i| -> u32 { src[i] }, debug = \"off\"; N, [src: Stage<u32>], |i| -> u32 { src[i] }",
+        ),
+        (
+            STAGES[1],
+            "batch(b, \"a\"); fused(\"c\"); N, [src: Stage<u32>], |i| -> u32 { src[i] }, debug = \"off\"; N, [src: Stage<u32>], |i| -> u32 { src[i] }",
+        ),
+        (
+            STAGES[2],
+            "batch(b, \"s\"); count(n); debug = \"off\"; 8u32, [n: Stage<u32>, src: Stage<f32>], |i| -> f32 { src[i] }",
+        ),
+    ];
+    for (without, with) in pairs {
+        assert_eq!(
+            stage_without_export(without),
+            stage_without_export(with),
+            "{with}"
+        );
+    }
 }
 
 #[test]
 fn the_deferred_sync_stays_a_plain_kernel_under_the_switch_and_the_writer_is_a_debug_kernel() {
     // m15.dbg1c, item 3: the sync (the spare sync that `apply_pending` records is one) has no caller's index in it, and
-    // its submission is not waited for, so it stays plain under the switch; the writer carries the caller's body and
+    // one kernel serves the run `set` makes before a resize, which nobody waits for, so it stays plain under the switch; the writer carries the caller's body and
     // is checked.
     let sync = "batch(b, \"\"); defer(\"sync\"); 8u32, deferred(&mut owner), [owner: &mut Stage<u32>, par_for_val: Stage<u32>], |par_for_k| {}";
     let writer = "batch(b, \"w\"); 8u32, deferred(&mut owner), [owner: &mut Stage<u32>, cell: Stage<u32>], |i| { owner[cell[i]] = i; }";

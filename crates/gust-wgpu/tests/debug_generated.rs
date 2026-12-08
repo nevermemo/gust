@@ -770,7 +770,8 @@ fn the_spare_sync_of_a_carried_target_is_a_plain_kernel_and_the_frames_report_on
     for frame in 0..4u64 {
         let mut run = common::drive(batch.begin()).unwrap();
         run.write(&h.cell, &cell).unwrap();
-        // The ticket of the target asks for the spare sync of the frame before, in a submission of its own.
+        // The ticket of the target asks for the spare sync, recorded at the end of this frame (a plain kernel, so it
+        // does not report).
         let owner = run.ticket(&h.owner).unwrap();
         let seen = run.ticket(&h.seen).unwrap();
         run.submit().unwrap().wait().unwrap();
@@ -788,10 +789,112 @@ fn the_spare_sync_of_a_carried_target_is_a_plain_kernel_and_the_frames_report_on
             "{launches:?}"
         );
         assert!(launches[0].report.is_clean(), "{}", launches[0]);
+        // The list's sync is dispatch 0, the reader is 1 and the writer is 2.
+        assert_eq!(
+            (launches[0].dispatch, launches[1].dispatch),
+            (1, 2),
+            "{launches:?}"
+        );
         assert_eq!(launches[1].report.faults.len(), 1, "{}", launches[1]);
         let fault = &launches[1].report.faults[0];
         assert_eq!(fault.kind, gust::debug::FaultKind::Index);
         assert_eq!(fault.element, [ROWS - 1, 0, 0]);
+    }
+    assert_eq!(device.debug_reports_dropped(), 0);
+    drop(batch);
+    assert_eq!(
+        device.buffer_pool_stats().outstanding,
+        base,
+        "every debug buffer is back in the pool: none was left unread"
+    );
+}
+
+const ROWS_MORE: u32 = 400;
+
+struct Resized {
+    rows: Param<u32>,
+    cell: Stage<u32, D1>,
+    owner: Stage<u32, D1>,
+    seen: Stage<u32, D1>,
+}
+
+/// The carried target of `build_spare` with the writer's rows following the parameter `rows`: a `set` that changes it
+/// replaces the writer's row values and keeps the target and its bins, so the batch runs `apply_pending` (the spare
+/// sync, in a submission of its own that nobody waits for) before it resizes.
+#[allow(clippy::let_unit_value)]
+fn build_resized(
+    device: &Arc<HeadlessDevice>,
+) -> Result<(Batch<HeadlessDevice>, Resized), BatchError> {
+    gpu_batch!("resized", on(device); in_flight(1); |b| {
+        let rows = b.param::<u32>(ROWS);
+        let cell = b.input::<u32>(&rows);
+        let owner = b.deferred::<u32, LastWriter>(CELLS);
+        let seen = gpu_task!(CELLS, |k| -> u32 { owner[k] });
+        let _w = gpu_task!(&rows, deferred(&mut owner), |i| { owner[cell[i] % 40u32] = i * 3u32 + 7u32; });
+        Resized { rows, cell, owner, seen }
+    })
+}
+
+/// What a writer of `rows` rows leaves in the target: the last row to name a cell wins (`LastWriter`).
+fn merged(rows: u32) -> Vec<u32> {
+    let mut cells = vec![0u32; CELLS as usize];
+    for i in 0..rows {
+        cells[(i % CELLS) as usize] = i * 3 + 7;
+    }
+    cells
+}
+
+/// A `set` that resizes the writer's rows reaches `apply_pending` (the plain spare sync, run before the resize). The
+/// frame still reports its own dispatches with the next batch number, the merge it made is right, and no report is
+/// dropped unread (the proxy ruling Q18, condition 5).
+#[test]
+fn a_set_that_resizes_a_carried_writer_runs_the_spare_sync_and_the_frames_still_report_their_own_dispatches()
+ {
+    let device = handle();
+    drain(&device);
+    let base = device.buffer_pool_stats().outstanding;
+    let (mut batch, h) = build_resized(&device).unwrap();
+    let sizes = [ROWS, ROWS_MORE, ROWS, ROWS_MORE];
+    for (frame, &rows) in sizes.iter().enumerate() {
+        let frame = frame as u64;
+        let mut run = common::drive(batch.begin()).unwrap();
+        if frame > 0 {
+            // The rows change, the target does not: the writer of the frame before left its marks pending.
+            run.set(&h.rows, rows).unwrap();
+        }
+        let cell: Vec<u32> = (0..rows).map(|i| i % CELLS).collect();
+        run.write(&h.cell, &cell).unwrap();
+        let owner = run.ticket(&h.owner).unwrap();
+        let seen = run.ticket(&h.seen).unwrap();
+        run.submit().unwrap().wait().unwrap();
+        let (owner, seen) = (common::drive(owner).unwrap(), common::drive(seen).unwrap());
+        // The reader sees the merge of the frame before (made by `apply_pending` when the rows changed), the ticket of
+        // the target sees this frame's own writes.
+        let before = if frame == 0 {
+            vec![0; CELLS as usize]
+        } else {
+            merged(sizes[frame as usize - 1])
+        };
+        assert_eq!(seen, before, "frame {frame}: the reader");
+        assert_eq!(owner, merged(rows), "frame {frame}: the target");
+        let launches = device.take_debug_launches();
+        if !debug_build() {
+            assert!(launches.is_empty(), "{launches:?}");
+            continue;
+        }
+        eprintln!("debug_generated resized frame {frame}: {launches:?}");
+        // The reader and the writer, both checked and clean; the syncs are plain kernels (the list's is dispatch 0).
+        assert_eq!(launches.len(), 2, "frame {frame}: {launches:?}");
+        for (launch, dispatch) in launches.iter().zip([1, 2]) {
+            assert_eq!(
+                (launch.batch, launch.dispatch),
+                (frame, dispatch),
+                "{launch}"
+            );
+            assert!(launch.report.is_clean(), "{launch}");
+        }
+        // The run `set` made before the resize left no report behind and none was dropped unread.
+        assert_eq!(device.debug_reports_dropped(), 0, "frame {frame}");
     }
     assert_eq!(device.debug_reports_dropped(), 0);
     drop(batch);

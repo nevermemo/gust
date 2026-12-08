@@ -13,7 +13,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   body), and their reports are read when the frame's submission is waited for, as m15.dbg2b made possible. The opt-out
   is the clause `debug = "off";` in front of the stage's extent, which already parsed. The syncs the batch generates for
   a deferred target (the list's and the spare one) stay plain kernels: they hold no expression of the caller's, and the
-  spare one's submission is not waited for. Fusion under the switch: two stages that `fuse(on);` would join are joined
+  spare one also runs on its own before a resize, in a submission nobody waits for. Fusion under the switch: two stages that the grouping would join are joined
   only when their debug settings are equal, and a pair that would need a ninth storage binding is not joined instead
   of failing with `GUST-E0762` (with the switch unset every grouping decision is today's). `GUST-E0762`, `GUST-E0763`
   and `GUST-E0777` name `debug = "off";` in front of this stage of the `gpu_batch!`. Changed: under the switch a stage

@@ -43,6 +43,7 @@ use std::sync::Arc;
 use crate::pool::TextureLease;
 use crate::{BufferBinding, Error, GpuBufferAccess, HeadlessDevice, Raw};
 
+mod adopt;
 mod binding;
 mod calls;
 mod owned;

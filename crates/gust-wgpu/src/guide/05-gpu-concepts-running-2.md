@@ -35,7 +35,8 @@ has the `FLOAT32_BLENDABLE` feature, which you request when you open the device 
 A kernel of the same frame reads the blended result. `Rgba16Float` blends without a feature by wgpu's guaranteed table (not measured here).
 
 **Uncleared textures.** A texture from `create_texture_2d` starts as zeros. Do not rely on that for a texture GUST did
-not create for you fresh (an uncleared pooled one, `OwnedTexture2d::uncleared_on`, or an adopted one, a later slice):
+not create for you fresh (an uncleared pooled one, `OwnedTexture2d::uncleared_on`, or an adopted one,
+`HeadlessDevice::adopt_texture_2d`):
 reading such a texture before writing it is a caller error, on the GPU and on the CPU twin alike, and the contents are
 unspecified (D39). Write the texture, or clear it in a pass, before a stage reads it.
 
@@ -105,6 +106,44 @@ the keys of every texture that was taken at it.
 
 The evidence is from the RTX 5090 (builder-reported); the Radeon 890M and the browser halves are owed. Spike P1
 measured the pool's host-time gain on the RTX 5090 only.
+
+### A texture your renderer made: adoption
+
+A surface texture, or a target your renderer creates itself, is not GUST's to create. `HeadlessDevice::adopt_texture_2d::<F>`
+(provisional) wraps a `wgpu::Texture` you made as a `GpuTexture2d<F>`, so a kernel can sample it, load from it or store
+into it, in the same encoder as your own passes, with no copy and no submission of GUST's own. The wrapper holds a clone
+of the wgpu handle and never puts the texture in the pool. It refuses, before the view is made, a texture whose format is
+not `F`'s, that is not 2-D, that has more than one sample, mip level or array layer, that is larger than the device's
+`max_texture_dimension_2d`, or that has none of `TEXTURE_BINDING`, `STORAGE_BINDING` and `RENDER_ATTACHMENT` (the three
+become `SAMPLED`, `STORAGE` and `TARGET`). Each refusal is `Error::TextureAdoption` and names its check. A refusal drops
+the texture you passed, so clone the handle first if you still need it.
+
+```rust,no_run
+use gust::texture::R32Float;
+use gust_wgpu::{HeadlessDevice, wgpu};
+
+# fn frame(device: &HeadlessDevice, target: wgpu::Texture) -> Result<(), gust_wgpu::Error> {
+// `target` was created by the wgpu device `device` wraps, with STORAGE_BINDING | TEXTURE_BINDING.
+let adopted = device.adopt_texture_2d::<R32Float>(target)?;
+// Bind `&adopted` in an `encode_batch` call as for any texture; `adopted.as_wgpu_view()` is the view for your pass.
+# let _ = adopted;
+# Ok(())
+# }
+```
+
+*The precondition.* **The texture must come from the device the `HeadlessDevice` wraps** (the one you shared with
+`HeadlessDevice::adopt`). A `wgpu::Texture` does not name its device, so GUST cannot check; the sibling rule for the
+instance is the same. Observed on the RTX 5090 with a texture of a second device of the same adapter: adoption succeeds
+and `encode_batch` then panics inside wgpu's default error handler, from `create_bind_group`, with a validation error
+that the devices do not match. A texture of another instance was not tried.
+
+*The copy usages.* A texture without `COPY_SRC` adopts, and `read_texture` of it is `Error::TextureCopyUsage`; the same
+holds for `COPY_DST` and `write_texture`. Kernels need neither. *Contents.* Whatever your renderer left: write before
+you read (D39).
+
+*The twin.* The CPU twin has no adopted texture. The data belongs to your renderer, so mirror it on the host with a twin
+texture of your own; GUST makes no twin claim about an adopted one. The evidence is from the RTX 5090 only; the 890M and
+the browser are owed.
 
 ## Workgroup memory and barriers (G6)
 

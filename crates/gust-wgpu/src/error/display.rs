@@ -304,6 +304,14 @@ impl fmt::Display for Error {
                 height,
                 reason,
             } => write!(formatter, "texture of {width}x{height} texels: {reason}"),
+            Self::TextureAdoption { check, reason } => write!(
+                formatter,
+                "`adopt_texture_2d` refused the texture (check `{check}`): {reason}",
+            ),
+            Self::TextureCopyUsage { operation, missing } => write!(
+                formatter,
+                "`{operation}` needs the texture to have the `{missing}` usage, and the adopted texture was created without it",
+            ),
             Self::SamplerOptions { filter, address } => write!(
                 formatter,
                 "this backend maps no sampler with filter {filter:?} and address mode {address:?}",

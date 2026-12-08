@@ -447,6 +447,24 @@ pub enum Error {
         /// What is wrong with the size.
         reason: String,
     },
+    /// `HeadlessDevice::adopt_texture_2d` refused a texture the caller created (provisional, D344). `check` names the
+    /// check that failed (`format`, `dimension`, `samples`, `mip levels`, `layers`, `size` or `usages`) and `reason`
+    /// says what the texture has. Nothing was bound and the texture was dropped by the call.
+    TextureAdoption {
+        /// The failed check.
+        check: &'static str,
+        /// What is wrong, in words.
+        reason: String,
+    },
+    /// A host write or readback of a texture that lacks the copy usage it needs: `write_texture` needs `COPY_DST`,
+    /// `read_texture` and `read_texture_async` need `COPY_SRC`. A texture GUST created has both; a texture adopted with
+    /// `HeadlessDevice::adopt_texture_2d` has what its creator gave it (provisional, D344). Nothing was submitted.
+    TextureCopyUsage {
+        /// The call that needs the usage.
+        operation: &'static str,
+        /// The wgpu usage the texture lacks.
+        missing: &'static str,
+    },
     /// `create_sampler` was given a filter or an address mode this backend has no mapping for (both enums are
     /// `#[non_exhaustive]`, so a newer `gust` can name one).
     SamplerOptions {

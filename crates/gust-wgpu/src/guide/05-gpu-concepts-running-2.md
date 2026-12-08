@@ -35,9 +35,76 @@ has the `FLOAT32_BLENDABLE` feature, which you request when you open the device 
 A kernel of the same frame reads the blended result. `Rgba16Float` blends without a feature by wgpu's guaranteed table (not measured here).
 
 **Uncleared textures.** A texture from `create_texture_2d` starts as zeros. Do not rely on that for a texture GUST did
-not create for you fresh (a pooled or adopted one, later slices): reading such a texture before writing it is a caller
-error, on the GPU and on the CPU twin alike, and the contents are unspecified (D39). Write the texture, or clear it in a
-pass, before a stage reads it.
+not create for you fresh (an uncleared pooled one, `OwnedTexture2d::uncleared_on`, or an adopted one, a later slice):
+reading such a texture before writing it is a caller error, on the GPU and on the CPU twin alike, and the contents are
+unspecified (D39). Write the texture, or clear it in a pass, before a stage reads it.
+
+### Resident textures: the owned handle and the pool
+
+`OwnedTexture2d<F>` (provisional) is the texture counterpart of `GpuVec`: it owns a `DeviceHandle`, so `read` and `write`
+need no device argument, and its allocation comes from the device's `TexturePool` and goes back to it when the handle
+drops. It is a `Resource` like `GpuTexture2d`, so a typed call takes `&owned`; `as_texture` is the inner `GpuTexture2d` and
+`as_wgpu_view` is the view for a raw pass. `TextureOptions` carries the uses today (a `TextureUse` converts into it) and
+will carry mip levels and layers later.
+
+```rust,no_run
+use gust::TextureUse;
+use gust::texture::Rgba16Float;
+use gust_wgpu::{DeviceHandle, HeadlessDevice, OwnedTexture2d};
+
+# fn main() -> Result<(), gust_wgpu::Error> {
+let device = DeviceHandle::new(HeadlessDevice::new()?);
+let uses = TextureUse::SAMPLED | TextureUse::STORAGE | TextureUse::TARGET;
+
+// A transient target: taken at the start of the frame, returned when it drops.
+let target = OwnedTexture2d::<Rgba16Float>::uncleared_on(&device, 64, 32, uses)?;
+// ... a kernel stores every texel, a raw pass renders into it, a kernel reads it ...
+drop(target);
+
+// The same key comes back out of the pool (one allocation per frame is gone).
+let _again = OwnedTexture2d::<Rgba16Float>::uncleared_on(&device, 64, 32, uses)?;
+assert_eq!(device.texture_pool().stats().hits, 1);
+# Ok(())
+# }
+```
+
+*The pool.* Idle textures are matched by their whole description (format, width, height, mip levels, layers and usage
+bits); there is no rounding up. Idle bytes are capped (1 GiB by default, `set_max_bytes`), and the least recently
+returned texture goes first. `clear` drops every idle texture; `TexturePoolStats` has the counters (`hits`, `misses`,
+`zeroed`, `discarded`, `returned`, `evicted`, `released`, idle and outstanding counts and bytes).
+
+*Zeroed and uncleared.* The pool serves **uncleared** textures only. `zeroed_on` is always a fresh creation (wgpu
+zero-fills it): it never takes an idle texture and is never recycled, and it is not kept when it drops (it is discarded
+and counted in `discarded`), so zeroed-only use never fills the idle list. Clearing a
+recycled texture was measured (a render-pass clear, `clear_texture`, a host upload) and none passed the spike's
+pre-registered rule against creating a fresh one, so the pool offers none. **Reading an uncleared texture before writing it is a caller error on both sides, and its
+contents are unspecified (D39):** on the GPU it holds the previous owner's data or zeros, and the CPU twin gives zeros
+(`CpuDevice::texture_2d_uncleared`) or, when you ask for the twin-only `texture_2d_poisoned`, a value of your choice (a NaN pattern for
+a float, a fixed word for an integer) so a read before a write shows in a twin test. A test that passes on the twin
+with zeros proves nothing about it.
+
+*No hidden submission.* No hand-out and no return makes a submission of GUST's own (`gust_submissions` does not change),
+so they are safe inside a frame you record into one encoder. `from_texels_on` writes through the queue, which is not a
+GUST submission either. A `read` is one submission, like every readback.
+
+*The lease across a raw pass.* The pool hands a texture out again only when the last holder of its lease has dropped:
+the `OwnedTexture2d`, every `PreparedBatch` that binds it (a prepared batch holds the lease of each pooled texture it
+names, so a batch that can still run the texture keeps it out of the idle list, and the batch's own reads and writes are
+safe), and every `EncodedJob` (from `encode_batch`, `encode_prepared` and `PairedBatch::encode`) that binds it, which
+passes the lease on to the `WgpuJob` that `submitted` returns and so holds it until that job is dropped. The lease is
+held from the encode call, so dropping your `OwnedTexture2d` after `encode_batch` is safe while you keep the job. A
+command you record into your own encoder through `as_wgpu_view` is not such a holder, and GUST cannot see it:
+**keep the `OwnedTexture2d` alive until you have submitted that encoder.** A texture that a submitted, unfinished batch
+still reads is safe to drop: wgpu keeps it alive for the submission, and the next owner's commands are ordered after it on the queue.
+
+*Resize.* After the window changes size, `texture_pool().release_idle_size(old_width, old_height)` drops every idle
+texture of the old size in one call, whatever its format or usage, and returns the bytes released. Textures still handed
+out are untouched (they return to the idle list when their last holder drops, so call it again after the last one if
+they should not stay). It takes a size, not a key set, because the caller knows the size that went away and cannot name
+the keys of every texture that was taken at it.
+
+The evidence is from the RTX 5090 (builder-reported); the Radeon 890M and the browser halves are owed. Spike P1
+measured the pool's host-time gain on the RTX 5090 only.
 
 ## Workgroup memory and barriers (G6)
 

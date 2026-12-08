@@ -16,6 +16,24 @@ breaks existing code bumps the minor version, and the promise is described in th
   does not claim that no working program fails: a `par_for!` body that held one of these macros was refused before and
   is accepted now, and the other way round no program is newly refused.
 
+- Added (m15.texpool, M15 item 2 slice T2, D387; provisional, D344): resident textures with pooled storage. New public items:
+  `OwnedTexture2d<F>` (a texture that owns a `DeviceHandle`, as `GpuVec` does: `zeroed_on`, `uncleared_on`,
+  `from_texels_on`, `read`, `read_async`, `write`, `as_texture`, `as_wgpu_view`, `as_wgpu_texture`, `width`, `height`,
+  `uses`, `format`, `device`, `device_id`, and a `Resource` impl so it binds like `GpuTexture2d`); `TextureOptions`
+  (`#[non_exhaustive]`: `new`, `with_uses`, `uses`, `From<TextureUse>`; mip levels and layers come later);
+  `TexturePool` (`stats`, `set_max_bytes`, `clear`, `release_idle_size`, the resize call), `TexturePoolStats` and
+  `DEFAULT_TEXTURE_POOL_BYTES_MAX`; `HeadlessDevice::texture_pool`; and, on the CPU twin,
+  `CpuDevice::texture_2d_uncleared` and the twin-only `CpuDevice::texture_2d_poisoned`. The pool is a field of the
+  device beside the buffer pool, keyed by format, size, mip levels, layers and usage bits, with an idle-byte cap (1 GiB
+  by default) and least-recently-returned eviction. It serves **uncleared** textures only; a zeroed texture is always a
+  fresh creation, is never recycled and is discarded when it drops (`TexturePoolStats::discarded`), so zeroed-only use
+  never fills the idle list. No hand-out makes a submission of GUST's own. Reading an uncleared texture before writing it
+  is a caller error on the GPU and on the twin, and its contents are unspecified (D39). A `PreparedBatch` now holds the
+  lease of every pooled texture it binds, so a texture it can still run is not handed out again, and so does the
+  `EncodedJob` of `encode_batch`, `encode_prepared` and `PairedBatch::encode`, which hands the leases to the job of your
+  submission (held until that job drops); only a raw pass of your own through `as_wgpu_view` holds nothing, so keep the
+  handle until you submit (private changes; no signature changes). Nothing existing changes: `GpuTexture2d` gains a private field only, and `create_texture_2d` behaves as
+  before. Evidence is on the RTX 5090 (Vulkan) only; the 890M and the browser are owed.
 - Added (m15.tex0, M15 item 2 slice T0, D383; provisional, D344): `GpuTexture2d::as_wgpu_view`, the texture's default view, so a
   render pass of your own can sample a GUST texture or render into it. A texture made with sampled, storage and
   render-target uses serves a kernel and your pass in one frame, one encoder, one submission, no copy (shown for
@@ -38,7 +56,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   condition of a `gpu_assert!` and the arguments of a `gpu_log!` are evaluated twice in the traced copy. With
   `GUST_DEBUG` unset the macro output is unchanged and no existing signature changes (the library gains the always
   compiled `gust::trace` module, the `#[non_exhaustive]` variant and one field of `Captured`).
-- Added (m15.dbg1c, step 1c of the debugging finish; provisional, D344; owner D240): with `GUST_DEBUG=1` the kernels of the
+- Added (m15.dbg1c, step 1c of the debugging finish, D386; provisional, D344; owner D240): with `GUST_DEBUG=1` the kernels of the
   stages of a `gpu_batch!` (a `gpu_task!` written inside the block included, a counted stage's args kernel and counted
   kernel too) are debug kernels, checked like a written one (`GUST-R0001`, `GUST-R0002`, the user's own line for the
   body), and their reports are read when the frame's submission is waited for, as m15.dbg2b made possible. The opt-out

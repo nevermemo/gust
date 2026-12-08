@@ -447,6 +447,16 @@ pub enum Error {
         /// What is wrong with the size.
         reason: String,
     },
+    /// A mip level or array layer of a texture is out of range, or a texture with more than one level or layer was
+    /// used whole where only one level and layer make sense (bound to a kernel, written or read back as a whole, filled
+    /// from one slice of texels). Use `level(k)`, `layer(i)` or `sub(level, layer)` and bind or transfer that
+    /// (provisional, D344).
+    TextureSubresource {
+        /// The parameter's name, or the operation that met the sub-resource.
+        operation: String,
+        /// What is wrong, and the fix.
+        reason: String,
+    },
     /// `HeadlessDevice::adopt_texture_2d` refused a texture the caller created (provisional, D344). `check` names the
     /// check that failed (`format`, `dimension`, `samples`, `mip levels`, `layers`, `size` or `usages`) and `reason`
     /// says what the texture has. Nothing was bound and the texture was dropped by the call.
@@ -456,11 +466,13 @@ pub enum Error {
         /// What is wrong, in words.
         reason: String,
     },
-    /// A host write or readback of a texture that lacks the copy usage it needs: `write_texture` needs `COPY_DST`,
-    /// `read_texture` and `read_texture_async` need `COPY_SRC`. A texture GUST created has both; a texture adopted with
+    /// A host write or readback of a texture that lacks the copy usage it needs: `write_texture` and
+    /// `write_subtexture` need `COPY_DST`; `read_texture`, `read_texture_async`, `read_subtexture` and
+    /// `read_subtexture_async` need `COPY_SRC`. A texture GUST created has both; a texture adopted with
     /// `HeadlessDevice::adopt_texture_2d` has what its creator gave it (provisional, D344). Nothing was submitted.
     TextureCopyUsage {
-        /// The call that needs the usage (`read_texture` for both readback calls).
+        /// The call that needs the usage (`read_texture` for both whole-texture readbacks, `read_subtexture` for both
+        /// sub-resource readbacks).
         operation: &'static str,
         /// The wgpu usage the texture lacks.
         missing: &'static str,

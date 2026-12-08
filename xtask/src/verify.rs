@@ -1861,12 +1861,20 @@ pub(crate) struct GpuSuitePin {
 /// Merged (2026-12-08): m15.fmt16b then m15.texshare on main give 885 over 89 (874 over 88 plus the
 /// eleven tests and one result line of m15.texshare), counted; the merge gate's Gpu suite measures it.
 ///
+/// Slice m15.texsub (2026-12-08): +16 tests and +1 result line on the base it was built on (864 over 87 became 880 over 88
+/// there, measured), the same on top of main: 885 over 89 becomes 901 over 90. The sixteen are the fourteen GPU tests of
+/// the new `tests/texture_sub.rs`, the lib unit test `raw_tells_the_levels_and_layers_of_one_texture_apart`, and two
+/// `no_run` doc tests (of `GpuSubTexture2d` and of the guide's levels-and-layers section), less the `TextureOptions` doc
+/// test that moved to `gust` with the type (14 + 1 + 2 - 1 = 16); the result line is the one of `tests/texture_sub.rs`.
+/// The Gpu suite on the merged tree on the RTX 5090 is what sets the number (see the slice's hand-back for the printed
+/// pin line).
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 885,
-    result_lines: 89,
+    passed: 901,
+    result_lines: 90,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -1975,9 +1983,13 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// from 877 over 88 to 888 over 89, counted; the next `GpuRoute` run checks it.
 ///
 /// Merged (2026-12-08): both slices on main give 898 over 90, counted; the next `GpuRoute` run checks it.
+///
+/// Slice m15.texsub (2026-12-08): the same sixteen tests and the one result line the Gpu pin gained (see
+/// [`GPU_SUITE_PIN`] for the decomposition) take it from 898 over 90 to 914 over 91, counted; the next `GpuRoute` run
+/// checks it.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 898,
-    result_lines: 90,
+    passed: 914,
+    result_lines: 91,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

@@ -7,6 +7,22 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.texsub, M15 item 2 slice T4; provisional, D344): mip levels and array layers as bindable sub-resources.
+  `GpuSubTexture2d<'a, F>` (a borrowed one-level one-layer view of a texture, a `Resource` of kind texture with the level's own
+  size), made by `level(k)`, `layer(i)` and `sub(level, layer)` on `GpuTexture2d` and `OwnedTexture2d`; the texture's
+  `mip_levels()` and `layers()`; `HeadlessDevice::create_texture_2d_with`, `write_subtexture`, `read_subtexture` and
+  `read_subtexture_async`; `Error::TextureSubresource`; `gust::texture::TextureOptions` gains `with_mip_levels` and
+  `with_layers` (the type moved to `gust::texture`, and `gust_wgpu::TextureOptions` stays as a re-export);
+  `gust::texture::full_mip_levels`; `SamplerOptions::mip_filter` and `with_mip_filter`; and on the twin
+  `CpuTexture2dSet` with `CpuDevice::texture_2d_set`, `texture_2d_set_uncleared` and `texture_2d_set_poisoned`. The
+  identity of a binding for the aliasing rule is (texture, level, layer): two levels or two layers of one texture are
+  not aliases, the same one twice with a write is `Error::AliasedBinding`. A whole chain or array is refused where a
+  texture is bound and where it is written or read (`Error::TextureSubresource`), as is `from_texels_on` of one. A linear
+  mip filter binds only on a device with `float32-filterable` (`Error::TextureFilter` otherwise). Nothing existing
+  changes except the `Debug` text of `SamplerOptions` and `TextureOptions`, which gain fields: a texture with one level
+  and one layer behaves as before, its `level(0)` is the texture itself, and
+  `SamplerOptions` (`#[non_exhaustive]`) gains a field that defaults to `Nearest`. Evidence is on the RTX 5090 (Vulkan)
+  only; the 890M and the browser are owed.
 - Added (m15.dbg1d, step 1d of the debugging finish, first half, D390; provisional, D344; owner D240): a `gpu_assert!` or a
   `gpu_log!` may stand as a statement in the body of a `par_for!`. With `GUST_DEBUG=1` it records a site like one in a
   written kernel; with the switch unset the kernel is the one it was. `debug = "off";` removes only the automatic

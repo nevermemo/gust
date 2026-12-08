@@ -2,10 +2,16 @@
 //! sampler.
 
 use std::marker::PhantomData;
+use std::sync::Arc;
 
-use gust::texture::{Address, Filter, SamplerOptions, TextureFormat, TextureUse};
+use gust::texture::{
+    Address, Filter, SamplerOptions, TextureFormat, TextureOptions, TextureUse, full_mip_levels,
+};
 
-use super::{GpuSampler, GpuTexture2d, allowed_uses, mapped_format, wgpu_usages};
+use super::{
+    GpuSampler, GpuSubTexture2d, GpuTexture2d, SubViews, allowed_uses, mapped_format, wgpu_usages,
+};
+use crate::pool::{Allocation, TextureKey};
 use crate::{Completion, Error, HeadlessDevice, MappingReady, PendingMapping};
 
 impl HeadlessDevice {
@@ -14,7 +20,8 @@ impl HeadlessDevice {
     /// The texture can always be written ([`write_texture`](Self::write_texture)) and read back
     /// ([`read_texture_async`](Self::read_texture_async)); `uses` adds what a kernel may do with it: `SAMPLED` for a
     /// `Texture2D` parameter, `STORAGE` for a `StorageTexture2D` or `WriteTexture2D` one, `TARGET` for a render
-    /// attachment. Its contents start as zeros.
+    /// attachment. Its contents start as zeros. It has one mip level and one layer;
+    /// [`create_texture_2d_with`](Self::create_texture_2d_with) takes more.
     ///
     /// # Errors
     ///
@@ -28,27 +35,62 @@ impl HeadlessDevice {
         height: u32,
         uses: TextureUse,
     ) -> Result<GpuTexture2d<F>, Error> {
-        let format = self.check_texture_request::<F>(width, height, uses)?;
-        let (raw, view) = self.new_wgpu_texture(width, height, format, uses)?;
+        self.create_texture_2d_with(width, height, TextureOptions::from(uses))
+    }
+
+    /// [`create_texture_2d`](Self::create_texture_2d) with the options of a texture that has mip levels and array layers
+    /// ([`TextureOptions::with_mip_levels`], [`TextureOptions::with_layers`]). The texture starts as zeros on every level
+    /// and layer (wgpu zero-fills a new texture). Provisional (D344).
+    ///
+    /// A texture with more than one level or layer is bound, written and read one [`sub`](GpuTexture2d::sub)-resource
+    /// at a time ([`write_subtexture`](Self::write_subtexture), [`read_subtexture`](Self::read_subtexture)).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`create_texture_2d`](Self::create_texture_2d), and, before any wgpu call:
+    ///
+    /// - [`Error::TextureSize`] for zero mip levels or more than [`full_mip_levels`] of the size, or for zero layers.
+    /// - [`Error::DeviceLimit`] naming `max_texture_array_layers` for more layers than the device allows.
+    pub fn create_texture_2d_with<F: TextureFormat>(
+        &self,
+        width: u32,
+        height: u32,
+        options: impl Into<TextureOptions>,
+    ) -> Result<GpuTexture2d<F>, Error> {
+        let options = options.into();
+        let format = self.check_texture_request::<F>(width, height, &options)?;
+        let key = TextureKey::new(
+            format,
+            width,
+            height,
+            options.mip_levels(),
+            options.layers(),
+            wgpu_usages(options.uses()),
+        );
+        let (raw, view, subs) = self.new_wgpu_texture(&key)?;
         Ok(GpuTexture2d {
             raw,
             view,
             width,
             height,
-            uses,
+            mip_levels: options.mip_levels(),
+            layers: options.layers(),
+            uses: options.uses(),
             device_id: self.id,
+            subs,
             lease: None,
             format: PhantomData,
         })
     }
 
     /// The checks every texture creation makes, pooled or not, before any wgpu call: a zero side, the device's
-    /// `max_texture_dimension_2d`, and the uses the format allows. Returns the wgpu format.
+    /// `max_texture_dimension_2d`, the mip levels (1 to [`full_mip_levels`]), the layers (1 to the device's
+    /// `max_texture_array_layers`), and the uses the format allows. Returns the wgpu format.
     pub(super) fn check_texture_request<F: TextureFormat>(
         &self,
         width: u32,
         height: u32,
-        uses: TextureUse,
+        options: &TextureOptions,
     ) -> Result<wgpu::TextureFormat, Error> {
         if width == 0 || height == 0 {
             return Err(Error::TextureSize {
@@ -68,52 +110,76 @@ impl HeadlessDevice {
                 });
             }
         }
+        let full = full_mip_levels(width, height);
+        if options.mip_levels() == 0 || options.mip_levels() > full {
+            return Err(Error::TextureSize {
+                width,
+                height,
+                reason: format!(
+                    "{} mip levels asked for; a {width}x{height} texture has 1 to {full}",
+                    options.mip_levels()
+                ),
+            });
+        }
+        if options.layers() == 0 {
+            return Err(Error::TextureSize {
+                width,
+                height,
+                reason: "a texture needs at least one array layer".to_owned(),
+            });
+        }
+        let layer_limit = self.limits.max_texture_array_layers;
+        if options.layers() > layer_limit {
+            return Err(Error::DeviceLimit {
+                kernel: format!("create_texture_2d {width}x{height}"),
+                limit: "max_texture_array_layers",
+                requested: u64::from(options.layers()),
+                maximum: u64::from(layer_limit),
+            });
+        }
         let format = mapped_format("create_texture_2d", F::FORMAT)?;
         let allowed = allowed_uses(format, self.device.features());
-        if !allowed.contains(uses) {
+        if !allowed.contains(options.uses()) {
             return Err(Error::TextureUse {
                 parameter: "create_texture_2d".to_owned(),
-                required: uses,
+                required: options.uses(),
                 actual: allowed,
             });
         }
         Ok(format)
     }
 
-    /// One fresh wgpu texture of `format` with its default view: one level, one layer, one sample, zero-filled by
-    /// wgpu. On native it is created inside an out-of-memory scope.
-    pub(super) fn new_wgpu_texture(
-        &self,
-        width: u32,
-        height: u32,
-        format: wgpu::TextureFormat,
-        uses: TextureUse,
-    ) -> Result<(wgpu::Texture, wgpu::TextureView), Error> {
+    /// One fresh wgpu texture of `key`'s format, size, mip levels, layers and usage, with its default view and, when it
+    /// has more than one level or layer, the empty cache of its sub-views: one sample, zero-filled by wgpu on every level
+    /// and layer. On native it is created inside an out-of-memory scope.
+    #[allow(
+        clippy::arc_with_non_send_sync,
+        reason = "one definition for native and wasm32, where wgpu's types are not `Send`"
+    )]
+    pub(super) fn new_wgpu_texture(&self, key: &TextureKey) -> Result<Allocation, Error> {
         let label = "GUST texture";
-        #[cfg(not(target_arch = "wasm32"))]
-        let bytes = u64::from(width)
-            * u64::from(height)
-            * u64::from(format.block_copy_size(None).unwrap_or(0));
         #[cfg(not(target_arch = "wasm32"))]
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let raw = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
+                width: key.width,
+                height: key.height,
+                depth_or_array_layers: key.layers,
             },
-            mip_level_count: 1,
+            mip_level_count: key.mip_levels,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu_usages(uses),
+            format: key.format,
+            usage: wgpu::TextureUsages::from_bits_retain(key.usage),
             view_formats: &[],
         });
         #[cfg(not(target_arch = "wasm32"))]
-        self.finish_scope(label, bytes, scope.pop())?;
+        self.finish_scope(label, key.bytes(), scope.pop())?;
         let view = raw.create_view(&wgpu::TextureViewDescriptor::default());
-        Ok((raw, view))
+        let subs = (key.mip_levels > 1 || key.layers > 1)
+            .then(|| Arc::new(SubViews::new(key.mip_levels, key.layers)));
+        Ok((raw, view, subs))
     }
 
     /// Fail with [`Error::ForeignPersistentBuffer`] unless `texture` belongs to this device.
@@ -129,7 +195,8 @@ impl HeadlessDevice {
 
     /// Replace the whole contents of `texture` with `texels`, row-major: texel `(x, y)` is
     /// `texels[y * width + x]`, so `texels` holds exactly `width * height` of them
-    /// ([`Error::TextureSize`] otherwise).
+    /// ([`Error::TextureSize`] otherwise). A texture with more than one mip level or layer is written one
+    /// sub-resource at a time ([`write_subtexture`](Self::write_subtexture)): [`Error::TextureSubresource`] here.
     ///
     /// The write is a `Queue::write_texture`: ordered after every earlier submission and before the next one, so a
     /// kernel submitted afterwards reads what was written.
@@ -140,30 +207,75 @@ impl HeadlessDevice {
     ) -> Result<(), Error> {
         self.validate_texture_device(texture)?;
         texture.require_copy_usage(wgpu::TextureUsages::COPY_DST, "COPY_DST", "write_texture")?;
-        let expected = u64::from(texture.width) * u64::from(texture.height);
+        Self::require_whole_texture(texture, "write_texture")?;
+        self.write_texels::<F>(
+            &texture.raw,
+            (0, 0),
+            (texture.width, texture.height),
+            texels,
+        )
+    }
+
+    /// Replace the whole contents of one mip level of one layer with `texels`, row-major over the level's own width
+    /// and height ([`GpuSubTexture2d::width`] and `height`): [`Error::TextureSize`] unless there are exactly that many.
+    /// The same `Queue::write_texture` as [`write_texture`](Self::write_texture): ordered after every earlier submission
+    /// and before the next one, and it makes no submission of GUST's own. [`Error::ForeignPersistentBuffer`] for a
+    /// texture of another device. Provisional (D344).
+    pub fn write_subtexture<F: TextureFormat>(
+        &self,
+        sub: &GpuSubTexture2d<'_, F>,
+        texels: &[F::Texel],
+    ) -> Result<(), Error> {
+        self.validate_texture_device(sub.parent())?;
+        sub.parent().require_copy_usage(
+            wgpu::TextureUsages::COPY_DST,
+            "COPY_DST",
+            "write_subtexture",
+        )?;
+        self.write_texels::<F>(
+            sub.as_wgpu_texture(),
+            (sub.level(), sub.layer()),
+            (sub.width(), sub.height()),
+            texels,
+        )
+    }
+
+    /// The host write of `texels` into (`level`, `layer`) of `raw`, whose size there is `width` by `height`.
+    fn write_texels<F: TextureFormat>(
+        &self,
+        raw: &wgpu::Texture,
+        (level, layer): (u32, u32),
+        (width, height): (u32, u32),
+        texels: &[F::Texel],
+    ) -> Result<(), Error> {
+        let expected = u64::from(width) * u64::from(height);
         if texels.len() as u64 != expected {
             return Err(Error::TextureSize {
-                width: texture.width,
-                height: texture.height,
+                width,
+                height,
                 reason: format!("expected {expected} texels, got {}", texels.len()),
             });
         }
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &texture.raw,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
+                texture: raw,
+                mip_level: level,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer,
+                },
                 aspect: wgpu::TextureAspect::All,
             },
             &F::encode(texels),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(texture.width * F::BYTES),
-                rows_per_image: Some(texture.height),
+                bytes_per_row: Some(width * F::BYTES),
+                rows_per_image: Some(height),
             },
             wgpu::Extent3d {
-                width: texture.width,
-                height: texture.height,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
@@ -191,6 +303,30 @@ impl HeadlessDevice {
         let readback = self.start_texture_readback(texture)?;
         readback.wait(&self.device)?;
         crate::block_on_mapping(readback.finish(&self.device))
+    }
+
+    /// [`read_texture`](Self::read_texture) of one mip level of one layer: its texels row-major over the level's own
+    /// width and height. The errors are those of `read_texture` (the `max_buffer_size` one counts the level's own
+    /// padded size). Blocks the calling thread (native only). Provisional (D344).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_subtexture<F: TextureFormat>(
+        &self,
+        sub: &GpuSubTexture2d<'_, F>,
+    ) -> Result<Vec<F::Texel>, Error> {
+        let readback = self.start_subtexture_readback(sub)?;
+        readback.wait(&self.device)?;
+        crate::block_on_mapping(readback.finish(&self.device))
+    }
+
+    /// [`read_subtexture`](Self::read_subtexture) without blocking the caller (the behaviour of
+    /// [`read_texture_async`](Self::read_texture_async)). Provisional (D344).
+    pub async fn read_subtexture_async<F: TextureFormat>(
+        &self,
+        sub: &GpuSubTexture2d<'_, F>,
+    ) -> Result<Vec<F::Texel>, Error> {
+        self.start_subtexture_readback(sub)?
+            .finish(&self.device)
+            .await
     }
 
     #[cfg_attr(
@@ -225,9 +361,39 @@ impl HeadlessDevice {
     ) -> Result<TextureReadback<F>, Error> {
         self.validate_texture_device(texture)?;
         texture.require_copy_usage(wgpu::TextureUsages::COPY_SRC, "COPY_SRC", "read_texture")?;
-        let row_bytes = texture.width * F::BYTES;
+        Self::require_whole_texture(texture, "read_texture")?;
+        self.start_readback::<F>(&texture.raw, (0, 0), (texture.width, texture.height))
+    }
+
+    /// The readback of one level of one layer (see [`read_subtexture`](Self::read_subtexture)).
+    fn start_subtexture_readback<F: TextureFormat>(
+        &self,
+        sub: &GpuSubTexture2d<'_, F>,
+    ) -> Result<TextureReadback<F>, Error> {
+        self.validate_texture_device(sub.parent())?;
+        sub.parent().require_copy_usage(
+            wgpu::TextureUsages::COPY_SRC,
+            "COPY_SRC",
+            "read_subtexture",
+        )?;
+        self.start_readback::<F>(
+            sub.as_wgpu_texture(),
+            (sub.level(), sub.layer()),
+            (sub.width(), sub.height()),
+        )
+    }
+
+    /// Copy (`level`, `layer`) of `raw`, `width` by `height` there, into a mappable staging buffer, submit the copy and
+    /// request the mapping.
+    fn start_readback<F: TextureFormat>(
+        &self,
+        raw: &wgpu::Texture,
+        (level, layer): (u32, u32),
+        (width, height): (u32, u32),
+    ) -> Result<TextureReadback<F>, Error> {
+        let row_bytes = width * F::BYTES;
         let padded_row = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let size = u64::from(padded_row) * u64::from(texture.height);
+        let size = u64::from(padded_row) * u64::from(height);
         let label = "GUST texture readback";
         let readback = self.allocate(
             label,
@@ -241,9 +407,13 @@ impl HeadlessDevice {
             });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &texture.raw,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
+                texture: raw,
+                mip_level: level,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer,
+                },
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
@@ -251,12 +421,12 @@ impl HeadlessDevice {
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_row),
-                    rows_per_image: Some(texture.height),
+                    rows_per_image: Some(height),
                 },
             },
             wgpu::Extent3d {
-                width: texture.width,
-                height: texture.height,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
@@ -269,7 +439,7 @@ impl HeadlessDevice {
         });
         Ok(TextureReadback {
             mapping: PendingMapping { readback, mapped },
-            height: texture.height as usize,
+            height: height as usize,
             row_bytes: row_bytes as usize,
             padded_row: padded_row as usize,
             format: PhantomData,
@@ -280,7 +450,11 @@ impl HeadlessDevice {
     ///
     /// A [`Filter::Linear`] sampler is created on any device and bound only on one that enabled
     /// `float32-filterable` ([`float32_filterable`](Self::float32_filterable)); binding it elsewhere is
-    /// [`Error::TextureFilter`] at submit. A [`Filter::Nearest`] sampler binds on every device.
+    /// [`Error::TextureFilter`] at submit. A [`Filter::Nearest`] sampler binds on every device. The same holds for the
+    /// mip filter ([`SamplerOptions::mip_filter`]): a linear one binds only on a device with `float32-filterable`,
+    /// because the non-filtering layout asks wgpu for a sampler that filters nowhere. A kernel never reads it (its
+    /// `sample` reads level 0 of the level it is bound to); it is for a pass of your own through
+    /// [`GpuSampler::as_wgpu_sampler`].
     pub fn create_sampler(&self, options: SamplerOptions) -> Result<GpuSampler, Error> {
         // `Filter` and `Address` are `#[non_exhaustive]`: a later variant this backend has no mapping for is refused.
         let unknown = || Error::SamplerOptions {
@@ -297,6 +471,11 @@ impl HeadlessDevice {
             Address::Repeat => wgpu::AddressMode::Repeat,
             _ => return Err(unknown()),
         };
+        let mip_filter = match options.mip_filter {
+            Filter::Nearest => wgpu::MipmapFilterMode::Nearest,
+            Filter::Linear => wgpu::MipmapFilterMode::Linear,
+            _ => return Err(unknown()),
+        };
         let raw = self.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("GUST sampler"),
             address_mode_u: address,
@@ -304,7 +483,7 @@ impl HeadlessDevice {
             address_mode_w: address,
             mag_filter: filter,
             min_filter: filter,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            mipmap_filter: mip_filter,
             ..Default::default()
         });
         Ok(GpuSampler {

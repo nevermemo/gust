@@ -13,7 +13,7 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use gust::texture::{TextureFormat, TextureUse};
+use gust::texture::{TextureFormat, TextureOptions};
 
 use super::{GpuTexture2d, wgpu_usages};
 use crate::pool::TextureKey;
@@ -39,29 +39,40 @@ impl HeadlessDevice {
         &self,
         width: u32,
         height: u32,
-        uses: TextureUse,
+        options: TextureOptions,
         start: Start,
     ) -> Result<GpuTexture2d<F>, Error> {
-        let format = self.check_texture_request::<F>(width, height, uses)?;
-        let key = TextureKey::plane(format, width, height, wgpu_usages(uses));
+        let format = self.check_texture_request::<F>(width, height, &options)?;
+        let key = TextureKey::new(
+            format,
+            width,
+            height,
+            options.mip_levels(),
+            options.layers(),
+            wgpu_usages(options.uses()),
+        );
         let recycled = match start {
             Start::Uncleared => self.textures.take_idle(&key),
             Start::Zeroed => None,
         };
-        let (raw, view) = match recycled {
+        let allocation = match recycled {
             Some(found) => found,
-            None => self.new_wgpu_texture(width, height, format, uses)?,
+            None => self.new_wgpu_texture(&key)?,
         };
         let lease = self
             .textures
-            .lease(key, raw.clone(), view.clone(), start == Start::Zeroed);
+            .lease(key, allocation.clone(), start == Start::Zeroed);
+        let (raw, view, subs) = allocation;
         Ok(GpuTexture2d {
             raw,
             view,
             width,
             height,
-            uses,
+            mip_levels: options.mip_levels(),
+            layers: options.layers(),
+            uses: options.uses(),
             device_id: self.id,
+            subs,
             lease: Some(Arc::new(lease)),
             format: PhantomData,
         })

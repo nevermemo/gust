@@ -42,7 +42,8 @@ use core::marker::PhantomData;
 
 use super::{CpuBinding, CpuData, CpuDevice, Error, require_kind};
 use crate::texture::{
-    Address, Filter, Filterable, Sampler, SamplerOptions, TextureFormat, TextureUse,
+    Address, Filter, Filterable, Sampler, SamplerOptions, TextureFormat, TextureOptions,
+    TextureUse, full_mip_levels,
 };
 use crate::{Access, BindingKind, GpuPod, LengthRule, Resource, SamplerArg, SamplerDevice, kind};
 
@@ -339,6 +340,86 @@ impl<F: TextureFormat> Resource for CpuTexture2d<F> {
     }
 }
 
+/// The most array layers [`CpuDevice::texture_2d_set`] accepts: WebGPU's default `maxTextureArrayLayers`. A GPU device
+/// accepts its own limit (never lower than this one), so a set the twin refuses for its layers is a set a default GPU
+/// device refuses too; the twin does not model a device that offers more (D39).
+const MAX_SET_LAYERS: u32 = 256;
+
+/// The textures of one 2-D texture with mip levels and array layers, on the twin: one plain [`CpuTexture2d`] per
+/// (level, layer), each with its own size. Made by [`CpuDevice::texture_2d_set`]. The GPU texture binds one level and
+/// layer at a time and so does the twin: [`sub`](Self::sub), [`level`](Self::level) and [`layer`](Self::layer) return the
+/// cell to pass where a kernel declares a texture parameter. The set is not a [`Resource`] itself, which is the twin of
+/// the GPU's refusal to bind a whole chain. Provisional (D344).
+pub struct CpuTexture2dSet<F: TextureFormat> {
+    width: u32,
+    height: u32,
+    levels: u32,
+    layers: u32,
+    uses: TextureUse,
+    /// Layer-major: the cell of (`level`, `layer`) is `cells[layer * levels + level]`.
+    cells: Vec<CpuTexture2d<F>>,
+}
+
+impl<F: TextureFormat> CpuTexture2dSet<F> {
+    /// The width of level 0 in texels.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// The height of level 0 in texels.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// The number of mip levels.
+    pub fn mip_levels(&self) -> u32 {
+        self.levels
+    }
+
+    /// The number of array layers.
+    pub fn layers(&self) -> u32 {
+        self.layers
+    }
+
+    /// The uses of every cell.
+    pub fn uses(&self) -> TextureUse {
+        self.uses
+    }
+
+    /// The texture of `level` and `layer`, or `None` when either is out of range (the GPU's
+    /// `Error::TextureSubresource`). Its width and height are the level's own.
+    pub fn sub(&self, level: u32, layer: u32) -> Option<&CpuTexture2d<F>> {
+        if level >= self.levels || layer >= self.layers {
+            return None;
+        }
+        self.cells
+            .get(layer as usize * self.levels as usize + level as usize)
+    }
+
+    /// `sub(level, 0)`.
+    pub fn level(&self, level: u32) -> Option<&CpuTexture2d<F>> {
+        self.sub(level, 0)
+    }
+
+    /// `sub(0, layer)`.
+    pub fn layer(&self, layer: u32) -> Option<&CpuTexture2d<F>> {
+        self.sub(0, layer)
+    }
+}
+
+impl<F: TextureFormat> fmt::Debug for CpuTexture2dSet<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CpuTexture2dSet")
+            .field("format", &F::FORMAT)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("mip_levels", &self.levels)
+            .field("layers", &self.layers)
+            .field("uses", &self.uses)
+            .finish_non_exhaustive()
+    }
+}
+
 impl CpuDevice {
     /// A texture of this device, `width` by `height` texels of format `F`, every texel `F::Texel::default()` (zero),
     /// created for `uses`. [`Error::TextureSize`] when a side is zero or the texel count exceeds `u32::MAX`, and
@@ -427,6 +508,120 @@ impl CpuDevice {
         let count = width as usize * height as usize;
         texture.write(&vec![poison; count])?;
         Ok(texture)
+    }
+
+    /// A set of textures for a texture with mip levels and array layers: the twin of a `gust_wgpu` texture created with
+    /// [`TextureOptions::with_mip_levels`] and [`TextureOptions::with_layers`]. The set holds one plain
+    /// [`CpuTexture2d`] per (level, layer), each with its own size (`max(1, width >> level)` by `max(1, height >> level)`,
+    /// as on the GPU), the options' uses and this device's identity, every texel zero. A level is therefore a
+    /// [`Resource`] with no new binding type, and the aliasing rule applies to it as to any texture: two parameters
+    /// naming the same cell with a write between them are [`Error::Aliased`], two different levels or layers are not.
+    ///
+    /// The mip levels must be `1` to [`full_mip_levels`](crate::texture::full_mip_levels) of the size and the layers
+    /// `1` to 256 (WebGPU's default limit; the GPU uses the device's own). **A count outside that range is
+    /// [`Error::TextureSize`]** (the twin has no variant of its own for it yet; the error names the request's width and
+    /// height), as are the size errors of [`texture_2d`](Self::texture_2d), which this call also returns.
+    ///
+    /// The twin has no filtering across levels, no mip generation and no trilinear read: that is the caller's own pass on
+    /// the GPU, and no twin result stands for it.
+    ///
+    /// ```
+    /// use gust::TextureUse;
+    /// use gust::cpu::CpuDevice;
+    /// use gust::texture::{R32Uint, TextureOptions};
+    ///
+    /// let device = CpuDevice::new();
+    /// let options = TextureOptions::new()
+    ///     .with_uses(TextureUse::SAMPLED | TextureUse::STORAGE)
+    ///     .with_mip_levels(3)
+    ///     .with_layers(2);
+    /// let set = device.texture_2d_set::<R32Uint>(16, 8, options)?;
+    /// assert_eq!((set.mip_levels(), set.layers()), (3, 2));
+    /// // Level 2 of layer 1 is its own 4 by 2 texture.
+    /// let cell = set.sub(2, 1).unwrap();
+    /// assert_eq!((cell.width(), cell.height()), (4, 2));
+    /// assert!(set.sub(3, 0).is_none());
+    /// # Ok::<(), gust::cpu::Error>(())
+    /// ```
+    pub fn texture_2d_set<F: TextureFormat>(
+        &self,
+        width: u32,
+        height: u32,
+        options: impl Into<TextureOptions>,
+    ) -> Result<CpuTexture2dSet<F>, Error> {
+        self.texture_set_with::<F>(width, height, options.into(), None)
+    }
+
+    /// The twin of an uncleared GPU texture with levels and layers: its contents are unspecified until written, the twin
+    /// holds zeros (see [`texture_2d_uncleared`](Self::texture_2d_uncleared)). The errors are those of
+    /// [`texture_2d_set`](Self::texture_2d_set); every level and layer is covered.
+    pub fn texture_2d_set_uncleared<F: TextureFormat>(
+        &self,
+        width: u32,
+        height: u32,
+        options: impl Into<TextureOptions>,
+    ) -> Result<CpuTexture2dSet<F>, Error> {
+        self.texture_set_with::<F>(width, height, options.into(), None)
+    }
+
+    /// A twin-only set whose every texel of every level and layer is `poison` (see
+    /// [`texture_2d_poisoned`](Self::texture_2d_poisoned)). The errors are those of
+    /// [`texture_2d_set`](Self::texture_2d_set).
+    pub fn texture_2d_set_poisoned<F: TextureFormat>(
+        &self,
+        width: u32,
+        height: u32,
+        options: impl Into<TextureOptions>,
+        poison: F::Texel,
+    ) -> Result<CpuTexture2dSet<F>, Error> {
+        self.texture_set_with::<F>(width, height, options.into(), Some(poison))
+    }
+
+    fn texture_set_with<F: TextureFormat>(
+        &self,
+        width: u32,
+        height: u32,
+        options: TextureOptions,
+        poison: Option<F::Texel>,
+    ) -> Result<CpuTexture2dSet<F>, Error> {
+        let levels = options.mip_levels();
+        let layers = options.layers();
+        // Level 0 first: its size errors are `texture_2d`'s own.
+        let first = self.texture_2d::<F>(width, height, options.uses())?;
+        if levels == 0
+            || levels > full_mip_levels(width, height)
+            || layers == 0
+            || layers > MAX_SET_LAYERS
+        {
+            return Err(Error::TextureSize { width, height });
+        }
+        let mut cells = Vec::with_capacity(levels as usize * layers as usize);
+        let mut first = Some(first);
+        for _layer in 0..layers {
+            for level in 0..levels {
+                let cell = match first.take() {
+                    Some(cell) => cell,
+                    None => self.texture_2d::<F>(
+                        (width >> level).max(1),
+                        (height >> level).max(1),
+                        options.uses(),
+                    )?,
+                };
+                if let Some(poison) = poison {
+                    let count = cell.width() as usize * cell.height() as usize;
+                    cell.write(&vec![poison; count])?;
+                }
+                cells.push(cell);
+            }
+        }
+        Ok(CpuTexture2dSet {
+            width,
+            height,
+            levels,
+            layers,
+            uses: options.uses(),
+            cells,
+        })
     }
 
     /// [`CpuTexture2d::write`], spelled as the device call `gust-compute-wgpu` has. [`Error::WrongDevice`] (naming

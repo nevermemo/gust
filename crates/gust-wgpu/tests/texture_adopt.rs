@@ -13,13 +13,13 @@
 //!   caller submission (`gust_submissions()` unchanged).
 //! - Each refusal of the adoption names its check; the refusals come before any submission.
 //! - A texture without `COPY_SRC` adopts, runs in a kernel, and its readback is `Error::TextureCopyUsage` (likewise
-//!   `COPY_DST` and `write_texture`).
+//!   `COPY_DST` and `write_texture`; the same for `write_subtexture` and `read_subtexture` of its `level(0)`).
 //! - Dropping an adopted texture leaves the texture pool and the caller's texture alone.
 //! - A texture of another device on the same adapter: what actually happens (see the test).
 
 mod common;
 
-use common::device;
+use common::{device, drive};
 
 use gust::{
     Access, Extent, LengthRule, Resource, TextureUse,
@@ -656,6 +656,33 @@ fn a_texture_without_copy_usages_adopts_runs_and_refuses_the_host_copies() {
             assert_eq!((operation, missing), ("write_texture", "COPY_DST"));
         }
         other => panic!("expected TextureCopyUsage for the write, got {other:?}"),
+    }
+    // The sub-resource copies of its only level check the usages the same way.
+    assert_eq!((texture.mip_levels(), texture.layers()), (1, 1));
+    assert!(texture.level(1).is_err() && texture.layer(1).is_err());
+    let level = texture.level(0).unwrap();
+    assert!(
+        level.as_wgpu_view() == texture.as_wgpu_view(),
+        "level(0) is the adopted texture"
+    );
+    for result in [
+        device.read_subtexture(&level).map(|_| ()),
+        drive(device.read_subtexture_async(&level)).map(|_| ()),
+    ] {
+        match result {
+            Err(Error::TextureCopyUsage { operation, missing }) => {
+                assert_eq!((operation, missing), ("read_subtexture", "COPY_SRC"));
+            }
+            other => {
+                panic!("expected TextureCopyUsage for the sub-resource readback, got {other:?}")
+            }
+        }
+    }
+    match device.write_subtexture(&level, &texels) {
+        Err(Error::TextureCopyUsage { operation, missing }) => {
+            assert_eq!((operation, missing), ("write_subtexture", "COPY_DST"));
+        }
+        other => panic!("expected TextureCopyUsage for the sub-resource write, got {other:?}"),
     }
     assert_eq!(
         device.gust_submissions(),

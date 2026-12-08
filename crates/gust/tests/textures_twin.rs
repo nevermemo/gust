@@ -9,6 +9,9 @@
 //! Every dispatch is larger than the texture it writes (the fixture's kernels guard against the texture's size), which
 //! is what a dispatch of whole workgroups over a texture of any size does.
 
+// The sub-resource tests below walk several host arrays by one index, as the kernels do.
+#![allow(clippy::needless_range_loop)]
+
 include!("../../../tests/fixtures/textures.rs");
 
 use gust::Extent;
@@ -279,4 +282,688 @@ fn swapping_the_samplers_swaps_the_filters() {
     let texels = gathered.read();
     let texels: Vec<[f32; 4]> = texels.iter().map(|t| [t.x, t.y, t.z, t.w]).collect();
     assert_eq!(texels, [[12.5, 0.0, 3.0, 3.0], [35.5, 16.0, 7.0, -3.0]]);
+}
+
+// ---- mip levels and array layers (slice m15.texsub, M15 item 2, row T4) ----
+//
+// The twin of `gust-wgpu`'s `tests/texture_sub.rs`: a `CpuTexture2dSet` is one plain `CpuTexture2d` per (level, layer),
+// each with the level's own size, and a kernel is given one cell at a time, as the GPU binds one sub-resource at a
+// time. The same kernels as the GPU file (texture-only: the twin has no buffers in these) and the same host loops, so
+// the twin is a second, independent run of every GPU case and never evidence of the GPU.
+
+#[gust::gpu_module]
+mod subk {
+    /// A 2x2 box sum of one `u32` level into the next, the second column and row clamped to the last one.
+    #[kernel(workgroup_size(8, 8, 1))]
+    pub fn box_u(id: SV_DispatchThreadID, src: Texture2D<u32>, mut dst: WriteTexture2D<R32Uint>) {
+        if id.x < dst.width() && id.y < dst.height() {
+            let w = src.width();
+            let h = src.height();
+            let x0 = id.x * 2u32;
+            let y0 = id.y * 2u32;
+            let x1: u32 = if x0 + 1u32 < w { x0 + 1u32 } else { w - 1u32 };
+            let y1: u32 = if y0 + 1u32 < h { y0 + 1u32 } else { h - 1u32 };
+            dst.store(
+                id.x,
+                id.y,
+                src.load(x0, y0) + src.load(x1, y0) + src.load(x0, y1) + src.load(x1, y1),
+            );
+        }
+    }
+
+    /// Form (a): level `k` read-write, level `k + 1` write-only; each invocation owns the texel `(2x, 2y)` of `a`.
+    #[kernel(workgroup_size(8, 8, 1))]
+    pub fn rw_then_w(
+        id: SV_DispatchThreadID,
+        mut a: StorageTexture2D<R32Float>,
+        mut b: WriteTexture2D<R32Float>,
+    ) {
+        if id.x < b.width() && id.y < b.height() {
+            let old = a.load(id.x * 2u32, id.y * 2u32);
+            b.store(id.x, id.y, old * 2.0f32);
+            a.store(id.x * 2u32, id.y * 2u32, old + 1.0f32);
+        }
+    }
+
+    /// Form (b): level `k` sampled, level `k + 1` read-write.
+    #[kernel(workgroup_size(8, 8, 1))]
+    pub fn s_then_rw(
+        id: SV_DispatchThreadID,
+        src: Texture2D<f32>,
+        mut dst: StorageTexture2D<R32Float>,
+    ) {
+        if id.x < dst.width() && id.y < dst.height() {
+            let old = dst.load(id.x, id.y);
+            dst.store(
+                id.x,
+                id.y,
+                old + src.load(id.x * 2u32, id.y * 2u32)
+                    + src.load(id.x * 2u32 + 1u32, id.y * 2u32 + 1u32),
+            );
+        }
+    }
+
+    /// Form (c): level `k` read-write, level `k + 1` sampled (sample down).
+    #[kernel(workgroup_size(8, 8, 1))]
+    pub fn rw_then_s(
+        id: SV_DispatchThreadID,
+        mut a: StorageTexture2D<R32Float>,
+        b: Texture2D<f32>,
+    ) {
+        if id.x < a.width() && id.y < a.height() {
+            let old = a.load(id.x, id.y);
+            a.store(id.x, id.y, old + b.load(id.x / 2u32, id.y / 2u32));
+        }
+    }
+
+    /// Layers: `dst = 3 dst + src + 1`, `src` sampled and `dst` read-write.
+    #[kernel(workgroup_size(8, 8, 1))]
+    pub fn mix_sr(
+        id: SV_DispatchThreadID,
+        src: Texture2D<u32>,
+        mut dst: StorageTexture2D<R32Uint>,
+    ) {
+        if id.x < dst.width() && id.y < dst.height() {
+            let old = dst.load(id.x, id.y);
+            dst.store(id.x, id.y, old * 3u32 + src.load(id.x, id.y) + 1u32);
+        }
+    }
+
+    /// Two read-write textures swap their texels.
+    #[kernel(workgroup_size(8, 8, 1))]
+    pub fn swap_u(
+        id: SV_DispatchThreadID,
+        mut a: StorageTexture2D<R32Uint>,
+        mut b: StorageTexture2D<R32Uint>,
+    ) {
+        if id.x < a.width() && id.y < a.height() {
+            let first = a.load(id.x, id.y);
+            let second = b.load(id.x, id.y);
+            a.store(id.x, id.y, second);
+            b.store(id.x, id.y, first);
+        }
+    }
+
+    /// `out = a + b`: two sampled textures and one write-only.
+    #[kernel(workgroup_size(8, 8, 1))]
+    pub fn sum_u(
+        id: SV_DispatchThreadID,
+        a: Texture2D<u32>,
+        b: Texture2D<u32>,
+        mut out: WriteTexture2D<R32Uint>,
+    ) {
+        if id.x < out.width() && id.y < out.height() {
+            out.store(id.x, id.y, a.load(id.x, id.y) + b.load(id.x, id.y));
+        }
+    }
+
+    /// Test C: what the kernel sees of one level: `loaded` is a `load` of every texel, `sampled` a nearest `sample` at
+    /// every texel centre, and texel (0, 0) of `size` is the width (high half) and height (low half) it read.
+    #[kernel(workgroup_size(8, 8, 1))]
+    pub fn probe(
+        id: SV_DispatchThreadID,
+        src: Texture2D<f32>,
+        filter: Sampler,
+        mut loaded: WriteTexture2D<R32Float>,
+        mut sampled: WriteTexture2D<R32Float>,
+        mut size: WriteTexture2D<R32Uint>,
+    ) {
+        let w = src.width();
+        let h = src.height();
+        if id.x < w && id.y < h {
+            loaded.store(id.x, id.y, src.load(id.x, id.y));
+            sampled.store(
+                id.x,
+                id.y,
+                src.sample(
+                    filter,
+                    (id.x as f32 + 0.5f32) / w as f32,
+                    (id.y as f32 + 0.5f32) / h as f32,
+                ),
+            );
+            if id.x == 0u32 && id.y == 0u32 {
+                size.store(0u32, 0u32, w * 65536u32 + h);
+            }
+        }
+    }
+
+    /// Test I: the average of four texels, stored as `Rgba16Float`.
+    #[kernel(workgroup_size(8, 8, 1))]
+    pub fn box_avg(
+        id: SV_DispatchThreadID,
+        src: Texture2D<Vec4>,
+        mut dst: WriteTexture2D<Rgba16Float>,
+    ) {
+        if id.x < dst.width() && id.y < dst.height() {
+            let a = src.load(id.x * 2u32, id.y * 2u32);
+            let b = src.load(id.x * 2u32 + 1u32, id.y * 2u32);
+            let c = src.load(id.x * 2u32, id.y * 2u32 + 1u32);
+            let d = src.load(id.x * 2u32 + 1u32, id.y * 2u32 + 1u32);
+            dst.store(
+                id.x,
+                id.y,
+                Vec4::new(
+                    (a.x + b.x + c.x + d.x) * 0.25f32,
+                    (a.y + b.y + c.y + d.y) * 0.25f32,
+                    (a.z + b.z + c.z + d.z) * 0.25f32,
+                    (a.w + b.w + c.w + d.w) * 0.25f32,
+                ),
+            );
+        }
+    }
+
+    /// Test L: a bilinear `sample` of every texel position of a half-size output.
+    #[kernel(workgroup_size(8, 8, 1))]
+    pub fn blend(
+        id: SV_DispatchThreadID,
+        src: Texture2D<f32>,
+        filter: Sampler,
+        mut out: WriteTexture2D<R32Float>,
+    ) {
+        if id.x < out.width() && id.y < out.height() {
+            out.store(
+                id.x,
+                id.y,
+                src.sample(
+                    filter,
+                    (id.x as f32 + 0.25f32) / out.width() as f32,
+                    (id.y as f32 + 0.75f32) / out.height() as f32,
+                ),
+            );
+        }
+    }
+
+    /// Test N: a `pixel` kernel reads a level: `out[i]` is the texel `(i % w, i / w)`.
+    #[kernel(shape = pixel)]
+    pub fn pixel_copy(
+        id: SV_DispatchThreadID,
+        src: Texture2D<u32>,
+        mut out: RWStructuredBuffer<u32>,
+    ) {
+        let i = id.x;
+        let w = src.width();
+        out[i] = src.load(i % w, i / w);
+    }
+}
+
+mod sub_host {
+    use gust::texture::{TextureOptions, TextureUse};
+
+    pub const SAMPLED_STORAGE: TextureUse = TextureUse::SAMPLED.union(TextureUse::STORAGE);
+
+    pub fn options(levels: u32, layers: u32) -> TextureOptions {
+        TextureOptions::new()
+            .with_uses(SAMPLED_STORAGE)
+            .with_mip_levels(levels)
+            .with_layers(layers)
+    }
+
+    pub fn level_size(width: u32, height: u32, level: u32) -> (u32, u32) {
+        ((width >> level).max(1), (height >> level).max(1))
+    }
+
+    pub fn seed_u(level: u32, layer: u32, x: u32, y: u32) -> u32 {
+        x * 7 + y * 131 + level * 10_007 + layer * 100_003 + 1
+    }
+
+    pub fn seed_texels_u(level: u32, layer: u32, width: u32, height: u32) -> Vec<u32> {
+        (0..height)
+            .flat_map(|y| (0..width).map(move |x| seed_u(level, layer, x, y)))
+            .collect()
+    }
+
+    pub fn host_box_u(src: &[u32], sw: u32, sh: u32) -> Vec<u32> {
+        let (dw, dh) = level_size(sw, sh, 1);
+        let at = |x: u32, y: u32| src[(y * sw + x) as usize];
+        let mut out = Vec::new();
+        for y in 0..dh {
+            for x in 0..dw {
+                let (x0, y0) = (x * 2, y * 2);
+                let (x1, y1) = ((x0 + 1).min(sw - 1), (y0 + 1).min(sh - 1));
+                out.push(at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1));
+            }
+        }
+        out
+    }
+}
+
+use sub_host::*;
+
+fn set_of<F: gust::texture::TextureFormat>(
+    device: &CpuDevice,
+    width: u32,
+    height: u32,
+    levels: u32,
+    layers: u32,
+) -> gust::cpu::texture::CpuTexture2dSet<F> {
+    device
+        .texture_2d_set::<F>(width, height, options(levels, layers))
+        .unwrap()
+}
+
+/// Twin of test A: 64 by 16 with five levels (64x16, 32x8, 16x4, 8x2, 4x1), four dependent box sums, every word equal
+/// to the host loop. The last step (8x2 to 4x1) clamps the row at the narrow end.
+#[test]
+fn a_five_level_chain_downsamples_on_the_twin_as_the_host_loop_does() {
+    let device = CpuDevice::new();
+    let set = set_of::<R32Uint>(&device, 64, 16, 5, 1);
+    let mut want = vec![seed_texels_u(0, 0, 64, 16)];
+    set.level(0).unwrap().write(&want[0]).unwrap();
+    for level in 1..5u32 {
+        let (sw, sh) = level_size(64, 16, level - 1);
+        let (dw, dh) = level_size(64, 16, level);
+        want.push(host_box_u(&want[level as usize - 1], sw, sh));
+        subk::box_u::dispatch_extent(
+            &device,
+            Extent::new(dw, dh, 1),
+            set.level(level - 1).unwrap(),
+            set.level(level).unwrap(),
+        )
+        .expect("the twin of `box_u` refused the call");
+    }
+    for level in 0..5usize {
+        assert_eq!(
+            set.level(level as u32).unwrap().read(),
+            want[level],
+            "level {level}"
+        );
+    }
+    let sizes: Vec<(u32, u32)> = (0..5)
+        .map(|l| {
+            let cell = set.level(l).unwrap();
+            (cell.width(), cell.height())
+        })
+        .collect();
+    assert_eq!(sizes, [(64, 16), (32, 8), (16, 4), (8, 2), (4, 1)]);
+}
+
+/// Twin of test B: the three access forms over four levels of one `R32Float` chain, against the host loop of the GPU
+/// file (aggregate up by form (a), (b), then sample down by (c), then (a) again).
+#[test]
+fn the_three_access_forms_run_over_the_levels_of_one_twin_chain() {
+    let device = CpuDevice::new();
+    let set = set_of::<R32Float>(&device, 16, 16, 4, 1);
+    let seed = |level: u32, x: u32, y: u32| ((level + 1) * 100 + y * (16 >> level) + x) as f32;
+    let mut model: Vec<Vec<f32>> = (0..4u32)
+        .map(|level| {
+            let side = 16 >> level;
+            (0..side * side)
+                .map(|i| seed(level, i % side, i / side))
+                .collect()
+        })
+        .collect();
+    for (level, texels) in model.iter().enumerate() {
+        set.level(level as u32).unwrap().write(texels).unwrap();
+    }
+    let cell = |level: u32| set.level(level).unwrap();
+    let extent = |side: u32| Extent::new(side, side, 1);
+    // (a) level 0 read-write, level 1 write-only.
+    subk::rw_then_w::dispatch_extent(&device, extent(8), cell(0), cell(1)).unwrap();
+    for y in 0..8usize {
+        for x in 0..8usize {
+            let at = 2 * y * 16 + 2 * x;
+            let old = model[0][at];
+            model[1][y * 8 + x] = old * 2.0;
+            model[0][at] = old + 1.0;
+        }
+    }
+    // (b) level 1 sampled, level 2 read-write.
+    subk::s_then_rw::dispatch_extent(&device, extent(4), cell(1), cell(2)).unwrap();
+    for y in 0..4usize {
+        for x in 0..4usize {
+            let first = model[1][2 * y * 8 + 2 * x];
+            let second = model[1][(2 * y + 1) * 8 + 2 * x + 1];
+            model[2][y * 4 + x] += first + second;
+        }
+    }
+    // (c) level 1 read-write, level 2 sampled.
+    subk::rw_then_s::dispatch_extent(&device, extent(8), cell(1), cell(2)).unwrap();
+    for y in 0..8usize {
+        for x in 0..8usize {
+            let below = model[2][(y / 2) * 4 + x / 2];
+            model[1][y * 8 + x] += below;
+        }
+    }
+    // (a) again, level 2 read-write, level 3 write-only.
+    subk::rw_then_w::dispatch_extent(&device, extent(2), cell(2), cell(3)).unwrap();
+    for y in 0..2usize {
+        for x in 0..2usize {
+            let at = 2 * y * 4 + 2 * x;
+            let old = model[2][at];
+            model[3][y * 2 + x] = old * 2.0;
+            model[2][at] = old + 1.0;
+        }
+    }
+    for (level, want) in model.iter().enumerate() {
+        assert_eq!(&cell(level as u32).read(), want, "level {level}");
+    }
+}
+
+/// Twin of test C: R32Float 16 by 16, levels 16, 8 and 4, each with its own values. The kernel reads the size it sees,
+/// every texel by `load` and every texel centre by nearest `sample`: the level's own, never another's. An address
+/// that is valid on level 0 and outside level 2 is `TextureCoordinate` with level 2's own width and height.
+#[test]
+fn a_twin_kernel_sees_the_size_and_the_values_of_the_level_it_is_given() {
+    use gust::cpu::Error;
+
+    let device = CpuDevice::new();
+    let set = set_of::<R32Float>(&device, 16, 16, 3, 1);
+    let nearest = device.sampler(SamplerOptions::new(Filter::Nearest, Address::ClampToEdge));
+    for level in 0..3u32 {
+        let (w, h) = level_size(16, 16, level);
+        let values: Vec<f32> = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (level * 1000 + y * 10 + x) as f32))
+            .collect();
+        let cell = set.level(level).unwrap();
+        cell.write(&values).unwrap();
+        let loaded = device
+            .texture_2d::<R32Float>(w, h, TextureUse::STORAGE)
+            .unwrap();
+        let sampled = device
+            .texture_2d::<R32Float>(w, h, TextureUse::STORAGE)
+            .unwrap();
+        let size = device
+            .texture_2d::<R32Uint>(1, 1, TextureUse::STORAGE)
+            .unwrap();
+        subk::probe::dispatch_extent(
+            &device,
+            Extent::new(w, h, 1),
+            cell,
+            &nearest,
+            &loaded,
+            &sampled,
+            &size,
+        )
+        .unwrap();
+        assert_eq!(size.read(), [w * 65_536 + h], "level {level}: size");
+        assert_eq!(loaded.read(), values, "level {level}: load");
+        assert_eq!(sampled.read(), values, "level {level}: sample at a centre");
+    }
+    let deep = set.level(2).unwrap();
+    assert!(set.level(0).unwrap().load(8, 0).is_ok());
+    assert!(matches!(
+        deep.load(8, 0),
+        Err(Error::TextureCoordinate {
+            x: 8,
+            y: 0,
+            width: 4,
+            height: 4
+        })
+    ));
+}
+
+/// Twin of test E: a four-layer table (layer 0 sampled with layer 1 read-write, then the reverse), and the same
+/// on a 2 layers by 3 levels set, in which every cell keeps its own data.
+#[test]
+fn twin_layers_bind_one_at_a_time_and_a_layer_by_level_table_keeps_every_cell_apart() {
+    let device = CpuDevice::new();
+    let set = set_of::<R32Uint>(&device, 8, 8, 1, 4);
+    let mut model: Vec<Vec<u32>> = (0..4u32)
+        .map(|layer| (0..64u32).map(|i| (layer + 1) * 1000 + i).collect())
+        .collect();
+    for (layer, texels) in model.iter().enumerate() {
+        set.layer(layer as u32).unwrap().write(texels).unwrap();
+    }
+    let grid = Extent::new(8, 8, 1);
+    subk::mix_sr::dispatch_extent(&device, grid, set.layer(0).unwrap(), set.layer(1).unwrap())
+        .unwrap();
+    subk::mix_sr::dispatch_extent(&device, grid, set.layer(1).unwrap(), set.layer(0).unwrap())
+        .unwrap();
+    for i in 0..64 {
+        model[1][i] = model[1][i] * 3 + model[0][i] + 1;
+        model[0][i] = model[0][i] * 3 + model[1][i] + 1;
+    }
+    for (layer, want) in model.iter().enumerate() {
+        assert_eq!(
+            &set.layer(layer as u32).unwrap().read(),
+            want,
+            "layer {layer}"
+        );
+    }
+
+    let table = set_of::<R32Uint>(&device, 8, 8, 3, 2);
+    let mut cells: Vec<Vec<Vec<u32>>> = Vec::new();
+    for layer in 0..2u32 {
+        let mut by_level = vec![seed_texels_u(0, layer, 8, 8)];
+        for level in 1..3u32 {
+            let (sw, sh) = level_size(8, 8, level - 1);
+            by_level.push(host_box_u(&by_level[level as usize - 1], sw, sh));
+        }
+        table.sub(0, layer).unwrap().write(&by_level[0]).unwrap();
+        for level in 1..3u32 {
+            let cell = table.sub(level, layer).unwrap();
+            cell.write(&vec![9; (cell.width() * cell.height()) as usize])
+                .unwrap();
+        }
+        cells.push(by_level);
+    }
+    for layer in 0..2u32 {
+        for level in 0..2u32 {
+            let (dw, dh) = level_size(8, 8, level + 1);
+            subk::box_u::dispatch_extent(
+                &device,
+                Extent::new(dw, dh, 1),
+                table.sub(level, layer).unwrap(),
+                table.sub(level + 1, layer).unwrap(),
+            )
+            .unwrap();
+        }
+    }
+    for layer in 0..2u32 {
+        for level in 0..3u32 {
+            assert_eq!(
+                table.sub(level, layer).unwrap().read(),
+                cells[layer as usize][level as usize],
+                "cell (level {level}, layer {layer})"
+            );
+        }
+    }
+}
+
+/// Twin of test F, the aliasing table: the same cell twice with a write is `Error::Aliased` naming both parameters in
+/// order; sampled twice, two levels, two layers and a cell of another set are accepted. (The GPU row "a plain
+/// texture and its own `level(0)`" has no twin: a plain `CpuTexture2d` has no `level`, and a set is not a resource.)
+#[test]
+fn the_twin_refuses_one_cell_bound_twice_with_a_write_and_accepts_the_other_pairs() {
+    use gust::cpu::Error;
+
+    let device = CpuDevice::new();
+    let set = set_of::<R32Uint>(&device, 8, 8, 3, 2);
+    let other = set_of::<R32Uint>(&device, 8, 8, 3, 2);
+    let grid = Extent::new(8, 8, 1);
+    let small = Extent::new(4, 4, 1);
+    let cell = set.sub(0, 0).unwrap();
+    match subk::swap_u::dispatch_extent(&device, grid, cell, cell) {
+        Err(Error::Aliased { first, second, .. }) => assert_eq!((first, second), ("a", "b")),
+        other => panic!("expected Aliased, got {other:?}"),
+    }
+    let level_one = set.sub(1, 0).unwrap();
+    match subk::box_u::dispatch_extent(&device, small, level_one, level_one) {
+        Err(Error::Aliased { first, second, .. }) => assert_eq!((first, second), ("src", "dst")),
+        other => panic!("expected Aliased, got {other:?}"),
+    }
+    let out = device
+        .texture_2d::<R32Uint>(4, 4, TextureUse::STORAGE)
+        .unwrap();
+    subk::sum_u::dispatch_extent(&device, small, level_one, level_one, &out)
+        .expect("one cell sampled twice");
+    // The destinations are the 2 by 2 level 2, so the kernel's reads of the 4 by 4 source stay inside it.
+    let tiny = Extent::new(2, 2, 1);
+    subk::box_u::dispatch_extent(&device, tiny, level_one, set.sub(2, 0).unwrap())
+        .expect("two levels of one texture");
+    subk::box_u::dispatch_extent(&device, tiny, level_one, set.sub(2, 1).unwrap())
+        .expect("two layers of one texture");
+    subk::box_u::dispatch_extent(&device, tiny, level_one, other.sub(2, 0).unwrap())
+        .expect("a cell of another texture");
+}
+
+/// Twin of test G: the twin has no whole-chain binding (a set is not a resource), a `level` or `layer` out of range is
+/// `None`, and the creation refusals are `TextureSize`: zero levels, more levels than the size has, zero layers, more
+/// than 256 layers.
+#[test]
+fn the_twin_set_refuses_what_the_gpu_refuses_at_creation_and_returns_none_out_of_range() {
+    use gust::cpu::Error;
+
+    let device = CpuDevice::new();
+    let set = set_of::<R32Uint>(&device, 8, 8, 3, 2);
+    assert!(set.level(3).is_none() && set.layer(2).is_none() && set.sub(0, 2).is_none());
+    assert_eq!(
+        (set.mip_levels(), set.layers(), set.width(), set.height()),
+        (3, 2, 8, 8)
+    );
+    for (levels, layers) in [(0, 1), (6, 1), (1, 0), (1, 257)] {
+        let result = device.texture_2d_set::<R32Uint>(16, 16, options(levels, layers));
+        assert!(
+            matches!(result, Err(Error::TextureSize { .. })),
+            "{levels} levels and {layers} layers"
+        );
+    }
+    assert!(
+        device
+            .texture_2d_set::<R32Uint>(16, 16, options(5, 256))
+            .is_ok()
+    );
+}
+
+/// Twin of test H: every cell is written and read back on its own, a 130 by 4 chain with a level 65 wide and a 3 by 8
+/// array of 2 layers with a level one texel wide, and a wrong count is `TextureLength`.
+#[test]
+fn each_twin_cell_is_written_and_read_back_on_its_own() {
+    use gust::cpu::Error;
+
+    let device = CpuDevice::new();
+    for (width, height, levels, layers) in [(130, 4, 3, 1), (3, 8, 2, 2)] {
+        let set = set_of::<R32Uint>(&device, width, height, levels, layers);
+        for layer in 0..layers {
+            for level in 0..levels {
+                let (w, h) = level_size(width, height, level);
+                let texels: Vec<u32> = (0..w * h)
+                    .map(|i| i.wrapping_mul(2_654_435_761) ^ (level << 24) ^ (layer << 28))
+                    .collect();
+                let cell = set.sub(level, layer).unwrap();
+                assert_eq!((cell.width(), cell.height()), (w, h));
+                cell.write(&texels).unwrap();
+            }
+        }
+        for layer in 0..layers {
+            for level in 0..levels {
+                let (w, h) = level_size(width, height, level);
+                let texels: Vec<u32> = (0..w * h)
+                    .map(|i| i.wrapping_mul(2_654_435_761) ^ (level << 24) ^ (layer << 28))
+                    .collect();
+                assert_eq!(set.sub(level, layer).unwrap().read(), texels);
+            }
+        }
+        assert!(matches!(
+            set.sub(0, 0).unwrap().write(&[0u32]),
+            Err(Error::TextureLength { .. })
+        ));
+    }
+}
+
+/// Twin of test I: an `Rgba16Float` chain averaged by a kernel is rounded to nearest even at every store, exactly the
+/// host's `quantize` of the mean. (The GPU's own rounding is a D39 ledger row; the twin is the nearest-even reference.)
+#[test]
+fn an_rgba16_twin_chain_rounds_each_store_to_nearest_even() {
+    use gust::math::Vec4;
+    use gust::texture::{Rgba16Float, TextureFormat};
+
+    let device = CpuDevice::new();
+    let set = set_of::<Rgba16Float>(&device, 8, 8, 4, 1);
+    let seed = |i: u32, channel: u32| 1.0 + ((i * 5 + channel * 7) % 17) as f32 / 1024.0;
+    let mut model: Vec<Vec4> = (0..64u32)
+        .map(|i| Vec4::new(seed(i, 0), seed(i, 1), seed(i, 2), seed(i, 3)))
+        .collect();
+    set.level(0).unwrap().write(&model).unwrap();
+    let mut inexact = 0;
+    for level in 1..4u32 {
+        let side = (8usize) >> level;
+        let src_side = side * 2;
+        let mut next = Vec::new();
+        for y in 0..side {
+            for x in 0..side {
+                let at = |dx: usize, dy: usize| model[(2 * y + dy) * src_side + 2 * x + dx];
+                let (a, b, c, d) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
+                let mean = Vec4::new(
+                    (a.x + b.x + c.x + d.x) * 0.25,
+                    (a.y + b.y + c.y + d.y) * 0.25,
+                    (a.z + b.z + c.z + d.z) * 0.25,
+                    (a.w + b.w + c.w + d.w) * 0.25,
+                );
+                let rounded = Rgba16Float::quantize(mean);
+                inexact += usize::from(rounded.x != mean.x);
+                next.push(rounded);
+            }
+        }
+        let side = side as u32;
+        subk::box_avg::dispatch_extent(
+            &device,
+            Extent::new(side, side, 1),
+            set.level(level - 1).unwrap(),
+            set.level(level).unwrap(),
+        )
+        .unwrap();
+        let read = set.level(level).unwrap().read();
+        let bits = |v: &[Vec4]| -> Vec<[u32; 4]> {
+            v.iter()
+                .map(|t| [t.x.to_bits(), t.y.to_bits(), t.z.to_bits(), t.w.to_bits()])
+                .collect()
+        };
+        assert_eq!(bits(&read), bits(&next), "level {level}");
+        model = next;
+    }
+    assert!(
+        inexact > 0,
+        "the data was chosen so that the mean needs rounding"
+    );
+}
+
+/// Twin of test L: `SamplerOptions::mip_filter` changes nothing the twin computes (a kernel's `sample` reads the level
+/// it is given, and the twin has no level of detail): the same bilinear blend with a nearest and with a linear mip
+/// filter is bit-identical, and the option is kept in the sampler.
+#[test]
+fn the_mip_filter_of_a_sampler_changes_no_twin_result() {
+    let device = CpuDevice::new();
+    let set = set_of::<R32Float>(&device, 8, 8, 2, 1);
+    let texels: Vec<f32> = (0..16).map(|i| (i * i) as f32).collect();
+    set.level(1).unwrap().write(&texels).unwrap();
+    let results: Vec<Vec<f32>> = [Filter::Nearest, Filter::Linear]
+        .into_iter()
+        .map(|mip| {
+            let options =
+                SamplerOptions::new(Filter::Linear, Address::ClampToEdge).with_mip_filter(mip);
+            let sampler = device.sampler(options);
+            assert_eq!(sampler.options().mip_filter, mip);
+            let out = device
+                .texture_2d::<R32Float>(2, 2, TextureUse::STORAGE)
+                .unwrap();
+            subk::blend::dispatch_extent(
+                &device,
+                Extent::new(2, 2, 1),
+                set.level(1).unwrap(),
+                &sampler,
+                &out,
+            )
+            .unwrap();
+            out.read()
+        })
+        .collect();
+    assert_eq!(
+        results[0].iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        results[1].iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    );
+}
+
+/// Twin of test N: a `pixel` kernel (run once per element by the twin) reads a level of a chain, and the level's own
+/// texels come out in row-major order.
+#[test]
+fn a_twin_pixel_kernel_reads_a_level_of_a_chain() {
+    let device = CpuDevice::new();
+    let set = set_of::<R32Uint>(&device, 8, 8, 3, 1);
+    let texels = seed_texels_u(1, 0, 4, 4);
+    set.level(1).unwrap().write(&texels).unwrap();
+    let out = device.buffer(&[0u32; 16]);
+    subk::pixel_copy::dispatch(&device, 16, set.level(1).unwrap(), &out)
+        .expect("the twin of `pixel_copy` refused the call");
+    assert_eq!(out.read(), texels);
 }

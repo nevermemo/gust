@@ -29,7 +29,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   condition of a `gpu_assert!` and the arguments of a `gpu_log!` are evaluated twice in the traced copy. With
   `GUST_DEBUG` unset the macro output is unchanged and no existing signature changes (the library gains the always
   compiled `gust::trace` module, the `#[non_exhaustive]` variant and one field of `Captured`).
-- Added (m15.dbg1c, step 1c of the debugging finish; provisional, D344; owner D240): with `GUST_DEBUG=1` the kernels of the
+- Added (m15.dbg1c, step 1c of the debugging finish, D386; provisional, D344; owner D240): with `GUST_DEBUG=1` the kernels of the
   stages of a `gpu_batch!` (a `gpu_task!` written inside the block included, a counted stage's args kernel and counted
   kernel too) are debug kernels, checked like a written one (`GUST-R0001`, `GUST-R0002`, the user's own line for the
   body), and their reports are read when the frame's submission is waited for, as m15.dbg2b made possible. The opt-out

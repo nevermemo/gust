@@ -404,6 +404,22 @@ options (`TextureSize`, `SamplerOptions`, from `create_texture_2d`, `write_textu
 graph refuses a kernel with a texture or sampler parameter (`Error::UnsupportedParameter`); the generated host snippet
 takes a `float32_filterable: bool` when a kernel samples.
 
+The texture pool and the owned handle (slice m15.texpool, M15 item 2 slice T2; `crates/gust-wgpu/src/pool/texture.rs`,
+`texture/owned.rs`, `texture/pooled.rs`). `TexturePool` is a field of `HeadlessDevice` beside `BufferPool` and shares no
+state with it. It keeps idle `wgpu::Texture`s (with their default views) by exact key (format, width, height, mip
+levels, layers, usage bits), under an idle-byte cap with least-recently-returned eviction. It serves uncleared hand-outs
+only; a zeroed hand-out is always a fresh creation, never recycled (it is discarded when it drops, counted in
+`TexturePoolStats::discarded`, so zeroed-only use never fills the idle list; spike P1 measured every clearing method and
+the pool offers none), and no hand-out makes a GUST submission. `GpuTexture2d` has a private
+`Option<Arc<TextureLease>>`: the lease returns the allocation to the pool when its last holder drops, and
+`PreparedBatch` holds the lease of every pooled texture its dispatches bind (`dispatch/prepared.rs`), which is how a
+batch that outlives its caller's handle keeps the texture out of the idle list (buffers are different: the caller
+keeps those leases). The `EncodedJob` of `encode_batch` and `encode_prepared` (and `PairedBatch::encode`) holds the same
+leases and `EncodedJob::submitted` hands them to the `WgpuJob`, which keeps them until it drops (`dispatch/encoded.rs`,
+`dispatch/job.rs`); only a caller's own raw pass through `as_wgpu_view` holds nothing. `OwnedTexture2d<F>` owns a `GpuTexture2d` and a
+`DeviceHandle`, as `GpuVec` does for a buffer. The CPU twin has no pool; `CpuTexture2d` owns its cell, and an uncleared
+twin texture is zeros, or a chosen poison through the twin-only `texture_2d_poisoned`.
+
 The `pixel` runtime (slice mx.p1b, D120 and D127; `crates/gust-wgpu/src/render.rs`). A `pixel` kernel is built into a
 render pipeline, not a compute pipeline: the vertex stage is the shared `shapes/fullscreen.wgsl` (three vertices from
 the vertex index, no vertex buffer; it is committed WGSL only, with no Slang source and no golden), the fragment

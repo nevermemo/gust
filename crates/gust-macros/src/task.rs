@@ -365,10 +365,17 @@ pub(crate) struct TaskPlan {
 }
 
 impl TaskPlan {
-    /// Whether this is a stage of a `gpu_batch!` (a frame stage, step 1c of m15.dbgfin), and not the standalone
-    /// `gpu_task!`, whose host path (`submit_and_read`, so `submit_batch_read`) binds the debug buffer (m15.dbg1b).
+    /// Whether this is a stage of a `gpu_batch!` (a frame stage, whose frame binds the debug buffer: m15.dbg2b, m15.dbg1c),
+    /// and not the standalone `gpu_task!`, whose host path (`submit_and_read`, so `submit_batch_read`) does (m15.dbg1b).
+    /// The generator's marker names the form.
     pub(crate) fn is_batch_stage(&self) -> bool {
         self.batch.is_some()
+    }
+
+    /// Whether this is the kernel of a deferred sync (the merge of a deferred writer's bins, which `gpu_batch!` writes
+    /// itself): it stays a plain kernel under `GUST_DEBUG=1` (m15.dbg1c).
+    pub(crate) fn is_deferred_sync(&self) -> bool {
+        self.deferred.as_ref().is_some_and(|deferred| deferred.sync)
     }
 }
 
@@ -2494,7 +2501,19 @@ pub(crate) fn check_fused(input: TokenStream, environment: &Environment) -> Resu
     let second = plan_of(*second, Profile::Other).map_err(reason)?;
     fused_plan(first, second, chain, elide)
         .and_then(|fused| fused.check_storage(environment))
-        .map_err(reason)
+        .map_err(|error| {
+            // m15.dbg1c: under `GUST_DEBUG=1` a fused kernel that would need the hidden debug buffer as a ninth storage
+            // buffer is not one kernel (the pair runs as two stages); it is never GUST-E0762 on a kernel the user did
+            // not write.
+            if error
+                .to_string()
+                .starts_with(&format!("[{}]", Code::DebugBindingBudget.text()))
+            {
+                "binding cap".to_owned()
+            } else {
+                reason(error)
+            }
+        })
 }
 
 /// The identifier of a stage's name, for the handle the chain's second stage reads: raw when the name is a keyword.
@@ -2508,6 +2527,19 @@ fn handle_ident(name: &str) -> syn::Ident {
 /// [`Plan::fused`] of the two plans of a pair. A chain (the hidden clause `fused("<name>", chain);`) first has its second
 /// plan told which stage it reads from a local ([`prepare_chain`]).
 fn fused_plan(first: Plan, mut second: Plan, chain: bool, elide: bool) -> syn::Result<Plan> {
+    // m15.dbg1c, the fused-pair rule: under `GUST_DEBUG=1` two stages whose debug settings differ (one says
+    // `debug = "off";`) are not one kernel, since it would check what one stage turned off or skip what the other
+    // should have checked. With the switch unset the rule is not applied, so the grouping is today's.
+    if crate::slang::debug::switch_on() && first.options.debug_off != second.options.debug_off {
+        return Err(batch_form(
+            first
+                .task
+                .as_ref()
+                .and_then(|task| task.batch.as_ref())
+                .map(|batch| &batch.builder),
+            "the two stages of a fused kernel have one debug setting under `GUST_DEBUG=1`: one of them says `debug = \"off\";`",
+        ));
+    }
     if chain {
         prepare_chain(&first, &mut second, !elide)?;
     }

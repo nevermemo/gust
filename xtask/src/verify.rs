@@ -1830,6 +1830,19 @@ pub(crate) struct GpuSuitePin {
 /// measured 85 test result lines and 831 passed on the RTX 5090; merged after m15.tex0 the pins stay 843 over 86. The slice adds nine tests in a new file,
 /// `tests/debug_trace.rs` (`test = false`, counted in no plain run), and `DEBUG_GPU_TESTS` names them (101 names in
 /// all); the unit tests of the new `gust::trace` module sit in the `gust` library, which this suite does not count.
+/// Step 1c of m15.dbgfin (slice m15.dbg1c, 2026-12-08): the slice moves no pin. Its own Gpu suite, on a base without
+/// m15.tex0, measured `85 test result lines (pinned 85), 831 passed (pinned 831)` on the RTX 5090; merged after
+/// m15.tex0 and m15.t1 the pins stay 843 over 86. The step adds five tests to
+/// `tests/debug_generated.rs` (`test = false`, in no plain run) and one test file to `gust-algo`
+/// (`tests/debug_frame.rs`), which runs in the call of `gust-algo` (no pin) and, with the switch on, in the same call
+/// as `DEBUG_GPU_TESTS` (107 names in all with m15.t1's nine, `DEBUG_GPU_ARGS` names `-p gust-algo --test debug_frame` too).
+///
+/// Slice m15.texpool (2026-12-08): 843 over 86 becomes 864 over 87 (fix round 1 added two tests to the first count of
+/// 862): the fifteen GPU tests and the one `test result:`
+/// line of the new `tests/texture_pool.rs` (a plain Gpu-suite file, no `test = false`), one library unit test
+/// (`pool/texture.rs`, the key's mip levels and layers) and five doc tests (`TexturePoolStats`, `TexturePool`,
+/// `OwnedTexture2d`, `TextureOptions`, the guide's pool section). Measured by the Gpu suite on the RTX 5090 (see the
+/// slice's hand-back for the printed pin line).
 ///
 /// Slice m15.fmt16b (2026-12-08): 843 over 86 becomes 853 over 87, from the new test file `tests/textures_16b.rs` (ten
 /// GPU tests, one `test result:` line); no unit test or doc test of `gust-compute-wgpu` is added (the `gust` library's
@@ -1839,7 +1852,7 @@ pub(crate) struct GpuSuitePin {
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 853,
+    passed: 864,
     result_lines: 87,
 };
 
@@ -1937,10 +1950,14 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// Slice m15.tex0 (2026-12-08): the twelve tests and the one result line of the new `tests/textures_frame.rs` (see
 /// [`GPU_SUITE_PIN`]) take it from 844 over 86 to 856 over 87, counted; the next `GpuRoute` run checks it.
 ///
+/// Slice m15.texpool (2026-12-08): the twenty-one tests and the one result line of the slice (see [`GPU_SUITE_PIN`])
+/// take it from 856 over 87 to 877 over 88, counted (the Gpu pin's measured change, plus the same two tests of fix
+/// round 1); the next `GpuRoute` run checks it.
+///
 /// Slice m15.fmt16b (2026-12-08): the ten tests and the one result line of the new `tests/textures_16b.rs` (see
 /// [`GPU_SUITE_PIN`]) take it from 856 over 87 to 866 over 88, counted; the next `GpuRoute` run checks it.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 866,
+    passed: 877,
     result_lines: 88,
 };
 

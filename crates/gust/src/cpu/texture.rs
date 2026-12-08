@@ -373,6 +373,62 @@ impl CpuDevice {
         })
     }
 
+    /// The twin of `gust_wgpu::OwnedTexture2d::uncleared_on`: a texture whose contents are **unspecified until you write
+    /// them**. Reading an uncleared texture before writing it is a caller error on both sides, and its contents are
+    /// unspecified (D39): the GPU texture holds the previous owner's data when its allocation was recycled, and zeros
+    /// when it was fresh. This twin always holds zeros, which is one of the values the GPU may hold, so a test that
+    /// passes here proves nothing about a read before a write; [`texture_2d_poisoned`](Self::texture_2d_poisoned) is the
+    /// call that makes such a read visible. The errors are those of [`texture_2d`](Self::texture_2d).
+    ///
+    /// ```
+    /// use gust::TextureUse;
+    /// use gust::cpu::CpuDevice;
+    /// use gust::texture::R32Uint;
+    ///
+    /// let device = CpuDevice::new();
+    /// let texture = device.texture_2d_uncleared::<R32Uint>(2, 1, TextureUse::SAMPLED)?;
+    /// // Zeros here; a recycled GPU texture would hold its previous owner's data. Write before you read.
+    /// assert_eq!(texture.read(), [0, 0]);
+    /// # Ok::<(), gust::cpu::Error>(())
+    /// ```
+    pub fn texture_2d_uncleared<F: TextureFormat>(
+        &self,
+        width: u32,
+        height: u32,
+        uses: TextureUse,
+    ) -> Result<CpuTexture2d<F>, Error> {
+        self.texture_2d(width, height, uses)
+    }
+
+    /// A twin-only constructor: an uncleared texture whose every texel is `poison`, so a read before a write shows in a
+    /// twin test (a NaN pattern for a float format, a fixed word for an integer one). There is no such call on the GPU:
+    /// a recycled GPU texture holds whatever its previous owner left, which a test cannot choose. The poison goes
+    /// through [`TextureFormat::quantize`], so a 16-bit float format holds what its GPU texture could hold. The errors
+    /// are those of [`texture_2d`](Self::texture_2d).
+    ///
+    /// ```
+    /// use gust::TextureUse;
+    /// use gust::cpu::CpuDevice;
+    /// use gust::texture::R32Uint;
+    ///
+    /// let device = CpuDevice::new();
+    /// let texture = device.texture_2d_poisoned::<R32Uint>(2, 1, TextureUse::SAMPLED, 0xDEAD_BEEF)?;
+    /// assert_eq!(texture.read(), [0xDEAD_BEEF; 2]);
+    /// # Ok::<(), gust::cpu::Error>(())
+    /// ```
+    pub fn texture_2d_poisoned<F: TextureFormat>(
+        &self,
+        width: u32,
+        height: u32,
+        uses: TextureUse,
+        poison: F::Texel,
+    ) -> Result<CpuTexture2d<F>, Error> {
+        let texture = self.texture_2d::<F>(width, height, uses)?;
+        let count = width as usize * height as usize;
+        texture.write(&vec![poison; count])?;
+        Ok(texture)
+    }
+
     /// [`CpuTexture2d::write`], spelled as the device call `gust-compute-wgpu` has. [`Error::WrongDevice`] (naming
     /// `texture`) when the texture belongs to another device instance, as `gust-compute-wgpu` refuses a texture of
     /// another device, and [`Error::Borrowed`] (naming `texture`, as [`CpuDevice::read_texture`] does) when it is
@@ -649,7 +705,9 @@ mod tests {
     use super::*;
     use crate::cpu::{CpuJob, invocations};
     use crate::math::{Vec2, Vec4};
-    use crate::texture::{R32Float, R32Sint, R32Uint, Rg32Float, Rg32Uint, SampleClass, Texture2D};
+    use crate::texture::{
+        R16Float, R32Float, R32Sint, R32Uint, Rg32Float, Rg32Uint, SampleClass, Texture2D,
+    };
     use crate::{
         Arg, Call, Device, Kernel, KernelDescriptor, ParameterDescriptor, ParameterKind,
         ResourceBinding, ResourceLayout, Run, SampledCall, StorageMut, TextureAccess,
@@ -856,6 +914,63 @@ mod tests {
     }
 
     // ---- the carrier ----
+
+    /// Compares the twin's uncleared texture with zeros (the documented default), and the poisoned one with its
+    /// poison bit for bit, for a 32-bit float (a NaN payload), an integer and a 16-bit float (rounded to `f16`); a
+    /// write over the poison replaces all of it, and a refusal is the one `texture_2d` gives.
+    #[test]
+    fn an_uncleared_twin_texture_reads_zeros_and_the_poisoned_one_reads_its_poison() {
+        let device = CpuDevice::new();
+        let uncleared = device
+            .texture_2d_uncleared::<R32Float>(3, 2, TextureUse::SAMPLED)
+            .unwrap();
+        assert_eq!((uncleared.width(), uncleared.height()), (3, 2));
+        assert_eq!(uncleared.read(), [0.0; 6]);
+
+        let nan = f32::from_bits(0x7FC0_DEAD);
+        let float = device
+            .texture_2d_poisoned::<R32Float>(3, 2, TextureUse::SAMPLED, nan)
+            .unwrap();
+        let bits: Vec<u32> = float.read().iter().map(|v| v.to_bits()).collect();
+        assert_eq!(bits, [0x7FC0_DEAD; 6], "the NaN pattern, bit for bit");
+
+        let integer = device
+            .texture_2d_poisoned::<R32Uint>(
+                2,
+                2,
+                TextureUse::SAMPLED | TextureUse::STORAGE,
+                0xDEAD_BEEF,
+            )
+            .unwrap();
+        assert_eq!(integer.read(), [0xDEAD_BEEF; 4]);
+
+        let half = device
+            .texture_2d_poisoned::<R16Float>(2, 1, TextureUse::SAMPLED, f32::NAN)
+            .unwrap();
+        assert!(half.read().iter().all(|v| v.is_nan()));
+        let rounded = device
+            .texture_2d_poisoned::<R16Float>(2, 1, TextureUse::SAMPLED, 1.0 + 2.0_f32.powi(-12))
+            .unwrap();
+        assert_eq!(
+            rounded.read(),
+            [1.0, 1.0],
+            "held as the GPU texture would hold it"
+        );
+
+        // A write replaces every poisoned texel.
+        integer.write(&[1, 2, 3, 4]).unwrap();
+        assert_eq!(integer.read(), [1, 2, 3, 4]);
+
+        // The refusals are `texture_2d`'s, before any texel exists.
+        assert!(matches!(
+            device.texture_2d_poisoned::<R32Uint>(0, 2, TextureUse::SAMPLED, 1),
+            Err(Error::TextureSize { .. })
+        ));
+        assert!(matches!(
+            device.texture_2d_uncleared::<R16Float>(2, 2, TextureUse::STORAGE),
+            Err(Error::TextureUse { .. })
+        ));
+    }
 
     #[test]
     fn a_texture_is_created_zeroed_and_round_trips_its_texels() {

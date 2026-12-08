@@ -1408,6 +1408,7 @@ fn the_reader_gap_error_names_the_opt_out_in_the_spelling_of_each_generator() {
     for (marker, wanted) in [
         ("par_for!", "in front of the loop of this `par_for!`"),
         ("gpu_task!", "in front of this `gpu_task!`"),
+        ("gpu_batch!", "in front of this stage of the `gpu_batch!`"),
         ("#[gpu_fn]", "to this `#[gpu_fn(..)]`"),
     ] {
         let source = format!(

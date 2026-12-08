@@ -18,13 +18,31 @@ breaks existing code bumps the minor version, and the promise is described in th
   either created with `STORAGE` is `Error::TextureUse`. The guide's chapter 5 states that a kernel cannot write
   `R16Float`, `Rg16Float` or `R16Uint` on core WebGPU. Evidence is on the RTX 5090 (Vulkan) only; the 890M and the
   browser are owed. Nothing existing changes.
+- Added (m15.texpool, M15 item 2 slice T2, D387; provisional, D344): resident textures with pooled storage. New public items:
+  `OwnedTexture2d<F>` (a texture that owns a `DeviceHandle`, as `GpuVec` does: `zeroed_on`, `uncleared_on`,
+  `from_texels_on`, `read`, `read_async`, `write`, `as_texture`, `as_wgpu_view`, `as_wgpu_texture`, `width`, `height`,
+  `uses`, `format`, `device`, `device_id`, and a `Resource` impl so it binds like `GpuTexture2d`); `TextureOptions`
+  (`#[non_exhaustive]`: `new`, `with_uses`, `uses`, `From<TextureUse>`; mip levels and layers come later);
+  `TexturePool` (`stats`, `set_max_bytes`, `clear`, `release_idle_size`, the resize call), `TexturePoolStats` and
+  `DEFAULT_TEXTURE_POOL_BYTES_MAX`; `HeadlessDevice::texture_pool`; and, on the CPU twin,
+  `CpuDevice::texture_2d_uncleared` and the twin-only `CpuDevice::texture_2d_poisoned`. The pool is a field of the
+  device beside the buffer pool, keyed by format, size, mip levels, layers and usage bits, with an idle-byte cap (1 GiB
+  by default) and least-recently-returned eviction. It serves **uncleared** textures only; a zeroed texture is always a
+  fresh creation, is never recycled and is discarded when it drops (`TexturePoolStats::discarded`), so zeroed-only use
+  never fills the idle list. No hand-out makes a submission of GUST's own. Reading an uncleared texture before writing it
+  is a caller error on the GPU and on the twin, and its contents are unspecified (D39). A `PreparedBatch` now holds the
+  lease of every pooled texture it binds, so a texture it can still run is not handed out again, and so does the
+  `EncodedJob` of `encode_batch`, `encode_prepared` and `PairedBatch::encode`, which hands the leases to the job of your
+  submission (held until that job drops); only a raw pass of your own through `as_wgpu_view` holds nothing, so keep the
+  handle until you submit (private changes; no signature changes). Nothing existing changes: `GpuTexture2d` gains a private field only, and `create_texture_2d` behaves as
+  before. Evidence is on the RTX 5090 (Vulkan) only; the 890M and the browser are owed.
 - Added (m15.tex0, M15 item 2 slice T0, D383; provisional, D344): `GpuTexture2d::as_wgpu_view`, the texture's default view, so a
   render pass of your own can sample a GUST texture or render into it. A texture made with sampled, storage and
   render-target uses serves a kernel and your pass in one frame, one encoder, one submission, no copy (shown for
   `R32Float`, `R32Uint` and `Rgba32Float`; `Rgba16Float` allows the same uses by wgpu's table and is not tested here). The guide's chapter 5 states the order contract: on the encode paths GUST tracks
   nothing across calls and reorders nothing, and the caller's encoder order is the dependency order. Evidence is on the
   RTX 5090 (Vulkan) only; the 890M and the browser are owed. Nothing existing changes.
-- Added (m15.t1, M15 item 1, the step-through view of one element; provisional, D344; owner D238, D240):
+- Added (m15.t1, M15 item 1, the step-through view of one element, D385; provisional, D344; owner D238, D240):
   `Captured::trace_element(id)` runs one invocation of a captured call on the CPU twin under `GUST_DEBUG=1` and returns
   an `ElementTrace` (each `let`, assignment, store, `if` and `while` condition, statement `match` arm, `for` iteration,
   `return`, `gpu_assert!` and `gpu_log!`, with file, line and column; `Display` text and `to_json()`, whose events carry
@@ -40,6 +58,21 @@ breaks existing code bumps the minor version, and the promise is described in th
   condition of a `gpu_assert!` and the arguments of a `gpu_log!` are evaluated twice in the traced copy. With
   `GUST_DEBUG` unset the macro output is unchanged and no existing signature changes (the library gains the always
   compiled `gust::trace` module, the `#[non_exhaustive]` variant and one field of `Captured`).
+- Added (m15.dbg1c, step 1c of the debugging finish, D386; provisional, D344; owner D240): with `GUST_DEBUG=1` the kernels of the
+  stages of a `gpu_batch!` (a `gpu_task!` written inside the block included, a counted stage's args kernel and counted
+  kernel too) are debug kernels, checked like a written one (`GUST-R0001`, `GUST-R0002`, the user's own line for the
+  body), and their reports are read when the frame's submission is waited for, as m15.dbg2b made possible. The opt-out
+  is the clause `debug = "off";` in front of the stage's extent, which already parsed. The syncs the batch generates for
+  a deferred target (the list's and the spare one) stay plain kernels: they hold no expression of the caller's, and the
+  spare one also runs on its own before a resize, in a submission nobody waits for. Fusion under the switch: two stages that the grouping would join are joined
+  only when their debug settings are equal, and a pair that would need a ninth storage binding is not joined instead
+  of failing with `GUST-E0762` (with the switch unset every grouping decision is today's). `GUST-E0762`, `GUST-E0763`
+  and `GUST-E0777` name `debug = "off";` in front of this stage of the `gpu_batch!`. Changed: under the switch a stage
+  of a `gpu_batch!` can now fail to build where it built before, for the reasons of m15.dbg1a (a single stage with eight
+  or more storage buffers, export mode, a release-profile build, a precompiled or strict-profile build, wasm32 at run
+  time), all loud. In `gust-algo`, only a test file changes: `tests/compact_split_flags.rs`, whose two limit-test
+  kernels (nine and eight buffers) now say `debug = "off"`. No existing signature or auto trait changes, and with
+  `GUST_DEBUG` unset the expansion is the tokens of before.
 - Added (m15.dbg2b, step 2b of the debugging finish, D382; provisional, D344): the frame stages of a `gpu_batch!` (a stage
   over a written kernel or a library op's dispatches, a counted stage's counted kernel included; timed frames too) now
   take a kernel built with `GUST_DEBUG=1`. A stage leases its debug buffers once, when the batch is sealed

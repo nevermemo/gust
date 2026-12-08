@@ -15,9 +15,11 @@ use gust_wgpu::{DeviceHandle, DeviceOptions, GpuVec, HeadlessDevice};
 
 #[gpu_module]
 pub mod k {
-    /// Nine storage buffers: `a`, `b`, `c`, `keep`, `kids`, `starts` and three outputs.
+    /// Nine storage buffers: `a`, `b`, `c`, `keep`, `kids`, `starts` and three outputs. `debug = "off"` (m15.dbg1c):
+    /// under `GUST_DEBUG=1` a kernel with checks needs one more binding for the debug buffer (GUST-E0762), and this is
+    /// the nine-buffer limit test, so the kernel is left plain.
     #[allow(clippy::too_many_arguments)]
-    #[kernel(workgroup_size(256, 1, 1))]
+    #[kernel(workgroup_size(256, 1, 1), debug = "off")]
     pub fn split9(
         id: SV_DispatchThreadID,
         a: StructuredBuffer<uint>,
@@ -48,9 +50,10 @@ pub mod k {
         }
     }
 
-    /// The same scatter with `keep` in bit 0 and `kids` in bit 1 of one `flags` buffer: eight storage buffers.
+    /// The same scatter with `keep` in bit 0 and `kids` in bit 1 of one `flags` buffer: eight storage buffers (plain
+    /// under `GUST_DEBUG=1` for the same reason: the debug buffer would be the ninth).
     #[allow(clippy::too_many_arguments)]
-    #[kernel(workgroup_size(256, 1, 1))]
+    #[kernel(workgroup_size(256, 1, 1), debug = "off")]
     pub fn packed8(
         id: SV_DispatchThreadID,
         a: StructuredBuffer<uint>,

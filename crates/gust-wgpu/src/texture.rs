@@ -38,10 +38,17 @@ use gust::texture::Filter;
 use gust::texture::{Format, SampleClass, SamplerOptions, TextureFormat, TextureUse};
 use gust::{Access, BindingKind, GpuPod, LengthRule, Resource, SamplerArg, SamplerDevice};
 
+use std::sync::Arc;
+
+use crate::pool::TextureLease;
 use crate::{BufferBinding, Error, GpuBufferAccess, HeadlessDevice, Raw};
 
 mod binding;
 mod calls;
+mod owned;
+mod pooled;
+
+pub use owned::{OwnedTexture2d, TextureOptions};
 
 pub(crate) use binding::{
     TextureCounts, check_texture_dimensions, sampler_parameter_is_valid,
@@ -157,6 +164,11 @@ pub struct GpuTexture2d<F: TextureFormat> {
     height: u32,
     uses: TextureUse,
     device_id: u64,
+    /// The right to put the allocation back in the device's texture pool: `Some` for a texture an
+    /// [`OwnedTexture2d`] took from the pool, `None` for one made by `create_texture_2d`. It is shared, so that a
+    /// prepared batch that binds the texture can hold it too (`PreparedBatch`): the allocation goes back when the
+    /// last holder drops.
+    lease: Option<Arc<TextureLease>>,
     format: PhantomData<fn() -> F>,
 }
 
@@ -212,8 +224,9 @@ impl<F: TextureFormat> GpuTexture2d<F> {
     /// Within one pass a texture can be in one role only (wgpu's usage scopes): do not sample a texture in the pass
     /// that renders into it. Across passes of one encoder, wgpu orders the roles for you, in the order you record
     /// them. A texture from `create_texture_2d` starts as zeros. Do not rely on that for a texture GUST did not create
-    /// for you fresh (a pooled or adopted one, later slices): reading such a texture before writing it is a caller
-    /// error on both sides, and the contents are unspecified (D39).
+    /// for you fresh (an uncleared pooled one, [`OwnedTexture2d::uncleared_on`], or an adopted one, a later slice):
+    /// reading such a texture before writing it is a caller error on both sides, and the contents are unspecified
+    /// (D39).
     pub fn as_wgpu_view(&self) -> &wgpu::TextureView {
         &self.view
     }
@@ -319,6 +332,9 @@ pub(crate) struct TextureBinding<'a> {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) uses: TextureUse,
+    /// The lease of a pooled texture, which a prepared batch holds for as long as it can run (`None` for a texture
+    /// the pool does not own).
+    pub(crate) lease: Option<&'a Arc<TextureLease>>,
 }
 
 impl<'a> BufferBinding<'a> {
@@ -345,6 +361,7 @@ impl<'a> BufferBinding<'a> {
                 width: texture.width,
                 height: texture.height,
                 uses: texture.uses,
+                lease: texture.lease.as_ref(),
             }),
         }
     }

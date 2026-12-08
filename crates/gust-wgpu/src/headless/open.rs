@@ -5,7 +5,9 @@ use crate::{
     ADAPTER_ATTEMPTS, ADAPTER_BACKOFF, DeviceOptions, Error, HeadlessDevice, LazyTimestampProfiler,
     NEXT_DEVICE_ID, pause_between_attempts, retry_no_adapter,
 };
-use crate::{AdapterChoice, BufferPool, FeaturesPolicy, LimitsPolicy, ShaderChecks, device};
+use crate::{
+    AdapterChoice, BufferPool, FeaturesPolicy, LimitsPolicy, ShaderChecks, TexturePool, device,
+};
 use gust::capability::Capability;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -149,6 +151,7 @@ impl HeadlessDevice {
             #[cfg(test)]
             bind_groups_made: AtomicU64::new(0),
             pool: BufferPool::new(),
+            textures: TexturePool::new(),
             submissions: AtomicU64::new(0),
             debug: crate::debug::DebugState::default(),
             lost: crate::LostSlot::default(),

@@ -966,21 +966,24 @@ impl Plan {
     /// With the switch unset the options are `, debug = "off"`, today's tokens exactly (it has no effect there), and
     /// there is no marker. With the switch on, a `par_for!` kernel is a debug kernel (no option, a marker) unless the
     /// loop says `debug = "off";`. A standalone `gpu_task!` kernel is a debug kernel the same way (m15.dbg1b: its host
-    /// path reads the reports before the values return), its marker naming `gpu_task!`. The kernels of `gpu_batch!`
-    /// stages keep `debug = "off"` until their frame path binds the debug buffer (steps 2b and 1c); the clause parses on
-    /// every one of them (in `parse_options`, and in `batch::StageInput`) and is inert there.
+    /// path reads the reports before the values return), its marker naming `gpu_task!`. A kernel of a `gpu_batch!`
+    /// stage is one too (m15.dbg1c: a stage closure, a `gpu_task!` written in the block, a counted stage's `run_args`
+    /// kernel, a fused pair's kernel and a deferred writer; the frame binds the debug buffer, step 2b), its marker
+    /// naming `gpu_batch!` and the stage's own `debug = "off";` leaving it plain. The one exception is the kernel of a
+    /// deferred sync, which the macro writes and no caller's index reaches (it merges the writer's bins at the thread's
+    /// own cell), so it stays plain: the spare sync that `apply_pending` records before a resize is one of them, and its
+    /// submission is not waited for, so its reports would be read by nobody (D240).
     fn debug_tokens(&self) -> (TokenStream, Vec<syn::Attribute>) {
-        let batch_stage = self
+        let sync = self
             .task
             .as_ref()
-            .is_some_and(crate::task::TaskPlan::is_batch_stage);
-        let instrumented =
-            crate::slang::debug::switch_on() && !batch_stage && !self.options.debug_off;
+            .is_some_and(crate::task::TaskPlan::is_deferred_sync);
+        let instrumented = crate::slang::debug::switch_on() && !sync && !self.options.debug_off;
         if instrumented {
-            let form = if self.task.is_some() {
-                "gpu_task!"
-            } else {
-                "par_for!"
+            let form = match &self.task {
+                Some(task) if task.is_batch_stage() => "gpu_batch!",
+                Some(_) => "gpu_task!",
+                None => "par_for!",
             };
             let marker = crate::slang::debug::generated_marker(form);
             (

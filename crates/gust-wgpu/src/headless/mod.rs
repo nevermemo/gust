@@ -1,5 +1,6 @@
 use crate::BufferPool;
 use crate::ShaderChecks;
+use crate::TexturePool;
 mod accessors;
 mod adapter;
 mod adopt;
@@ -92,6 +93,9 @@ pub struct HeadlessDevice {
     pub(crate) bind_groups_made: AtomicU64,
     /// Recycles the allocations of [`GpuVec`] and other pooled buffers.
     pub(crate) pool: BufferPool,
+    /// Recycles the allocations of [`OwnedTexture2d`](crate::OwnedTexture2d): a pool of its own, keyed by the whole
+    /// texture description, that shares no state with [`pool`](Self::pool).
+    pub(crate) textures: TexturePool,
     /// How many queue submissions GUST itself has made on this device (`HeadlessDevice::gust_submissions`). Only
     /// `HeadlessDevice::submit_counted` adds to it, and every `queue.submit` of this crate goes through that.
     pub(crate) submissions: AtomicU64,

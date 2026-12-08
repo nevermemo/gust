@@ -12,10 +12,11 @@ breaks existing code bumps the minor version, and the promise is described in th
   written kernel; with the switch unset the kernel is the one it was. `debug = "off";` removes only the automatic
   checks, so a kernel with an assert or a log stays a debug kernel, and `GUST-E0763` then tells you to remove the
   assert or log. A closure written inside the body still gets `GUST-E0761` or `GUST-E0776`. The closure of a
-  `gpu_task!` and a stage of a `gpu_batch!` still refuse both macros in this half. Nothing existing changes. This entry
-  does not claim that no working program fails: a `par_for!` body that held one of these macros was refused before and
-  is accepted now, and the other way round no program is newly refused.
-
+  `gpu_task!` and a stage of a `gpu_batch!` still refuse both macros in this half. Under `GUST_DEBUG=1` a `par_for!` with
+  an assert or a log keeps the limits of a debug kernel even with `debug = "off";`: eight or more storage buffers is
+  `GUST-E0762`, a release-profile build and a strict-profile or precompiled build fail to compile, and export mode is
+  `GUST-E0763`. Changed texts: `GUST-E0763` for any kernel with a `gpu_assert!` or `gpu_log!` (written kernels
+  included) now says to remove it instead of offering `debug = "off"`.
 - Added (m15.texpool, M15 item 2 slice T2, D387; provisional, D344): resident textures with pooled storage. New public items:
   `OwnedTexture2d<F>` (a texture that owns a `DeviceHandle`, as `GpuVec` does: `zeroed_on`, `uncleared_on`,
   `from_texels_on`, `read`, `read_async`, `write`, `as_texture`, `as_wgpu_view`, `as_wgpu_texture`, `width`, `height`,

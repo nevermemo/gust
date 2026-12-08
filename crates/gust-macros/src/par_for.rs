@@ -230,21 +230,24 @@ pub(crate) fn first_gpu_assert_in_closure(body: &syn::Expr) -> Option<syn::Macro
     seek.0
 }
 
-/// GUST-E0761 for a `gpu_assert!` found in a generated kernel's body: the same error with the switch on or off.
+/// GUST-E0761 (or GUST-E0776) for a `gpu_assert!` or `gpu_log!` found in the closure of a `gpu_task!` or a
+/// `gpu_batch!` stage: the same error with the switch on or off (the body of a `par_for!` holds both since m15.dbg1d).
 pub(crate) fn gpu_assert_refused(assertion: syn::Macro) -> syn::Error {
     if crate::slang::debug::is_log(&assertion) {
         return diagnostics::error(
             Code::GpuLogPlace,
             assertion,
-            "`gpu_log!` stands in the body of a `#[kernel]` function, not in the body of a `par_for!`, a `gpu_task!` \
-             or a stage of a `gpu_batch!`: write the kernel as a `#[gpu_module]` function to log in it",
+            "`gpu_log!` stands in the body of a `#[kernel]` function or of a `par_for!`, not yet in the closure of a \
+             `gpu_task!` or a stage of a `gpu_batch!`: write the loop as a `par_for!` or the kernel as a \
+             `#[gpu_module]` function to log in it",
         );
     }
     diagnostics::error(
         Code::GpuAssertPlace,
         assertion,
-        "`gpu_assert!` stands in the body of a `#[kernel]` function, not in the body of a `par_for!`, a `gpu_task!` \
-         or a stage of a `gpu_batch!`: write the kernel as a `#[gpu_module]` function to assert in it",
+        "`gpu_assert!` stands in the body of a `#[kernel]` function or of a `par_for!`, not yet in the closure of a \
+         `gpu_task!` or a stage of a `gpu_batch!`: write the loop as a `par_for!` or the kernel as a `#[gpu_module]` \
+         function to assert in it",
     )
 }
 

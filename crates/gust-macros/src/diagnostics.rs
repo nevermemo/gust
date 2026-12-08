@@ -509,7 +509,8 @@ codes! {
     /// A `gpu_assert!` that is not one expression: no argument, a message or a format string, or a body that does
     /// not parse as an expression.
     GpuAssertForm = 760 => "GUST-E0760";
-    /// A `gpu_assert!` outside a kernel body: in a helper function, a method or a closure.
+    /// A `gpu_assert!` outside a kernel body: in a helper function, a method or a closure, or in the closure of a
+    /// `gpu_task!` or `gpu_batch!` stage (the body of a `par_for!` is a kernel body, since m15.dbg1d).
     GpuAssertPlace = 761 => "GUST-E0761";
     /// A kernel whose storage buffers leave no binding for the hidden debug buffer of `GUST_DEBUG=1`.
     DebugBindingBudget = 762 => "GUST-E0762";

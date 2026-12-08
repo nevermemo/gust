@@ -398,6 +398,75 @@ fn an_opted_out_par_for_still_reports_its_assert_and_nothing_automatic() {
     assert_eq!(rows, vec![(kind, [1, 0, 0]), (kind, [3, 0, 0])]);
 }
 
+/// The CPU twin of a `par_for!` with an assert and a log (m15.dbg1d, fix round 1): the loop runs on `CpuDevice`, whose
+/// twin is the module expansion's own. A failing assert panics with the host `assert!`
+/// text, with the switch on and with it unset; the log lines reach `CpuDevice::take_debug_reports` with the log's own
+/// line and the element only with the switch on, and with it unset the log is silent. The switch-unset half of the
+/// twin is in no standing run (the file is `test = false` and built without the switch only by clippy; it can be run
+/// by hand); the macro tests pin the switch-off Slang and module name.
+#[test]
+fn the_cpu_twin_of_a_par_for_with_an_assert_panics_and_with_a_log_records_the_lines() {
+    let cpu = gust::cpu::CpuDevice::new();
+    let _ = cpu.take_debug_reports();
+    let values = PLANTED;
+    // The assert: the twin panics with the host `assert!` text (elements 1 and 3 fail it).
+    let mut out = [0u32; 5];
+    let failing = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        gust::par_for!(on(&cpu); i in 0..5u32, [values: &[u32], out: &mut [u32]] {
+            gpu_assert!(values[i] < 10u32);
+            out[i] = values[i];
+        })
+        .unwrap();
+    }));
+    let payload = failing.expect_err("the twin of a failing assert panics");
+    let message = payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+        })
+        .expect("a text payload");
+    assert!(
+        message.replace(' ', "").contains("values[i]<10u32"),
+        "{message}"
+    );
+    let _ = cpu.take_debug_reports();
+    // A passing assert does not panic, and the log lines reach the device's reports only with the switch on.
+    let mut out = [0u32; 5];
+    gust::par_for!(on(&cpu); i in 0..5u32, [values: &[u32], out: &mut [u32]] {
+        gpu_assert!(values[i] < 100u32);
+        gpu_log!("twin {u} at {u}", values[i], i);
+        out[i] = values[i];
+    })
+    .unwrap();
+    assert_eq!(out, PLANTED);
+    let reports = cpu.take_debug_reports();
+    if !debug_build() {
+        assert!(reports.is_empty(), "{reports:?}");
+        return;
+    }
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    let report = &reports[0];
+    assert_eq!(report.log_attempts, 5, "{report:?}");
+    let elements: Vec<u32> = report.logs.iter().map(|line| line.element[0]).collect();
+    assert_eq!(elements, vec![0, 1, 2, 3, 4]);
+    let texts: Vec<String> = report.logs.iter().map(|line| line.text()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "twin 1 at 0",
+            "twin 50 at 1",
+            "twin 3 at 2",
+            "twin 60 at 3",
+            "twin 5 at 4"
+        ]
+    );
+    let (line, _) = position_of("gpu_log!(\"twin {u} at {u}\", values[i], i);");
+    assert!(report.logs.iter().all(|entry| entry.site.line == line));
+}
+
 // ---- #[gpu_fn] ----
 
 /// A function that divides by an argument that is zero for some elements.

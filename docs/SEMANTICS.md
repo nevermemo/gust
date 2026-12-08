@@ -2553,7 +2553,9 @@ refuses a kernel with an assert (GUST-E0763) until its record has a layout. A fa
 `gpu_assert!` stands in the kernel body (GUST-E0761). The body of a `par_for!` is a kernel body (m15.dbg1d): an assert
 there is checked and reported like one in a written kernel, and with `debug = "off";` in front of the loop the kernel
 stays a debug kernel with the assert's own site only (the clause removes the automatic checks, never an assert the
-user wrote). In a closure inside that body it is GUST-E0761 as in a written kernel, and in an expression position
+user wrote). Such a kernel keeps every limit of a debug kernel listed here (GUST-E0762, export mode GUST-E0763, the
+release-profile and strict-profile refusals); the way out is to remove the assert or log or to build without
+`GUST_DEBUG`. In a closure inside that body it is GUST-E0761 as in a written kernel, and in an expression position
 GUST-E0313. The closure of a `gpu_task!` or a stage of a `gpu_batch!` has no place for one yet (GUST-E0761, with the
 switch on or off). A pixel kernel with an assert is
 refused by the shape classifier as GUST-E0723 in both builds; the emitter keeps its own refusal (GUST-E0761) as a

@@ -716,20 +716,38 @@ fn a_gpu_assert_or_gpu_log_in_a_par_for_body_is_accepted_with_the_switch_on_or_o
 fn a_par_for_with_an_assert_has_the_slang_and_the_module_name_of_the_body_without_it_with_the_switch_off()
  {
     // The assert is no Slang with the switch unset, so the lowered text and its hash are those of the body alone.
+    // Every file the export writes (the Slang, the record and the sidecar) is compared, so a stray record field fails
+    // too. The loop is also written with `debug = "off";` and over two dimensions.
     let _off = crate::slang::debug::force_switch(false);
-    let plain = with_body("");
+    let two_d = |body: &str| {
+        format!(
+            "(x, y) in (0..n, 0..n), [a: &[f32], out: &mut [f32]] {{\n    {body}\n    out[x] = a[y];\n}}"
+        )
+    };
     for body in ["gpu_assert!(a[i] < 10.0);", "gpu_log!(\"{f}\", a[i]);"] {
-        let (with, without) = (Scratch::new("assert key"), Scratch::new("assert key"));
-        let one = expand(&with_body(body), &with, "src/demo.rs", 1, Profile::Other);
-        let two = expand(&plain, &without, "src/demo.rs", 1, Profile::Other);
-        assert!(!failed(&one) && !failed(&two), "{one}\n{two}");
-        assert_eq!(with.files(".slang").len(), 1);
-        assert_eq!(
-            with.read(&with.files(".slang")[0]),
-            without.read(&without.files(".slang")[0])
-        );
-        assert_eq!(module_name(&one), module_name(&two), "{body}");
-        assert!(!with.read(&with.files(".slang")[0]).contains("__gust_debug"));
+        let two_d_body = body.replace("a[i]", "a[x]");
+        let rows = [
+            (with_body(body), with_body("")),
+            (
+                format!("debug = \"off\"; {}", with_body(body)),
+                format!("debug = \"off\"; {}", with_body("")),
+            ),
+            (two_d(&two_d_body), two_d("")),
+        ];
+        for (with_text, without_text) in rows {
+            let (with, without) = (Scratch::new("assert key"), Scratch::new("assert key"));
+            let one = expand(&with_text, &with, "src/demo.rs", 1, Profile::Other);
+            let two = expand(&without_text, &without, "src/demo.rs", 1, Profile::Other);
+            assert!(!failed(&one) && !failed(&two), "{one}\n{two}");
+            assert_eq!(with.files(".slang").len(), 1);
+            let names = with.every_file("");
+            assert_eq!(names, without.every_file(""), "{body}");
+            for name in &names {
+                assert_eq!(with.read(name), without.read(name), "{body}: {name}");
+            }
+            assert_eq!(module_name(&one), module_name(&two), "{body}");
+            assert!(!with.read(&with.files(".slang")[0]).contains("__gust_debug"));
+        }
     }
 }
 
@@ -805,6 +823,70 @@ fn a_gpu_assert_or_gpu_log_stays_refused_where_a_written_kernel_refuses_it() {
 }
 
 #[test]
+fn an_atomic_call_inside_an_assert_or_a_log_is_refused_with_the_switch_on_or_off() {
+    // m15.dbg1d fix round 1 (S2, ruling Q4 item 2): a side effect other than a block store inside an assert condition or
+    // a log argument is never invisible. The validator's own answers, measured here: an atomic call has no value in an
+    // expression position, so it is GUST-E0606 (the old value is the initializer of a `let` only; `atomic_min`,
+    // `atomic_max` and `atomic_compare_exchange` are statements only), and a block that holds the call is GUST-E0811.
+    // The same as a written kernel (`tests/gpu_assert.rs`), at the user's line, with the switch on or off. As a plain
+    // statement the same call is accepted in both states.
+    let wrap = |body: &str| {
+        format!(
+            "i in 0..n, [counter: &mut [u32], out: &mut [u32]] {{\n    {body}\n    out[i] = i;\n}}"
+        )
+    };
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        let plain = expand_without_export(&wrap("atomic_add(&mut counter[0u32], 1u32);"));
+        assert!(!failed(&plain), "{plain}");
+        for (body, code) in [
+            (
+                "gpu_assert!(atomic_add(&mut counter[0u32], 1u32) < 100u32);",
+                Code::AtomicAsValue,
+            ),
+            (
+                "gpu_assert!(atomic_min(&mut counter[0u32], 1u32) < 100u32);",
+                Code::AtomicAsValue,
+            ),
+            (
+                "gpu_assert!(atomic_max(&mut counter[0u32], 1u32) < 100u32);",
+                Code::AtomicAsValue,
+            ),
+            (
+                "gpu_assert!(atomic_exchange(&mut counter[0u32], 1u32) < 100u32);",
+                Code::AtomicAsValue,
+            ),
+            (
+                "gpu_assert!(atomic_compare_exchange(&mut counter[0u32], 0u32, 1u32) < 100u32);",
+                Code::AtomicAsValue,
+            ),
+            (
+                "gpu_assert!({ atomic_add(&mut counter[0u32], 1u32); true });",
+                Code::UnsupportedExpression,
+            ),
+            (
+                "gpu_log!(\"{u}\", atomic_add(&mut counter[0u32], 1u32));",
+                Code::AtomicAsValue,
+            ),
+            (
+                "gpu_log!(\"{u}\", atomic_exchange(&mut counter[0u32], 1u32));",
+                Code::AtomicAsValue,
+            ),
+            (
+                "gpu_log!(\"{u}\", { atomic_add(&mut counter[0u32], 1u32); 3u32 });",
+                Code::UnsupportedExpression,
+            ),
+        ] {
+            let input = wrap(body);
+            let (message, line) = error_line(&input);
+            assert!(message.contains(code.text()), "{body}: {message}");
+            assert_eq!(line, 2, "{body}: {message}");
+            rejected(&input, Profile::Other, code);
+        }
+    }
+}
+
+#[test]
 fn the_texts_of_a_par_for_with_an_assert_leave_the_opt_out_out() {
     // m15.dbg1d, plan question 6: a kernel with an assert or a log stays a debug kernel under `debug = "off";`, so export
     // mode offers removing the macro (the opt-out is no way out); the text of a kernel without one is as it was.
@@ -846,6 +928,22 @@ fn the_texts_of_a_par_for_with_an_assert_leave_the_opt_out_out() {
         with_body("gpu_assert!(a[i] < 10.0);")
     ));
     assert!(!plain.contains("__gust_trace"), "{plain}");
+    // The positive control: the same needle is there for a written kernel with an assert, under the same switch, so the
+    // check above would fail if the traced copy could never show up in this test's environment.
+    let written: syn::ItemMod = crate::diagnostics::testing::parse_str(
+        "mod m { #[kernel] pub fn run(id: SV_DispatchThreadID, values: StructuredBuffer<u32>, mut out: RWStructuredBuffer<u32>) { let i = id.x; gpu_assert!(values[i] < 10u32); out[i] = values[i]; } }",
+    )
+    .unwrap();
+    let environment = Environment {
+        manifest_dir: None,
+        export_dir: None,
+        package: Some("demo".to_owned()),
+        reported_file: Some("src/demo.rs".to_owned()),
+    };
+    let traced = crate::expand::expand_in(written, &environment, Profile::Other)
+        .unwrap()
+        .to_string();
+    assert!(traced.contains("__gust_trace"), "{traced}");
 }
 
 #[test]

@@ -7,6 +7,11 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- The pinned Slang is now 2026.23.1 (`cargo gust slang install` fetches it; run `cargo gust build` again for a committed
+  artifact set, whose reflection records and manifest name the compiler). Measured on the committed Slang sources
+  (every fixture and golden entry, compiled to WGSL and SPIR-V with the flags of `check-artifacts`): no output byte
+  differs from 2026.22.1 and slangc's own reflection output is identical, so the regenerated sets change only their
+  compiler tag and the hashes that follow from it (m15.pin2231).
 - Added (m15.texsub, M15 item 2 slice T4, D391; provisional, D344): mip levels and array layers as bindable sub-resources.
   `GpuSubTexture2d<'a, F>` (a borrowed one-level one-layer view of a texture, a `Resource` of kind texture with the level's own
   size), made by `level(k)`, `layer(i)` and `sub(level, layer)` on `GpuTexture2d` and `OwnedTexture2d`; the texture's

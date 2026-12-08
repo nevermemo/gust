@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Added (m15.fmt16b, M15 item 2 slice F-c'; provisional, D344): two texture formats, sampled and render target only.
+- Added (m15.fmt16b, M15 item 2 slice F-c', D388; provisional, D344): two texture formats, sampled and render target only.
   `gust::texture::Format` gains `Rg16Float` (two `f16` channels, seen as `Vec2`) and `R16Uint` (one 16-bit unsigned
   channel, seen as `u32`), with the sealed markers `gust::texture::Rg16Float` and `gust::texture::R16Uint` (also in the
   prelude), the const method `Format::has_storage_use`, and the `gust-compute-wgpu` mapping to

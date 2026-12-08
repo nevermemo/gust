@@ -7,6 +7,11 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- The pinned Slang is now 2026.23.1 (`cargo gust slang install` fetches it; run `cargo gust build` again for a committed
+  artifact set, whose reflection records and manifest name the compiler). Measured on the committed Slang sources
+  (every fixture and golden entry, compiled to WGSL and SPIR-V with the flags of `check-artifacts`): no output byte
+  differs from 2026.22.1 and slangc's own reflection output is identical, so the regenerated sets change only their
+  compiler tag and the hashes that follow from it (m15.pin2231).
 - Added (m15.texshare, M15 item 2 slice T1, D389; provisional, D344): adopting a texture the caller created.
   `HeadlessDevice::adopt_texture_2d::<F>(wgpu::Texture) -> Result<GpuTexture2d<F>, Error>` wraps a
   renderer's target (or a surface texture whose format GUST has; `Bgra8Unorm` and the 8-bit formats are refused as

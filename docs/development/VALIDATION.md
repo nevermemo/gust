@@ -55,7 +55,7 @@ line 1243), not in every timed test. So a green run of them proves the GPU time 
 a Gpu label for a timed call names an adapter that has it, and a benchmark or a claim about GPU time on any other
 adapter has no such evidence.
 
-Label format: `done (Gpu: NVIDIA GeForce RTX 5090, Vulkan, slangc 2026.22.1, <commit>)`. The `Cpu` tier is labelled
+Label format: `done (Gpu: NVIDIA GeForce RTX 5090, Vulkan, slangc 2026.23.1, <commit>)`. The `Cpu` tier is labelled
 `done (Cpu: <commit>)`. It is distinct from Unit, whose twin runs under `cfg(test)` (shadow-semantics evidence), and it
 is never GPU evidence (D42): a CPU result proves nothing about an adapter.
 
@@ -64,7 +64,7 @@ of its own: for integer outputs it is inside D22's exact contract, for `f32` out
 `sample` is a documented SEMANTICS limitation under the Gpu tier, not a tier. A Gpu line for shape work names the shapes
 it executed, so a `grid` run cannot be read as a `pixel` one:
 
-- `done (Gpu: NVIDIA GeForce RTX 5090, Vulkan, slangc 2026.22.1, <commit>; shapes grid, pixel)`;
+- `done (Gpu: NVIDIA GeForce RTX 5090, Vulkan, slangc 2026.23.1, <commit>; shapes grid, pixel)`;
 - the browser: `Gpu (WebGPU, Chrome <version>, <vendor> <architecture>; shapes grid, pixel)`;
 - software: `Gpu (software: lavapipe <name as wgpu prints it>, Mesa <version>, Vulkan, slangc <version>, <commit>;
   shapes grid, pixel)`.
@@ -166,8 +166,23 @@ reduction did not run, assert the `DeviceLimit` refusal, and run the deepest inp
 STATUS). The v0 against v1 measurement behind `variant::shipped` (interleaved end-to-end runs on the RTX 5090 and the
 Radeon 890M) is not part of the gate; its logs are in the work area and D121 records the outcome.
 
-**The Slang pin (D46, slice m4.r; moved to 2026.21 by D150, slice m8.p, to 2026.22 by slice m9.p, and to 2026.22.1 by slice m13.pin2221).** `cargo gust` is pinned to the Slang 2026.22.1
-release, and `VALIDATED_BUILDS` ships empty. 2026.22.1 was validated on Windows with the release archive itself (spike
+**The Slang pin (D46, slice m4.r; moved to 2026.21 by D150, slice m8.p, to 2026.22 by slice m9.p, to 2026.22.1 by slice m13.pin2221, and to 2026.23.1 by slice m15.pin2231).** `cargo gust` is pinned to the Slang 2026.23.1
+release, and `VALIDATED_BUILDS` ships empty. 2026.23.1 was validated on Windows with the release archive itself (spike
+and slice m15.pin2231). The spike compiled every committed `.slang` file (the goldens and fixtures, 236 entries) to
+WGSL and to SPIR-V with 2026.22.1 and with 2026.23.1, with the flags of `check-artifacts`, and compared the bytes: all
+472 outputs are identical, and so is slangc's own reflection JSON of each. No new compile error or diagnostic
+appeared, so none of the three breaking changes of v2026.23 (#14636, #14648, #14513) reaches the Slang GUST emits for
+those sources. In slice m15.pin2231 every committed artifact set with a source crate was regenerated with the
+2026.23.1 slangc and a helper built against it (`cargo gust build`: map-chain, subgroup-reduce, web-batch-frames, the
+ten gallery sets, `tests/precompiled` (kernels and app), `bench/gust-bench-pre` and the profile-native fixture); the
+sets without one (web-vector-add, the other UI fixture, the fixture copies in `gust` and `gust-wgpu`, the schema-3
+dumps and the `cargo-gust` testdata) were retagged by a script that was first checked against the regenerated sets
+(applied to their old files it reproduced the regenerated files byte for byte). No `.wgsl`, `.slang`, `.spv` or
+golden file changed; the reflection records name the new compiler and the manifests carry the new tag and the
+`reflection_sha256` values that follow. Only the Windows archive of 2026.23.1 was executed; the Linux and macOS
+archives were downloaded and their SHA-256 and size compared with the release's published values. The licence audit
+of `LICENSES-SLANG.md` was not redone for 2026.23.1. The 2026.22.1 pin follows, as written for slice m13.pin2221:
+2026.22.1 was validated on Windows with the release archive itself (spike
 SL221, then slice m13.pin2221). The spike compared its emitted text with 2026.22: the WGSL of 189 of the 190 compute and
 fragment entries of the golden sources is byte-identical (every subgroup golden included, so D141's fix-up applies
 unchanged), and the one difference is the `products` golden source (`tests/fixtures/products.slang`), whose Slang does

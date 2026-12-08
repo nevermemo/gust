@@ -7,6 +7,18 @@ that mention those lines are history. The `semver` CI job is retired until the f
 
 Work lands on `main` from 2026-12-04 (D348); `dev` is kept on GitHub as it was at the merge.
 
+Slang pin (2026-12-08, m15.pin2231; D row: none yet (the coordinator adds it)): the pinned Slang moves from 2026.22.1 to
+2026.23.1 (SLANG_PIN, the three archive hashes and sizes, CI comment, README, guide, skill and VALIDATION text, the
+pin tests). Spike first: every committed `.slang` file (236 entries) compiled to WGSL and SPIR-V with both compilers
+and the flags of `check-artifacts`: 472 of 472 outputs byte-identical, slangc's own reflection JSON identical, no new
+error or diagnostic. Every artifact set with a source crate was regenerated with `cargo gust build` on 2026.23.1; the
+others were retagged by a script checked against those regenerations. No `.wgsl`, `.slang`, `.spv` or golden file
+changed; the reflection records and manifests carry the new compiler tag and the hashes that follow from it. Gates on
+the RTX 5090 (no TDR event after any step): check-artifacts, check-precompiled, check-difftest and the Gpu suite
+(89 test result lines pinned 89, 885 passed pinned 885). Not run in this slice: the Radeon 890M half, check-examples,
+check-gallery, check-web and check-full; the Linux and macOS archives were only compared by digest and size; the
+D46 licence audit of `LICENSES-SLANG.md` was not redone for 2026.23.1 (that file still describes 2026.22.1).
+
 CI fix (2026-12-07, m15.lpflake): the scheduled `gpu-software` run (the nightly list, which adds `check-examples`
 on lavapipe) had failed every night since the dev merge (2026-12-05 to 12-07) while every push run passed. Two
 causes came with the merge. The batch-basics test `gpu_frame_n_is_pending_when_n_plus_1_is_submitted` never saw
@@ -103,6 +115,8 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   other-device observation (a texture of a second device of one adapter panics in wgpu's default handler at
   `create_bind_group`) was made on the RTX 5090 with wgpu 30.0.2; other backends may word or place it differently. The
   browser half needs a page that opens its own device and a canvas texture.
+- The 890M half of m15.pin2231 (the Slang pin move to 2026.23.1): check-artifacts, check-precompiled, check-difftest and the
+  Gpu suite on the Radeon 890M with the new slangc and helper, and the gallery and examples GPU parts.
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
   `check-web` on the RTX 5090 (the M13 and M14 closes ran `check-full --skip-web`, D249, D358).

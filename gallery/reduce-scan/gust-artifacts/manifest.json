@@ -7,7 +7,7 @@
         {
           "file": "118713f46b6dfe65.wgsl",
           "format": "wgsl",
-          "reflection_sha256": "5ffc0655b9b8cfc547a0ab88773a0de88f6823d8707e3a052d83d1c76ad479e7",
+          "reflection_sha256": "da1e94ec05c55816c72c314b858319de85f80d0a5d8a4fdc8a5297ab9a2f2acc",
           "sha256": "28beeb4c187b752733df9dc9c2c8f9187cca3a25c5f77e764b4e6a54c46b8e2d"
         }
       ],
@@ -23,7 +23,7 @@
         {
           "file": "2ffde1e1d0a69d58.wgsl",
           "format": "wgsl",
-          "reflection_sha256": "99d5622bbb23e9649fa1f2d6179c4875f8d062e26659413c0fd4da230b3d873a",
+          "reflection_sha256": "467899c9c50cdde4cc6de4fe8ffecd9643f5f470fad23f4ceea0ff5ef225d2c8",
           "sha256": "7bcda7fa97292f2b94b78fccebf5278baac4da8f7a6565f700b85f93f8fe893b"
         }
       ],
@@ -38,7 +38,7 @@
         {
           "file": "4c32b05368ce1263.wgsl",
           "format": "wgsl",
-          "reflection_sha256": "fc6f05f741e0df1dac90e7b5aa28f2d8d15c479ccfbad915b5d00422636a4e9f",
+          "reflection_sha256": "8369cd92e43f1dddfe4b91df670bb45cbc6f1b0f5999304e95df826fa4916dd9",
           "sha256": "8dcc29a0cde5abe5ec43f650549a59ce7eb637ab7e335894f97826b810413e39"
         }
       ],
@@ -54,7 +54,7 @@
         {
           "file": "62d8d3fc7802b74c.wgsl",
           "format": "wgsl",
-          "reflection_sha256": "b45de335a0a77f936fac9a59f701c9e32e2ee522bd56ff04fb57107f51949464",
+          "reflection_sha256": "d931289eec4f2fd7651af1f231d6c74ccadc1ca0972d47f643b7a309f87586f6",
           "sha256": "5b7163f47cb978d5c3cadcfaaaba14c88992a234695e84089aabe99a8c07c9e7"
         }
       ],
@@ -69,7 +69,7 @@
         {
           "file": "984210c60a8f71bc.wgsl",
           "format": "wgsl",
-          "reflection_sha256": "3e5a54e0a6ec1af13315ac7bbbc189305d928b221276276b63999cab09d939c8",
+          "reflection_sha256": "be1f52f025ca93893ba061d60180f508f67620d06d62873d517385cd0d8e6a04",
           "sha256": "41f4ce6f98e2080c9b114489b55b6212c4c1b61b3745905c055982746a6e25a9"
         }
       ],
@@ -85,7 +85,7 @@
         {
           "file": "b19d20efc1b03d2a.wgsl",
           "format": "wgsl",
-          "reflection_sha256": "3eb148e143fb0b12ad40689f19aa8c216a4eff7822ff17725c1df0ffeb2dde1a",
+          "reflection_sha256": "2eb5b94d6b303ecf61fc71c0c4e1ded02486a74c8d8bf8922968ed599ce128ac",
           "sha256": "17bd43847cb9685fcacacf2c4df785776fc4137d81b8de56713d770ce771b19e"
         }
       ],
@@ -95,5 +95,5 @@
     }
   ],
   "schema": 4,
-  "slang": "2026.22.1"
+  "slang": "2026.23.1"
 }

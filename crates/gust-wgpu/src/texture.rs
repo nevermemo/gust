@@ -43,6 +43,7 @@ use std::sync::Arc;
 use crate::pool::TextureLease;
 use crate::{BufferBinding, Error, GpuBufferAccess, HeadlessDevice, Raw};
 
+mod adopt;
 mod binding;
 mod calls;
 mod owned;
@@ -133,8 +134,8 @@ fn wgpu_usages(uses: TextureUse) -> wgpu::TextureUsages {
 
 /// A 2-D texture of format `F`, owned by one [`HeadlessDevice`].
 ///
-/// Create it with [`HeadlessDevice::create_texture_2d`], fill it with [`HeadlessDevice::write_texture`] and read it
-/// back with [`HeadlessDevice::read_texture_async`]. It is a [`Resource`] of kind `kind::Texture`: a typed call
+/// Create it with [`HeadlessDevice::create_texture_2d`] (or adopt one with [`HeadlessDevice::adopt_texture_2d`]), fill
+/// it with [`HeadlessDevice::write_texture`] and read it back with [`HeadlessDevice::read_texture_async`]. It is a [`Resource`] of kind `kind::Texture`: a typed call
 /// takes it where a kernel declares a texture parameter, and the use it was created with ([`TextureUse`]) must fit that
 /// parameter (a sampled one needs `SAMPLED`, a storage one `STORAGE`), checked at submit ([`Error::TextureUse`]).
 ///
@@ -165,7 +166,7 @@ pub struct GpuTexture2d<F: TextureFormat> {
     uses: TextureUse,
     device_id: u64,
     /// The right to put the allocation back in the device's texture pool: `Some` for a texture an
-    /// [`OwnedTexture2d`] took from the pool, `None` for one made by `create_texture_2d`. It is shared, so that a
+    /// [`OwnedTexture2d`] took from the pool, `None` for one made by `create_texture_2d` or adopted. It is shared, so that a
     /// prepared batch that binds the texture can hold it too (`PreparedBatch`): the allocation goes back when the
     /// last holder drops.
     lease: Option<Arc<TextureLease>>,
@@ -183,7 +184,7 @@ impl<F: TextureFormat> GpuTexture2d<F> {
         self.height
     }
 
-    /// The uses the texture was created with.
+    /// The uses the texture was created with (for an adopted texture, the uses its wgpu usages map to).
     pub const fn uses(&self) -> TextureUse {
         self.uses
     }
@@ -193,7 +194,7 @@ impl<F: TextureFormat> GpuTexture2d<F> {
         F::FORMAT
     }
 
-    /// The identity of the device that created the texture ([`HeadlessDevice::id`]).
+    /// The identity of the device that created or adopted the texture ([`HeadlessDevice::id`]).
     pub const fn device_id(&self) -> u64 {
         self.device_id
     }

@@ -7,6 +7,19 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.texshare, M15 item 2 slice T1; provisional, D344): adopting a texture the caller created.
+  `HeadlessDevice::adopt_texture_2d::<F>(wgpu::Texture) -> Result<GpuTexture2d<F>, Error>` wraps a
+  renderer's target (or a surface texture whose format GUST has; `Bgra8Unorm` and the 8-bit formats are refused as
+  `format`) so a kernel can sample, load or store it in the same encoder as the caller's passes. It refuses,
+  before any use, a texture whose format is not `F`'s, that is not 2-D, that has more than one sample, mip level or
+  layer, that exceeds `max_texture_dimension_2d`, or that has none of `TEXTURE_BINDING`, `STORAGE_BINDING` and
+  `RENDER_ATTACHMENT`; the three map to `SAMPLED`, `STORAGE` and `TARGET`. Two new `Error` variants (the enum is
+  `#[non_exhaustive]`): `TextureAdoption { check, reason }` for those refusals and `TextureCopyUsage { operation,
+  missing }`, returned by `write_texture` and `read_texture` for a texture that lacks `COPY_DST` or `COPY_SRC` (only
+  an adopted texture can). An adopted texture never goes to the texture pool. The texture must come from the device
+  the `HeadlessDevice` wraps; GUST cannot check it, and a texture of another device of the same adapter was observed to
+  panic in wgpu's default error handler at the first bind group. The CPU twin has no adopted texture. Evidence is on
+  the RTX 5090 (Vulkan) only; the 890M and the browser are owed. Nothing existing changes.
 - Added (m15.fmt16b, M15 item 2 slice F-c', D388; provisional, D344): two texture formats, sampled and render target only.
   `gust::texture::Format` gains `Rg16Float` (two `f16` channels, seen as `Vec2`) and `R16Uint` (one 16-bit unsigned
   channel, seen as `u32`), with the sealed markers `gust::texture::Rg16Float` and `gust::texture::R16Uint` (also in the

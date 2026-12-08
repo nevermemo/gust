@@ -139,6 +139,7 @@ impl HeadlessDevice {
         texels: &[F::Texel],
     ) -> Result<(), Error> {
         self.validate_texture_device(texture)?;
+        texture.require_copy_usage(wgpu::TextureUsages::COPY_DST, "COPY_DST", "write_texture")?;
         let expected = u64::from(texture.width) * u64::from(texture.height);
         if texels.len() as u64 != expected {
             return Err(Error::TextureSize {
@@ -223,6 +224,7 @@ impl HeadlessDevice {
         texture: &GpuTexture2d<F>,
     ) -> Result<TextureReadback<F>, Error> {
         self.validate_texture_device(texture)?;
+        texture.require_copy_usage(wgpu::TextureUsages::COPY_SRC, "COPY_SRC", "read_texture")?;
         let row_bytes = texture.width * F::BYTES;
         let padded_row = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let size = u64::from(padded_row) * u64::from(texture.height);

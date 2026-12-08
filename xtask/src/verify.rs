@@ -1830,6 +1830,12 @@ pub(crate) struct GpuSuitePin {
 /// measured 85 test result lines and 831 passed on the RTX 5090; merged after m15.tex0 the pins stay 843 over 86. The slice adds nine tests in a new file,
 /// `tests/debug_trace.rs` (`test = false`, counted in no plain run), and `DEBUG_GPU_TESTS` names them (101 names in
 /// all); the unit tests of the new `gust::trace` module sit in the `gust` library, which this suite does not count.
+/// Step 1c of m15.dbgfin (slice m15.dbg1c, 2026-12-08): the slice moves no pin. Its own Gpu suite, on a base without
+/// m15.tex0, measured `85 test result lines (pinned 85), 831 passed (pinned 831)` on the RTX 5090; merged after
+/// m15.tex0 and m15.t1 the pins stay 843 over 86. The step adds five tests to
+/// `tests/debug_generated.rs` (`test = false`, in no plain run) and one test file to `gust-algo`
+/// (`tests/debug_frame.rs`), which runs in the call of `gust-algo` (no pin) and, with the switch on, in the same call
+/// as `DEBUG_GPU_TESTS` (107 names in all with m15.t1's nine, `DEBUG_GPU_ARGS` names `-p gust-algo --test debug_frame` too).
 ///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature

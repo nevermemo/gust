@@ -29,6 +29,21 @@ breaks existing code bumps the minor version, and the promise is described in th
   condition of a `gpu_assert!` and the arguments of a `gpu_log!` are evaluated twice in the traced copy. With
   `GUST_DEBUG` unset the macro output is unchanged and no existing signature changes (the library gains the always
   compiled `gust::trace` module, the `#[non_exhaustive]` variant and one field of `Captured`).
+- Added (m15.dbg1c, step 1c of the debugging finish; provisional, D344; owner D240): with `GUST_DEBUG=1` the kernels of the
+  stages of a `gpu_batch!` (a `gpu_task!` written inside the block included, a counted stage's args kernel and counted
+  kernel too) are debug kernels, checked like a written one (`GUST-R0001`, `GUST-R0002`, the user's own line for the
+  body), and their reports are read when the frame's submission is waited for, as m15.dbg2b made possible. The opt-out
+  is the clause `debug = "off";` in front of the stage's extent, which already parsed. The syncs the batch generates for
+  a deferred target (the list's and the spare one) stay plain kernels: they hold no expression of the caller's, and the
+  spare one also runs on its own before a resize, in a submission nobody waits for. Fusion under the switch: two stages that the grouping would join are joined
+  only when their debug settings are equal, and a pair that would need a ninth storage binding is not joined instead
+  of failing with `GUST-E0762` (with the switch unset every grouping decision is today's). `GUST-E0762`, `GUST-E0763`
+  and `GUST-E0777` name `debug = "off";` in front of this stage of the `gpu_batch!`. Changed: under the switch a stage
+  of a `gpu_batch!` can now fail to build where it built before, for the reasons of m15.dbg1a (a single stage with eight
+  or more storage buffers, export mode, a release-profile build, a precompiled or strict-profile build, wasm32 at run
+  time), all loud. In `gust-algo`, only a test file changes: `tests/compact_split_flags.rs`, whose two limit-test
+  kernels (nine and eight buffers) now say `debug = "off"`. No existing signature or auto trait changes, and with
+  `GUST_DEBUG` unset the expansion is the tokens of before.
 - Added (m15.dbg2b, step 2b of the debugging finish, D382; provisional, D344): the frame stages of a `gpu_batch!` (a stage
   over a written kernel or a library op's dispatches, a counted stage's counted kernel included; timed frames too) now
   take a kernel built with `GUST_DEBUG=1`. A stage leases its debug buffers once, when the batch is sealed

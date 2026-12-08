@@ -1577,3 +1577,154 @@ fn an_f32_chain_with_no_later_reader_keeps_the_kept_clause_and_the_kept_line() {
     );
     assert_eq!(lines(&named)[0], "  fused chain: a->c");
 }
+
+// ---- m15.dbg1c: the fused-pair rule under `GUST_DEBUG=1` ----
+
+const OFF: &str = "debug = \"off\"; ";
+
+/// A free stage over `N` that reads `src` at its own index, with the clause text `clause` in front of its shape.
+fn stage_with(name: &str, clause: &str) -> String {
+    format!("let {name} = gpu_task!({clause}N, |i| -> u32 {{ src[i] + 1u32 }});")
+}
+
+/// The same with `k` inputs read at the own index: `k + 1` buffers a stage, `k + 2` a pair.
+fn wide_stage(name: &str, clause: &str, k: usize, plus: &str) -> String {
+    let sum: Vec<String> = (0..k).map(|n| format!("s{n}[i]")).collect();
+    format!(
+        "let {name} = gpu_task!({clause}N, |i| -> u32 {{ {}{plus} }});",
+        sum.join(" + ")
+    )
+}
+
+fn wide_inputs(k: usize) -> String {
+    (0..k)
+        .map(|n| format!("let s{n} = b.input::<u32>(N);"))
+        .collect()
+}
+
+#[test]
+fn with_the_switch_unset_the_debug_clause_changes_no_decision_of_the_grouping() {
+    // Spike S1g kill rule 1: fusion decisions are today's, with or without the clause, and the pair's tokens differ by
+    // the clause alone.
+    let _off = crate::slang::debug::force_switch(false);
+    let plain = read(&format!("{SRC} {} {}", stage("a"), stage("c")));
+    for (a, c) in [(OFF, ""), ("", OFF), (OFF, OFF)] {
+        let with = read(&format!(
+            "{SRC} {} {}",
+            stage_with("a", a),
+            stage_with("c", c)
+        ));
+        assert_eq!(lets(&with), lets(&plain), "{a}/{c}");
+        assert_eq!(lines(&with), lines(&plain), "{a}/{c}");
+        let words = |text: &str| -> Vec<String> {
+            text.replace("debug = \"off\" ;", "")
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(
+            words(&stages(&with)[0].1),
+            words(&stages(&plain)[0].1),
+            "{a}/{c}"
+        );
+    }
+    // A pair at the cap fuses with the switch unset, with a clause or not (the debug buffer is not counted).
+    for clause in ["", OFF] {
+        let inputs = wide_inputs(6);
+        let read = read(&format!(
+            "{inputs} {} {}",
+            wide_stage("a", clause, 6, ""),
+            wide_stage("c", clause, 6, " + 1u32")
+        ));
+        assert_eq!(lets(&read), ["a+c"], "{clause}");
+    }
+}
+
+#[test]
+fn a_block_with_no_clause_expands_to_the_same_tokens_with_the_switch_on_or_off() {
+    // Under the switch a pair that is no debug problem is grouped as before: the batch's own rewrite is the same.
+    let body = format!("{SRC} {} {}", stage("a"), stage("c"));
+    let off = {
+        let _off = crate::slang::debug::force_switch(false);
+        read(&body).expansion.to_string()
+    };
+    let on = {
+        let _on = crate::slang::debug::force_switch(true);
+        read(&body).expansion.to_string()
+    };
+    assert_eq!(off, on);
+    assert!(off.contains("fused (\"c\")"), "{off}");
+}
+
+#[test]
+fn under_the_switch_two_stages_with_different_debug_settings_stay_two_stages_and_say_so() {
+    let _on = crate::slang::debug::force_switch(true);
+    let said = "  not fused: the two stages of a fused kernel have one debug setting under `GUST_DEBUG=1`: one of them says `debug = \"off\";` (a+c)";
+    for (a, c) in [(OFF, ""), ("", OFF)] {
+        let body = format!("{SRC} {} {}", stage_with("a", a), stage_with("c", c));
+        let read = read(&body);
+        assert_eq!(lets(&read), ["a", "c"], "{a}/{c}");
+        assert_eq!(lines(&read), [said], "{a}/{c}");
+        assert!(!read.expansion.to_string().contains("fused ("), "{a}/{c}");
+    }
+    // Both opted out, or neither: one kernel (a pair that is all plain, or all checked).
+    for (a, c) in [(OFF, OFF), ("", "")] {
+        let read = read(&format!(
+            "{SRC} {} {}",
+            stage_with("a", a),
+            stage_with("c", c)
+        ));
+        assert_eq!(lets(&read), ["a+c"], "{a}/{c}");
+        assert_eq!(lines(&read), ["  fused: a+c"], "{a}/{c}");
+    }
+    // A chain follows the same rule.
+    let chain = |a: &str, c: &str| {
+        format!(
+            "{SRC} let a = gpu_task!({a}N, |i| -> u32 {{ src[i] + 1u32 }}); let c = gpu_task!({c}N, |i| -> u32 {{ a[i] * 2u32 }}); let d = gpu_task!(N, |i| -> u32 {{ a[i] + c[i] }});"
+        )
+    };
+    let mixed = read(&chain(OFF, ""));
+    assert_eq!(lets(&mixed), ["a", "c", "d"], "{:?}", lines(&mixed));
+    assert!(
+        lines(&mixed)[0]
+            .starts_with("  not fused: the two stages of a fused kernel have one debug setting"),
+        "{:?}",
+        lines(&mixed)
+    );
+    for (a, c) in [(OFF, OFF), ("", "")] {
+        let same = read(&chain(a, c));
+        assert_eq!(lets(&same), ["a+c", "d"], "{a}/{c}");
+        assert_eq!(lines(&same), ["  fused chain: a->c"], "{a}/{c}");
+    }
+}
+
+#[test]
+fn under_the_switch_a_pair_that_needs_a_ninth_buffer_stays_two_stages_and_is_not_e0762() {
+    let _on = crate::slang::debug::force_switch(true);
+    // Five inputs and two results are seven buffers, and the debug buffer is the eighth: one kernel.
+    let inputs = wide_inputs(5);
+    let seven = read(&format!(
+        "{inputs} {} {}",
+        wide_stage("a", "", 5, ""),
+        wide_stage("c", "", 5, " + 1u32")
+    ));
+    assert_eq!(lets(&seven), ["a+c"], "{:?}", lines(&seven));
+    // Six inputs and two results are eight, the cap itself: with the debug buffer that is a ninth. The pair is two
+    // stages (each has seven buffers and one debug buffer, so each is still a kernel), and the line says why.
+    let inputs = wide_inputs(6);
+    let eight = read(&format!(
+        "{inputs} {} {}",
+        wide_stage("a", "", 6, ""),
+        wide_stage("c", "", 6, " + 1u32")
+    ));
+    assert_eq!(lets(&eight), ["a", "c"], "{:?}", lines(&eight));
+    assert_eq!(lines(&eight), ["  not fused: binding cap (a+c)"]);
+    assert!(!eight.expansion.to_string().contains("compile_error"));
+    // Both opted out: the fused kernel has no debug buffer, so the cap is the old one.
+    let opted = read(&format!(
+        "{inputs} {} {}",
+        wide_stage("a", OFF, 6, ""),
+        wide_stage("c", OFF, 6, " + 1u32")
+    ));
+    assert_eq!(lets(&opted), ["a+c"], "{:?}", lines(&opted));
+}

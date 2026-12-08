@@ -225,9 +225,35 @@ impl HeadlessDevice {
     ) -> Result<TextureReadback<F>, Error> {
         self.validate_texture_device(texture)?;
         texture.require_copy_usage(wgpu::TextureUsages::COPY_SRC, "COPY_SRC", "read_texture")?;
-        let row_bytes = texture.width * F::BYTES;
+        let raw = self.start_raw_texture_readback(
+            &texture.raw,
+            F::BYTES,
+            texture.width,
+            texture.height,
+            0,
+            0,
+        )?;
+        Ok(TextureReadback {
+            raw,
+            format: PhantomData,
+        })
+    }
+
+    /// The erased half of a texture readback: copy `width` by `height` texels of one level and layer of `texture`
+    /// (`bytes_per_texel` each) into a mappable staging buffer, submit the copy and request the mapping. The caller has
+    /// checked the device and `COPY_SRC`; `read_texture` (level 0, layer 0 of a whole texture) and `capture` share it.
+    pub(crate) fn start_raw_texture_readback(
+        &self,
+        texture: &wgpu::Texture,
+        bytes_per_texel: u32,
+        width: u32,
+        height: u32,
+        mip_level: u32,
+        layer: u32,
+    ) -> Result<RawTextureReadback, Error> {
+        let row_bytes = width * bytes_per_texel;
         let padded_row = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let size = u64::from(padded_row) * u64::from(texture.height);
+        let size = u64::from(padded_row) * u64::from(height);
         let label = "GUST texture readback";
         let readback = self.allocate(
             label,
@@ -241,9 +267,13 @@ impl HeadlessDevice {
             });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &texture.raw,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
+                texture,
+                mip_level,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer,
+                },
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
@@ -251,12 +281,12 @@ impl HeadlessDevice {
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_row),
-                    rows_per_image: Some(texture.height),
+                    rows_per_image: Some(height),
                 },
             },
             wgpu::Extent3d {
-                width: texture.width,
-                height: texture.height,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
@@ -267,12 +297,11 @@ impl HeadlessDevice {
         readback.map_async(wgpu::MapMode::Read, .., move |result| {
             let _ = callback.complete(result.map_err(|error| error.to_string()));
         });
-        Ok(TextureReadback {
+        Ok(RawTextureReadback {
             mapping: PendingMapping { readback, mapped },
-            height: texture.height as usize,
+            height: height as usize,
             row_bytes: row_bytes as usize,
             padded_row: padded_row as usize,
-            format: PhantomData,
         })
     }
 
@@ -315,21 +344,21 @@ impl HeadlessDevice {
     }
 }
 
-/// A texture readback after its copy was submitted and its mapping requested.
-struct TextureReadback<F> {
+/// A texture readback after its copy was submitted and its mapping requested, before any decode: the bytes of the
+/// texels as stored, which the typed [`TextureReadback`] decodes with its format and `capture` hands to `gust`.
+pub(crate) struct RawTextureReadback {
     mapping: PendingMapping,
     height: usize,
     /// The bytes of one row of texels.
     row_bytes: usize,
     /// The bytes of one row in the staging buffer: `row_bytes` rounded up to 256.
     padded_row: usize,
-    format: PhantomData<fn() -> F>,
 }
 
-impl<F: TextureFormat> TextureReadback<F> {
+impl RawTextureReadback {
     /// Block until the device has finished the submitted work (see `TypedReadback::wait`).
     #[cfg(not(target_arch = "wasm32"))]
-    fn wait(&self, device: &wgpu::Device) -> Result<(), Error> {
+    pub(crate) fn wait(&self, device: &wgpu::Device) -> Result<(), Error> {
         device
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|error| Error::Poll(error.to_string()))?;
@@ -337,13 +366,12 @@ impl<F: TextureFormat> TextureReadback<F> {
     }
 
     /// Await the mapping, copy the rows out without their padding and unmap.
-    async fn finish(self, device: &wgpu::Device) -> Result<Vec<F::Texel>, Error> {
+    pub(crate) async fn finish(self, device: &wgpu::Device) -> Result<Vec<u8>, Error> {
         let Self {
             mapping: PendingMapping { readback, mapped },
             height,
             row_bytes,
             padded_row,
-            ..
         } = self;
         MappingReady { device, mapped }.await?;
         let view = readback
@@ -356,6 +384,25 @@ impl<F: TextureFormat> TextureReadback<F> {
         }
         drop(view);
         readback.unmap();
-        Ok(F::decode(&packed))
+        Ok(packed)
+    }
+}
+
+/// A typed texture readback: the raw readback and the format that decodes it.
+struct TextureReadback<F> {
+    raw: RawTextureReadback,
+    format: PhantomData<fn() -> F>,
+}
+
+impl<F: TextureFormat> TextureReadback<F> {
+    /// Block until the device has finished the submitted work (see `TypedReadback::wait`).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wait(&self, device: &wgpu::Device) -> Result<(), Error> {
+        self.raw.wait(device)
+    }
+
+    /// Await the mapping, copy the rows out without their padding, unmap and decode.
+    async fn finish(self, device: &wgpu::Device) -> Result<Vec<F::Texel>, Error> {
+        Ok(F::decode(&self.raw.finish(device).await?))
     }
 }

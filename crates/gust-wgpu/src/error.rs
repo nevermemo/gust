@@ -457,10 +457,12 @@ pub enum Error {
         reason: String,
     },
     /// A host write or readback of a texture that lacks the copy usage it needs: `write_texture` needs `COPY_DST`,
-    /// `read_texture` and `read_texture_async` need `COPY_SRC`. A texture GUST created has both; a texture adopted with
-    /// `HeadlessDevice::adopt_texture_2d` has what its creator gave it (provisional, D344). Nothing was submitted.
+    /// `read_texture` and `read_texture_async` need `COPY_SRC`, and so does the generated `capture` of a kernel with a
+    /// texture parameter (it copies every bound texture, written or only read). A texture GUST created has both; a
+    /// texture adopted with `HeadlessDevice::adopt_texture_2d` has what its creator gave it (provisional, D344). Nothing
+    /// was submitted.
     TextureCopyUsage {
-        /// The call that needs the usage (`read_texture` for both readback calls).
+        /// The call that needs the usage (`read_texture` for both readback calls, `capture` for a capture).
         operation: &'static str,
         /// The wgpu usage the texture lacks.
         missing: &'static str,

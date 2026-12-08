@@ -1858,12 +1858,18 @@ pub(crate) struct GpuSuitePin {
 /// Merged (2026-12-08): m15.fmt16b then m15.texshare on main give 885 over 89 (874 over 88 plus the
 /// eleven tests and one result line of m15.texshare), counted; the merge gate's Gpu suite measures it.
 ///
+/// Slice m15.texcap (2026-12-08): 885 over 89 becomes 897 over 90, counted from the new test file
+/// `tests/capture_textures.rs` (twelve GPU tests, one `test result:` line); no unit test or doc test of
+/// `gust-compute-wgpu` is added (the `gust` library's are not in this suite), and `tests/debug_capture_textures.rs` is
+/// `test = false` and counts in no plain run. The base 885 over 89 was itself counted (main's merge gate had not
+/// finished when the lane was cut); the lane's own Gpu suite run is quoted in its hand-back.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 885,
-    result_lines: 89,
+    passed: 897,
+    result_lines: 90,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -1972,9 +1978,12 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// from 877 over 88 to 888 over 89, counted; the next `GpuRoute` run checks it.
 ///
 /// Merged (2026-12-08): both slices on main give 898 over 90, counted; the next `GpuRoute` run checks it.
+///
+/// Slice m15.texcap (2026-12-08): the twelve tests and the one result line of the new `tests/capture_textures.rs` (see
+/// [`GPU_SUITE_PIN`]) take it from 898 over 90 to 910 over 91, counted; the next `GpuRoute` run checks it.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 898,
-    result_lines: 90,
+    passed: 910,
+    result_lines: 91,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

@@ -186,8 +186,8 @@ build with it, and the reverse. Build the artifacts and the program with the sam
 
 When a kernel's result is wrong for one element, the twin lets you step through that element in a debugger.
 Every kernel with a twin has a generated `capture(&gpu, &call)` (in a test build, or with `--cfg gust_dual`). Call it
-with the same call you are about to dispatch, before the dispatch: it copies every bound buffer and uniform to the host
-and returns a `gust::capture::Captured`, which owns the copies and runs the twin over them.
+with the same call you are about to dispatch, before the dispatch: it copies every bound buffer, uniform and texture to
+the host, records every sampler, and returns a `gust::capture::Captured`, which owns the copies and runs the twin over them.
 
 ```rust,ignore
 let call = update::step::call(count, &params, &input, &out);
@@ -205,14 +205,22 @@ that does not guard them can write from; `run_element` takes only ids inside the
 captured values of the read-write buffers, so runs do not add up; inputs (read-only buffers and uniforms) are not
 restored, so you can edit one with `captured.buffer(..).unwrap().write(..)` to ask what a different input would give. An
 id outside the launch extent is an error and runs nothing. A call the device would refuse (for example one buffer bound
-as an input and an output) is refused by `capture` with the same error the dispatch gives. Five things to know:
+as an input and an output) is refused by `capture` with the same error the dispatch gives. Six things to know:
 
 - **Read-only buffers need an option.** A read-only storage buffer can only be copied if the device was opened with
   `DeviceOptions::default().with_capture(true)`; without it the capture fails with `PersistentBufferNotReadable` and a
   hint that names the option. Read-write buffers, `GpuVec`s, pool buffers and uniforms need nothing.
-- **Not supported yet:** a kernel with a texture or a sampler returns an `Unsupported` error, and a kernel with
-  `cpu = "unsupported"` (or none of whose bodies runs without a capability) returns `NoTwin`, because there is no twin
-  to replay on.
+- **Textures and samplers are captured too** (provisional). Each bound texture is copied whole, as the GPU holds it at
+  that moment, and each bound sampler is recorded with its options. Read a storage or write-only texture with its own
+  format, `captured.texture::<R32Uint>("field")`; they keep their pre-call texels and are restored before every run, like
+  a read-write buffer. A sampled `Texture2D<T>` has no format in the kernel, so its copy is held in the 32-bit format of
+  its texel type (`R32Float` for `f32`, `Rgba32Float` for `Vec4`, `R32Uint` for `u32`), even when the GPU texture is
+  `Rgba16Float`: read it as `captured.texture::<Rgba32Float>("image")`; the marker the texture was bound with gives
+  `None`. `captured.sampler("filter")` gives the sampler's options. A texture the device cannot copy (an adopted
+  texture created without `COPY_SRC`) is refused with `Error::Read`, never skipped. The twin checks every texel address,
+  so a `load` or `store` out of range panics in the replay where the GPU run does not.
+- **No twin, no capture:** a kernel with `cpu = "unsupported"` (or none of whose bodies runs without a capability)
+  returns `NoTwin`, because there is no twin to replay on.
 - **A debug kernel can be replayed.** Under `GUST_DEBUG=1` most kernels are debug kernels, and `capture` accepts their
   call: the hidden debug buffer is not part of the call, and a capture launches nothing. The replay of a debug kernel
   makes no GPU fault report and opens no log scope, so a `gpu_log!` in the body records nothing during it. A fault that

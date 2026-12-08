@@ -469,6 +469,33 @@ fn with_the_switch_on_the_module_holds_the_traced_copy_and_the_value_impls() {
     );
 }
 
+/// Kernels with a sampled texture and a sampler, a storage texture and a write-only texture (m15.texcap lifts the
+/// exclusion of the traced copy for them).
+const TEXTURES: &str = "mod pics {\n #[kernel(workgroup_size(8, 1, 1))]\n pub fn sampled(id: SV_DispatchThreadID, tex: Texture2D<Vec4>, smp: Sampler, mut out: RWStructuredBuffer<Vec4>) {\n  let i = id.x;\n  if i < out.len() {\n   let v = tex.load(i, 0u32);\n   out[i] = v + tex.sample(smp, 0.5f32, 0.5f32);\n  }\n }\n #[kernel(workgroup_size(8, 1, 1))]\n pub fn stored(id: SV_DispatchThreadID, mut tex: StorageTexture2D<R32Uint>) {\n  let v = tex.load(id.x, 0u32);\n  tex.store(id.x, 0u32, v + 1u32);\n }\n #[kernel(workgroup_size(8, 1, 1))]\n pub fn written(id: SV_DispatchThreadID, mut out: WriteTexture2D<Rgba16Float>) {\n  out.store(id.x, 0u32, Vec4::splat(1.0f32));\n }\n}";
+
+#[test]
+fn with_the_switch_on_a_texture_kernel_has_a_traced_copy_and_with_it_off_none() {
+    let on = {
+        let _on = crate::slang::debug::force_switch(true);
+        expansion(TEXTURES, Profile::Other)
+    };
+    for name in ["sampled", "stored", "written"] {
+        assert!(
+            on.contains(&format!("fn__gust_trace_{name}(")),
+            "{name}: {on}"
+        );
+    }
+    assert_eq!(on.matches(".with_trace(__gust_replay_traced)").count(), 3);
+    assert!(on.contains("capture_texture_sampled"), "{on}");
+    let off = {
+        let _off = crate::slang::debug::force_switch(false);
+        expansion(TEXTURES, Profile::Other)
+    };
+    for word in ["__gust_trace", "with_trace", "TraceValue"] {
+        assert!(!off.contains(word), "{word} in the switch-off expansion");
+    }
+}
+
 const ROW: &str = "#[repr(C)] struct Row { a: f32, b: u32 }";
 const MODE: &str = "#[repr(u32)] enum Mode { A, B = 3, C }";
 
@@ -524,11 +551,14 @@ const CORPUS: &[(&str, &str)] = &[
 /// (the `Other` profile, then the `cpu` profile). To re-pin after a change of main's expansion that is not the trace's:
 /// set the switch off, print `fnv` of `raw_expansion` for each row and profile (the `dump_hashes` recipe: a throwaway
 /// test with `eprintln!`), check on the commit before the change that the old values matched, and paste the new ones.
+/// Re-pinned once (m15.texcap, T7): the four `Other` values of the twinned kernels moved for one doc sentence of the
+/// generated `capture` ("Textures and samplers are not supported yet." became false); the `cpu` values and the
+/// untwinned row did not move.
 const MAIN_HASHES: &[(&str, u64, u64)] = &[
-    ("agents", 0x0ab4_3586_7edf_addc, 0x5817_1393_408f_5ce2),
-    ("sums", 0x71e4_46b1_2a64_6564, 0xe1b1_69c8_2b9d_0a21),
-    ("shares", 0x230c_e0e6_54a8_5535, 0x723a_2401_7e9f_aae5),
-    ("logged", 0xe612_00ee_af23_3719, 0x92f1_15a0_e1b5_7e62),
+    ("agents", 0x7fcb_dc28_35ae_9f59, 0x5817_1393_408f_5ce2),
+    ("sums", 0x9225_030a_b188_6b59, 0xe1b1_69c8_2b9d_0a21),
+    ("shares", 0x41d1_a522_f6ae_f8d8, 0x723a_2401_7e9f_aae5),
+    ("logged", 0x127c_e194_56c7_e6a6, 0x92f1_15a0_e1b5_7e62),
     ("untwinned", 0x54be_8790_7e2a_2bf0, 0xd322_f35e_388b_204e),
 ];
 

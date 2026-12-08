@@ -172,6 +172,8 @@ pub(crate) fn validate_dispatch_extent(
 /// supply, so a call that binds every parameter but that one is judged over the parameters it does bind. Every other
 /// check is the dispatch's own, so a wrong kind, layout, device, access, length or aliasing gives the error a batch
 /// gives. A count off by anything but the hidden binding is [`Error::BindingCount`]. Nothing is leased or recorded.
+/// `samplers` are the call's sampler bindings (empty for a kernel with none): a linear one on a device without
+/// `float32-filterable` is refused as a dispatch refuses it.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn validate_capture_extent(
     device_id: u64,
@@ -179,6 +181,7 @@ pub(crate) fn validate_capture_extent(
     kernel: &KernelDescriptor,
     extent: Extent,
     bindings: &[BufferBinding<'_>],
+    samplers: &[GpuSamplerBinding<'_>],
 ) -> Result<Vec<&'static ParameterDescriptor>, Error> {
     validate_extent_inner(
         device_id,
@@ -186,7 +189,7 @@ pub(crate) fn validate_capture_extent(
         kernel,
         extent,
         bindings,
-        &[],
+        samplers,
         true,
     )
 }

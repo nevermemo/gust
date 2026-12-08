@@ -253,6 +253,37 @@ impl Format {
     pub const fn has_storage_use(self) -> bool {
         !matches!(self, Self::R16Float | Self::Rg16Float | Self::R16Uint)
     }
+
+    /// The texels of `bytes` stored in this format, as texels of type `T`: the decode of the marker of the format
+    /// (`TextureFormat::decode`), chosen by the run-time format. `None` when `T` is not the texel type of the format
+    /// (`f32` for `R32Float` and `R16Float`, `Vec4` for `Rgba32Float` and `Rgba16Float`, and so on). `bytes` must hold a
+    /// whole number of stored texels. Used by capture, where a sampled texture has no format in the kernel.
+    ///
+    /// The `match` has no wildcard, so a new format does not compile until it has an arm.
+    pub(crate) fn decode_texels<T: GpuPod>(self, bytes: &[u8]) -> Option<Vec<T>> {
+        fn through<F: TextureFormat, T: GpuPod>(bytes: &[u8]) -> Option<Vec<T>> {
+            if core::any::TypeId::of::<T>() != core::any::TypeId::of::<F::Texel>() {
+                return None;
+            }
+            let decoded: Box<dyn core::any::Any> = Box::new(F::decode(bytes));
+            decoded.downcast::<Vec<T>>().ok().map(|texels| *texels)
+        }
+        match self {
+            Self::R32Uint => through::<R32Uint, T>(bytes),
+            Self::R32Sint => through::<R32Sint, T>(bytes),
+            Self::R32Float => through::<R32Float, T>(bytes),
+            Self::Rg32Uint => through::<Rg32Uint, T>(bytes),
+            Self::Rg32Sint => through::<Rg32Sint, T>(bytes),
+            Self::Rg32Float => through::<Rg32Float, T>(bytes),
+            Self::Rgba32Uint => through::<Rgba32Uint, T>(bytes),
+            Self::Rgba32Sint => through::<Rgba32Sint, T>(bytes),
+            Self::Rgba32Float => through::<Rgba32Float, T>(bytes),
+            Self::R16Float => through::<R16Float, T>(bytes),
+            Self::Rgba16Float => through::<Rgba16Float, T>(bytes),
+            Self::Rg16Float => through::<Rg16Float, T>(bytes),
+            Self::R16Uint => through::<R16Uint, T>(bytes),
+        }
+    }
 }
 
 impl fmt::Display for Format {
@@ -1587,6 +1618,149 @@ mod tests {
             (0.099_975_586, 0.5, f32::INFINITY, (-0.0_f32).to_bits())
         );
         assert_eq!(texels[0].x, 0.0);
+    }
+
+    /// The stored bytes of `texels` decode through the run-time format to the bits the marker's own `decode` gives, for
+    /// the texel type of the format; any other texel type is `None`.
+    fn decode_texels_agrees_with_the_marker<F: TextureFormat>(
+        texels: &[F::Texel],
+        seen: &mut Vec<Format>,
+    ) {
+        use core::any::TypeId;
+        seen.push(F::FORMAT);
+        let bytes = F::encode(texels).into_owned();
+        assert_eq!(bytes.len(), texels.len() * F::BYTES as usize);
+        let direct = F::decode(&bytes);
+        let erased = F::FORMAT
+            .decode_texels::<F::Texel>(&bytes)
+            .unwrap_or_else(|| panic!("{} did not decode to its own texel type", F::FORMAT));
+        assert_eq!(
+            pod_slice_as_bytes(&erased),
+            pod_slice_as_bytes(&direct),
+            "{}",
+            F::FORMAT
+        );
+        // The edge values are all representable, so the decode is also the quantized input, bit for bit.
+        let quantized: Vec<F::Texel> = texels.iter().map(|&texel| F::quantize(texel)).collect();
+        assert_eq!(
+            pod_slice_as_bytes(&erased),
+            pod_slice_as_bytes(&quantized),
+            "{} (quantized)",
+            F::FORMAT
+        );
+        let is_f32 = TypeId::of::<F::Texel>() == TypeId::of::<f32>();
+        assert_eq!(F::FORMAT.decode_texels::<f32>(&bytes).is_some(), is_f32);
+        let is_vec4 = TypeId::of::<F::Texel>() == TypeId::of::<Vec4>();
+        assert_eq!(F::FORMAT.decode_texels::<Vec4>(&bytes).is_some(), is_vec4);
+        let is_u32 = TypeId::of::<F::Texel>() == TypeId::of::<u32>();
+        assert_eq!(F::FORMAT.decode_texels::<u32>(&bytes).is_some(), is_u32);
+    }
+
+    #[test]
+    fn decode_texels_covers_every_format_and_matches_the_marker() {
+        let mut seen = Vec::new();
+        // The f32 edge set: zero, signs, the largest finite, infinities, a subnormal and a quiet NaN with a payload.
+        let floats = [
+            0.0,
+            -0.0,
+            1.0,
+            -2.5,
+            f32::MAX,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::from_bits(1),
+            f32::from_bits(0x7fc1_2345),
+        ];
+        // The f16 edge set (every value exactly representable, quiet NaN only): the largest finite, the smallest
+        // subnormal, the smallest normal, signed zero and infinities.
+        let halves = [
+            0.0,
+            -0.0,
+            1.0,
+            -2.0,
+            65504.0,
+            -65504.0,
+            5.960_464_5e-8,
+            6.103_515_6e-5,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        let uints = [0u32, 1, 7, u32::MAX, 0x8000_0000];
+        let sints = [0i32, 1, -1, i32::MIN, i32::MAX];
+        let f = |i: usize| floats[i % floats.len()];
+        let h = |i: usize| halves[i % halves.len()];
+        let u = |i: usize| uints[i % uints.len()];
+        let s = |i: usize| sints[i % sints.len()];
+        decode_texels_agrees_with_the_marker::<R32Uint>(
+            &(0..5).map(u).collect::<Vec<_>>(),
+            &mut seen,
+        );
+        decode_texels_agrees_with_the_marker::<R32Sint>(
+            &(0..5).map(s).collect::<Vec<_>>(),
+            &mut seen,
+        );
+        decode_texels_agrees_with_the_marker::<R32Float>(
+            &(0..9).map(f).collect::<Vec<_>>(),
+            &mut seen,
+        );
+        decode_texels_agrees_with_the_marker::<Rg32Uint>(
+            &(0..5)
+                .map(|i| UVec2::new(u(i), u(i + 1)))
+                .collect::<Vec<_>>(),
+            &mut seen,
+        );
+        decode_texels_agrees_with_the_marker::<Rg32Sint>(
+            &(0..5)
+                .map(|i| IVec2::new(s(i), s(i + 2)))
+                .collect::<Vec<_>>(),
+            &mut seen,
+        );
+        decode_texels_agrees_with_the_marker::<Rg32Float>(
+            &(0..9)
+                .map(|i| Vec2::new(f(i), f(i + 3)))
+                .collect::<Vec<_>>(),
+            &mut seen,
+        );
+        decode_texels_agrees_with_the_marker::<Rgba32Uint>(
+            &(0..5)
+                .map(|i| UVec4::new(u(i), u(i + 1), u(i + 2), u(i + 3)))
+                .collect::<Vec<_>>(),
+            &mut seen,
+        );
+        decode_texels_agrees_with_the_marker::<Rgba32Sint>(
+            &(0..5)
+                .map(|i| IVec4::new(s(i), s(i + 1), s(i + 2), s(i + 3)))
+                .collect::<Vec<_>>(),
+            &mut seen,
+        );
+        decode_texels_agrees_with_the_marker::<Rgba32Float>(
+            &(0..9)
+                .map(|i| Vec4::new(f(i), f(i + 1), f(i + 2), f(i + 3)))
+                .collect::<Vec<_>>(),
+            &mut seen,
+        );
+        decode_texels_agrees_with_the_marker::<R16Float>(
+            &(0..10).map(h).collect::<Vec<_>>(),
+            &mut seen,
+        );
+        decode_texels_agrees_with_the_marker::<Rgba16Float>(
+            &(0..10)
+                .map(|i| Vec4::new(h(i), h(i + 1), h(i + 2), h(i + 3)))
+                .collect::<Vec<_>>(),
+            &mut seen,
+        );
+        decode_texels_agrees_with_the_marker::<Rg16Float>(
+            &(0..10)
+                .map(|i| Vec2::new(h(i), h(i + 4)))
+                .collect::<Vec<_>>(),
+            &mut seen,
+        );
+        decode_texels_agrees_with_the_marker::<R16Uint>(&[0, 1, 255, 256, 65535], &mut seen);
+        // Every format of `Format::ALL` was exercised, so a format added later fails here until it is listed.
+        let mut every: Vec<Format> = Format::ALL.to_vec();
+        every.sort_by_key(|format| format.name());
+        seen.sort_by_key(|format| format.name());
+        assert_eq!(seen, every);
     }
 
     #[test]

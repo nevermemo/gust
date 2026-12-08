@@ -635,10 +635,10 @@ const DIFFTEST_GPU: Step = Step::CheckDifftest(&[]);
 /// `gpu_log!` tests (`debug_log`, `DEBUG_LOG_TESTS`), the generated-kernel tests (`debug_generated`, seventeen of
 /// `DEBUG_GPU_TESTS`, the ones before the capture and graph names), the capture tests (`debug_capture`, eleven of it)
 /// and the staged-graph tests (`debug_graph`, five of it) and the step-through trace tests (`debug_trace`, nine
-/// of it) of `gust-compute-wgpu`, and the frame test of `gust-algo` (`debug_frame`, the last name; the one test
+/// of it) and the texture-capture tests (`debug_capture_textures`, five of it) of `gust-compute-wgpu`, and the frame test of `gust-algo` (`debug_frame`, the last name; the one test
 /// of that crate that this call builds), one thread (the default-device tests of `debug_generated` need it), with
 /// the output of passing tests shown (the report text is in it).
-pub(crate) const DEBUG_GPU_ARGS: [&str; 23] = [
+pub(crate) const DEBUG_GPU_ARGS: [&str; 25] = [
     "test",
     "--locked",
     "-p",
@@ -658,6 +658,8 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 23] = [
     "--test",
     "debug_trace",
     "--test",
+    "debug_capture_textures",
+    "--test",
     "debug_frame",
     "--",
     "--test-threads=1",
@@ -666,9 +668,9 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 23] = [
 /// The tests of `tests/debug_assert.rs` (eleven of them for the frame stages of a batch, m15.dbg2b), then the seventeen
 /// of `tests/debug_generated.rs` (m15.dbg1a, m15.dbg1b, m15.dbg1c), then the eleven of `tests/debug_capture.rs`
 /// (m15.capdbg), then the five of `tests/debug_graph.rs` (m15.dbg2c), then the nine of `tests/debug_trace.rs`
-/// (m15.t1), then the one of gust-algo's `tests/debug_frame.rs` (m15.dbg1c), each of which must pass under
-/// `GUST_DEBUG=1`.
-pub(crate) const DEBUG_GPU_TESTS: [&str; 107] = [
+/// (m15.t1), then the five of `tests/debug_capture_textures.rs` (m15.texcap), then the one of gust-algo's
+/// `tests/debug_frame.rs` (m15.dbg1c), each of which must pass under `GUST_DEBUG=1`.
+pub(crate) const DEBUG_GPU_TESTS: [&str; 112] = [
     "a_failing_assert_reports_its_site_and_element",
     "a_passing_assert_reports_nothing",
     "the_cpu_twin_panics_on_a_failing_element_like_assert",
@@ -782,6 +784,12 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 107] = [
     "a_match_kernel_traces_the_arm_taken_and_a_module_enum_prints_its_variant",
     "a_long_array_prints_its_first_sixteen_elements_and_its_total",
     "a_struct_and_an_enum_outside_a_module_print_under_the_switch",
+    // m15.texcap: capture of texture kernels, in `tests/debug_capture_textures.rs`.
+    "the_switch_decides_whether_the_texture_kernels_are_debug_kernels",
+    "a_debug_texture_kernel_is_captured_and_replays_the_gpu_result",
+    "a_texture_store_is_an_untraced_event_in_the_element_trace",
+    "a_let_of_a_loaded_texel_traces_the_host_texel_for_f32_vec4_and_u32",
+    "a_debug_storage_texture_is_restored_before_each_replay",
     // m15.dbg1c: gust-algo's `tests/debug_frame.rs`, in the same call.
     "the_frames_of_a_batch_of_gust_algo_ops_have_their_reports_read_when_they_are_waited_for",
 ];

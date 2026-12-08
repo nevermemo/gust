@@ -7,6 +7,21 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.texcap, M15 item 2 slice T7; provisional, D344): `capture` of texture and sampler kernels. The generated
+  `capture` of a kernel with `Texture2D`, `StorageTexture2D`, `WriteTexture2D` or `Sampler` parameters used to return
+  `Error::Unsupported`; it now copies each bound texture whole (level 0, layer 0) and records each sampler, and
+  `run_element`, `run_until` and `run_all` replay the twin over them. New items in `gust::capture`: the device traits
+  `CaptureTextures` and `CaptureSamplers`, the carrier `TextureBytes`, and `Captured::texture::<F>(name)` and
+  `Captured::sampler(name)`; `HeadlessDevice` implements both traits. A sampled texture is held on the twin in the
+  32-bit format of its texel type (`Rgba32Float` for `Vec4`, so a sampled `Rgba16Float` texture is read as
+  `texture::<Rgba32Float>`); a storage or write-only texture is held in its own format and restored before every run.
+  A texture without `COPY_SRC` (an adopted one) is `capture::Error::Read` with `Error::TextureCopyUsage { operation:
+  "capture", missing: "COPY_SRC" }` and a hint, before any copy is encoded. `trace_element` shows a texture `store` as
+  an `untraced` event. One bound is tightened: the generated `capture` of a texture or sampler kernel needs
+  `CaptureTextures` (and `CaptureSamplers` with a sampler) of the device, where it needed `CaptureDevice`; a
+  buffer-only kernel keeps `CaptureDevice` and its expansion does not change. The doc sentence in the generated
+  `capture` changed, so four expansion hashes moved (the `Other` profile of the four twinned kernels). Evidence is on
+  the RTX 5090 (Vulkan) only; the 890M is owed.
 - Added (m15.texshare, M15 item 2 slice T1; provisional, D344): adopting a texture the caller created.
   `HeadlessDevice::adopt_texture_2d::<F>(wgpu::Texture) -> Result<GpuTexture2d<F>, Error>` wraps a
   renderer's target (or a surface texture whose format GUST has; `Bgra8Unorm` and the 8-bit formats are refused as

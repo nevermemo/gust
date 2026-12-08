@@ -9,15 +9,19 @@ Work lands on `main` from 2026-12-04 (D348); `dev` is kept on GitHub as it was a
 
 Slang pin (2026-12-08, m15.pin2231; D row: none yet (the coordinator adds it)): the pinned Slang moves from 2026.22.1 to
 2026.23.1 (SLANG_PIN, the three archive hashes and sizes, CI comment, README, guide, skill and VALIDATION text, the
-pin tests). Spike first: every committed `.slang` file (236 entries) compiled to WGSL and SPIR-V with both compilers
-and the flags of `check-artifacts`: 472 of 472 outputs byte-identical, slangc's own reflection JSON identical, no new
-error or diagnostic. Every artifact set with a source crate was regenerated with `cargo gust build` on 2026.23.1; the
-others were retagged by a script checked against those regenerations. No `.wgsl`, `.slang`, `.spv` or golden file
-changed; the reflection records and manifests carry the new compiler tag and the hashes that follow from it. Gates on
-the RTX 5090 (no TDR event after any step): check-artifacts, check-precompiled, check-difftest and the Gpu suite
-(89 test result lines pinned 89, 885 passed pinned 885). Not run in this slice: the Radeon 890M half, check-examples,
-check-gallery, check-web and check-full; the Linux and macOS archives were only compared by digest and size; the
-D46 licence audit of `LICENSES-SLANG.md` was not redone for 2026.23.1 (that file still describes 2026.22.1).
+pin tests). Spike first: every committed `.slang` file (239 entries) compiled to WGSL and SPIR-V with both compilers
+and the flags of `check-artifacts`: 478 of 478 outputs byte-identical, slangc's own reflection JSON identical, no new
+error or diagnostic. Every artifact set built from a `#[gpu_module]` crate was regenerated with `cargo gust build` on
+2026.23.1; the others (the copies and the testdata sets, which no `.slang` file or crate builds) were retagged by a
+script checked against those regenerations, and xtask's web tests hold the web-vector-add copy equal to the kernels
+set. No `.wgsl`, `.slang`, `.spv` or golden file changed; the reflection records and manifests carry the new compiler
+tag and the hashes that follow from it. Gates on the RTX 5090 (no TDR event after any step): check-artifacts,
+check-precompiled, check-difftest and the Gpu suite (89 test result lines pinned 89, 885 passed pinned 885). The D46
+licence audit of `LICENSES-SLANG.md` was done for all three 2026.23.1 archives (digests, listings, notice texts against
+2026.22.1, the GPL string scan of `bin/` and `lib/`, the `mi_malloc` counts): no licence or notice change. Not run in
+this slice: the Radeon 890M half, check-examples, check-gallery, check-web and check-full. Only the Windows archive
+of 2026.23.1 was executed; the Linux archive is first run by CI's `slang` job, and the macOS archive has no job and
+stays unexecuted (both are digest and size entries compared with GitHub's published values, and audited as above).
 
 CI fix (2026-12-07, m15.lpflake): the scheduled `gpu-software` run (the nightly list, which adds `check-examples`
 on lavapipe) had failed every night since the dev merge (2026-12-05 to 12-07) while every push run passed. Two

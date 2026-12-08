@@ -1,9 +1,67 @@
-# Slang bundle licences (pinned 2026.22.1)
+# Slang bundle licences (pinned 2026.23.1)
 
 This file records the audits of the Slang releases that GUST's pinned-Slang manager downloads (D46, M4 slices m4.f and
 m4.r). GUST does not redistribute the bundle: the manager fetches it from Slang's GitHub release into the user's cache,
 keeps the archive layout, and leaves the bundle's own `LICENSE`, `LICENSES/` and `third-party-notices/` beside the
 binaries. `cargo gust slang install` lists them when it finishes, and `cargo gust doctor` points to them.
+
+The 2026.23.1 archives were audited on 2026-12-09 (slice m15.pin2231; every date in this file is UTC), each against the
+2026.22.1 archive of the same platform. Every 2026.23.1 archive was downloaded from the official release `v2026.23.1` of
+`shader-slang/slang`, and so were the 2026.22.1 Linux and macOS archives for the comparison. Each SHA-256 was compared
+with the digest that the GitHub release API reports for the asset, the 2026.23.1 ones also with the table in
+`crates/cargo-gust/src/slang.rs` and the 2026.22.1 ones with the table of the 2026.22.1 audit below, before the archive
+was read; all five matched. What was run: file listings of all five archives and, for Linux and macOS,
+their differences with the 2026.22.1 listings; byte comparisons of `LICENSE`, `README.md`, `LICENSES/`,
+`third-party-notices/` and `share/slang/agent-skills/` between the two versions on each platform (on Windows the
+2026.22.1 side was the extracted install of that release, not its archive); a string scan for "GNU General Public" and
+"GNU Lesser" of every regular file in `bin/` and `lib/` of the three 2026.23.1 archives (Windows 56 files, Linux 56,
+macOS 64; no hit in any; the same counts as the 2026.22.1 audit); and the `mi_malloc` counts of the compiler library.
+The archives were read in memory with a script (no extraction, so the symbolic links of the Linux and macOS archives, 4
+each, were counted from the listing and not scanned). Nothing from the Linux and macOS archives was run in this audit;
+the Windows `slangc -version` was run in slice m15.pin2231 itself. The evidence (digests, listings, scan output,
+counts) was kept as text in the session's scratch area only and is not retained; every check above can be repeated with
+the commands named. Rule (D46): permissive licences are accepted with their notices kept; a copyleft or non-commercial
+component stops the download path for that platform.
+
+| Archive | SHA-256 | Verdict |
+| --- | --- | --- |
+| `slang-2026.23.1-windows-x86_64.zip` | `88957ecbd51e0c45f6eab1c884138dc8a8f77a7f6b8963c9f01931a12e2eca43` | accept |
+| `slang-2026.23.1-linux-x86_64.tar.gz` | `2f62c0dec237609f810f9a0cdec8c1ee70e84c272a98d51f351773ff0657fdea` | accept |
+| `slang-2026.23.1-macos-aarch64.tar.gz` | `34b09a55e2c3b1417e11846a259638f178b725c74613b04e863c095016fb21c6` | accept |
+
+## What changed from 2026.22.1 to 2026.23.1
+
+- `LICENSE`, `README.md`, `LICENSES/` (the same seven texts) and `third-party-notices/` (the same six, and
+  `mimalloc-LICENSE` on Windows only) are byte for byte the 2026.22.1 ones on all three platforms. On Linux and macOS the
+  14 licence and notice files equal the Windows texts apart from line ends.
+- `share/slang/agent-skills/` has the same 26 files and the same `LICENSE`. Eight files differ: `PROVENANCE.json`
+  (`slangVersion` and `sourceCommit`) and seven files of the `slang-numeric-generics` skill (documentation and
+  examples, a few lines each; no line that mentions a licence, copyright or SPDX tag was added or removed, checked on
+  the Linux pair). GUST does not use these files.
+- The archive listings have the same entries as 2026.22.1 once the version in a name is replaced: Linux 5221 and macOS
+  5230 entries with none added and none removed, and Windows 5220 entries as in the 2026.22.1 audit. No executable,
+  library or licence file was added or removed.
+- `mi_malloc` strings, counted as before (`grep -a -o mi_malloc` equivalent, occurrences in the compiler library): Windows
+  `slang-compiler.dll` 14 (12 lines; `mi_decl_export` 163), Linux `libslang-compiler.so` 2 and macOS
+  `libslang-compiler.dylib` 2, with six `SLANG_ENABLE_MIMALLOC` occurrences each on Linux and macOS. The 2026.22.1 Linux
+  and macOS libraries gave the same counts when measured again in this audit. As before, this is a reading from
+  strings only, and the open item stands: no one has checked the Linux and macOS libraries for linked mimalloc symbols.
+- The 14 listing names that contain "optix" per platform are documentation test sources, as in 2026.22.1; no `optix.h` is
+  in any listing (from the listings, not from running anything).
+
+## The named checks (2026.23.1)
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| No GPL-2.0 lz4 code | pass | `third-party-notices/lz4-LICENSE` is byte for byte the 2026.22.1 one. No "GNU General Public" or "GNU Lesser" in any regular file of `bin/` or `lib/` on any platform. |
+| cmark's CC-BY-SA part | pass | `cmark-COPYING` is byte for byte the 2026.22.1 one; no `spec.txt` and no cmark source tree is in any listing. |
+| glslang's GPL-3.0 text | pass | `glslang-LICENSE.txt` is byte for byte the 2026.22.1 one (the notice directories are identical on every platform). |
+| optix-dev absent | pass (listing) | No `optix.h` in any listing; the 14 names that contain "optix" are documentation test sources. From the listings, not from running anything. |
+
+Verdict: all three 2026.23.1 archives are accepted under D46 (permissive licences with notices, no copyleft or
+non-commercial component added, and no licence text or notice changed).
+
+## Earlier pin: 2026.22.1 (audited 2026-11-23, slice m13.pin2221)
 
 The 2026.22.1 archives were audited on 2026-11-23 (slice m13.pin2221; every date in this file is UTC), each against the
 2026.22 archive of the same platform. Every archive was downloaded from the official release `v2026.22.1` of

@@ -168,20 +168,24 @@ Radeon 890M) is not part of the gate; its logs are in the work area and D121 rec
 
 **The Slang pin (D46, slice m4.r; moved to 2026.21 by D150, slice m8.p, to 2026.22 by slice m9.p, to 2026.22.1 by slice m13.pin2221, and to 2026.23.1 by slice m15.pin2231).** `cargo gust` is pinned to the Slang 2026.23.1
 release, and `VALIDATED_BUILDS` ships empty. 2026.23.1 was validated on Windows with the release archive itself (spike
-and slice m15.pin2231). The spike compiled every committed `.slang` file (the goldens and fixtures, 236 entries) to
+and slice m15.pin2231). The spike compiled every committed `.slang` file (the goldens and fixtures, 239 entries) to
 WGSL and to SPIR-V with 2026.22.1 and with 2026.23.1, with the flags of `check-artifacts`, and compared the bytes: all
-472 outputs are identical, and so is slangc's own reflection JSON of each. No new compile error or diagnostic
+478 outputs are identical, and so is slangc's own reflection JSON of each. No new compile error or diagnostic
 appeared, so none of the three breaking changes of v2026.23 (#14636, #14648, #14513) reaches the Slang GUST emits for
-those sources. In slice m15.pin2231 every committed artifact set with a source crate was regenerated with the
-2026.23.1 slangc and a helper built against it (`cargo gust build`: map-chain, subgroup-reduce, web-batch-frames, the
-ten gallery sets, `tests/precompiled` (kernels and app), `bench/gust-bench-pre` and the profile-native fixture); the
-sets without one (web-vector-add, the other UI fixture, the fixture copies in `gust` and `gust-wgpu`, the schema-3
+those sources. In slice m15.pin2231 every committed artifact set built from a `#[gpu_module]` crate was regenerated
+with the 2026.23.1 slangc and a helper built against it (`cargo gust build`: map-chain, subgroup-reduce,
+web-batch-frames, the ten gallery sets, `tests/precompiled` (kernels and app), `bench/gust-bench-pre` and the
+profile-native fixture); the sets that no crate builds (web-vector-add, whose set is a copy of the kernels set and is
+held equal to it by xtask's web tests, the other UI fixture, the fixture copies in `gust` and `gust-wgpu`, the schema-3
 dumps and the `cargo-gust` testdata) were retagged by a script that was first checked against the regenerated sets
-(applied to their old files it reproduced the regenerated files byte for byte). No `.wgsl`, `.slang`, `.spv` or
-golden file changed; the reflection records name the new compiler and the manifests carry the new tag and the
-`reflection_sha256` values that follow. Only the Windows archive of 2026.23.1 was executed; the Linux and macOS
-archives were downloaded and their SHA-256 and size compared with the release's published values. The licence audit
-of `LICENSES-SLANG.md` was not redone for 2026.23.1. The 2026.22.1 pin follows, as written for slice m13.pin2221:
+(applied to their old files it reproduced the regenerated files byte for byte). The `cargo-gust` testdata array and
+uniform sets come from no committed `.slang` file, so nothing compiled them with 2026.23.1; they were only retagged. No
+`.wgsl`, `.slang`, `.spv` or golden file changed; the reflection records name the new compiler and the manifests carry
+the new tag and the `reflection_sha256` values that follow. Only the Windows archive of 2026.23.1 was executed; the
+Linux archive is first run by CI's `slang` job, and the macOS archive has no job and stays unexecuted (both are digest
+and size entries compared with the release's published values). The three archives were audited under D46
+(`LICENSES-SLANG.md`: digests, listings, notice texts against 2026.22.1, the GPL string scan of `bin/` and `lib/`, the
+`mi_malloc` counts), with no licence or notice change. The 2026.22.1 pin follows, as written for slice m13.pin2221:
 2026.22.1 was validated on Windows with the release archive itself (spike
 SL221, then slice m13.pin2221). The spike compared its emitted text with 2026.22: the WGSL of 189 of the 190 compute and
 fragment entries of the golden sources is byte-identical (every subgroup golden included, so D141's fix-up applies
@@ -225,7 +229,7 @@ in `SLANG_PIN` of `crates/gust/src/toolchain.rs` (and, for `verify`, the output 
 such as one built on 2026.13.1, is refused with a message that names both tags. When the variable is unset, the helper
 is built from `SLANG_SDK` or `VULKAN_SDK` as before, and the result must carry the pin as well, so an SDK of another
 version is refused instead of being used silently (a VulkanSDK that ships 2026.13.1 therefore needs `SLANG_SDK` to
-name the managed 2026.22.1 install). `cargo gust slang build-helper` (which `cargo xtask build-slang-reflect` runs)
+name the managed 2026.23.1 install). `cargo gust slang build-helper` (which `cargo xtask build-slang-reflect` runs)
 keeps a helper only when a build stamp beside it holds the SHA-256 of the packaged C++ source and the helper prints
 the Slang tag of the SDK's own `slangc -version`; no file time plays a part (slice m4.z). Any other helper in the
 output directory is rebuilt, and the build says why. A helper built before the stamp existed is rebuilt once.
@@ -727,7 +731,7 @@ The Slang of the twelve bodies is pinned by
 
 ### A7. Atomics: golden counts of spike SL22 (section 6)
 
-  The returned flag is never part of the contract: the GPU form is statement-only. On the pinned Slang 2026.22.1 (the WGSL is identical on 2026.22), as on
+  The returned flag is never part of the contract: the GPU form is statement-only. On Slang 2026.22.1 (the WGSL is identical on 2026.22 and on the pinned 2026.23.1, m15.pin2231), as on
   2026.21 before it, the `atomics` golden is among the 131 golden entries whose WGSL was identical on the two (spike
   SL22). The count is the `[shader(` lines of the 30 files `tests/fixtures/*.slang` that the spike compared; the
   route-only `*.spirv-route.slang` files of m9.rt2 are not counted. The same count gives 132 in 31 files with the traits

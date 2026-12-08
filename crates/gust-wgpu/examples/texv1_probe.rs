@@ -2,8 +2,11 @@
 //! accesses? Hand-written wgpu, no GUST kernels. Not part of the product.
 //!
 //! Usage: `texv1_probe`. It picks the first discrete adapter (else the first adapter), opens a device with no
-//! features and default limits, and runs five cases, each inside a validation error scope. A refusal prints the
-//! exact validation text. Every result is compared bit for bit with a host loop.
+//! features and default limits, and runs nine cases, each inside a validation error scope. A refusal prints the
+//! exact validation text. Every result is compared bit for bit with a host loop. Cases 6 to 9 (the V1b addendum) are
+//! dependent dispatches in one compute pass, a level as a colour attachment, two layers times three levels, and the
+//! mip filter of samplers. The exit code is nonzero when a case is refused or does not match (the refusal check of the
+//! non-filtering sampler in case 9 is information only).
 //!
 //! If any case is not a pass, it also measures the per-dispatch cost of the copy-based fallback (levels as separate
 //! textures copied into a chain) for an R32Float chain at 1024^2 and 2048^2.
@@ -1104,6 +1107,692 @@ fn case5(ctx: &Ctx) -> Result<String, Fail> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// V1b addendum, cases 6 to 9.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// A view of exactly one level of one layer, as a 2-D view.
+fn sub_view(level: u32, layer: u32) -> wgpu::TextureViewDescriptor<'static> {
+    wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2),
+        base_mip_level: level,
+        mip_level_count: Some(1),
+        base_array_layer: layer,
+        array_layer_count: Some(1),
+        ..Default::default()
+    }
+}
+
+/// 2x2 box sum of a square level of `size` texels, in the shaders' order of addition.
+fn box_sum(src: &[f32], size: usize) -> Vec<f32> {
+    let t = size / 2;
+    (0..t * t)
+        .map(|i| {
+            let (x, y) = (i % t, i / t);
+            src[2 * y * size + 2 * x]
+                + src[2 * y * size + 2 * x + 1]
+                + src[(2 * y + 1) * size + 2 * x]
+                + src[(2 * y + 1) * size + 2 * x + 1]
+        })
+        .collect()
+}
+
+fn dispatch_dims(size: u32) -> (u32, u32) {
+    (size, size)
+}
+
+// Case 6: dependent dispatches on levels in ONE compute pass. Part A: R32Uint, level k sampled, level k+1
+// write-only, the dispatch of level k+1 reads what the dispatch of level k wrote. Part B: R32Float, level k
+// read-write and level k+1 write-only, then the next dispatch reads and writes level k+1.
+
+fn case6(ctx: &Ctx) -> Result<String, Fail> {
+    const N: u32 = 64;
+    const LEVELS: u32 = 5;
+    let regions: Vec<Region> = (0..LEVELS).map(|l| (l, 0, N >> l, N >> l)).collect();
+    let readback_u = Readback::new(ctx, &regions, 4);
+    let readback_f = Readback::new(ctx, &regions, 4);
+    let level0_u: Vec<u32> = (0..N * N)
+        .map(|i| ((i % N) * 31 + (i / N) * 17 + 5) % 251)
+        .collect();
+    let level0_f: Vec<f32> = (0..N * N)
+        .map(|i| (((i % N) * 7 + (i / N) * 13) % 5) as f32)
+        .collect();
+    ctx.scope("case6", || {
+        let mut encoder = ctx.device.create_command_encoder(&Default::default());
+        // Part A.
+        let layout_u = ctx.layout(&[
+            entry_texture(0, wgpu::TextureSampleType::Uint),
+            entry_storage(1, wgpu::StorageTextureAccess::WriteOnly, TF::R32Uint),
+        ]);
+        let pipeline_u = ctx.compute_pipeline(CASE1_WGSL, &layout_u);
+        let tex_u = ctx.texture(
+            N,
+            N,
+            1,
+            LEVELS,
+            TF::R32Uint,
+            TU::TEXTURE_BINDING | TU::STORAGE_BINDING | TU::COPY_DST | TU::COPY_SRC,
+        );
+        ctx.upload(&tex_u, 0, 0, N, N, 4, &u32_bytes(&level0_u));
+        let views_u: Vec<wgpu::TextureView> = (0..LEVELS)
+            .map(|l| tex_u.create_view(&level_view(l)))
+            .collect();
+        let groups_u: Vec<wgpu::BindGroup> = (0..LEVELS as usize - 1)
+            .map(|l| ctx.texture_group(&layout_u, &[&views_u[l], &views_u[l + 1]]))
+            .collect();
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline_u);
+            for (l, group) in groups_u.iter().enumerate() {
+                let (w, h) = dispatch_dims(N >> (l + 1));
+                pass.set_bind_group(0, group, &[]);
+                pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+            }
+        }
+        readback_u.encode(&mut encoder, &tex_u);
+        // Part B.
+        let layout_f = ctx.layout(&[
+            entry_storage(0, wgpu::StorageTextureAccess::ReadWrite, TF::R32Float),
+            entry_storage(1, wgpu::StorageTextureAccess::WriteOnly, TF::R32Float),
+        ]);
+        let pipeline_f = ctx.compute_pipeline(UP_A_WGSL, &layout_f);
+        let tex_f = ctx.texture(
+            N,
+            N,
+            1,
+            LEVELS,
+            TF::R32Float,
+            TU::TEXTURE_BINDING | TU::STORAGE_BINDING | TU::COPY_DST | TU::COPY_SRC,
+        );
+        ctx.upload(&tex_f, 0, 0, N, N, 4, &f32_bytes(&level0_f));
+        let views_f: Vec<wgpu::TextureView> = (0..LEVELS)
+            .map(|l| tex_f.create_view(&level_view(l)))
+            .collect();
+        let groups_f: Vec<wgpu::BindGroup> = (0..LEVELS as usize - 1)
+            .map(|l| ctx.texture_group(&layout_f, &[&views_f[l], &views_f[l + 1]]))
+            .collect();
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline_f);
+            for (l, group) in groups_f.iter().enumerate() {
+                let (w, h) = dispatch_dims(N >> (l + 1));
+                pass.set_bind_group(0, group, &[]);
+                pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+            }
+        }
+        readback_f.encode(&mut encoder, &tex_f);
+        ctx.queue.submit([encoder.finish()]);
+    })?;
+    let got_u = readback_u.fetch(ctx);
+    let got_f = readback_f.fetch(ctx);
+    let mut problems = Vec::new();
+    // Host, part A.
+    let mut host = level0_u;
+    for l in 0..LEVELS as usize {
+        if let Some(text) = diff(&format!("A level {l}"), &got_u[l], &u32_bytes(&host)) {
+            problems.push(text);
+        }
+        let s = (N >> l) as usize;
+        if l + 1 < LEVELS as usize {
+            let t = s / 2;
+            host = (0..t * t)
+                .map(|i| {
+                    let (x, y) = (i % t, i / t);
+                    host[2 * y * s + 2 * x]
+                        + host[2 * y * s + 2 * x + 1]
+                        + host[(2 * y + 1) * s + 2 * x]
+                        + host[(2 * y + 1) * s + 2 * x + 1]
+                })
+                .collect();
+        }
+    }
+    // Host, part B: dispatch k doubles level k (plus one) and writes level k+1 as the sum of the new 2x2 blocks.
+    let mut host: Vec<Vec<f32>> = (0..LEVELS as usize)
+        .map(|l| {
+            let s = (N as usize) >> l;
+            if l == 0 {
+                level0_f.clone()
+            } else {
+                vec![0.0; s * s]
+            }
+        })
+        .collect();
+    for k in 0..LEVELS as usize - 1 {
+        let s = (N as usize) >> k;
+        let t = s / 2;
+        for c in 0..t * t {
+            let (cx, cy) = (c % t, c / t);
+            let mut sum = 0.0f32;
+            for j in 0..2 {
+                for i in 0..2 {
+                    let p = (2 * cy + j) * s + 2 * cx + i;
+                    let v = host[k][p] * 2.0 + 1.0;
+                    host[k][p] = v;
+                    sum += v;
+                }
+            }
+            host[k + 1][c] = sum;
+        }
+    }
+    let biggest = host.iter().flatten().fold(0.0f32, |a, &b| a.max(b));
+    assert!(biggest < 16_777_216.0, "host values left the exact range");
+    for l in 0..LEVELS as usize {
+        if let Some(text) = diff(&format!("B level {l}"), &got_f[l], &f32_bytes(&host[l])) {
+            problems.push(text);
+        }
+    }
+    if problems.is_empty() {
+        Ok("one compute pass, 4 dispatches each: A R32Uint (k sampled, k+1 write-only) and B R32Float (k read-write, k+1 write-only; the next dispatch reads and writes k+1); all 5 levels of both equal the host".to_owned())
+    } else {
+        Err(Fail::Mismatch(problems.join("; ")))
+    }
+}
+
+// Case 7: one level as a render pass colour attachment (clear plus a scissored draw), read back, with other levels of
+// the same texture used as storage in compute passes of the same encoder, before and after the render pass.
+
+const CASE7_COMPUTE_WGSL: &str = "
+@group(0) @binding(0) var fine: texture_storage_2d<r32float, read_write>;
+@group(0) @binding(1) var coarse: texture_storage_2d<r32float, write>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+  let d = textureDimensions(fine);
+  if (id.x >= d.x || id.y >= d.y) { return; }
+  let p = vec2<i32>(id.xy);
+  let v = textureLoad(fine, p).x * 2.0 + 1.0;
+  textureStore(fine, p, vec4<f32>(v, 0.0, 0.0, 0.0));
+  let c = textureDimensions(coarse);
+  if (id.x < c.x && id.y < c.y) {
+    textureStore(coarse, p, vec4<f32>(f32(id.x) + 10.0 * f32(id.y), 0.0, 0.0, 0.0));
+  }
+}
+";
+
+const CASE7_RENDER_WGSL: &str = "
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+  let x = f32(i32(i & 1u) * 4 - 1);
+  let y = f32(i32(i >> 1u) * 4 - 1);
+  return vec4<f32>(x, y, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+  return vec4<f32>(f32(i32(p.x)) + 100.0 * f32(i32(p.y)), 0.0, 0.0, 1.0);
+}
+";
+
+fn case7(ctx: &Ctx) -> Result<String, Fail> {
+    const N: u32 = 32;
+    const LEVELS: u32 = 3;
+    const CLEAR: f32 = 7.0;
+    let regions: Vec<Region> = (0..LEVELS).map(|l| (l, 0, N >> l, N >> l)).collect();
+    let readback = Readback::new(ctx, &regions, 4);
+    let level0: Vec<f32> = (0..N * N)
+        .map(|i| (((i % N) * 3 + (i / N) * 5) % 7) as f32)
+        .collect();
+    ctx.scope("case7", || {
+        let rw = wgpu::StorageTextureAccess::ReadWrite;
+        let wo = wgpu::StorageTextureAccess::WriteOnly;
+        let layout_compute = ctx.layout(&[
+            entry_storage(0, rw, TF::R32Float),
+            entry_storage(1, wo, TF::R32Float),
+        ]);
+        let layout_down = ctx.layout(&[
+            entry_storage(0, rw, TF::R32Float),
+            entry_texture(1, FLOAT_NF),
+        ]);
+        let pipeline_compute = ctx.compute_pipeline(CASE7_COMPUTE_WGSL, &layout_compute);
+        let pipeline_down = ctx.compute_pipeline(DOWN_WGSL, &layout_down);
+        let texture = ctx.texture(
+            N,
+            N,
+            1,
+            LEVELS,
+            TF::R32Float,
+            TU::TEXTURE_BINDING
+                | TU::STORAGE_BINDING
+                | TU::RENDER_ATTACHMENT
+                | TU::COPY_DST
+                | TU::COPY_SRC,
+        );
+        ctx.upload(&texture, 0, 0, N, N, 4, &f32_bytes(&level0));
+        let view0 = texture.create_view(&level_view(0));
+        let view1 = texture.create_view(&level_view(1));
+        let view2 = texture.create_view(&level_view(2));
+        let module = ctx.shader(CASE7_RENDER_WGSL);
+        let pipeline_layout = ctx
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[],
+                immediate_size: 0,
+            });
+        let render = ctx
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: TF::R32Float,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+        let mut encoder = ctx.device.create_command_encoder(&Default::default());
+        // Compute before: level 0 read-write, level 2 write-only.
+        let group = ctx.texture_group(&layout_compute, &[&view0, &view2]);
+        run_pass(&mut encoder, &pipeline_compute, &group, N, N);
+        // Render pass: level 1 is the colour attachment; the scissor leaves the right half at the clear value.
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view1,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: f64::from(CLEAR),
+                            g: 0.0,
+                            b: 0.0,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&render);
+            pass.set_scissor_rect(0, 0, 8, 16);
+            pass.draw(0..3, 0..1);
+        }
+        // Compute after: level 0 read-write, level 1 (just rendered) sampled.
+        let group = ctx.texture_group(&layout_down, &[&view0, &view1]);
+        run_pass(&mut encoder, &pipeline_down, &group, N, N);
+        readback.encode(&mut encoder, &texture);
+        ctx.queue.submit([encoder.finish()]);
+    })?;
+    let got = readback.fetch(ctx);
+    let level1: Vec<f32> = (0..16 * 16)
+        .map(|i| {
+            let (x, y) = (i % 16, i / 16);
+            if x < 8 { (x + 100 * y) as f32 } else { CLEAR }
+        })
+        .collect();
+    let level2: Vec<f32> = (0..8 * 8)
+        .map(|i| ((i % 8) + 10 * (i / 8)) as f32)
+        .collect();
+    let n = N as usize;
+    let level0_final: Vec<f32> = (0..n * n)
+        .map(|i| {
+            let (x, y) = (i % n, i / n);
+            level0[i] * 2.0 + 1.0 + level1[(y / 2) * 16 + x / 2]
+        })
+        .collect();
+    let mut problems = Vec::new();
+    for (l, want) in [&level0_final, &level1, &level2].into_iter().enumerate() {
+        if let Some(text) = diff(&format!("level {l}"), &got[l], &f32_bytes(want)) {
+            problems.push(text);
+        }
+    }
+    if problems.is_empty() {
+        Ok("level 1 (16x16) cleared to 7 and drawn on its left half as a colour attachment (scissor), level 0 read-write and level 2 write-only in a compute pass before, level 0 read-write with level 1 sampled in a compute pass after; all 3 levels equal the host".to_owned())
+    } else {
+        Err(Fail::Mismatch(problems.join("; ")))
+    }
+}
+
+// Case 8: a texture of 2 layers x 3 levels, each (level, layer) bound alone, with reads and writes across layers and
+// levels. Every dispatch is its own pass.
+
+const CASE8_DOWN_WGSL: &str = "
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var dst: texture_storage_2d<r32float, write>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+  let d = textureDimensions(dst);
+  if (id.x >= d.x || id.y >= d.y) { return; }
+  let b = vec2<i32>(id.xy) * 2;
+  let s = textureLoad(src, b, 0).x + textureLoad(src, b + vec2<i32>(1, 0), 0).x
+        + textureLoad(src, b + vec2<i32>(0, 1), 0).x + textureLoad(src, b + vec2<i32>(1, 1), 0).x;
+  textureStore(dst, vec2<i32>(id.xy), vec4<f32>(s, 0.0, 0.0, 0.0));
+}
+";
+
+fn case8(ctx: &Ctx) -> Result<String, Fail> {
+    const N: u32 = 16;
+    const LEVELS: u32 = 3;
+    const LAYERS: u32 = 2;
+    let mut regions: Vec<Region> = Vec::new();
+    for layer in 0..LAYERS {
+        for l in 0..LEVELS {
+            regions.push((l, layer, N >> l, N >> l));
+        }
+    }
+    let readback = Readback::new(ctx, &regions, 4);
+    let layer0: Vec<f32> = (0..N * N)
+        .map(|i| ((i % N) + (i / N) * 3) as f32 % 11.0)
+        .collect();
+    let layer1: Vec<f32> = (0..N * N)
+        .map(|i| ((i % N) * 5 + (i / N)) as f32 % 13.0)
+        .collect();
+    ctx.scope("case8", || {
+        let rw = wgpu::StorageTextureAccess::ReadWrite;
+        let wo = wgpu::StorageTextureAccess::WriteOnly;
+        let layout_down = ctx.layout(&[
+            entry_texture(0, FLOAT_NF),
+            entry_storage(1, wo, TF::R32Float),
+        ]);
+        let layout_sampled_rw = ctx.layout(&[
+            entry_texture(0, FLOAT_NF),
+            entry_storage(1, rw, TF::R32Float),
+        ]);
+        let layout_rw_sampled = ctx.layout(&[
+            entry_storage(0, rw, TF::R32Float),
+            entry_texture(1, FLOAT_NF),
+        ]);
+        let down = ctx.compute_pipeline(CASE8_DOWN_WGSL, &layout_down);
+        let up_b = ctx.compute_pipeline(UP_B_WGSL, &layout_sampled_rw);
+        let same_size = ctx.compute_pipeline(CASE4_WGSL, &layout_sampled_rw);
+        let down_rw = ctx.compute_pipeline(DOWN_WGSL, &layout_rw_sampled);
+        let texture = ctx.texture(
+            N,
+            N,
+            LAYERS,
+            LEVELS,
+            TF::R32Float,
+            TU::TEXTURE_BINDING | TU::STORAGE_BINDING | TU::COPY_DST | TU::COPY_SRC,
+        );
+        ctx.upload(&texture, 0, 0, N, N, 4, &f32_bytes(&layer0));
+        ctx.upload(&texture, 0, 1, N, N, 4, &f32_bytes(&layer1));
+        let view = |level: u32, layer: u32| texture.create_view(&sub_view(level, layer));
+        let mut encoder = ctx.device.create_command_encoder(&Default::default());
+        // Within each layer: level k sampled, level k+1 write-only.
+        for layer in 0..LAYERS {
+            for k in 0..LEVELS - 1 {
+                let group =
+                    ctx.texture_group(&layout_down, &[&view(k, layer), &view(k + 1, layer)]);
+                run_pass(&mut encoder, &down, &group, N >> (k + 1), N >> (k + 1));
+            }
+        }
+        // Across layers and levels.
+        // X1: (level 0, layer 0) read-write += (level 1, layer 1) sampled at p / 2.
+        let group = ctx.texture_group(&layout_rw_sampled, &[&view(0, 0), &view(1, 1)]);
+        run_pass(&mut encoder, &down_rw, &group, N, N);
+        // X2: (level 2, layer 1) read-write += 2x2 sums of (level 1, layer 0) sampled.
+        let group = ctx.texture_group(&layout_sampled_rw, &[&view(1, 0), &view(2, 1)]);
+        run_pass(&mut encoder, &up_b, &group, N >> 2, N >> 2);
+        // X3: (level 0, layer 0) read-write += 2 * (level 0, layer 1) sampled.
+        let group = ctx.texture_group(&layout_sampled_rw, &[&view(0, 1), &view(0, 0)]);
+        run_pass(&mut encoder, &same_size, &group, N, N);
+        readback.encode(&mut encoder, &texture);
+        ctx.queue.submit([encoder.finish()]);
+    })?;
+    let got = readback.fetch(ctx);
+    // Host. t[layer][level].
+    let mut t: Vec<Vec<Vec<f32>>> = vec![vec![Vec::new(); LEVELS as usize]; LAYERS as usize];
+    t[0][0] = layer0;
+    t[1][0] = layer1;
+    for layer in 0..LAYERS as usize {
+        for k in 0..LEVELS as usize - 1 {
+            t[layer][k + 1] = box_sum(&t[layer][k], (N as usize) >> k);
+        }
+    }
+    let n = N as usize;
+    for p in 0..n * n {
+        let (x, y) = (p % n, p / n);
+        t[0][0][p] += t[1][1][(y / 2) * (n / 2) + x / 2];
+    }
+    let fine = box_sum(&t[0][1], n / 2);
+    for (c, add) in fine.iter().enumerate() {
+        t[1][2][c] += add;
+    }
+    for p in 0..n * n {
+        t[0][0][p] += 2.0 * t[1][0][p];
+    }
+    let mut problems = Vec::new();
+    for layer in 0..LAYERS as usize {
+        for l in 0..LEVELS as usize {
+            let index = layer * LEVELS as usize + l;
+            if let Some(text) = diff(
+                &format!("layer {layer} level {l}"),
+                &got[index],
+                &f32_bytes(&t[layer][l]),
+            ) {
+                problems.push(text);
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok("2 layers x 3 levels (16, 8, 4 wide), every (level, layer) bound alone as a 2-D view: per-layer chains (k sampled, k+1 write-only), then three cross dispatches ((0,0) rw with (1,1) sampled; (2,1) rw with (1,0) sampled; (0,0) rw with (0,1) sampled); all 6 sub-resources equal the host".to_owned())
+    } else {
+        Err(Fail::Mismatch(problems.join("; ")))
+    }
+}
+
+// Case 9: the mip filter of samplers. Part a: a trilinear Rgba16Float chain with a linear mip filter. Part b
+// (information only): a NonFiltering sampler binding with a sampler whose mip filter is linear, on R32Float.
+
+const CASE9A_WGSL: &str = "
+@group(0) @binding(0) var t: texture_2d<f32>;
+@group(0) @binding(1) var smp: sampler;
+@group(0) @binding(2) var<storage, read_write> out: array<u32>;
+@compute @workgroup_size(1) fn main() {
+  var lods = array<f32, 5>(0.0, 0.5, 1.0, 1.5, 2.25);
+  for (var i = 0u; i < 5u; i++) {
+    out[i] = bitcast<u32>(textureSampleLevel(t, smp, vec2<f32>(0.5, 0.5), lods[i]).x);
+  }
+}
+";
+
+const CASE9B_WGSL: &str = "
+@group(0) @binding(0) var t: texture_2d<f32>;
+@group(0) @binding(1) var smp: sampler;
+@group(0) @binding(2) var<storage, read_write> out: array<u32>;
+@compute @workgroup_size(1) fn main() {
+  var lods = array<f32, 3>(0.0, 0.5, 1.0);
+  for (var i = 0u; i < 3u; i++) {
+    out[i] = bitcast<u32>(textureSampleLevel(t, smp, vec2<f32>(0.5, 0.5), lods[i]).x);
+  }
+}
+";
+
+fn sampler_layout(
+    ctx: &Ctx,
+    texture: wgpu::TextureSampleType,
+    binding: wgpu::SamplerBindingType,
+) -> wgpu::BindGroupLayout {
+    ctx.layout(&[
+        entry_texture(0, texture),
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Sampler(binding),
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+    ])
+}
+
+fn out_buffers(ctx: &Ctx, size: u64) -> (wgpu::Buffer, wgpu::Buffer) {
+    let out = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size,
+        usage: BU::STORAGE | BU::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let stage = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size,
+        usage: BU::COPY_DST | BU::MAP_READ,
+        mapped_at_creation: false,
+    });
+    (out, stage)
+}
+
+fn sampler_group(
+    ctx: &Ctx,
+    layout: &wgpu::BindGroupLayout,
+    view: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+    out: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: out.as_entire_binding(),
+            },
+        ],
+    })
+}
+
+fn case9(ctx: &Ctx) -> Result<String, Fail> {
+    // Part a.
+    const N: u32 = 16;
+    const LEVELS: u32 = 4;
+    let constants = [1.0f32, 2.0, 4.0, 8.0];
+    let stage = ctx.scope("case9a", || {
+        let layout = sampler_layout(
+            ctx,
+            wgpu::TextureSampleType::Float { filterable: true },
+            wgpu::SamplerBindingType::Filtering,
+        );
+        let pipeline = ctx.compute_pipeline(CASE9A_WGSL, &layout);
+        let texture = ctx.texture(
+            N,
+            N,
+            1,
+            LEVELS,
+            TF::Rgba16Float,
+            TU::TEXTURE_BINDING | TU::COPY_DST,
+        );
+        for (l, c) in constants.iter().enumerate() {
+            let s = N >> l;
+            let half = f32_to_f16(*c, true);
+            let data: Vec<u16> = (0..s * s * 4).map(|_| half).collect();
+            ctx.upload(&texture, l as u32, 0, s, s, 8, &u16_bytes(&data));
+        }
+        let sampler = ctx.device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let (out, stage) = out_buffers(ctx, 32);
+        let group = sampler_group(ctx, &layout, &view, &sampler, &out);
+        let mut encoder = ctx.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&out, 0, &stage, 0, 32);
+        ctx.queue.submit([encoder.finish()]);
+        stage
+    })?;
+    let got = ctx.read(&stage);
+    // Weights 0, 1/2, 0, 1/2, 1/4 between neighbouring levels: exact in f32.
+    let want: [f32; 5] = [1.0, 1.5, 2.0, 3.0, 5.0];
+    let mut want_bytes = f32_bytes(&want);
+    want_bytes.extend_from_slice(&[0; 12]);
+    let part_a = diff(
+        "trilinear samples (lod 0, .5, 1, 1.5, 2.25)",
+        &got,
+        &want_bytes,
+    );
+
+    // Part b: information only.
+    let info = match ctx.scope("case9b-create", || {
+        let layout = sampler_layout(ctx, FLOAT_NF, wgpu::SamplerBindingType::NonFiltering);
+        let texture = ctx.texture(4, 4, 1, 2, TF::R32Float, TU::TEXTURE_BINDING | TU::COPY_DST);
+        ctx.upload(&texture, 0, 0, 4, 4, 4, &f32_bytes(&[1.0; 16]));
+        ctx.upload(&texture, 1, 0, 2, 2, 4, &f32_bytes(&[3.0; 4]));
+        let sampler = ctx.device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let (out, stage) = out_buffers(ctx, 16);
+        let group = sampler_group(ctx, &layout, &view, &sampler, &out);
+        (layout, group, out, stage, texture, sampler)
+    }) {
+        Err(text) => format!("REFUSED at bind group creation: {text}"),
+        Ok((layout, group, out, stage, _texture, _sampler)) => {
+            match ctx.scope("case9b-run", || {
+                let pipeline = ctx.compute_pipeline(CASE9B_WGSL, &layout);
+                let mut encoder = ctx.device.create_command_encoder(&Default::default());
+                {
+                    let mut pass = encoder.begin_compute_pass(&Default::default());
+                    pass.set_pipeline(&pipeline);
+                    pass.set_bind_group(0, &group, &[]);
+                    pass.dispatch_workgroups(1, 1, 1);
+                }
+                encoder.copy_buffer_to_buffer(&out, 0, &stage, 0, 16);
+                ctx.queue.submit([encoder.finish()]);
+            }) {
+                Err(text) => format!("ACCEPTED at bind group creation, REFUSED later: {text}"),
+                Ok(()) => {
+                    let bytes = ctx.read(&stage);
+                    let value = |i: usize| {
+                        f32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().expect("4 bytes"))
+                    };
+                    format!(
+                        "ACCEPTED by wgpu (no validation text); samples at lod 0, 0.5, 1 of levels filled 1.0 and 3.0: {}, {}, {}",
+                        value(0),
+                        value(1),
+                        value(2)
+                    )
+                }
+            }
+        }
+    };
+    println!(
+        "INFO (iv-b) NonFiltering sampler binding with a linear mip filter sampler on R32Float: {info}"
+    );
+    match part_a {
+        None => Ok(format!(
+            "(iv-a) Rgba16Float chain, 4 levels, linear mip filter: samples equal the host (1, 1.5, 2, 3, 5). (iv-b) {info}"
+        )),
+        Some(text) => Err(Fail::Mismatch(text)),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Kill-rule measurement: the copy-based fallback, levels as separate textures copied into a chain.
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -1188,6 +1877,16 @@ fn copy_cost(ctx: &Ctx) {
 fn main() {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Backends::all();
+    // Whether the Vulkan validation layer can be active: wgpu asks for it only when the VALIDATION flag is set (the
+    // default of a debug build, off in a release build) and the layer is installed; the loader can also enable layers
+    // from the environment.
+    println!(
+        "VALIDATION: instance flags {:?}; VALIDATION flag set: {}; VK_INSTANCE_LAYERS={:?}; VK_LOADER_LAYERS_ENABLE={:?}",
+        descriptor.flags,
+        descriptor.flags.contains(wgpu::InstanceFlags::VALIDATION),
+        std::env::var("VK_INSTANCE_LAYERS").ok(),
+        std::env::var("VK_LOADER_LAYERS_ENABLE").ok()
+    );
     let instance = wgpu::Instance::new(descriptor);
     let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
     println!("ADAPTERS enumerated: {}", adapters.len());
@@ -1215,7 +1914,7 @@ fn main() {
     let ctx = Ctx { device, queue };
 
     type Case = fn(&Ctx) -> Result<String, Fail>;
-    let cases: [(&str, Case); 5] = [
+    let cases: [(&str, Case); 9] = [
         (
             "1 R32Uint chain, level k sampled, level k+1 write-only storage",
             case1,
@@ -1233,6 +1932,22 @@ fn main() {
             case4,
         ),
         ("5 level view bound as sampled reads only that level", case5),
+        (
+            "6 (i) dependent dispatches on levels in ONE compute pass (R32Uint and R32Float chains)",
+            case6,
+        ),
+        (
+            "7 (ii) one level as a render pass colour attachment, beside storage levels of the same texture",
+            case7,
+        ),
+        (
+            "8 (iii) 2 layers x 3 levels, each (level, layer) bound alone, reads and writes across them",
+            case8,
+        ),
+        (
+            "9 (iv) trilinear Rgba16Float chain; NonFiltering sampler with a linear mip filter on R32Float (info)",
+            case9,
+        ),
     ];
     let mut all_pass = true;
     for (name, case) in cases {
@@ -1251,12 +1966,13 @@ fn main() {
     println!(
         "\nSUMMARY: {}",
         if all_pass {
-            "all five cases pass on this adapter (provisional until lavapipe and Chrome run)"
+            "all nine cases pass on this adapter (provisional until the other adapters run)"
         } else {
-            "at least one case did not pass; the kill rule fires on this adapter"
+            "at least one case did not pass on this adapter"
         }
     );
     if !all_pass {
         copy_cost(&ctx);
+        std::process::exit(1);
     }
 }

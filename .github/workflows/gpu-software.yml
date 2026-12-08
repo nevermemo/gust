@@ -241,6 +241,16 @@ jobs:
         run: |
           slangc -version
           cargo run --locked --quiet -p cargo-gust -- doctor
+      - name: V1 sub-resource probe on lavapipe (spike branch only)
+        # Spike m15.texv1: nine hand-written cases on single mip levels and layers. It runs with the same environment as
+        # the Gpu suite below (VK_DRIVER_FILES from the job, GUST_PROFILE=dev as xtask gives every cargo child) and fails
+        # the job on a nonzero exit. The log goes into the uploaded artifact directory.
+        env:
+          GUST_PROFILE: dev
+        run: |
+          set -o pipefail
+          echo "Mesa package: $(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)"
+          cargo --locked run -p gust-compute-wgpu --example texv1_probe 2>&1 | tee "$RUNNER_TEMP/gpu-software-artifact/texv1-probe.log"
       - name: Gpu suite on lavapipe
         # The log is kept outside the workspace so that it cannot make the recorded tree dirty. The check of the
         # `test result:` lines against the pinned counts is part of the command (a failure names both numbers).

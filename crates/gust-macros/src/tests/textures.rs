@@ -155,6 +155,11 @@ fn rg16_float_and_r16_uint_are_sampled_only() {
         let text = translate(&source)
             .expect_err("no read-write use")
             .to_string();
+        assert!(text.contains("GUST-E0731"), "{text}");
+        assert!(text.contains("no storage use"), "{text}");
+        for portable in ["R32Float", "Rg32Float", "Rgba16Float", "R32Uint"] {
+            assert!(text.contains(portable), "{portable}: {text}");
+        }
         assert!(!text.contains("write-only spelling"), "{text}");
     }
     let source = texture_kernel(

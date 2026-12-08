@@ -14,10 +14,12 @@ breaks existing code bumps the minor version, and the promise is described in th
   `wgpu::TextureFormat::Rg16Float` and `R16Uint`. `Rg16Float` uses the `f16` rules of `R16Float`. `R16Uint` values above
   65535 are outside its domain: a host write and the CPU twin keep the low 16 bits (D39). Neither format has a storage
   use (wgpu's guaranteed table): `WriteTexture2D` and `StorageTexture2D` of either, and of `R16Float`, are GUST-E0731
-  (its text now names the portable choices `R32Float`, `Rg32Float`, `Rgba16Float` and `R32Uint`), and a twin texture of
+  (the text now says the format has no storage use and names the portable choices `R32Float`, `Rg32Float`,
+  `Rgba16Float` and `R32Uint`), and a twin texture of
   either created with `STORAGE` is `Error::TextureUse`. The guide's chapter 5 states that a kernel cannot write
   `R16Float`, `Rg16Float` or `R16Uint` on core WebGPU. Evidence is on the RTX 5090 (Vulkan) only; the 890M and the
-  browser are owed. Nothing existing changes.
+  browser are owed. No existing signature or accepted program changes; the GUST-E0731 text for
+  `WriteTexture2D<R16Float>` and `StorageTexture2D<R16Float>` gains the portable choices.
 - Added (m15.texpool, M15 item 2 slice T2, D387; provisional, D344): resident textures with pooled storage. New public items:
   `OwnedTexture2d<F>` (a texture that owns a `DeviceHandle`, as `GpuVec` does: `zeroed_on`, `uncleared_on`,
   `from_texels_on`, `read`, `read_async`, `write`, `as_texture`, `as_wgpu_view`, `as_wgpu_texture`, `width`, `height`,

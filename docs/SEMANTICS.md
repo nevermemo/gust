@@ -344,18 +344,22 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   *`Rg16Float` and `R16Uint` (m15.fmt16b, provisional, D344).* `Rg16Float` is two `f16` lanes seen as `Vec2` and uses
   the `f16` rules below. `R16Uint` is the first 16-bit integer format: a kernel and the host see `u32`, the texture
   keeps 16 bits. A value above 65535 is outside its domain (documented, not chased, D39): a host write and the twin keep
-  the low 16 bits, so 65536 reads back as 0. Both are sampled and render targets; `R16Uint` is neither filterable
+  the low 16 bits, so 65536 reads back as 0. A render pass that writes a value above 65535 to `R16Uint` is outside the
+  contract; GUST masks host writes only. Both are sampled and render targets; `R16Uint` is neither filterable
   nor blendable.
-  *The 16-bit float formats (D232).* A kernel and the host see `f32` lanes (`f32`, `Vec4`); the texture stores `f16`.
+  *The 16-bit float formats (D232).* A kernel and the host see `f32` lanes (`f32`, `Vec2`, `Vec4`); the texture stores `f16`.
   The twin stores the `f32` form and quantizes it (round to nearest, ties to even) on every write and store, so
   `read` gives what the GPU texture would hold. Exact on the GPU and the twin: every value representable in `f16`,
   including both zeros, subnormals and the infinities, through a host write, a kernel store, a kernel `load`, a
   nearest `sample` and a readback. Measured on the RTX 5090 (Vulkan) only, in `crates/gust-wgpu/tests/textures16.rs`:
   the edge values (negative zero, 2^-24, 1023 * 2^-24, 2^-14, 65504 and both infinities) came back bit for bit
-  through a kernel store from a buffer and a kernel load, and no subnormal was flushed there; the Radeon 890M and a
+  through a kernel store from a buffer and a kernel load, and no subnormal was flushed there; the same was measured
+  for `Rg16Float` (host write, kernel `load`, nearest `sample`, render-pass clear and render, readback) in
+  `crates/gust-wgpu/tests/textures_16b.rs`. `Rg16Float` has no kernel store, so on the GPU only the host (which
+  quantizes) or a render pass writes it. The Radeon 890M and a
   software adapter are not measured, and a device that flushes subnormals would differ (a documented limitation, D39).
-  Outside the exact contract and documented, not chased (D39): the rounding of a kernel store of a value that is not an
-  `f16` (WGSL leaves the rounding to the device), overflow past 65504, NaN payloads, and the precision of a filtered
+  Outside the exact contract and documented, not chased (D39): the rounding of a kernel store or a render-pass write
+  of a value that is not an `f16` (WGSL leaves the rounding to the device), overflow past 65504, NaN payloads, and the precision of a filtered
   `sample` of a 16-bit texture.
   *As built on the GPU (slices mx.t2 to mx.t4; measured on the adapter above).* A `#[gust::gpu_module]` kernel takes
   `Texture2D<T>` (sampled), `StorageTexture2D<R32*>`, `WriteTexture2D<F>` and `Sampler` parameters, and the typed

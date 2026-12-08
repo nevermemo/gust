@@ -16,7 +16,8 @@ formats that allow all three on one texture on a default device, by wgpu's guara
 | `R32Uint` | read-write storage, sampled `load`: the index grid | RTX 5090, Vulkan (builder-reported) |
 | `Rgba32Float` | write-only store (`WriteTexture2D`), sampled `load` | RTX 5090, Vulkan (builder-reported) |
 
-Three formats allow sampled and render-target uses only (provisional):
+Three formats allow sampled and render-target uses only (two of them, `Rg16Float` and `R16Uint`, are new and
+provisional):
 
 | Format | Kernel access | Evidence in this repository |
 | --- | --- | --- |

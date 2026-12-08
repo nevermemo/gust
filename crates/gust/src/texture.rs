@@ -261,7 +261,7 @@ impl fmt::Display for Format {
     }
 }
 
-/// The marker type of one [`Format`]: it ties the format to the Rust type of one texel. Sealed: the eleven markers of
+/// The marker type of one [`Format`]: it ties the format to the Rust type of one texel. Sealed: the thirteen markers of
 /// this module ([`R32Uint`] to [`Rgba32Float`], [`R16Float`], [`Rgba16Float`], [`Rg16Float`] and [`R16Uint`]) are the
 /// only implementors.
 ///

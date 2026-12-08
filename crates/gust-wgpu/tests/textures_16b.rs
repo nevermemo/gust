@@ -2,7 +2,7 @@
 //!
 //! Both formats are sampled and render targets only: wgpu's guaranteed table gives them no storage use, so a kernel
 //! cannot write either on core WebGPU. Every comparison is exact (bit for bit) against a host loop over the same
-//! inputs, and the twin is compared in addition. The expectation is always worked on the host from the inputs (D22).
+//! inputs, and the twin is compared in addition wherever the twin has the operation. The expectation is always worked on the host from the inputs (D22).
 //!
 //! - `Rg16Float`: a host write and readback, blocking and asynchronous, of the edge set of `f16` (negative zero, the
 //!   smallest and largest subnormal, the smallest normal, the largest finite value, both infinities); a kernel `load`

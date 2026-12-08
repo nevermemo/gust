@@ -7,6 +7,7 @@
 //! [`submit_prepared`](HeadlessDevice::submit_prepared) only record passes.
 
 use crate::debug::DebugSet;
+use crate::pool::TextureLease;
 use crate::{BufferDispatch, EncodedJob, Error, HeadlessDevice, PreparedDispatch, WgpuJob};
 use gust::DoubleBuffer;
 use std::sync::Arc;
@@ -27,14 +28,42 @@ use std::sync::Arc;
 /// still the pool's to hand out again once your lease is dropped, and the batch would then read and write whatever
 /// that lease holds: keep the leases you prepared with.
 ///
+/// **A pooled texture is held by the batch.** For a texture of an [`OwnedTexture2d`](crate::OwnedTexture2d) the batch
+/// holds the texture's lease (not only wgpu's reference to it), so the allocation cannot be handed out again while the
+/// batch can still run it: dropping your `OwnedTexture2d` leaves the texture out of the pool's idle list until the
+/// batch is dropped too, and the batch keeps reading and writing that texture. (Buffers are different, as above.) The
+/// batch's hold ends when the batch drops: after [`encode_prepared`](HeadlessDevice::encode_prepared), the
+/// [`EncodedJob`] it returns carries the same leases to the job of your submission, so keep the job (or the batch)
+/// until your submission.
+///
 /// The batch is fixed at the moment it is prepared: the buffers it binds, the extents, the kernels. A write to a
 /// buffer's data is seen by the next recording; a different buffer or extent is a new prepared batch.
 pub struct PreparedBatch {
     device_id: u64,
     prepared: Vec<PreparedDispatch>,
+    /// The leases of the pooled textures the batch binds, one per texture, held until the batch drops: a texture a
+    /// prepared batch can still run never goes back to the texture pool. Every `EncodedJob` the batch records also
+    /// takes a copy, so the textures stay out of the pool until the job's submission has been waited for or dropped.
+    texture_leases: Vec<Arc<TextureLease>>,
     /// The debug buffers of a batch with `GUST_DEBUG=1` kernels, leased once and shared with every frame in flight;
     /// `None` for a batch without one.
     debug: Option<Arc<DebugSet>>,
+}
+
+/// The lease of every pooled texture `dispatches` bind, once each: what a prepared batch holds so that the texture
+/// stays out of the pool's idle list, and what an `encode_batch` job carries to the job of its submission.
+pub(super) fn texture_leases(dispatches: &[BufferDispatch<'_>]) -> Vec<Arc<TextureLease>> {
+    let mut leases: Vec<Arc<TextureLease>> = Vec::new();
+    for lease in dispatches
+        .iter()
+        .flat_map(|dispatch| dispatch.bindings.iter())
+        .filter_map(|binding| binding.texture.and_then(|texture| texture.lease))
+    {
+        if !leases.iter().any(|held| Arc::ptr_eq(held, lease)) {
+            leases.push(Arc::clone(lease));
+        }
+    }
+    leases
 }
 
 impl std::fmt::Debug for PreparedBatch {
@@ -72,12 +101,14 @@ impl HeadlessDevice {
             return Ok(PreparedBatch {
                 device_id: self.id,
                 prepared,
+                texture_leases: texture_leases(dispatches),
                 debug: Some(set),
             });
         }
         Ok(PreparedBatch {
             device_id: self.id,
             prepared: self.prepare_extent_batch(dispatches)?,
+            texture_leases: texture_leases(dispatches),
             debug: None,
         })
     }
@@ -106,10 +137,14 @@ impl HeadlessDevice {
     ) -> Result<EncodedJob<'device>, Error> {
         self.check_prepared(batch)?;
         if let Some(set) = &batch.debug {
-            return self.encode_prepared_debug(encoder, &batch.prepared, set);
+            return self
+                .encode_prepared_debug(encoder, &batch.prepared, set)
+                .map(|job| job.with_textures(batch.texture_leases.clone()));
         }
         self.record_prepared(encoder, &batch.prepared)?;
-        Ok(self.encoded_job(!batch.prepared.is_empty()))
+        Ok(self
+            .encoded_job(!batch.prepared.is_empty())
+            .with_textures(batch.texture_leases.clone()))
     }
 
     /// Record a prepared batch into an encoder of its own and submit it, returning before the GPU work completes:

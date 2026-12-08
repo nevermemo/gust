@@ -28,7 +28,28 @@ impl HeadlessDevice {
         height: u32,
         uses: TextureUse,
     ) -> Result<GpuTexture2d<F>, Error> {
-        let label = "GUST texture";
+        let format = self.check_texture_request::<F>(width, height, uses)?;
+        let (raw, view) = self.new_wgpu_texture(width, height, format, uses)?;
+        Ok(GpuTexture2d {
+            raw,
+            view,
+            width,
+            height,
+            uses,
+            device_id: self.id,
+            lease: None,
+            format: PhantomData,
+        })
+    }
+
+    /// The checks every texture creation makes, pooled or not, before any wgpu call: a zero side, the device's
+    /// `max_texture_dimension_2d`, and the uses the format allows. Returns the wgpu format.
+    pub(super) fn check_texture_request<F: TextureFormat>(
+        &self,
+        width: u32,
+        height: u32,
+        uses: TextureUse,
+    ) -> Result<wgpu::TextureFormat, Error> {
         if width == 0 || height == 0 {
             return Err(Error::TextureSize {
                 width,
@@ -56,8 +77,23 @@ impl HeadlessDevice {
                 actual: allowed,
             });
         }
+        Ok(format)
+    }
+
+    /// One fresh wgpu texture of `format` with its default view: one level, one layer, one sample, zero-filled by
+    /// wgpu. On native it is created inside an out-of-memory scope.
+    pub(super) fn new_wgpu_texture(
+        &self,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        uses: TextureUse,
+    ) -> Result<(wgpu::Texture, wgpu::TextureView), Error> {
+        let label = "GUST texture";
         #[cfg(not(target_arch = "wasm32"))]
-        let bytes = u64::from(width) * u64::from(height) * u64::from(F::BYTES);
+        let bytes = u64::from(width)
+            * u64::from(height)
+            * u64::from(format.block_copy_size(None).unwrap_or(0));
         #[cfg(not(target_arch = "wasm32"))]
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let raw = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -77,15 +113,7 @@ impl HeadlessDevice {
         #[cfg(not(target_arch = "wasm32"))]
         self.finish_scope(label, bytes, scope.pop())?;
         let view = raw.create_view(&wgpu::TextureViewDescriptor::default());
-        Ok(GpuTexture2d {
-            raw,
-            view,
-            width,
-            height,
-            uses,
-            device_id: self.id,
-            format: PhantomData,
-        })
+        Ok((raw, view))
     }
 
     /// Fail with [`Error::ForeignPersistentBuffer`] unless `texture` belongs to this device.

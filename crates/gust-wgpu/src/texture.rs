@@ -73,6 +73,8 @@ pub(crate) fn wgpu_format(format: Format) -> Option<wgpu::TextureFormat> {
         Format::Rgba32Float => wgpu::TextureFormat::Rgba32Float,
         Format::R16Float => wgpu::TextureFormat::R16Float,
         Format::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
+        Format::Rg16Float => wgpu::TextureFormat::Rg16Float,
+        Format::R16Uint => wgpu::TextureFormat::R16Uint,
         _ => return None,
     })
 }
@@ -386,8 +388,8 @@ impl<F: TextureFormat> Resource for GpuTexture2d<F> {
 #[cfg(test)]
 mod tests {
     use gust::texture::{
-        R16Float, R32Float, R32Sint, R32Uint, Rg32Float, Rg32Sint, Rg32Uint, Rgba16Float,
-        Rgba32Float, Rgba32Sint, Rgba32Uint,
+        R16Float, R16Uint, R32Float, R32Sint, R32Uint, Rg16Float, Rg32Float, Rg32Sint, Rg32Uint,
+        Rgba16Float, Rgba32Float, Rgba32Sint, Rgba32Uint,
     };
 
     use super::*;
@@ -432,6 +434,8 @@ mod tests {
         bytes::<Rgba32Float>();
         bytes::<R16Float>();
         bytes::<Rgba16Float>();
+        bytes::<Rg16Float>();
+        bytes::<R16Uint>();
     }
 
     #[test]
@@ -482,15 +486,16 @@ mod tests {
             let mapped = wgpu_format(format).expect("mapped");
             let allowed = allowed_uses(mapped, wgpu::Features::empty());
             // Written out per format: every format is sampled, storage and a target (wgpu 30's guaranteed table),
-            // except `R16Float`, which has no storage use.
-            let expected = match format {
-                Format::R16Float => sampled_and_target,
-                _ => all,
+            // except `R16Float`, `Rg16Float` and `R16Uint`, which have no storage use.
+            let expected = if format.has_storage_use() {
+                all
+            } else {
+                sampled_and_target
             };
             assert!(allowed.contains(expected), "{format}: {allowed:?}");
             assert_eq!(
                 allowed.contains(TextureUse::STORAGE),
-                format != Format::R16Float,
+                format.has_storage_use(),
                 "{format}"
             );
         }

@@ -81,7 +81,7 @@ impl Scalar {
     }
 }
 
-/// One texel format of the dialect (the nine 32-bit formats of D62/D64 and the two 16-bit float ones of D232), as
+/// One texel format of the dialect (the nine 32-bit formats of D62/D64, the three 16-bit float ones and `R16Uint`), as
 /// `gust::texture::Format` names them.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct FormatInfo {
@@ -98,7 +98,7 @@ pub(crate) struct FormatInfo {
     /// Whether a `StorageTexture2D` (read and write) may have this format.
     pub read_write: bool,
     /// Whether a `WriteTexture2D` (write only) may have this format: false for a format with no storage use in GUST
-    /// (`R16Float`, D232).
+    /// (`R16Float`, `Rg16Float` and `R16Uint`).
     pub storage: bool,
     /// The Rust type of one texel, as a path from the crate root of `gust` (`f32`, `::gust::math::Vec2`, ...).
     texel: &'static str,
@@ -148,8 +148,28 @@ const fn half_float(
     }
 }
 
-/// The eleven formats, in the order of `gust::texture::Format::ALL`.
-pub(crate) const FORMATS: [FormatInfo; 11] = [
+/// The 16-bit unsigned format (`R16Uint`): `u32` in the shader and in Rust, never read-write, and no storage use in
+/// GUST (wgpu guarantees none), so it is sampled and a render target only.
+const fn sampled_only_uint(
+    marker: &'static str,
+    name: &'static str,
+    slang: &'static str,
+) -> FormatInfo {
+    FormatInfo {
+        marker,
+        variant: marker,
+        name,
+        slang,
+        scalar: Scalar::U32,
+        channels: 1,
+        read_write: false,
+        storage: false,
+        texel: "u32",
+    }
+}
+
+/// The thirteen formats, in the order of `gust::texture::Format::ALL`.
+pub(crate) const FORMATS: [FormatInfo; 13] = [
     format("R32Uint", "r32uint", "r32ui", Scalar::U32, 1, "u32"),
     format("R32Sint", "r32sint", "r32i", Scalar::I32, 1, "i32"),
     format("R32Float", "r32float", "r32f", Scalar::F32, 1, "f32"),
@@ -210,6 +230,15 @@ pub(crate) const FORMATS: [FormatInfo; 11] = [
         true,
         "::gust::math::Vec4",
     ),
+    half_float(
+        "Rg16Float",
+        "rg16float",
+        "rg16f",
+        2,
+        false,
+        "::gust::math::Vec2",
+    ),
+    sampled_only_uint("R16Uint", "r16uint", "r16ui"),
 ];
 
 /// A type of the texel table, which holds valid Rust types only.
@@ -438,7 +467,11 @@ pub(crate) fn texture_spec(
                         format.marker
                     )
                 } else {
-                    String::new()
+                    format!(
+                        "; `{}` has no storage use in GUST, so a kernel cannot write it on core WebGPU; \
+                         `R32Float`, `Rg32Float`, `Rgba16Float` and `R32Uint` are the portable choices",
+                        format.marker
+                    )
                 };
                 return Err(format!(
                     "`StorageTexture2D<{}>` is not available: only {READ_WRITE_LIST} can be read and written in a \
@@ -449,8 +482,9 @@ pub(crate) fn texture_spec(
             if write_only && !format.storage {
                 return Err(format!(
                     "`WriteTexture2D<{}>` is not available: `{}` has no storage use in GUST (wgpu guarantees none), so \
-                     a kernel cannot write it; it is sampled and a render target only. The write-only formats are \
-                     {WRITE_LIST}",
+                     a kernel cannot write it on core WebGPU; it is sampled and a render target only. The write-only \
+                     formats are {WRITE_LIST}; `R32Float`, `Rg32Float`, `Rgba16Float` and `R32Uint` are the portable \
+                     choices",
                     format.marker, format.marker
                 ));
             }

@@ -1844,12 +1844,18 @@ pub(crate) struct GpuSuitePin {
 /// `OwnedTexture2d`, `TextureOptions`, the guide's pool section). Measured by the Gpu suite on the RTX 5090 (see the
 /// slice's hand-back for the printed pin line).
 ///
+/// Slice m15.fmt16b (2026-12-08): 864 over 87 becomes 874 over 88, from the new test file `tests/textures_16b.rs` (ten
+/// GPU tests, one `test result:` line); no unit test or doc test of `gust-compute-wgpu` is added (the `gust` library's
+/// are not in this suite). The sum was counted on main's pin (m15.texpool's 864 over 87); the Gpu suite then
+/// measured 874 over 88 on the merged tree, on the RTX 5090 (the Radeon 890M half is owed). [`GPU_ROUTE_PIN`] below
+/// was counted, not measured.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 864,
-    result_lines: 87,
+    passed: 874,
+    result_lines: 88,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -1949,9 +1955,13 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// Slice m15.texpool (2026-12-08): the twenty-one tests and the one result line of the slice (see [`GPU_SUITE_PIN`])
 /// take it from 856 over 87 to 877 over 88, counted (the Gpu pin's measured change, plus the same two tests of fix
 /// round 1); the next `GpuRoute` run checks it.
+///
+/// Slice m15.fmt16b (2026-12-08): the ten tests and the one result line of the new `tests/textures_16b.rs` (see
+/// [`GPU_SUITE_PIN`]) take it from 877 over 88 to 887 over 89, counted, not measured (the Gpu pin's change is the same
+/// ten and one); the next `GpuRoute` run checks it.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 877,
-    result_lines: 88,
+    passed: 887,
+    result_lines: 89,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

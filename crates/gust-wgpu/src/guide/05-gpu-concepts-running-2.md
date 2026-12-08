@@ -16,6 +16,21 @@ formats that allow all three on one texture on a default device, by wgpu's guara
 | `R32Uint` | read-write storage, sampled `load`: the index grid | RTX 5090, Vulkan (builder-reported) |
 | `Rgba32Float` | write-only store (`WriteTexture2D`), sampled `load` | RTX 5090, Vulkan (builder-reported) |
 
+Three formats allow sampled and render-target uses only (two of them, `Rg16Float` and `R16Uint`, are new and
+provisional):
+
+| Format | Kernel access | Evidence in this repository |
+| --- | --- | --- |
+| `R16Float` | sampled `load` and nearest `sample`; no storage | RTX 5090, Vulkan (builder-reported) |
+| `Rg16Float` | sampled `load` and nearest `sample`; no storage | RTX 5090, Vulkan (builder-reported) |
+| `R16Uint` | sampled `load` only (an integer is never filtered); no storage | RTX 5090, Vulkan (builder-reported) |
+
+**A kernel cannot write `R16Float`, `Rg16Float` or `R16Uint` on core WebGPU.** Neither `WriteTexture2D` nor
+`StorageTexture2D` accepts them: the macro refuses the spelling with GUST-E0731 before the Slang compiler runs. The
+portable choices for a texture a kernel writes are `R32Float`, `Rg32Float`, `Rgba16Float` and `R32Uint`; for an index
+grid the simulation writes, use `R32Uint`. `R16Uint` holds 16 bits: a host write of a value above 65535 keeps the low 16
+bits (outside the domain, D39), and the CPU twin does the same. `R16Uint` is not filterable and not blendable.
+
 `Rgba16Float` also allows the three uses (write-only storage). A wide format has no read-write storage here, so a
 stencil step reads one texture and writes the other: a ping-pong pair. `DoubleBuffer` and `PairedBatch` take textures as
 they take buffers. The evidence above is from the RTX 5090 only. The Radeon 890M and the browser are owed.

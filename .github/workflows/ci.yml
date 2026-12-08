@@ -36,10 +36,10 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Clippy, the GUST_DEBUG test file
-        # `debug_assert.rs`, `debug_log.rs`, `debug_generated.rs`, `debug_capture.rs` and `debug_graph.rs` in
-        # `crates/gust-wgpu/tests` are `test = false`, which `--all-targets` skips (m14.g3a1, m14.g4log, m15.dbg1a,
-        # m15.capdbg, m15.dbg2c).
-        run: cargo clippy --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph -- -D warnings
+        # `debug_assert.rs`, `debug_log.rs`, `debug_generated.rs`, `debug_capture.rs`, `debug_graph.rs` and
+        # `debug_trace.rs` in `crates/gust-wgpu/tests` are `test = false`, which `--all-targets` skips (m14.g3a1,
+        # m14.g4log, m15.dbg1a, m15.capdbg, m15.dbg2c, m15.t1).
+        run: cargo clippy --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph --test debug_trace -- -D warnings
       - name: Unit suite
         # macro and xtask tests, lint, docs-check, check-arch, check-ui, check-cpu, the gust::cpu and gust::artifact
         # tests. `--skip-difftest` leaves out three steps of the differential test harness (clippy and tests of

@@ -7,6 +7,15 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.t1, M15 item 1, the step-through view of one element; provisional, D344; owner D238, D240):
+  `Captured::trace_element`, the twin's value at each step of one element, now covers a statement `match` (an event
+  `match <scrutinee>: arm <pattern>` names the arm taken, a guard included), module enums (a variant prints its name; a
+  struct or enum outside a module prints under the switch too), an array of more than 16 elements (the first 16, then
+  `... (N total)`), and a per-event JSON object (`ElementTrace::to_json`: each event carries the fields of its kind, then
+  `text`). New public items: `gust::trace::__arm` (macro support, hidden) and the `TraceKind::Arm` variant. A trace shows
+  the twin's values (D39), not the GPU's; `panic = "abort"` cannot keep it; a form the walker does not read is one
+  `Untraced` event; a generated kernel has no traced copy, and a variant-function portable body is `NotTraced`. With
+  `GUST_DEBUG` unset nothing changes, and no existing signature changes.
 - Added (m15.dbg2b, step 2b of the debugging finish, D382; provisional, D344): the frame stages of a `gpu_batch!` (a stage
   over a written kernel or a library op's dispatches, a counted stage's counted kernel included; timed frames too) now
   take a kernel built with `GUST_DEBUG=1`. A stage leases its debug buffers once, when the batch is sealed

@@ -1,10 +1,15 @@
-//! The step-through view of one element on the CPU twin (spike m15.t1): `Captured::trace_element` over three kernels, four
-//! elements each, against hand-written expected traces (exact text), plus the measured numbers of the spike.
+//! The step-through view of one element on the CPU twin (m15.t1): `Captured::trace_element` over debug kernels (a struct
+//! and a branch, a loop, a helper call, `gpu_log!`, `gpu_assert!`, a statement `match` on a module enum, arrays), four
+//! elements for the first three, against hand-written expected traces (exact text), the end-to-end workflow (a fault the
+//! GPU reports, traced up to the reported line), the JSON fields of each event and the value spelling.
 //!
 //! Like `debug_assert.rs`, the file reads `GUST_DEBUG` at compile time and is declared `test = false`; run it with
 //! `GUST_DEBUG=1 cargo test -p gust-compute-wgpu --test debug_trace`. The capture copies the buffers from a real device, so
 //! each test opens the GPU briefly for that step only; the expected text is written here from the inputs, by hand.
 //! Without the variable the traced copy does not exist and the tests check that `trace_element` says so.
+
+// `shares::share` guards its division on purpose: the guard is what the trace shows.
+#![allow(clippy::manual_checked_ops)]
 
 mod common;
 
@@ -146,6 +151,88 @@ mod faulty {
     }
 }
 
+const MODES_AT: u32 = line!();
+#[gust::gpu_module]
+mod modes {
+    #[derive(PartialEq, Eq)]
+    pub enum Mode {
+        Idle,
+        Run = 3,
+        Stop,
+    }
+
+    #[kernel(workgroup_size(64, 1, 1))]
+    pub fn pick(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        if i < out.len() && i < input.len() {
+            let mut mode = Mode::Idle;
+            if input[i] % 3u32 == 1u32 {
+                mode = Mode::Run;
+            } else if input[i] % 3u32 == 2u32 {
+                mode = Mode::Stop;
+            }
+            let mut r = 0u32;
+            match mode {
+                Mode::Idle => {
+                    r += 10u32;
+                }
+                Mode::Run => {
+                    r += 20u32;
+                }
+                Mode::Stop => {
+                    r += 30u32;
+                }
+            }
+            out[i] = r;
+        }
+    }
+}
+
+const LONGS_AT: u32 = line!();
+#[gust::gpu_module]
+mod longs {
+    #[kernel(workgroup_size(64, 1, 1))]
+    pub fn fill(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<uint>) {
+        let i = id.x;
+        if i < out.len() {
+            let short: [u32; 3] = [1u32, 2u32, 3u32];
+            let mut long: [u32; 20] = [0u32; 20];
+            long[1] = i;
+            out[i] = short[2] + long[1];
+        }
+    }
+}
+
+/// A struct and an enum outside a module, which only the derives know (`gpu_batch!` and `gpu_task!` stages name them).
+#[allow(dead_code)]
+#[derive(Clone, Copy, gust::GpuStruct)]
+#[repr(C)]
+struct Agent {
+    pos: f32,
+    vel: f32,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq, gust::GpuEnum)]
+#[repr(u32)]
+enum Phase {
+    Rest,
+    Sprint = 4,
+}
+
+/// The text a trace gives a value: `TraceValue`'s when the type has it (a traced build), else `<not shown>`.
+macro_rules! shown {
+    ($value:expr) => {{
+        #[allow(unused_imports)]
+        use gust::trace::{__NotShown as _, __Shown as _};
+        (&gust::trace::__Probe(&$value)).__text()
+    }};
+}
+
 fn traced_build() -> bool {
     option_env!("GUST_DEBUG") == Some("1")
 }
@@ -274,6 +361,29 @@ fn agents_step_traces_four_elements_exactly() {
     ));
     assert!(json.ends_with("],\"panicked\":null}"));
     assert_eq!(json.matches("\"kind\":").count(), 7);
+    // Each event carries its own parts as fields (Q16.4), not only the display text.
+    let line = |offset: u32, column: u32| {
+        format!(
+            "{{\"file\":\"{FILE}\",\"line\":{},\"column\":{column},\"kind\":",
+            AGENTS_AT + offset
+        )
+    };
+    for want in [
+        format!(
+            "{}\"let\",\"name\":\"i\",\"value\":\"3\",\"text\":\"let i = 3\"}}",
+            line(15, 9)
+        ),
+        format!(
+            "{}\"branch\",\"keyword\":\"if\",\"condition\":\"p.vel > 1.0f32\",\"taken\":false,\"text\":\"if p.vel > 1.0f32: false\"}}",
+            line(24, 13)
+        ),
+        format!(
+            "{}\"store\",\"buffer\":\"out\",\"index\":\"3\",\"value\":\"Particle {{ pos: 2.25, vel: 0.75, tag: 4 }}\",\"text\":\"out[3] = Particle {{ pos: 2.25, vel: 0.75, tag: 4 }}\"}}",
+            line(31, 17)
+        ),
+    ] {
+        assert!(json.contains(&want), "{want} not in {json}");
+    }
     // An id outside the extent runs nothing.
     assert!(matches!(
         captured.trace_element([N as u32, 0, 0]),
@@ -334,7 +444,7 @@ fn shares_expected(e: u32) -> String {
     let base = SHARES_AT;
     let total = e * 10 + 7;
     let divisor = e % 4;
-    let result = if divisor == 0 { 0 } else { total / divisor };
+    let result = total.checked_div(divisor).unwrap_or(0);
     let mut want = format!("shares::split, element ({e}, 0, 0)");
     want += &at(base, 13, 9, &format!("let i = {e}"));
     want += &at(base, 14, 9, "if i < out.len() && i < input.len(): true");
@@ -519,4 +629,124 @@ fn a_fault_the_gpu_reports_is_traced_up_to_the_reported_line() {
             .to_string()
             .ends_with(&format!("\npanicked: {message}"))
     );
+}
+
+/// The expected trace of `modes::pick` at element `e`, whose input is `e * 10 + 7`: the mode is `Idle` for a remainder
+/// of 0 after the division by 3, `Run` for 1 and `Stop` for 2, and the arm taken follows it.
+fn modes_expected(e: u32) -> String {
+    let base = MODES_AT;
+    let mut want = format!("modes::pick, element ({e}, 0, 0)");
+    want += &at(base, 16, 9, &format!("let i = {e}"));
+    want += &at(base, 17, 9, "if i < out.len() && i < input.len(): true");
+    want += &at(base, 18, 13, "let mode = Idle");
+    let remainder = (e * 10 + 7) % 3;
+    let first = "if input[i] % 3u32 == 1u32";
+    let second = "if input[i] % 3u32 == 2u32";
+    match remainder {
+        1 => {
+            want += &at(base, 19, 13, &format!("{first}: true"));
+            want += &at(base, 20, 17, "mode = Run");
+        }
+        2 => {
+            want += &at(base, 19, 13, &format!("{first}: false"));
+            want += &at(base, 21, 20, &format!("{second}: true"));
+            want += &at(base, 22, 17, "mode = Stop");
+        }
+        _ => {
+            want += &at(base, 19, 13, &format!("{first}: false"));
+            want += &at(base, 21, 20, &format!("{second}: false"));
+        }
+    }
+    want += &at(base, 24, 13, "let r = 0");
+    let (arm_at, name, body_at, value) = match remainder {
+        1 => (29, "Mode::Run", 30, 20),
+        2 => (32, "Mode::Stop", 33, 30),
+        _ => (26, "Mode::Idle", 27, 10),
+    };
+    want += &at(base, arm_at, 17, &format!("match mode: arm {name}"));
+    want += &at(base, body_at, 21, &format!("r = {value}"));
+    want += &at(base, 36, 13, &format!("out[{e}] = {value}"));
+    want
+}
+
+#[test]
+fn a_match_kernel_traces_the_arm_taken_and_a_module_enum_prints_its_variant() {
+    let device = capture_device("trace modes");
+    let input = device.create_typed_buffer("input", &uint_inputs(), GpuBufferAccess::ReadOnly);
+    let out = device.create_typed_buffer("out", &vec![0u32; N], GpuBufferAccess::ReadWrite);
+    let captured =
+        modes::pick::capture(&device, &modes::pick::call(N as u32, &input, &out)).unwrap();
+    if !traced_build() {
+        assert_eq!(
+            captured.trace_element([3, 0, 0]).unwrap_err(),
+            ReplayError::NotTraced
+        );
+        return;
+    }
+    // Element 0 takes `Run`, 1 takes `Stop` through the `else if`, 2 stays `Idle`, 3 takes `Run` again.
+    for e in [0u32, 1, 2, 3] {
+        let got = captured.trace_element([e, 0, 0]).unwrap();
+        println!("{got}");
+        assert_eq!(got.to_string(), modes_expected(e), "element {e}");
+        assert_eq!(got.panicked, None);
+    }
+    // Only the arm taken has an event, and the JSON names it in fields of its own.
+    let json = captured.trace_element([1, 0, 0]).unwrap().to_json();
+    assert_eq!(json.matches("\"kind\":\"arm\"").count(), 1, "{json}");
+    assert!(
+        json.contains("\"kind\":\"arm\",\"scrutinee\":\"mode\",\"arm\":\"Mode::Stop\",\"text\":\"match mode: arm Mode::Stop\"}"),
+        "{json}"
+    );
+    assert_eq!(captured.buffer::<u32>("out").unwrap().read()[1], 30);
+}
+
+#[test]
+fn a_long_array_prints_its_first_sixteen_elements_and_its_total() {
+    let device = capture_device("trace longs");
+    let out = device.create_typed_buffer("out", &vec![0u32; N], GpuBufferAccess::ReadWrite);
+    let captured = longs::fill::capture(&device, &longs::fill::call(N as u32, &out)).unwrap();
+    if !traced_build() {
+        assert_eq!(
+            captured.trace_element([4, 0, 0]).unwrap_err(),
+            ReplayError::NotTraced
+        );
+        return;
+    }
+    let base = LONGS_AT;
+    let mut want = "longs::fill, element (4, 0, 0)".to_string();
+    want += &at(base, 5, 9, "let i = 4");
+    want += &at(base, 6, 9, "if i < out.len(): true");
+    want += &at(base, 7, 13, "let short = [1, 2, 3]");
+    want += &at(
+        base,
+        8,
+        13,
+        "let long = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ... (20 total)]",
+    );
+    want += &at(base, 9, 13, "long[1] = 4");
+    want += &at(base, 10, 13, "out[4] = 7");
+    let got = captured.trace_element([4, 0, 0]).unwrap();
+    println!("{got}");
+    assert_eq!(got.to_string(), want);
+}
+
+/// Structs and enums outside a module (`#[derive(GpuStruct)]`, `#[derive(GpuEnum)]`) print under the switch; without it
+/// the derive emits nothing more and the probe says `<not shown>`.
+#[test]
+fn a_struct_and_an_enum_outside_a_module_print_under_the_switch() {
+    let agent = Agent {
+        pos: 1.5,
+        vel: 0.25,
+    };
+    let (agent_text, rest, sprint) = (shown!(agent), shown!(Phase::Rest), shown!(Phase::Sprint));
+    if traced_build() {
+        assert_eq!(agent_text, "Agent { pos: 1.5, vel: 0.25 }");
+        assert_eq!((rest.as_str(), sprint.as_str()), ("Rest", "Sprint"));
+    } else {
+        assert_eq!(agent_text, "<not shown>");
+        assert_eq!(
+            (rest.as_str(), sprint.as_str()),
+            ("<not shown>", "<not shown>")
+        );
+    }
 }

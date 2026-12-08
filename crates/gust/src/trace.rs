@@ -1,4 +1,4 @@
-//! The step-through view of one element on the CPU twin (spike m15.t1, provisional).
+//! The step-through view of one element on the CPU twin (m15.t1, provisional).
 //!
 //! Under `GUST_DEBUG=1`, in the builds that have `capture`, a kernel's module also holds a traced copy of the twin body
 //! (`__gust_trace_<kernel>`): the same statements with a call after each traced one. [`Captured::trace_element`]
@@ -14,8 +14,12 @@ use crate::KernelDescriptor;
 /// The most events one trace keeps; the rest are counted in [`ElementTrace::dropped`].
 pub const MAX_EVENTS: usize = 65_536;
 
-/// How a value prints in a trace. Implemented for the scalars, `bool`, the math vectors, tuples and arrays of these; the
-/// `#[gpu_module]` macro implements it for the module's structs in a traced build. Any other type prints `<not shown>`.
+/// How a value prints in a trace. Implemented for the scalars (`Debug`: `3`, `3.0`, `true`), the math vectors and tuples
+/// (`(a, b)`) and arrays (`[a, b]`, the first [`ARRAY_SHOWN`] elements, then `... (N total)`). In a traced build the
+/// `#[gpu_module]` macro implements it for the module's structs (`Name { field: value }`, in declaration order) and
+/// enums (the variant's name), and `#[derive(GpuStruct)]` and `#[derive(GpuEnum)]` do the same for theirs. Any other
+/// type prints `<not shown>`. The spelling is for people; the values are the CPU twin's, which may differ from the
+/// GPU's (D39).
 pub trait TraceValue {
     /// The value as the trace spells it.
     fn trace_text(&self) -> String;
@@ -94,9 +98,19 @@ impl<A: TraceValue, B: TraceValue, C: TraceValue, D: TraceValue> TraceValue for 
         )
     }
 }
+/// How many elements of an array a trace prints; a longer array ends with `... (N total)`.
+pub const ARRAY_SHOWN: usize = 16;
+
 impl<T: TraceValue, const N: usize> TraceValue for [T; N] {
     fn trace_text(&self) -> String {
-        let parts: Vec<String> = self.iter().map(TraceValue::trace_text).collect();
+        let mut parts: Vec<String> = self
+            .iter()
+            .take(ARRAY_SHOWN)
+            .map(TraceValue::trace_text)
+            .collect();
+        if N > ARRAY_SHOWN {
+            parts.push(format!("... ({N} total)"));
+        }
         format!("[{}]", join(&parts))
     }
 }
@@ -190,6 +204,13 @@ pub enum TraceKind {
         /// The formatted line.
         text: String,
     },
+    /// The arm a statement `match` took.
+    Arm {
+        /// The matched expression as written.
+        scrutinee: String,
+        /// The arm's pattern as written, with its guard when it has one.
+        arm: String,
+    },
     /// A statement form the walker does not trace.
     Untraced {
         /// What it was.
@@ -208,7 +229,69 @@ impl TraceKind {
             Self::Return { .. } => "return",
             Self::Assert { .. } => "assert",
             Self::Log { .. } => "log",
+            Self::Arm { .. } => "arm",
             Self::Untraced { .. } => "untraced",
+        }
+    }
+}
+
+/// `,"name":"value"` for a string field.
+fn json_field(name: &str, value: &str, out: &mut String) {
+    out.push_str(",\"");
+    out.push_str(name);
+    out.push_str("\":");
+    json_string(value, out);
+}
+
+/// `,"name":true` for a boolean field.
+fn json_flag(name: &str, value: bool, out: &mut String) {
+    out.push_str(&format!(",\"{name}\":{value}"));
+}
+
+impl TraceKind {
+    /// The kind's own parts as JSON fields, each led by a comma.
+    fn json_fields(&self, out: &mut String) {
+        match self {
+            Self::Let { name, value } | Self::Iteration { name, value } => {
+                json_field("name", name, out);
+                json_field("value", value, out);
+            }
+            Self::Assign { place, value } => {
+                json_field("place", place, out);
+                json_field("value", value, out);
+            }
+            Self::Store {
+                buffer,
+                index,
+                value,
+            } => {
+                json_field("buffer", buffer, out);
+                json_field("index", index, out);
+                json_field("value", value, out);
+            }
+            Self::Branch {
+                keyword,
+                condition,
+                taken,
+            } => {
+                json_field("keyword", keyword, out);
+                json_field("condition", condition, out);
+                json_flag("taken", *taken, out);
+            }
+            Self::Return { value } => match value {
+                Some(value) => json_field("value", value, out),
+                None => out.push_str(",\"value\":null"),
+            },
+            Self::Assert { condition, held } => {
+                json_field("condition", condition, out);
+                json_flag("held", *held, out);
+            }
+            Self::Log { text } => json_field("text", text, out),
+            Self::Arm { scrutinee, arm } => {
+                json_field("scrutinee", scrutinee, out);
+                json_field("arm", arm, out);
+            }
+            Self::Untraced { what } => json_field("what", what, out),
         }
     }
 }
@@ -233,6 +316,7 @@ impl fmt::Display for TraceKind {
             Self::Return { value: Some(value) } => write!(formatter, "return {value}"),
             Self::Assert { condition, held } => write!(formatter, "assert {condition}: {held}"),
             Self::Log { text } => write!(formatter, "log: {text}"),
+            Self::Arm { scrutinee, arm } => write!(formatter, "match {scrutinee}: arm {arm}"),
             Self::Untraced { what } => write!(formatter, "untraced: {what}"),
         }
     }
@@ -314,8 +398,25 @@ fn json_string(text: &str, out: &mut String) {
 }
 
 impl ElementTrace {
-    /// The trace as one line of JSON (for an inspector): `kernel`, `element`, `dropped` and `events`, each with `file`,
-    /// `line`, `column`, `kind` and the statement's `text`.
+    /// The trace as one line of JSON (for an inspector): `kernel`, `element`, `dropped`, `events` and `panicked`. Each
+    /// event has `file`, `line`, `column` and `kind`, then the parts of its kind as fields of their own, then the
+    /// statement's display `text`:
+    ///
+    /// | `kind` | fields |
+    /// | --- | --- |
+    /// | `let` | `name`, `value` |
+    /// | `assign` | `place`, `value` |
+    /// | `store` | `buffer`, `index`, `value` |
+    /// | `branch` | `keyword`, `condition`, `taken` (a JSON boolean) |
+    /// | `iteration` | `name`, `value` |
+    /// | `return` | `value` (a string, or `null` for a bare `return`) |
+    /// | `assert` | `condition`, `held` (a JSON boolean) |
+    /// | `log` | `text` (the formatted line) |
+    /// | `arm` | `scrutinee`, `arm` |
+    /// | `untraced` | `what` |
+    ///
+    /// Every value is a string in the spelling of [`TraceValue`], so a non-finite float needs no special case. The
+    /// fields are provisional (D344). The display `text` is for people and not a stable format.
     pub fn to_json(&self) -> String {
         let mut out = String::from("{\"kernel\":");
         json_string(&self.kernel, &mut out);
@@ -331,11 +432,13 @@ impl ElementTrace {
             out.push_str("{\"file\":");
             json_string(event.file, &mut out);
             out.push_str(&format!(
-                ",\"line\":{},\"column\":{},\"kind\":\"{}\",\"text\":",
+                ",\"line\":{},\"column\":{},\"kind\":\"{}\"",
                 event.line,
                 event.column,
                 event.kind.name()
             ));
+            event.kind.json_fields(&mut out);
+            out.push_str(",\"text\":");
             json_string(&event.kind.to_string(), &mut out);
             out.push('}');
         }
@@ -549,9 +652,163 @@ pub fn __log(file: &'static str, line: u32, column: u32, format: &str, arguments
     push(file, line, column, TraceKind::Log { text });
 }
 
+/// The arm a statement `match` took. Macro support.
+#[doc(hidden)]
+pub fn __arm(file: &'static str, line: u32, column: u32, scrutinee: &str, arm: &str) {
+    let scrutinee = scrutinee.to_owned();
+    let arm = arm.to_owned();
+    push(file, line, column, TraceKind::Arm { scrutinee, arm });
+}
+
 /// A statement form the walker does not trace. Macro support.
 #[doc(hidden)]
 pub fn __untraced(file: &'static str, line: u32, column: u32, what: &str) {
     let what = what.to_owned();
     push(file, line, column, TraceKind::Untraced { what });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(kind: TraceKind) -> TraceEvent {
+        TraceEvent {
+            file: "src/k.rs",
+            line: 7,
+            column: 9,
+            kind,
+        }
+    }
+
+    fn trace_of(kinds: Vec<TraceKind>) -> ElementTrace {
+        ElementTrace {
+            kernel: "k::run".to_owned(),
+            element: [3, 0, 0],
+            events: kinds.into_iter().map(event).collect(),
+            dropped: 0,
+            panicked: None,
+        }
+    }
+
+    #[test]
+    fn an_array_prints_its_first_sixteen_elements_and_the_total() {
+        assert_eq!([0u32; 0].trace_text(), "[]");
+        assert_eq!([1u32, 2, 3].trace_text(), "[1, 2, 3]");
+        let sixteen: [u32; 16] = core::array::from_fn(|index| index as u32);
+        assert_eq!(
+            sixteen.trace_text(),
+            "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]"
+        );
+        let seventeen: [u32; 17] = core::array::from_fn(|index| index as u32);
+        assert_eq!(
+            seventeen.trace_text(),
+            "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, ... (17 total)]"
+        );
+        // An array of arrays cuts each level on its own.
+        let rows = [[0.5f32; 20]; 2];
+        let text = rows.trace_text();
+        assert_eq!(text.matches("... (20 total)").count(), 2, "{text}");
+        assert!(!text.contains("(2 total)"), "{text}");
+    }
+
+    #[test]
+    fn scalars_vectors_and_tuples_keep_their_spelling() {
+        assert_eq!(3u32.trace_text(), "3");
+        assert_eq!(3.0f32.trace_text(), "3.0");
+        assert_eq!(0.1f32.trace_text(), "0.1");
+        assert_eq!(true.trace_text(), "true");
+        assert_eq!(
+            crate::math::Vec2::new(0.5, 1.25).trace_text(),
+            "(0.5, 1.25)"
+        );
+        assert_eq!((1u32, 2u32, 3u32).trace_text(), "(1, 2, 3)");
+        assert_eq!(f32::NAN.trace_text(), "NaN");
+        assert_eq!(f32::INFINITY.trace_text(), "inf");
+    }
+
+    #[test]
+    fn every_kind_has_its_own_json_fields() {
+        let trace = trace_of(vec![
+            TraceKind::Let {
+                name: "p".to_owned(),
+                value: "(1, 2)".to_owned(),
+            },
+            TraceKind::Assign {
+                place: "p.x".to_owned(),
+                value: "4".to_owned(),
+            },
+            TraceKind::Store {
+                buffer: "out".to_owned(),
+                index: "3".to_owned(),
+                value: "NaN".to_owned(),
+            },
+            TraceKind::Branch {
+                keyword: "if",
+                condition: "a < b".to_owned(),
+                taken: false,
+            },
+            TraceKind::Iteration {
+                name: "k".to_owned(),
+                value: "2".to_owned(),
+            },
+            TraceKind::Return { value: None },
+            TraceKind::Return {
+                value: Some("5".to_owned()),
+            },
+            TraceKind::Assert {
+                condition: "x < 1".to_owned(),
+                held: true,
+            },
+            TraceKind::Log {
+                text: "a \"b\"".to_owned(),
+            },
+            TraceKind::Arm {
+                scrutinee: "mode".to_owned(),
+                arm: "Mode::Fast | Mode::Slow".to_owned(),
+            },
+            TraceKind::Untraced {
+                what: "if let".to_owned(),
+            },
+        ]);
+        let head = "{\"file\":\"src/k.rs\",\"line\":7,\"column\":9,\"kind\":";
+        let expected = [
+            "\"let\",\"name\":\"p\",\"value\":\"(1, 2)\",\"text\":\"let p = (1, 2)\"",
+            "\"assign\",\"place\":\"p.x\",\"value\":\"4\",\"text\":\"p.x = 4\"",
+            "\"store\",\"buffer\":\"out\",\"index\":\"3\",\"value\":\"NaN\",\"text\":\"out[3] = NaN\"",
+            "\"branch\",\"keyword\":\"if\",\"condition\":\"a < b\",\"taken\":false,\"text\":\"if a < b: false\"",
+            "\"iteration\",\"name\":\"k\",\"value\":\"2\",\"text\":\"for k = 2\"",
+            "\"return\",\"value\":null,\"text\":\"return\"",
+            "\"return\",\"value\":\"5\",\"text\":\"return 5\"",
+            "\"assert\",\"condition\":\"x < 1\",\"held\":true,\"text\":\"assert x < 1: true\"",
+            "\"log\",\"text\":\"a \\\"b\\\"\",\"text\":\"log: a \\\"b\\\"\"",
+            "\"arm\",\"scrutinee\":\"mode\",\"arm\":\"Mode::Fast | Mode::Slow\",\"text\":\"match mode: arm Mode::Fast | Mode::Slow\"",
+            "\"untraced\",\"what\":\"if let\",\"text\":\"untraced: if let\"",
+        ];
+        let events = expected
+            .iter()
+            .map(|tail| format!("{head}{tail}}}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(
+            trace.to_json(),
+            format!(
+                "{{\"kernel\":\"k::run\",\"element\":[3,0,0],\"dropped\":0,\"events\":[{events}],\"panicked\":null}}"
+            )
+        );
+    }
+
+    #[test]
+    fn display_ends_with_the_dropped_count_and_the_panic() {
+        let mut trace = trace_of(vec![TraceKind::Arm {
+            scrutinee: "mode".to_owned(),
+            arm: "Mode::Fast".to_owned(),
+        }]);
+        trace.dropped = 2;
+        trace.panicked = Some("boom".to_owned());
+        assert_eq!(
+            trace.to_string(),
+            "k::run, element (3, 0, 0)\nsrc/k.rs:7:9  match mode: arm Mode::Fast\n... 2 more events dropped\npanicked: boom"
+        );
+        assert!(trace.to_json().ends_with("\"panicked\":\"boom\"}"));
+    }
 }

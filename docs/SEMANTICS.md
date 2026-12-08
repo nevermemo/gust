@@ -2788,6 +2788,72 @@ statement of a kernel body that records one formatted line under `GUST_DEBUG=1` 
   validator does not refuse it yet; D39 allows a documented difference, and this is that documentation. Write the effect
   as a statement before the log and log the value it left.
 
+### The step-through view of one element (m15.t1, D238, D240; provisional, D344)
+
+`Captured::trace_element(id)` runs one invocation of a captured call on the CPU twin and returns an `ElementTrace`: the
+statements it ran, in order, each with its file, line and column and what it did. It is the view "of one element through
+the CPU twin" that D238 asks for, in text and JSON as D240 asks. It exists only under `GUST_DEBUG=1`.
+
+- **What is built.** With the switch on, in the builds that have `capture` (a test build, or `--cfg gust_dual`; never the
+  `cpu` profile), the module holds a second copy of the kernel's portable body, `__gust_trace_<kernel>`, with a call into
+  `gust::trace` after each traced statement, and the capture holds a replay of it. The ordinary twin, the shadow function
+  and every Slang text are untouched; with the switch unset the expansion has no trace of the trace (a macro test pins it).
+  `trace_element` runs the copy on the calling thread and changes the captured read-write buffers as `run_element` does.
+  Without the switch it returns `ReplayError::NotTraced`.
+- **What is traced.** A `let` (every name it binds, ident and tuple patterns, with its value), an assignment or compound
+  assignment to a local or a field of a local (the place's new value), a store `buffer[index] = value` (the index and the
+  value stored, each operand evaluated once, the right one first as Rust does; for a compound assignment the element's new
+  value), the value of an `if` or `while` condition, the arm that a statement `match` took (after its guard, named by the
+  matched expression and the arm's pattern as written), the loop variable at the start of each `for` iteration, a `return`
+  (with its value), `gpu_assert!` (the condition's value; the macro then runs as written, so a failure panics with the
+  twin's own message) and `gpu_log!` (the line it writes, with its holes filled; a replay opens no log scope, so a trace
+  is where its lines show). The blocks inside a `block`, `loop`, `if`, `else if`, `while`, `for` and `match` arm are
+  walked.
+- **Value spelling.** A scalar as `Debug` (`3` and `3.0` differ; a float is the shortest text that reads back the same,
+  `NaN` and `inf` as Rust prints them), a math vector or a tuple as `(a, b)`, an array as `[a, b]` with at most its first
+  16 elements (a longer one ends `... (N total)`; the 16 is a choice, not a measurement), a struct as `Name { field: value }`
+  in declaration order (a tuple struct as `Name(a, b)`), an enum as its variant's name, anything else as `<not shown>`
+  (chosen by autoref specialisation, so a type never breaks the build). The structs and enums of a `#[gpu_module]`,
+  and the types that derive `GpuStruct` or `GpuEnum`, get an impl of `gust::trace::TraceValue` under the switch, with
+  no `cfg` of their own, so a library crate's type is shown in another crate's trace. The enum of a GPU module has no
+  fields, so a variant prints as its name alone. The spelling is for people.
+- **The values are the twin's** (D39). A trace shows what the CPU computed; where the CPU and the GPU differ in an
+  integer or float edge case, the trace shows the CPU's, and the difference is not chased.
+- **A trace is kept up to a panic.** The body is run under `catch_unwind`. A failed `gpu_assert!`, an index past a buffer
+  or a zero divisor ends the trace with the message in `ElementTrace::panicked` and, in `Display`, a last line
+  `panicked: <message>`; the call is still `Ok`. A store's event comes after the store, and so does a `let`'s: the
+  statement that panics has no event, and a fault on a line of its own has its last event on the line before it (a
+  `gpu_assert!` event comes before the check, so a failed assert has its own, with `false`). The capture's state is
+  `RefCell` cells whose guards the unwind releases, so a later trace starts clean (tested). **A build with
+  `panic = "abort"` cannot keep the trace**: the process ends at the panic.
+- **`Untraced`.** A form the walker does not read becomes an event `untraced: <what>` at its line, runs as written and
+  never leaves a silent gap: `if let`, `while let`, `let` with `else`, a `let` or `for` pattern that is not a name or a
+  tuple of names, an assignment to another place than a local, a field of a local or `buffer[index]` (a dereference, a
+  destructuring assignment, `a[i].x`), any macro but `gpu_assert!` and `gpu_log!`, a `gpu_log!` with a format that is not
+  a string literal, a statement that is an expression only (a call, a method call), and the body of a `match` arm that is
+  an expression only (it keeps its value). Nothing inside an expression is walked: a `let` initialiser, a closure, a
+  helper's or method's body, a `match` or `if` that gives a value. A helper's result shows as the value of the `let` that
+  holds it. Each form has a macro test.
+- **No traced copy.** A kernel that a generator writes (`par_for!`, `gpu_task!`, `gpu_batch!`, `#[gpu_fn]`) has its
+  `capture` in a module the user cannot name and no traced copy; a kernel whose portable body is a variant function has
+  none either and returns `NotTraced`; a kernel with a texture, a sampler, workgroup memory or a by-value parameter has
+  none. The first two of these may change.
+- **Bounded.** A trace keeps its first 65,536 events and counts the rest in `dropped`; `Display` then ends with a line
+  naming the count (a constant of the code).
+- **JSON.** `ElementTrace::to_json()` is one line: `kernel`, `element`, `dropped`, `events` and `panicked` (a string or
+  `null`). Each event is an object with `file`, `line`, `column`, `kind`, the fields of its kind and the display `text`.
+  The kinds and their fields: `let` (`name`, `value`), `assign` (`place`, `value`), `store` (`buffer`, `index`, `value`),
+  `branch` (`keyword`, `condition`, `taken`), `iteration` (`name`, `value`), `return` (`value`, a string or `null`),
+  `assert` (`condition`, `held`), `log` (`text`), `arm` (`scrutinee`, `arm`) and `untraced` (`what`). A value is a string
+  in the spelling above, so a non-finite float needs no special case; `taken` and `held` are JSON booleans. The `Display`
+  text is not a stable format; the fields are the provisional contract (D344) and may change before 1.0.
+- **Evidence.** `crates/gust-wgpu/tests/debug_trace.rs` (nine tests, `GUST_DEBUG=1`, RTX 5090, text compared with
+  hand-written expected traces): a struct and a branch, a loop, a helper call, a `gpu_log!` kernel, a `gpu_assert!`
+  kernel held and failed, the end-to-end workflow (a planted fault in a debug kernel, the GPU's report from
+  `submit_batch`, the trace of the element it names, whose last event sits on the report's line), a `match` on a module
+  enum, a long array, and the derives' impls. The macro tests are in `crates/gust-macros/src/tests/trace.rs`. The 890M
+  half is owed (D341).
+
 ## 21. Column groups (m14.c1, D314)
 
 ### Accepted

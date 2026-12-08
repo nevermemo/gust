@@ -1023,11 +1023,14 @@ pub(crate) const RELEASE_LEDGER_TESTS: [&str; 6] = [
 ];
 
 /// The clippy call for `crates/gust-wgpu/tests/debug_assert.rs`, `debug_log.rs`, `debug_generated.rs`,
-/// `debug_capture.rs` and `debug_graph.rs`. Each file is
+/// `debug_capture.rs`, `debug_graph.rs` and `debug_trace.rs`. Each file is
 /// declared `test = false` in the crate's manifest (so the plain Gpu step never builds it with the switch off, m14.g3a1),
 /// and `--all-targets` selects only targets with `test = true`; this call names them, so the workspace clippy call
 /// before it does not leave them unlinted.
-pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 17] = [
+///
+/// This call runs with the switch unset, like every clippy call of a gate and of CI: no gate lints the traced copy of
+/// a kernel body (`GUST_DEBUG=1`, m15.t1). Land ran it by hand under the switch over the targets that build.
+pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 19] = [
     "clippy",
     "--locked",
     "-p",
@@ -1042,6 +1045,8 @@ pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 17] = [
     "debug_capture",
     "--test",
     "debug_graph",
+    "--test",
+    "debug_trace",
     "--",
     "-D",
     "warnings",
@@ -1811,6 +1816,11 @@ pub(crate) struct GpuSuitePin {
 /// on the RTX 5090. The step adds a new file, `tests/debug_graph.rs` (`test = false`), counted in no plain
 /// run, with five tests; it also replaces one test of `tests/debug_assert.rs` with two (the file is `test = false`
 /// too). `DEBUG_GPU_TESTS` names them all (81 names in all).
+///
+/// Stage 3 Land of m15.t1 (2026-12-08): the pins stay 831 over 85 (and 844 over 86 on the route), to be confirmed by
+/// the Gpu suite run of the slice. The slice adds nine tests in a new file, `tests/debug_trace.rs` (`test = false`,
+/// counted in no plain run), and `DEBUG_GPU_TESTS` names them (101 names in all); the unit tests of the new
+/// `gust::trace` module sit in the `gust` library, which this suite does not count.
 ///
 /// Step 2b of m15.dbgfin (slice m15.dbg2b, 2026-12-07): 827 over 85 becomes 831 over 85, counted: the four unit
 /// tests of the library's `debug::tests` module (the shared read of a frame's debug reports, no device), on the

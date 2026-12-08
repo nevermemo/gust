@@ -409,11 +409,15 @@ impl<K: Kernel> Captured<K> {
     }
 
     /// Run exactly one invocation, `id`, on the traced copy of the twin body and return what it did, statement by
-    /// statement (provisional, spike m15.t1). It changes the buffers as [`run_element`](Self::run_element) does.
+    /// statement (provisional, m15.t1). It changes the buffers as [`run_element`](Self::run_element) does. The values
+    /// are the CPU twin's (D39), and a `gpu_log!` line of the body is an event of the trace.
     ///
-    /// Without `GUST_DEBUG=1` at build time there is no traced copy: [`ReplayError::NotTraced`]. An id outside the
-    /// extent is [`ReplayError::OutOfExtent`]. A panic in the body is caught: the call returns `Ok` with the events up
-    /// to the panic and the message in [`ElementTrace::panicked`](crate::trace::ElementTrace::panicked).
+    /// Without `GUST_DEBUG=1` at build time there is no traced copy: [`ReplayError::NotTraced`]. The same holds for a
+    /// kernel whose twin body is a variant function, and for the kernels `par_for!`, `gpu_task!`, `gpu_batch!` and
+    /// `#[gpu_fn]` generate. An id outside the extent is [`ReplayError::OutOfExtent`]. A panic in the body is caught:
+    /// the call returns `Ok` with the events up to the panic and the message in
+    /// [`ElementTrace::panicked`](crate::trace::ElementTrace::panicked). A `panic = "abort"` build cannot keep that
+    /// trace.
     pub fn trace_element(&self, id: [u32; 3]) -> Result<crate::trace::ElementTrace, ReplayError> {
         self.check(id)?;
         let traced = self.traced.ok_or(ReplayError::NotTraced)?;

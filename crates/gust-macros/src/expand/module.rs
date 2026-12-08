@@ -2,7 +2,7 @@
 
 use super::*;
 
-// The traced copy of a kernel's twin body, under `GUST_DEBUG=1` (spike m15.t1). A `#[path]` module so that
+// The traced copy of a kernel's twin body, under `GUST_DEBUG=1` (m15.t1). A `#[path]` module so that
 // `expand/mod.rs` stays as it is.
 #[path = "trace.rs"]
 mod trace;
@@ -310,6 +310,13 @@ fn expand_kernels(
             item.attrs.push(syn::parse_quote!(#[repr(u32)]));
         }
         item.attrs.push(syn::parse_quote!(#[derive(Clone, Copy)]));
+        // Under `GUST_DEBUG=1` the enum prints in a trace as its variant's name (m15.t1), like the structs above.
+        if crate::slang::debug::switch_on()
+            && !profile.is_cpu()
+            && !matches!(identity, Identity::Site { .. })
+        {
+            generated.push(trace::enum_impl(item));
+        }
     }
 
     for item in items.iter_mut() {
@@ -743,7 +750,7 @@ fn expand_kernels(
                 .portable()
                 .map(|index| bodies.function(index).to_owned()),
         };
-        // The traced copy of the twin body (spike m15.t1): only under `GUST_DEBUG=1`, only where `capture` replays a
+        // The traced copy of the twin body (m15.t1): only under `GUST_DEBUG=1`, only where `capture` replays a
         // twin (not the `cpu` profile, not a kernel with a texture or a sampler), and only when the portable body is
         // this function (a variant's body is not traced yet). With the switch off nothing below runs.
         let traced = (crate::slang::debug::switch_on()

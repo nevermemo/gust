@@ -1,11 +1,12 @@
-//! The traced copy of a kernel's twin body (spike m15.t1, `Captured::trace_element`).
+//! The traced copy of a kernel's twin body (m15.t1, `Captured::trace_element`).
 //!
 //! Under `GUST_DEBUG=1`, in the builds that have `capture`, the module holds a second copy of the portable body,
 //! `__gust_trace_<kernel>`, with a call into `gust::trace` after each traced statement. Only `trace_element` runs it; the
 //! ordinary twin and the shadow function are untouched. The walker sees tokens, not types: it records what a statement
-//! binds, assigns or stores, the value of each `if` and `while` condition, the loop variable of each `for` iteration,
-//! `return`, `gpu_assert!` and `gpu_log!`. A statement form it does not handle becomes an `Untraced` event, never a
-//! silent gap; what is inside an expression (a `let` initialiser, a closure, a call) is not walked.
+//! binds, assigns or stores, the value of each `if` and `while` condition, the arm a statement `match` takes, the loop
+//! variable of each `for` iteration, `return`, `gpu_assert!` and `gpu_log!`. A statement form it does not handle becomes
+//! an `Untraced` event, never a silent gap; what is inside an expression (a `let` initialiser, a closure, a call, a
+//! `match` in expression position) is not walked.
 
 use proc_macro2::{Delimiter, Spacing, TokenTree};
 use syn::{BinOp, Expr, Pat, Stmt, spanned::Spanned};
@@ -31,61 +32,23 @@ pub(super) fn traced_copy(function: &syn::ItemFn, name: syn::Ident, file: &str) 
     }
 }
 
-/// The `TraceValue` impl of one struct of the module (named, tuple or unit), or nothing for a generic one.
+/// The `TraceValue` impl of one struct of the module (named, tuple or unit), or nothing for a generic one. The text of
+/// each field is the shared one of `#[derive(GpuStruct)]`'s (`gpu_struct::trace_value_impl`).
 pub(super) fn value_impl(item: &syn::ItemStruct) -> TokenStream {
+    crate::gpu_struct::trace_value_impl(item)
+}
+
+/// The `TraceValue` impl of one enum of the module: the variant's name (and its fields, if a GPU enum ever has them).
+pub(super) fn enum_impl(item: &syn::ItemEnum) -> TokenStream {
     if !item.generics.params.is_empty() {
         return TokenStream::new();
     }
-    let name = &item.ident;
-    let label = name.unraw().to_string();
-    let field_text = |member: TokenStream| text_of(&quote!(self.#member));
-    let body = match &item.fields {
-        syn::Fields::Named(fields) => {
-            let names: Vec<_> = fields
-                .named
-                .iter()
-                .map(|field| field.ident.clone().expect("a named field"))
-                .collect();
-            let holes = names
-                .iter()
-                .map(|field| format!("{}: {{}}", field.unraw()))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let format = format!("{label} {{{{ {holes} }}}}");
-            let texts = names.iter().map(|field| field_text(quote!(#field)));
-            if names.is_empty() {
-                quote!(::std::string::String::from(#label))
-            } else {
-                quote!(::std::format!(#format, #(#texts),*))
-            }
-        }
-        syn::Fields::Unnamed(fields) => {
-            let indices = (0..fields.unnamed.len()).map(syn::Index::from);
-            let holes = vec!["{}"; fields.unnamed.len()].join(", ");
-            let format = format!("{label}({holes})");
-            let texts = indices.map(|index| field_text(quote!(#index)));
-            quote!(::std::format!(#format, #(#texts),*))
-        }
-        syn::Fields::Unit => quote!(::std::string::String::from(#label)),
-    };
-    quote! {
-        #[cfg(any(test, gust_dual))]
-        impl ::gust::trace::TraceValue for #name {
-            fn trace_text(&self) -> ::std::string::String {
-                #body
-            }
-        }
-    }
+    crate::gpu_enum::trace_value_impl(&item.ident, &item.variants)
 }
 
 /// The text of the value of `expr` as the trace spells it (`TraceValue`, or `<not shown>`).
 fn text_of(expr: &TokenStream) -> TokenStream {
-    quote! {
-        {
-            use ::gust::trace::{__NotShown as _, __Shown as _};
-            (&::gust::trace::__Probe(&(#expr))).__text()
-        }
-    }
+    crate::gpu_struct::trace_text_of(expr)
 }
 
 struct Walker {
@@ -257,15 +220,70 @@ impl Walker {
                 self.macro_statement(item.mac, item.attrs, semi, out);
             }
             Expr::Break(_) | Expr::Continue(_) => out.push(Stmt::Expr(expression, semi)),
-            Expr::Match(_) => {
-                out.push(self.untraced(&expression, "match"));
-                out.push(Stmt::Expr(expression, semi));
+            Expr::Match(mut matched) => {
+                let scrutinee = tidy(&matched.expr.to_token_stream());
+                for arm in &mut matched.arms {
+                    self.arm(&scrutinee, arm);
+                }
+                out.push(Stmt::Expr(Expr::Match(matched), semi));
             }
             other => {
                 out.push(self.untraced(&other, "a statement the walker does not read"));
                 out.push(Stmt::Expr(other, semi));
             }
         }
+    }
+
+    /// One arm of a statement `match`: its body becomes a block that starts with the event naming the arm (after the
+    /// guard, so only the arm taken records one), then the arm's own statements, walked. A block body is walked as a
+    /// block. A body that is a statement form (an assignment, a store, an `if`, a loop, a macro, `return`, `break`,
+    /// `continue`) is walked as the statement it is. Any other body keeps its value as the block's tail, with an
+    /// `Untraced` event before it.
+    fn arm(&self, scrutinee: &str, arm: &mut syn::Arm) {
+        let at = self.at(&arm.pat);
+        let mut pattern = tidy(&arm.pat.to_token_stream());
+        if let Some((_, guard)) = &arm.guard {
+            pattern.push_str(" if ");
+            pattern.push_str(&tidy(&guard.to_token_stream()));
+        }
+        let mut statements: Vec<Stmt> = vec![syn::parse_quote!(
+            ::gust::trace::__arm(#at, #scrutinee, #pattern);
+        )];
+        let body = std::mem::replace(&mut *arm.body, syn::parse_quote!(()));
+        match body {
+            Expr::Block(mut inner) if inner.label.is_none() => {
+                self.block(&mut inner.block);
+                statements.append(&mut inner.block.stmts);
+            }
+            Expr::Assign(_)
+            | Expr::While(_)
+            | Expr::ForLoop(_)
+            | Expr::Loop(_)
+            | Expr::Return(_)
+            | Expr::Macro(_)
+            | Expr::If(_)
+            | Expr::Match(_)
+            | Expr::Break(_)
+            | Expr::Continue(_) => {
+                self.expression_statement(
+                    body,
+                    Some(syn::Token![;](arm.pat.span())),
+                    &mut statements,
+                );
+            }
+            Expr::Binary(binary) if compound(&binary.op) => {
+                self.expression_statement(
+                    Expr::Binary(binary),
+                    Some(syn::Token![;](arm.pat.span())),
+                    &mut statements,
+                );
+            }
+            other => {
+                statements.push(self.untraced(&other, "an arm body the walker does not read"));
+                statements.push(Stmt::Expr(other, None));
+            }
+        }
+        *arm.body = syn::parse_quote!({ #(#statements)* });
     }
 
     /// An assignment (`left = right`, or `left op= right` for `op`), with `original` as written.
@@ -601,152 +619,5 @@ fn tidy(tokens: &TokenStream) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The kernels of the spike's correctness test, as the macro sees them.
-    pub(super) const CORPUS: &[(&str, &str)] = &[
-        (
-            "agents",
-            "mod agents {\n pub struct Particle { pub pos: float, pub vel: float, pub tag: uint }\n #[kernel(workgroup_size(64, 1, 1))]\n pub fn step(id: SV_DispatchThreadID, input: StructuredBuffer<Particle>, mut out: RWStructuredBuffer<Particle>) {\n  let i = id.x;\n  if i < out.len() && i < input.len() {\n   let p = input[i];\n   let d = Vec2::new(p.pos, p.vel);\n   let q = Particle { pos: d.x + d.y, vel: p.vel, tag: p.tag + 1u32 };\n   if p.vel > 1.0f32 {\n    out[i] = Particle { pos: q.pos, vel: 1.0f32, tag: q.tag };\n   } else {\n    out[i] = q;\n   }\n  }\n }\n}",
-        ),
-        (
-            "sums",
-            "mod sums {\n #[kernel(workgroup_size(64, 1, 1))]\n pub fn eight(id: SV_DispatchThreadID, input: StructuredBuffer<uint>, mut out: RWStructuredBuffer<uint>) {\n  let i = id.x;\n  if i < out.len() && i < input.len() {\n   let mut acc = 0u32;\n   for k in 0u32..8u32 {\n    acc += k * input[i];\n   }\n   out[i] = acc;\n  }\n }\n}",
-        ),
-        (
-            "shares",
-            "mod shares {\n fn share(total: uint, n: uint) -> uint {\n  if n == 0u32 { 0u32 } else { total / n }\n }\n #[kernel(workgroup_size(64, 1, 1))]\n pub fn split(id: SV_DispatchThreadID, input: StructuredBuffer<uint>, mut out: RWStructuredBuffer<uint>) {\n  let i = id.x;\n  if i < out.len() && i < input.len() {\n   let t = input[i];\n   let r = share(t, i % 4u32);\n   out[i] = r;\n  }\n }\n}",
-        ),
-        (
-            "logged",
-            "mod logged {\n #[kernel(workgroup_size(64, 1, 1))]\n pub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<uint>) {\n  let i = id.x;\n  gpu_log!(\"v {u}\", i);\n  gpu_assert!(i < 1000u32);\n  out[i] = 1u32;\n }\n}",
-        ),
-        (
-            "untwinned",
-            "mod untwinned {\n #[kernel(workgroup_size(64, 1, 1), cpu = \"unsupported\")]\n pub fn zero(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<uint>) {\n  let i = id.x;\n  if i < out.len() { out[i] = 0u32; }\n }\n}",
-        ),
-    ];
-
-    /// FNV-1a of the expansion of each corpus module with the switch off, taken on main (kernel `Other` profile, then
-    /// the `cpu` profile) before the traced copy existed: kill rule 1 of the spike.
-    const MAIN_HASHES: &[(&str, u64, u64)] = &[
-        ("agents", 0x0ab4_3586_7edf_addc, 0x5817_1393_408f_5ce2),
-        ("sums", 0x71e4_46b1_2a64_6564, 0xe1b1_69c8_2b9d_0a21),
-        ("shares", 0x230c_e0e6_54a8_5535, 0x723a_2401_7e9f_aae5),
-        ("logged", 0xe612_00ee_af23_3719, 0x92f1_15a0_e1b5_7e62),
-        ("untwinned", 0x54be_8790_7e2a_2bf0, 0xd322_f35e_388b_204e),
-    ];
-
-    fn environment() -> Environment {
-        Environment {
-            manifest_dir: None,
-            export_dir: None,
-            package: Some("demo".to_owned()),
-            reported_file: None,
-        }
-    }
-
-    fn expansion(source: &str, profile: Profile) -> String {
-        let module: syn::ItemMod = crate::diagnostics::testing::parse_str(source).unwrap();
-        expand_in(module, &environment(), profile)
-            .unwrap_or_else(|error| panic!("{error}"))
-            .to_string()
-    }
-
-    fn fnv(text: &str) -> u64 {
-        text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        })
-    }
-
-    #[test]
-    fn dump_hashes() {
-        let _off = crate::slang::debug::force_switch(false);
-        for (name, source) in CORPUS {
-            for profile in [Profile::Other, Profile::Cpu] {
-                let text = expansion(source, profile);
-                eprintln!(
-                    "HASH {name} {profile:?} {:#018x} len {}",
-                    fnv(&text),
-                    text.len()
-                );
-            }
-        }
-    }
-
-    fn token_count(tokens: TokenStream) -> usize {
-        tokens
-            .into_iter()
-            .map(|tree| match tree {
-                TokenTree::Group(group) => 1 + token_count(group.stream()),
-                _ => 1,
-            })
-            .sum()
-    }
-
-    /// Measured, not ruled (spike m15.t1): the tokens of a module's expansion with the switch off and on.
-    #[test]
-    fn measure_token_growth() {
-        for (name, source) in CORPUS {
-            let count = |on: bool| {
-                let _forced = crate::slang::debug::force_switch(on);
-                let source = source.replace(
-                    "workgroup_size(64, 1, 1)",
-                    "workgroup_size(64, 1, 1), debug = \"off\"",
-                );
-                let module: syn::ItemMod = crate::diagnostics::testing::parse_str(&source).unwrap();
-                let tokens = expand_in(module, &environment(), Profile::Other)
-                    .unwrap_or_else(|error| panic!("{error}"));
-                (token_count(tokens.clone()), tokens.to_string().len())
-            };
-            let (off, off_bytes) = count(false);
-            let (on, on_bytes) = count(true);
-            eprintln!(
-                "GROWTH {name}: off {off} tokens ({off_bytes} bytes), on {on} tokens ({on_bytes} bytes), +{} tokens (+{:.1}%)",
-                on as i64 - off as i64,
-                (on as f64 / off as f64 - 1.0) * 100.0
-            );
-        }
-    }
-
-    #[test]
-    fn with_the_switch_off_every_expansion_is_main_s() {
-        let _off = crate::slang::debug::force_switch(false);
-        for (name, source) in CORPUS {
-            let (_, other, cpu) = *MAIN_HASHES.iter().find(|row| row.0 == *name).unwrap();
-            let text = expansion(source, Profile::Other);
-            assert!(!text.contains("__gust_trace") && !text.contains("with_trace"));
-            assert_eq!(fnv(&text), other, "{name} changed with the switch off");
-            let text = expansion(source, Profile::Cpu);
-            assert_eq!(fnv(&text), cpu, "{name} (cpu) changed with the switch off");
-        }
-    }
-
-    #[test]
-    fn the_switch_on_adds_the_traced_copy_to_a_twinned_kernel_only() {
-        let _on = crate::slang::debug::force_switch(true);
-        for (name, source) in CORPUS {
-            let text = expansion(source, Profile::Other);
-            let traced = text.contains("__gust_trace_");
-            assert_eq!(traced, *name != "untwinned", "{name}");
-            let cpu = expansion(source, Profile::Cpu);
-            assert!(!cpu.contains("__gust_trace"), "{name} (cpu)");
-        }
-    }
-
-    #[test]
-    fn tidy_spells_expressions_one_way() {
-        let spell = |source: &str| tidy(&source.parse::<TokenStream>().unwrap());
-        assert_eq!(
-            spell("i<out . len ()&&i<input.len()"),
-            "i < out.len() && i < input.len()"
-        );
-        assert_eq!(spell("p.vel>1.0f32"), "p.vel > 1.0f32");
-        assert_eq!(spell("! done && -x < *y"), "!done && -x < *y");
-        assert_eq!(spell("a[ i + 1 ] . x"), "a[i + 1].x");
-        assert_eq!(spell("f ( a , b ) . 0"), "f(a, b).0");
-        assert_eq!(spell("0u32 .. 8u32"), "0u32..8u32");
-        assert_eq!(spell("a::b(c)"), "a::b(c)");
-    }
-}
+#[path = "../tests/trace.rs"]
+mod tests;

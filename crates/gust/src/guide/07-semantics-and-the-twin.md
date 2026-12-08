@@ -225,6 +225,67 @@ as an input and an output) is refused by `capture` with the same error the dispa
   order-dependent result, the replay is one member of the allowed set, not the history the GPU had; a race that
   corrupted the GPU run does not show up in the replay at all (see the paragraph on races above).
 
+### Seeing what one element did, without a debugger
+
+Under `GUST_DEBUG=1` a capture can also say what one invocation did, statement by statement. This is the second half
+of the usual workflow: the GPU's fault report names an element, and `trace_element` shows that element's path to the
+fault. The name and the shapes are provisional (D344).
+
+```rust,ignore
+// The report said: element (9, 0, 0) of update::step, an index past the buffer.
+let trace = captured.trace_element([9, 0, 0])?;
+println!("{trace}");
+```
+
+```text
+update::step, element (9, 0, 0)
+src/update.rs:41:9  let i = 9
+src/update.rs:42:9  if i < out.len() && i < input.len(): true
+src/update.rs:43:13  let v = (0.5, 1.25)
+src/update.rs:44:13  if v.x > limit: false
+panicked: index out of bounds: the len is 100 but the index is 1009
+```
+
+`trace_element(id)` runs one invocation on a second copy of the twin body that the macro writes only under
+`GUST_DEBUG=1` (the ordinary twin is not changed, and without the switch the call returns `ReplayError::NotTraced`).
+Like `run_element`, it changes the captured read-write buffers. The trace has one event per statement it understands:
+a `let` (each name it binds, with its value), an assignment to a local or a field, a store to a buffer (the index and
+the stored value), the value of each `if` and `while` condition, the arm that a statement `match` took, the loop
+variable at the start of each `for` iteration, a `return`, a `gpu_assert!` (with whether it held) and a `gpu_log!`
+(the line it would write: a replay opens no log scope, but a trace shows the lines). Each event has its file, line and
+column.
+
+- **The values are the twin's** (D39). A value that the CPU computes differently from the GPU, inside the differences
+  this chapter documents, shows the CPU's. The trace is not a record of what the GPU did.
+- **Values are spelled one way.** A scalar prints as Rust's `Debug` does (`3`, `3.0`, `true`, and for a float the
+  shortest text that reads back the same), a vector or a tuple as `(a, b)`, an array as `[a, b]` (the first 16
+  elements, then `... (N total)` for a longer one), a struct as `Name { field: value }` in declaration order and an
+  enum as its variant's name. A value of any other type prints as `<not shown>`; it never stops the build. The structs
+  and enums of a module are shown, and so are those that derive `GpuStruct` or `GpuEnum`.
+- **A trace keeps what happened up to a panic.** A failed `gpu_assert!` or an index past a buffer ends the trace with a
+  line `panicked: <message>` (the `panicked` field of `ElementTrace`), and `trace_element` still returns `Ok`. A store
+  records its event after it has run, so the store that panics has no event: a fault on a line of its own has its last
+  event on the line before it. A build with `panic = "abort"` cannot keep the trace, because the process ends at the
+  panic.
+- **Some forms are `Untraced`.** The walker reads tokens, not types. A statement it does not understand gets an event
+  `untraced: <what>` at its line, never a silent gap, and runs as written. The forms are: `if let`, `while let`, a
+  `let` with `else`, a `let` or `for` pattern that is not a name or a tuple of names, an assignment to a place that is
+  not a local, a field of a local or `buffer[index]`, any macro other than `gpu_assert!` and `gpu_log!`, a `gpu_log!`
+  whose format is not a literal, a statement that is only an expression (a call, a method call), and the body of a
+  `match` arm that is only an expression. Nothing inside an expression is traced either: a `let` initialiser, a
+  closure, a helper's body, a `match` that gives a value. A helper call shows as the value of the `let` that holds it.
+- **Not every kernel has a traced copy.** The kernels that `par_for!`, `gpu_task!`, `gpu_batch!` and `#[gpu_fn]`
+  generate have none, and a kernel whose portable body is a variant function is `NotTraced`, like a build without the
+  switch. A kernel with a texture or a sampler has no `capture` at all.
+- **A trace is bounded.** It keeps its first 65,536 events and counts the rest in `dropped` (a constant of the code,
+  not a measurement).
+
+`ElementTrace` prints as the text above and also has `to_json()`, one line of JSON for a tool. Each event has `file`,
+`line`, `column` and `kind`, then the parts of its kind as fields of their own (`name` and `value` for a `let`,
+`condition` and `taken` for a branch, `scrutinee` and `arm` for a `match`, `what` for an untraced form), then the
+display `text`. The text is for people and may change; the JSON fields are the provisional contract, and
+`docs/SEMANTICS.md` section 20 lists them.
+
 ## Where to go next
 
 - The kernel-side rules for atomics, workgroup memory and subgroups are in

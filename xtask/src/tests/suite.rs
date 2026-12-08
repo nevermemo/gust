@@ -2855,7 +2855,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     }
     assert_eq!(
         named.join(" "),
-        "clippy --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph -- -D warnings"
+        "clippy --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph --test debug_trace -- -D warnings"
     );
     // CI runs the same call on its own line: it must stay equal to the constant.
     let ci = include_str!("../../../.github/workflows/ci.yml").replace("\r\n", "\n");
@@ -2872,7 +2872,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     assert_eq!(line, ci_call);
     assert_eq!(
         Step::DebugGpu.label(),
-        "GUST_DEBUG=1 cargo test --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph -- --test-threads=1 --show-output"
+        "GUST_DEBUG=1 cargo test --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph --test debug_trace -- --test-threads=1 --show-output"
     );
     assert!(Suite::Gpu.steps().contains(&Step::DebugGpu));
     assert!(!Suite::Unit.steps().contains(&Step::DebugGpu));
@@ -2881,16 +2881,28 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     let generated = include_str!("../../../crates/gust-wgpu/tests/debug_generated.rs");
     let captures = include_str!("../../../crates/gust-wgpu/tests/debug_capture.rs");
     let graph = include_str!("../../../crates/gust-wgpu/tests/debug_graph.rs");
+    let trace = include_str!("../../../crates/gust-wgpu/tests/debug_trace.rs");
     for name in super::DEBUG_GPU_TESTS {
         let needle = format!("fn {name}(");
         assert!(
             source.contains(&needle)
                 || generated.contains(&needle)
                 || captures.contains(&needle)
-                || graph.contains(&needle),
+                || graph.contains(&needle)
+                || trace.contains(&needle),
             "{name}"
         );
     }
+    // The step-through trace tests (m15.t1) are the last nine names, in a file of their own, declared `test = false`
+    // too; the file reads `GUST_DEBUG` at compile time and its switch-unset branches run only by hand.
+    assert!(
+        manifest.contains(
+            "[[test]]\nname = \"debug_trace\"\npath = \"tests/debug_trace.rs\"\ntest = false\n"
+        ),
+        "crates/gust-wgpu/Cargo.toml must declare debug_trace with test = false"
+    );
+    assert!(!GPU_SUITE_CALL.contains(&"debug_trace"));
+    assert!(!ALGO_GPU_CALL.contains(&"debug_trace"));
     // The capture tests (m15.capdbg) are the eleven names before the graph's, in the file of their own, declared
     // `test = false` the same way; their switch-unset branches run only by hand.
     assert!(
@@ -2924,7 +2936,8 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
         source.matches("#[test]").count()
             + generated.matches("#[test]").count()
             + captures.matches("#[test]").count()
-            + graph.matches("#[test]").count(),
+            + graph.matches("#[test]").count()
+            + trace.matches("#[test]").count(),
         super::DEBUG_GPU_TESTS.len()
     );
     // The same for the log tests (m14.g4log): the second file of the one call, declared `test = false` the same way.

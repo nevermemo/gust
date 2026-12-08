@@ -60,6 +60,20 @@ impl HeadlessDevice {
     /// same encoder as a GUST batch. Adoption makes no wgpu call that touches the device beyond creating the
     /// default view, and no submission.
     ///
+    /// Today `F` must be a format GUST has. The usual surface formats (`Bgra8Unorm`, `Rgba8Unorm` and their sRGB forms)
+    /// are not, so a surface texture adopts only when its format is one of GUST's (for example `Rgba16Float`, where the
+    /// surface offers it); the others are refused as `format`. A target your renderer creates in a GUST format adopts.
+    ///
+    /// # Your duties
+    ///
+    /// - Do not `destroy` the texture, or present a surface texture, while GUST can still use it: a job from
+    ///   `encode_batch` or `encode_prepared` not yet submitted, or a `PreparedBatch` that binds it. That use is a wgpu
+    ///   validation error, not an [`Error`] of GUST's.
+    /// - A `PreparedBatch` binds the texture for the batch's whole life. A surface texture is new each frame: adopt it
+    ///   each frame and bind it with `encode_batch`, not with a prepared batch kept across frames.
+    /// - Your own passes on the texture are ordered by your encoder, as for any GUST texture; GUST tracks nothing
+    ///   across calls.
+    ///
     /// # Precondition: the texture must come from this device
     ///
     /// A `wgpu::Texture` does not name the device that created it, so GUST cannot check this. Adopt only a texture
@@ -92,6 +106,8 @@ impl HeadlessDevice {
     /// - **The copy usages.** A texture without `COPY_SRC` adopts, and [`read_texture`](Self::read_texture) of it is
     ///   [`Error::TextureCopyUsage`], not a wgpu validation error. The same holds for `COPY_DST` and
     ///   [`write_texture`](Self::write_texture). Kernels that bind the texture need neither.
+    /// - **Attachment-only usages.** A texture with `TRANSIENT_ATTACHMENT | RENDER_ATTACHMENT` adopts as
+    ///   [`TextureUse::TARGET`], but it has no GUST use: no kernel binds it and it cannot be copied.
     /// - **The contents.** They are whatever the caller left. Do not rely on zeros (D39).
     /// - **The twin.** The CPU twin has no adopted texture: it cannot, because the texture is the renderer's. Mirror
     ///   the data on the host as a twin texture of your own; GUST makes no twin claim about an adopted one.
@@ -218,5 +234,17 @@ mod tests {
             uses_of(wgpu::TextureUsages::all()),
             TextureUse::SAMPLED | TextureUse::STORAGE | TextureUse::TARGET
         );
+        for uses in [
+            TextureUse::NONE,
+            TextureUse::SAMPLED,
+            TextureUse::STORAGE,
+            TextureUse::TARGET,
+            TextureUse::SAMPLED | TextureUse::STORAGE,
+            TextureUse::SAMPLED | TextureUse::TARGET,
+            TextureUse::STORAGE | TextureUse::TARGET,
+            TextureUse::SAMPLED | TextureUse::STORAGE | TextureUse::TARGET,
+        ] {
+            assert_eq!(uses_of(super::super::wgpu_usages(uses)), uses);
+        }
     }
 }

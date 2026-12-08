@@ -695,39 +695,28 @@ fn a_texture_of_another_device_on_the_same_adapter_adopts_and_wgpu_refuses_the_f
         .adopt_texture_2d::<R32Float>(foreign)
         .expect("adoption cannot tell the device apart: the checks all pass");
 
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let bindings = [texture.bind(Access::ReadWrite, LengthRule::Independent)];
-        let mut encoder = new_encoder(&gust);
-        let encoded = gust.encode_batch(
-            &mut encoder,
-            &[BufferDispatch::new_extent(
-                &adopt::base_f1::DESCRIPTOR,
-                grid(),
-                &bindings,
-            )],
-        );
-        match encoded {
-            Err(error) => format!("encode_batch returned Err: {error}"),
-            Ok(_job) => {
-                let _ = gust.wgpu_queue().submit([encoder.finish()]);
-                let _ = gust.wgpu_device().poll(wgpu::PollType::wait_indefinitely());
-                "encode, finish, submit and poll returned without a panic".to_owned()
-            }
-        }
-    }));
-    // Observed on the RTX 5090 (wgpu 30.0.2): `encode_batch` panics inside wgpu's default uncaptured-error handler,
-    // from `Device::create_bind_group`, with a validation error that the texture view's device does not match. It is
-    // not an `Err` of GUST's. A caller with its own uncaptured-error handler sees that handler's behaviour instead.
-    let payload =
-        outcome.expect_err("the first use of a foreign texture is a wgpu error, not a result");
-    let text = payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
-        .expect("a text panic");
-    assert!(text.contains("Validation Error"), "{text}");
-    assert!(text.contains("create_bind_group"), "{text}");
-    assert!(text.contains("doesn't match"), "{text}");
+    // An error scope on the wrapped device catches the validation error whatever uncaptured-error handler is
+    // installed, so the test does not depend on wgpu's default handler or its message text.
+    let scope = gust
+        .wgpu_device()
+        .push_error_scope(wgpu::ErrorFilter::Validation);
+    let bindings = [texture.bind(Access::ReadWrite, LengthRule::Independent)];
+    let mut encoder = new_encoder(&gust);
+    let encoded = gust.encode_batch(
+        &mut encoder,
+        &[BufferDispatch::new_extent(
+            &adopt::base_f1::DESCRIPTOR,
+            grid(),
+            &bindings,
+        )],
+    );
+    drop(encoded);
+    drop(encoder);
+    let error = pollster::block_on(scope.pop());
+    assert!(
+        matches!(error, Some(wgpu::Error::Validation { .. })),
+        "the first use of a foreign texture is a wgpu validation error: {error:?}"
+    );
 }
 
 // ---- the pool and the caller's texture ----

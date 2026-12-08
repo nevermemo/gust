@@ -1844,10 +1844,10 @@ pub(crate) struct GpuSuitePin {
 /// `OwnedTexture2d`, `TextureOptions`, the guide's pool section). Measured by the Gpu suite on the RTX 5090 (see the
 /// slice's hand-back for the printed pin line).
 ///
-/// Slice m15.texshare (2026-12-08): 864 over 87 becomes 875 over 88, counted: the eight GPU tests and the one `test
-/// result:` line of the new `tests/texture_adopt.rs` (a plain Gpu-suite file), one library unit test (`texture/adopt.rs`)
-/// and two doc tests (`adopt_texture_2d` and the guide's adoption section, both `no_run`). The measured number is in the
-/// slice's hand-back.
+/// Slice m15.texshare (2026-12-08): 864 over 87 becomes 875 over 88, measured by the Gpu suite on the RTX 5090: the eight
+/// GPU tests and the one `test result:` line of the new `tests/texture_adopt.rs` (a plain Gpu-suite file), one library
+/// unit test (`texture/adopt.rs`) and two doc tests (`adopt_texture_2d` and the guide's adoption section, both
+/// `no_run`).
 ///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature

@@ -109,7 +109,10 @@ measured the pool's host-time gain on the RTX 5090 only.
 
 ### A texture your renderer made: adoption
 
-A surface texture, or a target your renderer creates itself, is not GUST's to create. `HeadlessDevice::adopt_texture_2d::<F>`
+A surface texture, or a target your renderer creates itself, is not GUST's to create. Today `F` must be a format GUST has. The usual surface formats
+(`Bgra8Unorm`, `Rgba8Unorm` and their sRGB forms) are not, so a surface texture adopts only when its format is one of
+GUST's (for example `Rgba16Float`, where the surface offers it); the others are refused as `format`. A target your
+renderer creates in a GUST format adopts. `HeadlessDevice::adopt_texture_2d::<F>`
 (provisional) wraps a `wgpu::Texture` you made as a `GpuTexture2d<F>`, so a kernel can sample it, load from it or store
 into it, in the same encoder as your own passes, with no copy and no submission of GUST's own. The wrapper holds a clone
 of the wgpu handle and never puts the texture in the pool. It refuses, before the view is made, a texture whose format is
@@ -131,9 +134,14 @@ let adopted = device.adopt_texture_2d::<R32Float>(target)?;
 # }
 ```
 
-*The precondition.* **The texture must come from the device the `HeadlessDevice` wraps** (the one you shared with
-`HeadlessDevice::adopt`). A `wgpu::Texture` does not name its device, so GUST cannot check; the sibling rule for the
-instance is the same. Observed on the RTX 5090 with a texture of a second device of the same adapter: adoption succeeds
+*Your duties.* Do not `destroy` the texture, or present a surface texture, while GUST can still use it (a job not yet
+submitted, or a `PreparedBatch` that binds it); that is a wgpu validation error, not an `Error` of GUST's. A
+`PreparedBatch` binds the texture for its whole life, so adopt a surface texture each frame and bind it with
+`encode_batch`, not with a prepared batch kept across frames.
+
+*The precondition.* **The texture must come from the device the `HeadlessDevice` wraps** (the one `wgpu_device()`
+returns; after `HeadlessDevice::adopt`, the device you shared). A `wgpu::Texture` does not name its device, so GUST
+cannot check; the sibling rule for the instance is the same. Observed on the RTX 5090 with a texture of a second device of the same adapter: adoption succeeds
 and `encode_batch` then panics inside wgpu's default error handler, from `create_bind_group`, with a validation error
 that the devices do not match. A texture of another instance was not tried.
 

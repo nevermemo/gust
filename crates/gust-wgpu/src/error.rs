@@ -460,7 +460,7 @@ pub enum Error {
     /// `read_texture` and `read_texture_async` need `COPY_SRC`. A texture GUST created has both; a texture adopted with
     /// `HeadlessDevice::adopt_texture_2d` has what its creator gave it (provisional, D344). Nothing was submitted.
     TextureCopyUsage {
-        /// The call that needs the usage.
+        /// The call that needs the usage (`read_texture` for both readback calls).
         operation: &'static str,
         /// The wgpu usage the texture lacks.
         missing: &'static str,

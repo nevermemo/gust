@@ -121,6 +121,11 @@ fn texture_and_sampler_types_outside_the_dialect_are_e0731() {
         "mut image: WriteTexture2D<R16Float>",
         "mut image: StorageTexture2D<R16Float>",
         "mut image: StorageTexture2D<Rgba16Float>",
+        // `Rg16Float` and `R16Uint` have no storage use either (m15.fmt16b): neither spelling.
+        "mut image: WriteTexture2D<Rg16Float>",
+        "mut image: StorageTexture2D<Rg16Float>",
+        "mut image: WriteTexture2D<R16Uint>",
+        "mut image: StorageTexture2D<R16Uint>",
         // An unknown format, and a sampled texel type in the place of a format.
         "mut image: WriteTexture2D<Rgba8Unorm>",
         "mut image: WriteTexture2D<f32>",
@@ -130,6 +135,40 @@ fn texture_and_sampler_types_outside_the_dialect_are_e0731() {
     ] {
         assert_rejected(&texture_kernel(parameters, ""), Code::TextureType);
     }
+}
+
+/// `Rg16Float` and `R16Uint` are refused as storage with the reason and the portable choices, and are accepted as the
+/// texel of a sampled texture (`Vec2` and `u32`).
+#[test]
+fn rg16_float_and_r16_uint_are_sampled_only() {
+    for format in ["Rg16Float", "R16Uint"] {
+        let source = texture_kernel(&format!("mut image: WriteTexture2D<{format}>"), "");
+        let text = translate(&source).expect_err("no storage use").to_string();
+        assert!(text.contains("GUST-E0731"), "{text}");
+        assert!(text.contains("no storage use"), "{text}");
+        assert!(text.contains("core WebGPU"), "{text}");
+        for portable in ["R32Float", "Rg32Float", "Rgba16Float", "R32Uint"] {
+            assert!(text.contains(portable), "{portable}: {text}");
+        }
+        assert!(!text.contains("write-only spelling"), "{text}");
+        let source = texture_kernel(&format!("mut image: StorageTexture2D<{format}>"), "");
+        let text = translate(&source)
+            .expect_err("no read-write use")
+            .to_string();
+        assert!(text.contains("GUST-E0731"), "{text}");
+        assert!(text.contains("no storage use"), "{text}");
+        for portable in ["R32Float", "Rg32Float", "Rgba16Float", "R32Uint"] {
+            assert!(text.contains(portable), "{portable}: {text}");
+        }
+        assert!(!text.contains("write-only spelling"), "{text}");
+    }
+    let source = texture_kernel(
+        "image: Texture2D<Vec2>, flags: Texture2D<u32>",
+        "let a = image.load(0u32, 0u32); let b = flags.load(0u32, 0u32);",
+    );
+    let slang = translate(&source).expect("sampled texels of the new formats");
+    assert!(slang.contains("Texture2D<float2>"), "{slang}");
+    assert!(slang.contains("Texture2D<uint>"), "{slang}");
 }
 
 /// The refusal of `WriteTexture2D<R16Float>` says why, and does not suggest the spelling it refuses; the 16-bit format

@@ -88,6 +88,64 @@ fn a_sixteen_bit_texture_has_the_uses_the_gpu_has() {
     assert!(device.texture_2d::<Rgba16Float>(1, 1, all).is_ok());
 }
 
+/// `Rg16Float` and `R16Uint` on the twin (m15.fmt16b): the f16 edge pairs hold their `f16` form, `R16Uint` keeps the low
+/// 16 bits of a value above 65535 (D39), and neither takes `STORAGE`.
+#[test]
+fn rg16_float_and_r16_uint_hold_their_sixteen_bit_forms_and_have_no_storage_use() {
+    use gust::cpu::Error;
+    use gust::texture::{R16Uint, Rg16Float};
+
+    let device = CpuDevice::new();
+    let pairs = device
+        .texture_2d::<Rg16Float>(2, 2, TextureUse::SAMPLED)
+        .unwrap();
+    pairs
+        .write(&[
+            Vec2::new(0.5, -2.0),
+            Vec2::new(0.1, 65504.0),
+            Vec2::new(2.0_f32.powi(-24), 1.0e6),
+            Vec2::new(-1.0e6, -0.0),
+        ])
+        .unwrap();
+    let back = pairs.read();
+    assert_eq!((back[0].x, back[0].y), (0.5, -2.0));
+    assert_eq!((back[1].x, back[1].y), (0.099_975_586, 65504.0));
+    assert_eq!((back[2].x, back[2].y), (2.0_f32.powi(-24), f32::INFINITY));
+    assert_eq!(
+        (back[3].x, back[3].y.to_bits()),
+        (f32::NEG_INFINITY, (-0.0_f32).to_bits())
+    );
+
+    let words = device
+        .texture_2d::<R16Uint>(3, 2, TextureUse::SAMPLED)
+        .unwrap();
+    words.write(&[0, 1, 255, 256, 65534, 65535]).unwrap();
+    assert_eq!(words.read(), [0, 1, 255, 256, 65534, 65535]);
+    words
+        .write(&[65536, 65537, 0x0001_0100, 7, 70000, 0xFFFF_FFFF])
+        .unwrap();
+    assert_eq!(words.read(), [0, 1, 0x0100, 7, 70000 & 0xFFFF, 0xFFFF]);
+    words.store(0, 0, 0x0002_0003).unwrap();
+    assert_eq!(words.load(0, 0).unwrap(), 3);
+
+    for uses in [
+        TextureUse::STORAGE,
+        TextureUse::SAMPLED | TextureUse::STORAGE,
+    ] {
+        assert!(matches!(
+            device.texture_2d::<Rg16Float>(1, 1, uses),
+            Err(Error::TextureUse { .. })
+        ));
+        assert!(matches!(
+            device.texture_2d::<R16Uint>(1, 1, uses),
+            Err(Error::TextureUse { .. })
+        ));
+    }
+    let both = TextureUse::SAMPLED | TextureUse::TARGET;
+    assert!(device.texture_2d::<Rg16Float>(1, 1, both).is_ok());
+    assert!(device.texture_2d::<R16Uint>(1, 1, both).is_ok());
+}
+
 /// A write-only texture of each of three formats (`write_uints`), 3 by 2, dispatched over 4 by 4 invocations: the
 /// texel `(x, y)` of `one` is `x`, of `two` is `(x, y)` and of `four` is `(x, y, 3, 4)`, row-major.
 #[test]
@@ -413,6 +471,18 @@ mod subk {
                 ),
             );
         }
+    }
+
+    /// Test N: a `pixel` kernel reads a level: `out[i]` is the texel `(i % w, i / w)`.
+    #[kernel(shape = pixel)]
+    pub fn pixel_copy(
+        id: SV_DispatchThreadID,
+        src: Texture2D<u32>,
+        mut out: RWStructuredBuffer<u32>,
+    ) {
+        let i = id.x;
+        let w = src.width();
+        out[i] = src.load(i % w, i / w);
     }
 }
 
@@ -882,4 +952,18 @@ fn the_mip_filter_of_a_sampler_changes_no_twin_result() {
         results[0].iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
         results[1].iter().map(|v| v.to_bits()).collect::<Vec<_>>()
     );
+}
+
+/// Twin of test N: a `pixel` kernel (run once per element by the twin) reads a level of a chain, and the level's own
+/// texels come out in row-major order.
+#[test]
+fn a_twin_pixel_kernel_reads_a_level_of_a_chain() {
+    let device = CpuDevice::new();
+    let set = set_of::<R32Uint>(&device, 8, 8, 3, 1);
+    let texels = seed_texels_u(1, 0, 4, 4);
+    set.level(1).unwrap().write(&texels).unwrap();
+    let out = device.buffer(&[0u32; 16]);
+    subk::pixel_copy::dispatch(&device, 16, set.level(1).unwrap(), &out)
+        .expect("the twin of `pixel_copy` refused the call");
+    assert_eq!(out.read(), texels);
 }

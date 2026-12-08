@@ -16,6 +16,21 @@ formats that allow all three on one texture on a default device, by wgpu's guara
 | `R32Uint` | read-write storage, sampled `load`: the index grid | RTX 5090, Vulkan (builder-reported) |
 | `Rgba32Float` | write-only store (`WriteTexture2D`), sampled `load` | RTX 5090, Vulkan (builder-reported) |
 
+Three formats allow sampled and render-target uses only (two of them, `Rg16Float` and `R16Uint`, are new and
+provisional):
+
+| Format | Kernel access | Evidence in this repository |
+| --- | --- | --- |
+| `R16Float` | sampled `load` and nearest `sample`; no storage | RTX 5090, Vulkan (builder-reported) |
+| `Rg16Float` | sampled `load` and nearest `sample`; no storage | RTX 5090, Vulkan (builder-reported) |
+| `R16Uint` | sampled `load` only (an integer is never filtered); no storage | RTX 5090, Vulkan (builder-reported) |
+
+**A kernel cannot write `R16Float`, `Rg16Float` or `R16Uint` on core WebGPU.** Neither `WriteTexture2D` nor
+`StorageTexture2D` accepts them: the macro refuses the spelling with GUST-E0731 before the Slang compiler runs. The
+portable choices for a texture a kernel writes are `R32Float`, `Rg32Float`, `Rgba16Float` and `R32Uint`; for an index
+grid the simulation writes, use `R32Uint`. `R16Uint` holds 16 bits: a host write of a value above 65535 keeps the low 16
+bits (outside the domain, D39), and the CPU twin does the same. `R16Uint` is not filterable and not blendable.
+
 `Rgba16Float` also allows the three uses (write-only storage). A wide format has no read-write storage here, so a
 stencil step reads one texture and writes the other: a ping-pong pair. `DoubleBuffer` and `PairedBatch` take textures as
 they take buffers. The evidence above is from the RTX 5090 only. The Radeon 890M and the browser are owed.
@@ -35,7 +50,8 @@ has the `FLOAT32_BLENDABLE` feature, which you request when you open the device 
 A kernel of the same frame reads the blended result. `Rgba16Float` blends without a feature by wgpu's guaranteed table (not measured here).
 
 **Uncleared textures.** A texture from `create_texture_2d` starts as zeros. Do not rely on that for a texture GUST did
-not create for you fresh (an uncleared pooled one, `OwnedTexture2d::uncleared_on`, or an adopted one, a later slice):
+not create for you fresh (an uncleared pooled one, `OwnedTexture2d::uncleared_on`, or an adopted one,
+`HeadlessDevice::adopt_texture_2d`):
 reading such a texture before writing it is a caller error, on the GPU and on the CPU twin alike, and the contents are
 unspecified (D39). Write the texture, or clear it in a pass, before a stage reads it.
 
@@ -47,7 +63,7 @@ drops. It is a `Resource` like `GpuTexture2d`, so a typed call takes `&owned`; `
 `as_wgpu_view` is the view for a raw pass. `TextureOptions` (in `gust::texture`; `gust_wgpu::TextureOptions` is the same
 type) carries the uses (a `TextureUse` converts into it), the mip levels and the array layers.
 
-```rust
+```rust,no_run
 use gust::TextureUse;
 use gust::texture::Rgba16Float;
 use gust_wgpu::{DeviceHandle, HeadlessDevice, OwnedTexture2d};
@@ -181,10 +197,62 @@ detail. Use an `Rgba16Float` chain where you want a trilinear read on every devi
 own size; `level`, `layer` and `sub` give the cell to pass to a kernel (an `Option`: `None` is the GPU's
 `TextureSubresource`). The set itself is not a resource, which is the twin of the refusal to bind a whole chain. Limits of
 the twin: at most 256 layers; the mip filter changes nothing and there is no level of detail; a `Rgba16Float` store
-rounds to nearest even, which is not a promise about the GPU's own rounding (a D39 ledger row, measured, never a gate).
+rounds to nearest even. The GPU's store need not: on the RTX 5090 (Vulkan) `tests/texture_sub.rs` found every measured
+channel (64 of 64, 16 of 16 and 4 of 4, on levels 1 to 3) equal to round toward zero, and nearest even on only 28, 10 and
+4 of them. That is a D39 ledger row, a limitation and never a gate. The Radeon 890M, lavapipe and the browser are not
+measured.
 
 The evidence is from the RTX 5090 (builder-reported); the lavapipe half is from the continuous-integration run of the
-spike's probe, and the Radeon 890M and the browser halves are owed (D341).
+spike's probe (T4's own tests run on lavapipe in the merge's CI run), and the Radeon 890M and the browser halves are owed
+(D341).
+
+### A texture your renderer made: adoption
+
+A surface texture, or a target your renderer creates itself, is not GUST's to create. Today `F` must be a format GUST has. The usual surface formats
+(`Bgra8Unorm`, `Rgba8Unorm` and their sRGB forms) are not, so a surface texture adopts only when its format is one of
+GUST's (for example `Rgba16Float`, where the surface offers it); the others are refused as `format`. A target your
+renderer creates in a GUST format adopts. `HeadlessDevice::adopt_texture_2d::<F>`
+(provisional) wraps a `wgpu::Texture` you made as a `GpuTexture2d<F>`, so a kernel can sample it, load from it or store
+into it, in the same encoder as your own passes, with no copy and no submission of GUST's own. The wrapper holds a clone
+of the wgpu handle and never puts the texture in the pool. It refuses, before the view is made, a texture whose format is
+not `F`'s, that is not 2-D, that has more than one sample, mip level or array layer, that is larger than the device's
+`max_texture_dimension_2d`, or that has none of `TEXTURE_BINDING`, `STORAGE_BINDING` and `RENDER_ATTACHMENT` (the three
+become `SAMPLED`, `STORAGE` and `TARGET`). Each refusal is `Error::TextureAdoption` and names its check. A refusal drops
+the texture you passed, so clone the handle first if you still need it.
+
+```rust,no_run
+use gust::texture::R32Float;
+use gust_wgpu::{HeadlessDevice, wgpu};
+
+# fn frame(device: &HeadlessDevice, target: wgpu::Texture) -> Result<(), gust_wgpu::Error> {
+// `target` was created by the wgpu device `device` wraps, with STORAGE_BINDING | TEXTURE_BINDING.
+let adopted = device.adopt_texture_2d::<R32Float>(target)?;
+// Bind `&adopted` in an `encode_batch` call as for any texture; `adopted.as_wgpu_view()` is the view for your pass.
+# let _ = adopted;
+# Ok(())
+# }
+```
+
+*Your duties.* Do not `destroy` the texture, or present a surface texture, while GUST can still use it (a job not yet
+submitted, or a `PreparedBatch` that binds it); that is a wgpu validation error, not an `Error` of GUST's. A
+`PreparedBatch` binds the texture for its whole life, so adopt a surface texture each frame and bind it with
+`encode_batch`, not with a prepared batch kept across frames.
+
+*The precondition.* **The texture must come from the device the `HeadlessDevice` wraps** (the one `wgpu_device()`
+returns; after `HeadlessDevice::adopt`, the device you shared). A `wgpu::Texture` does not name its device, so GUST
+cannot check; the sibling rule for the instance is the same. Observed on the RTX 5090 with a texture of a second device of the same adapter: adoption succeeds
+and `encode_batch` then panics inside wgpu's default error handler, from `create_bind_group`, with a validation error
+that the devices do not match. A texture of another instance was not tried.
+
+*The copy usages.* A texture without `COPY_SRC` adopts, and `read_texture` of it is `Error::TextureCopyUsage`; the same
+holds for `COPY_DST` and `write_texture`. Kernels need neither. *Contents.* Whatever your renderer left: write before
+you read (D39).
+
+*The twin.* The CPU twin has no adopted texture. The data belongs to your renderer, so mirror it on the host with a twin
+texture of your own; GUST makes no twin claim about an adopted one. The evidence is from the RTX 5090 only; the 890M and
+the browser are owed.
+
+*One level, one layer.* An adopted texture has one mip level and one layer; its `level(0)` is the texture itself.
 
 ## Workgroup memory and barriers (G6)
 

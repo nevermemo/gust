@@ -334,21 +334,32 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   the kernel has a buffer at compile time, and a buffer where it has a texture; a sampler is a `SamplerArg`, not a
   `Resource`, and is rejected the same way both ways (`tests/ui/typed-call-*-for-*`). The backend checks the kind,
   the texel layout, the texture's use against the parameter's access (read-only needs `SAMPLED`, read-write needs
-  `STORAGE`) and the device instance at submit. Formats are the eleven of `gust::texture::Format`
-  (`R32/Rg32/Rgba32` x `Uint/Sint/Float`, then `R16Float` and `Rgba16Float`); `StorageTexture2D` (read-write) exists
-  for the three r32 formats only, `WriteTexture2D` (write-only) for ten of the eleven: `R16Float` has no storage use
-  in GUST (wgpu guarantees none and GUST reads only the guaranteed table), so the macro refuses `WriteTexture2D<R16Float>`
-  (GUST-E0731) and the twin refuses a `R16Float` texture created with `STORAGE`.
-  *The 16-bit float formats (D232).* A kernel and the host see `f32` lanes (`f32`, `Vec4`); the texture stores `f16`.
+  `STORAGE`) and the device instance at submit. Formats are the thirteen of `gust::texture::Format`
+  (`R32/Rg32/Rgba32` x `Uint/Sint/Float`, then `R16Float`, `Rgba16Float`, `Rg16Float` and `R16Uint`);
+  `StorageTexture2D` (read-write) exists for the three r32 formats only, `WriteTexture2D` (write-only) for ten of the
+  thirteen: `R16Float`, `Rg16Float` and `R16Uint` have no storage use in GUST (wgpu guarantees none and GUST reads only
+  the guaranteed table), so a kernel cannot write them on core WebGPU, the macro refuses `WriteTexture2D<R16Float>`,
+  `WriteTexture2D<Rg16Float>` and `WriteTexture2D<R16Uint>` (GUST-E0731), and the twin refuses such a texture created
+  with `STORAGE`. The portable choices are `R32Float`, `Rg32Float`, `Rgba16Float` and `R32Uint`.
+  *`Rg16Float` and `R16Uint` (m15.fmt16b, provisional, D344).* `Rg16Float` is two `f16` lanes seen as `Vec2` and uses
+  the `f16` rules below. `R16Uint` is the first 16-bit integer format: a kernel and the host see `u32`, the texture
+  keeps 16 bits. A value above 65535 is outside its domain (documented, not chased, D39): a host write and the twin keep
+  the low 16 bits, so 65536 reads back as 0. A render pass that writes a value above 65535 to `R16Uint` is outside the
+  contract; GUST masks host writes only. Both are sampled and render targets; `R16Uint` is neither filterable
+  nor blendable.
+  *The 16-bit float formats (D232).* A kernel and the host see `f32` lanes (`f32`, `Vec2`, `Vec4`); the texture stores `f16`.
   The twin stores the `f32` form and quantizes it (round to nearest, ties to even) on every write and store, so
   `read` gives what the GPU texture would hold. Exact on the GPU and the twin: every value representable in `f16`,
   including both zeros, subnormals and the infinities, through a host write, a kernel store, a kernel `load`, a
   nearest `sample` and a readback. Measured on the RTX 5090 (Vulkan) only, in `crates/gust-wgpu/tests/textures16.rs`:
   the edge values (negative zero, 2^-24, 1023 * 2^-24, 2^-14, 65504 and both infinities) came back bit for bit
-  through a kernel store from a buffer and a kernel load, and no subnormal was flushed there; the Radeon 890M and a
+  through a kernel store from a buffer and a kernel load, and no subnormal was flushed there; the same was measured
+  for `Rg16Float` (host write, kernel `load`, nearest `sample`, render-pass clear and render, readback) in
+  `crates/gust-wgpu/tests/textures_16b.rs`. `Rg16Float` has no kernel store, so on the GPU only the host (which
+  quantizes) or a render pass writes it. The Radeon 890M and a
   software adapter are not measured, and a device that flushes subnormals would differ (a documented limitation, D39).
-  Outside the exact contract and documented, not chased (D39): the rounding of a kernel store of a value that is not an
-  `f16` (WGSL leaves the rounding to the device), overflow past 65504, NaN payloads, and the precision of a filtered
+  Outside the exact contract and documented, not chased (D39): the rounding of a kernel store or a render-pass write
+  of a value that is not an `f16` (WGSL leaves the rounding to the device), overflow past 65504, NaN payloads, and the precision of a filtered
   `sample` of a 16-bit texture.
   *As built on the GPU (slices mx.t2 to mx.t4; measured on the adapter above).* A `#[gust::gpu_module]` kernel takes
   `Texture2D<T>` (sampled), `StorageTexture2D<R32*>`, `WriteTexture2D<F>` and `Sampler` parameters, and the typed
@@ -381,9 +392,12 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   on the GPU (the twin's set is simply not a resource, and its out-of-range accessors return `None`). The twin holds at
   most 256 layers (a GPU device may hold more; D39). A linear mip filter in `SamplerOptions` binds only on a device with
   `float32-filterable`, and no kernel reads it (a raw pass of the caller's may); the twin ignores it. The `f16` store
-  of an `Rgba16Float` level is rounded to nearest even on the twin; the GPU's own rounding is recorded by
-  `crates/gust-wgpu/tests/texture_sub.rs` and is a D39 ledger row, never a gate. Measured on the RTX 5090 only (the
-  lavapipe half comes from the continuous-integration run of the spike's probe; the 890M and the browser halves are owed).
+  of an `Rgba16Float` level is rounded to nearest even on the twin; on the RTX 5090 the GPU's store matched round
+  toward zero on every measured channel (64 of 64, 16 of 16 and 4 of 4 on levels 1 to 3, where nearest even matched 28,
+  10 and 4; `crates/gust-wgpu/tests/texture_sub.rs`) and is a D39 limitation, never a gate; other adapters are not
+  measured. Measured on the RTX 5090 only (the lavapipe half comes from the continuous-integration
+  run of the spike's probe, and T4's own tests run on lavapipe in the merge's CI run; the 890M and the browser halves are
+  owed).
 - **The `pixel` shape at run time (slices mx.p1b and mx.p1c; D61, D62, D120, D127, D128).** A `pixel` kernel is the body
   of a `grid` kernel run once for each element of a one-dimensional call, as a fragment shader. The contract below is
   what the code does and what the tests ran. Every run it cites is

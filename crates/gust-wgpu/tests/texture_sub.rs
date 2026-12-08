@@ -1403,10 +1403,28 @@ fn f16_seed(level_texel: u32, channel: u32) -> f32 {
     1.0 + ((level_texel * 5 + channel * 7) % 17) as f32 / 1024.0
 }
 
+/// The f16 value of a positive normal `value` under round toward zero, as an f32 (clears the 13 low mantissa bits).
+fn f16_toward_zero(value: f32) -> f32 {
+    f32::from_bits(value.to_bits() & !0x1fff)
+}
+
+/// The same under round up (toward positive infinity), for a positive normal `value`.
+fn f16_up(value: f32) -> f32 {
+    let bits = value.to_bits();
+    if bits & 0x1fff == 0 {
+        value
+    } else {
+        f32::from_bits((bits & !0x1fff) + 0x2000)
+    }
+}
+
 /// An `Rgba16Float` chain (8 by 8, four levels) averaged by a kernel. Level 0 holds values the mean of four of which is
-/// not representable in `f16`, so the store rounds. The host rounds the mean to nearest even (`quantize`). The GPU's
-/// store rounding is the driver's: **what it did is printed, not asserted** (a D39 ledger row, never a gate). What is
-/// asserted is only that level 0 reads back what was written and that no texel is a NaN.
+/// not representable in `f16`, so the store rounds. For each level the reference mean comes from the GPU's own read of
+/// the level above, and each channel is counted against three modes: nearest even (`quantize`), round toward zero and
+/// round up. The GPU's store rounding is the driver's: **what it did is printed, not asserted** (a D39 ledger row,
+/// never a gate); the mode is identified only when one count equals the number of channels. What is asserted is only
+/// that level 0 reads back what was written and that no texel is a NaN. The values stay inside f16's normal range,
+/// where the bit tricks above are exact.
 #[test]
 fn an_rgba16_chain_records_which_rounding_the_store_used() {
     let device = device_handle();
@@ -1439,44 +1457,50 @@ fn an_rgba16_chain_records_which_rounding_the_store_used() {
         })
         .collect();
     device.dispatch_batch(&dispatches).unwrap();
-    let mut model = level0;
-    let (mut equal, mut total) = (0, 0);
+    // Each level's reference mean is built from the GPU's own read of the level above (starting with level 0, which is
+    // exact), so a level is compared on its own rounding and not on drift from the levels before it.
+    let mut previous = level0;
     for level in 1..4usize {
         let side = 8usize >> level;
         let src_side = side * 2;
-        let mut next = Vec::new();
-        for y in 0..side {
-            for x in 0..side {
-                let at = |dx: usize, dy: usize| model[(2 * y + dy) * src_side + 2 * x + dx];
-                let (a, b, c, d) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
-                next.push(Rgba16Float::quantize(Vec4::new(
-                    (a.x + b.x + c.x + d.x) * 0.25,
-                    (a.y + b.y + c.y + d.y) * 0.25,
-                    (a.z + b.z + c.z + d.z) * 0.25,
-                    (a.w + b.w + c.w + d.w) * 0.25,
-                )));
-            }
-        }
         let read = device.read_subtexture(&subs[level]).unwrap();
         assert!(
             read.iter()
                 .all(|v| !(v.x.is_nan() || v.y.is_nan() || v.z.is_nan() || v.w.is_nan())),
             "level {level} holds numbers"
         );
-        for (got, want) in bits4(&read).iter().zip(bits4(&next)) {
-            total += 1;
-            equal += usize::from(*got == want);
+        // Counts of channels equal to nearest even, round toward zero and round up.
+        let (mut even, mut toward_zero, mut up, mut channels) = (0usize, 0usize, 0usize, 0usize);
+        for y in 0..side {
+            for x in 0..side {
+                let at = |dx: usize, dy: usize| previous[(2 * y + dy) * src_side + 2 * x + dx];
+                let (a, b, c, d) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
+                let means = [
+                    (a.x + b.x + c.x + d.x) * 0.25,
+                    (a.y + b.y + c.y + d.y) * 0.25,
+                    (a.z + b.z + c.z + d.z) * 0.25,
+                    (a.w + b.w + c.w + d.w) * 0.25,
+                ];
+                let got = read[y * side + x];
+                let got = [got.x, got.y, got.z, got.w];
+                let nearest =
+                    Rgba16Float::quantize(Vec4::new(means[0], means[1], means[2], means[3]));
+                let nearest = [nearest.x, nearest.y, nearest.z, nearest.w];
+                for channel in 0..4 {
+                    channels += 1;
+                    even += usize::from(got[channel].to_bits() == nearest[channel].to_bits());
+                    toward_zero += usize::from(
+                        got[channel].to_bits() == f16_toward_zero(means[channel]).to_bits(),
+                    );
+                    up += usize::from(got[channel].to_bits() == f16_up(means[channel]).to_bits());
+                }
+            }
         }
-        model = next;
+        eprintln!(
+            "rgba16 store rounding, level {level}: of {channels} channels, nearest even {even}, toward zero {toward_zero}, up {up}"
+        );
+        previous = read;
     }
-    eprintln!(
-        "rgba16 store rounding: {equal} of {total} texels of levels 1 to 3 equal the host's nearest-even rounding ({})",
-        if equal == total {
-            "nearest even on every texel"
-        } else {
-            "a different mode on some texels: a D39 ledger row"
-        }
-    );
 }
 
 // ---- J: the pool ----
@@ -1639,13 +1663,17 @@ fn every_accepting_launch_path_takes_a_level_and_the_refusals_are_those_of_a_who
         grid,
         &bindings,
     )];
-    let zero = |label: &str| {
+    let check = |label: &str| {
         let words = device.read_typed_buffer(&out).unwrap();
         assert_eq!(words, seed, "{label}");
     };
+    // Every path starts from a cleared output, so a path that ran nothing cannot pass.
+    let clear = || device.write_typed_buffer(&out, &[0u32; 16]).unwrap();
+    clear();
     device.dispatch_batch(&dispatch).unwrap();
-    zero("dispatch_batch");
+    check("dispatch_batch");
 
+    clear();
     let pending = device
         .submit_batch_read(&dispatch, &[], &out)
         .unwrap()
@@ -1653,20 +1681,23 @@ fn every_accepting_launch_path_takes_a_level_and_the_refusals_are_those_of_a_who
         .unwrap();
     assert_eq!(pending, seed, "submit_batch_read");
 
+    clear();
     let mut recording = encoder(&device);
     let job = device.encode_batch(&mut recording, &dispatch).unwrap();
     submit_and_wait(&device, recording, job);
-    zero("encode_batch");
+    check("encode_batch");
 
     let batch = device.prepare_batch(&dispatch).unwrap();
     for round in 0..2 {
+        clear();
         let mut recording = encoder(&device);
         let job = device.encode_prepared(&mut recording, &batch).unwrap();
         submit_and_wait(&device, recording, job);
-        zero(&format!("encode_prepared, run {round}"));
+        check(&format!("encode_prepared, run {round}"));
     }
+    clear();
     device.submit_prepared(&batch).unwrap().wait().unwrap();
-    zero("submit_prepared");
+    check("submit_prepared");
 
     // A PairedBatch over two chains: each step reads level 1 of one and writes level 1 of the other, plus one.
     let pair_a = chain::<R32Uint>(&device, 8, 8, SAMPLED_STORAGE, 2, 1);
@@ -1808,6 +1839,10 @@ fn a_linear_mip_filter_is_refused_on_the_non_filtering_layout_and_a_trilinear_pa
         .unwrap();
     let tri = featured.create_sampler(mip_linear).unwrap();
     let result = sample_mid(&featured, &sub, &tri);
+    eprintln!(
+        "mip filter, kernel sample: float32-filterable is {}",
+        featured.float32_filterable()
+    );
     if featured.float32_filterable() {
         assert_eq!(
             result.unwrap(),

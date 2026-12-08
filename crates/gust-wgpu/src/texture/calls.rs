@@ -206,6 +206,7 @@ impl HeadlessDevice {
         texels: &[F::Texel],
     ) -> Result<(), Error> {
         self.validate_texture_device(texture)?;
+        texture.require_copy_usage(wgpu::TextureUsages::COPY_DST, "COPY_DST", "write_texture")?;
         Self::require_whole_texture(texture, "write_texture")?;
         self.write_texels::<F>(
             &texture.raw,
@@ -226,6 +227,11 @@ impl HeadlessDevice {
         texels: &[F::Texel],
     ) -> Result<(), Error> {
         self.validate_texture_device(sub.parent())?;
+        sub.parent().require_copy_usage(
+            wgpu::TextureUsages::COPY_DST,
+            "COPY_DST",
+            "write_subtexture",
+        )?;
         self.write_texels::<F>(
             sub.as_wgpu_texture(),
             (sub.level(), sub.layer()),
@@ -354,6 +360,7 @@ impl HeadlessDevice {
         texture: &GpuTexture2d<F>,
     ) -> Result<TextureReadback<F>, Error> {
         self.validate_texture_device(texture)?;
+        texture.require_copy_usage(wgpu::TextureUsages::COPY_SRC, "COPY_SRC", "read_texture")?;
         Self::require_whole_texture(texture, "read_texture")?;
         self.start_readback::<F>(&texture.raw, (0, 0), (texture.width, texture.height))
     }
@@ -364,6 +371,11 @@ impl HeadlessDevice {
         sub: &GpuSubTexture2d<'_, F>,
     ) -> Result<TextureReadback<F>, Error> {
         self.validate_texture_device(sub.parent())?;
+        sub.parent().require_copy_usage(
+            wgpu::TextureUsages::COPY_SRC,
+            "COPY_SRC",
+            "read_subtexture",
+        )?;
         self.start_readback::<F>(
             sub.as_wgpu_texture(),
             (sub.level(), sub.layer()),

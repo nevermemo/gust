@@ -43,6 +43,7 @@ use std::sync::Arc;
 use crate::pool::TextureLease;
 use crate::{BufferBinding, Error, GpuBufferAccess, HeadlessDevice, Raw};
 
+mod adopt;
 mod binding;
 mod calls;
 mod owned;
@@ -77,6 +78,8 @@ pub(crate) fn wgpu_format(format: Format) -> Option<wgpu::TextureFormat> {
         Format::Rgba32Float => wgpu::TextureFormat::Rgba32Float,
         Format::R16Float => wgpu::TextureFormat::R16Float,
         Format::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
+        Format::Rg16Float => wgpu::TextureFormat::Rg16Float,
+        Format::R16Uint => wgpu::TextureFormat::R16Uint,
         _ => return None,
     })
 }
@@ -135,8 +138,8 @@ fn wgpu_usages(uses: TextureUse) -> wgpu::TextureUsages {
 
 /// A 2-D texture of format `F`, owned by one [`HeadlessDevice`].
 ///
-/// Create it with [`HeadlessDevice::create_texture_2d`], fill it with [`HeadlessDevice::write_texture`] and read it
-/// back with [`HeadlessDevice::read_texture_async`]. It is a [`Resource`] of kind `kind::Texture`: a typed call
+/// Create it with [`HeadlessDevice::create_texture_2d`] (or adopt one with [`HeadlessDevice::adopt_texture_2d`]), fill
+/// it with [`HeadlessDevice::write_texture`] and read it back with [`HeadlessDevice::read_texture_async`]. It is a [`Resource`] of kind `kind::Texture`: a typed call
 /// takes it where a kernel declares a texture parameter, and the use it was created with ([`TextureUse`]) must fit that
 /// parameter (a sampled one needs `SAMPLED`, a storage one `STORAGE`), checked at submit ([`Error::TextureUse`]).
 ///
@@ -178,7 +181,7 @@ pub struct GpuTexture2d<F: TextureFormat> {
     /// plain texture, whose level 0 layer 0 is `view`). Shared with the pool, which keeps it with an idle allocation.
     subs: Option<Arc<SubViews>>,
     /// The right to put the allocation back in the device's texture pool: `Some` for a texture an
-    /// [`OwnedTexture2d`] took from the pool, `None` for one made by `create_texture_2d`. It is shared, so that a
+    /// [`OwnedTexture2d`] took from the pool, `None` for one made by `create_texture_2d` or adopted. It is shared, so that a
     /// prepared batch that binds the texture can hold it too (`PreparedBatch`): the allocation goes back when the
     /// last holder drops.
     lease: Option<Arc<TextureLease>>,
@@ -206,7 +209,7 @@ impl<F: TextureFormat> GpuTexture2d<F> {
         self.layers
     }
 
-    /// The uses the texture was created with.
+    /// The uses the texture was created with (for an adopted texture, the uses its wgpu usages map to).
     pub const fn uses(&self) -> TextureUse {
         self.uses
     }
@@ -216,7 +219,7 @@ impl<F: TextureFormat> GpuTexture2d<F> {
         F::FORMAT
     }
 
-    /// The identity of the device that created the texture ([`HeadlessDevice::id`]).
+    /// The identity of the device that created or adopted the texture ([`HeadlessDevice::id`]).
     pub const fn device_id(&self) -> u64 {
         self.device_id
     }
@@ -269,8 +272,8 @@ impl<F: TextureFormat> GpuTexture2d<F> {
     /// The texture's default view: the whole texture (every mip level, `D2Array` when it has more than one layer), its
     /// own format. For a texture with one level and one layer it is the view GUST binds for its kernels; a texture with
     /// more of either binds one [`sub`](Self::sub)-resource at a time, and this whole-chain view is for a pass of your
-    /// own (a renderer sampling every level). It is yours to bind in a raw `wgpu` pass of your own, in the same encoder as a GUST
-    /// batch, so one texture can serve a kernel and a renderer in one frame with no copy. Provisional (D344).
+    /// own (a renderer sampling every level). It is yours to bind in a raw `wgpu` pass of your own, in the same encoder
+    /// as a GUST batch, so one texture can serve a kernel and a renderer in one frame with no copy. Provisional (D344).
     ///
     /// What the texture must have been created with ([`uses`](Self::uses)) depends on the use:
     ///
@@ -479,8 +482,8 @@ impl<F: TextureFormat> Resource for GpuTexture2d<F> {
 #[cfg(test)]
 mod tests {
     use gust::texture::{
-        R16Float, R32Float, R32Sint, R32Uint, Rg32Float, Rg32Sint, Rg32Uint, Rgba16Float,
-        Rgba32Float, Rgba32Sint, Rgba32Uint,
+        R16Float, R16Uint, R32Float, R32Sint, R32Uint, Rg16Float, Rg32Float, Rg32Sint, Rg32Uint,
+        Rgba16Float, Rgba32Float, Rgba32Sint, Rgba32Uint,
     };
 
     use super::*;
@@ -525,6 +528,8 @@ mod tests {
         bytes::<Rgba32Float>();
         bytes::<R16Float>();
         bytes::<Rgba16Float>();
+        bytes::<Rg16Float>();
+        bytes::<R16Uint>();
     }
 
     #[test]
@@ -575,15 +580,16 @@ mod tests {
             let mapped = wgpu_format(format).expect("mapped");
             let allowed = allowed_uses(mapped, wgpu::Features::empty());
             // Written out per format: every format is sampled, storage and a target (wgpu 30's guaranteed table),
-            // except `R16Float`, which has no storage use.
-            let expected = match format {
-                Format::R16Float => sampled_and_target,
-                _ => all,
+            // except `R16Float`, `Rg16Float` and `R16Uint`, which have no storage use.
+            let expected = if format.has_storage_use() {
+                all
+            } else {
+                sampled_and_target
             };
             assert!(allowed.contains(expected), "{format}: {allowed:?}");
             assert_eq!(
                 allowed.contains(TextureUse::STORAGE),
-                format != Format::R16Float,
+                format.has_storage_use(),
                 "{format}"
             );
         }

@@ -8,7 +8,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 ## Unreleased
 
 - Added (m15.texsub, M15 item 2 slice T4; provisional, D344): mip levels and array layers as bindable sub-resources.
-  `GpuSubTexture2d<F>` (a borrowed one-level one-layer view of a texture, a `Resource` of kind texture with the level's own
+  `GpuSubTexture2d<'a, F>` (a borrowed one-level one-layer view of a texture, a `Resource` of kind texture with the level's own
   size), made by `level(k)`, `layer(i)` and `sub(level, layer)` on `GpuTexture2d` and `OwnedTexture2d`; the texture's
   `mip_levels()` and `layers()`; `HeadlessDevice::create_texture_2d_with`, `write_subtexture`, `read_subtexture` and
   `read_subtexture_async`; `Error::TextureSubresource`; `gust::texture::TextureOptions` gains `with_mip_levels` and
@@ -19,10 +19,37 @@ breaks existing code bumps the minor version, and the promise is described in th
   not aliases, the same one twice with a write is `Error::AliasedBinding`. A whole chain or array is refused where a
   texture is bound and where it is written or read (`Error::TextureSubresource`), as is `from_texels_on` of one. A linear
   mip filter binds only on a device with `float32-filterable` (`Error::TextureFilter` otherwise). Nothing existing
-  changes: a texture with one level and one layer behaves as before, its `level(0)` is the texture itself, and
+  changes except the `Debug` text of `SamplerOptions` and `TextureOptions`, which gain fields: a texture with one level
+  and one layer behaves as before, its `level(0)` is the texture itself, and
   `SamplerOptions` (`#[non_exhaustive]`) gains a field that defaults to `Nearest`. Evidence is on the RTX 5090 (Vulkan)
   only; the 890M and the browser are owed.
-- Added (m15.texpool, M15 item 2 slice T2; provisional, D344): resident textures with pooled storage. New public items:
+- Added (m15.texshare, M15 item 2 slice T1, D389; provisional, D344): adopting a texture the caller created.
+  `HeadlessDevice::adopt_texture_2d::<F>(wgpu::Texture) -> Result<GpuTexture2d<F>, Error>` wraps a
+  renderer's target (or a surface texture whose format GUST has; `Bgra8Unorm` and the 8-bit formats are refused as
+  `format`) so a kernel can sample, load or store it in the same encoder as the caller's passes. It refuses,
+  before any use, a texture whose format is not `F`'s, that is not 2-D, that has more than one sample, mip level or
+  layer, that exceeds `max_texture_dimension_2d`, or that has none of `TEXTURE_BINDING`, `STORAGE_BINDING` and
+  `RENDER_ATTACHMENT`; the three map to `SAMPLED`, `STORAGE` and `TARGET`. Two new `Error` variants (the enum is
+  `#[non_exhaustive]`): `TextureAdoption { check, reason }` for those refusals and `TextureCopyUsage { operation,
+  missing }`, returned by `write_texture` and `read_texture` for a texture that lacks `COPY_DST` or `COPY_SRC` (only
+  an adopted texture can). An adopted texture never goes to the texture pool. The texture must come from the device
+  the `HeadlessDevice` wraps; GUST cannot check it, and a texture of another device of the same adapter was observed to
+  panic in wgpu's default error handler at the first bind group. The CPU twin has no adopted texture. Evidence is on
+  the RTX 5090 (Vulkan) only; the 890M and the browser are owed. Nothing existing changes.
+- Added (m15.fmt16b, M15 item 2 slice F-c', D388; provisional, D344): two texture formats, sampled and render target only.
+  `gust::texture::Format` gains `Rg16Float` (two `f16` channels, seen as `Vec2`) and `R16Uint` (one 16-bit unsigned
+  channel, seen as `u32`), with the sealed markers `gust::texture::Rg16Float` and `gust::texture::R16Uint` (also in the
+  prelude), the const method `Format::has_storage_use`, and the `gust-compute-wgpu` mapping to
+  `wgpu::TextureFormat::Rg16Float` and `R16Uint`. `Rg16Float` uses the `f16` rules of `R16Float`. `R16Uint` values above
+  65535 are outside its domain: a host write and the CPU twin keep the low 16 bits (D39). Neither format has a storage
+  use (wgpu's guaranteed table): `WriteTexture2D` and `StorageTexture2D` of either, and of `R16Float`, are GUST-E0731
+  (the text now says the format has no storage use and names the portable choices `R32Float`, `Rg32Float`,
+  `Rgba16Float` and `R32Uint`), and a twin texture of
+  either created with `STORAGE` is `Error::TextureUse`. The guide's chapter 5 states that a kernel cannot write
+  `R16Float`, `Rg16Float` or `R16Uint` on core WebGPU. Evidence is on the RTX 5090 (Vulkan) only; the 890M and the
+  browser are owed. No existing signature or accepted program changes; the GUST-E0731 text for
+  `WriteTexture2D<R16Float>` and `StorageTexture2D<R16Float>` gains the portable choices.
+- Added (m15.texpool, M15 item 2 slice T2, D387; provisional, D344): resident textures with pooled storage. New public items:
   `OwnedTexture2d<F>` (a texture that owns a `DeviceHandle`, as `GpuVec` does: `zeroed_on`, `uncleared_on`,
   `from_texels_on`, `read`, `read_async`, `write`, `as_texture`, `as_wgpu_view`, `as_wgpu_texture`, `width`, `height`,
   `uses`, `format`, `device`, `device_id`, and a `Resource` impl so it binds like `GpuTexture2d`); `TextureOptions`

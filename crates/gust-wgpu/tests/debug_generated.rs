@@ -435,3 +435,369 @@ fn a_gpu_task_with_debug_off_has_no_debug_buffer_and_no_report() {
     assert_eq!(reports.len(), usize::from(debug_build()), "{reports:?}");
     assert!(reports.iter().all(|report| report.faults.is_empty()));
 }
+
+// ---- gpu_batch! stages (m15.dbg1c) ----
+//
+// The stages of a `gpu_batch!` are debug kernels under `GUST_DEBUG=1` unless the stage says `debug = "off";`. Their
+// reports are read when the frame's submission is waited for, as for a library op's stages (m15.dbg2b).
+
+use std::sync::Arc;
+
+use gust::batch::{Batch, D1, LastWriter, Param, Stage};
+use gust::{gpu_batch, gpu_task};
+use gust_wgpu::{DebugLaunch, HeadlessDevice};
+
+type BatchError = gust::batch::Error;
+
+const TABLE: u32 = 64;
+const PICKS: u32 = 200;
+
+struct Picks {
+    table: Stage<u32, D1>,
+    idx: Stage<u32, D1>,
+    total: Stage<u32, D1>,
+}
+
+/// Two chained stages: `picked` reads `table` at the index `idx` holds (so a bad index is an R0001), `total` is clean.
+fn build_picks(device: &Arc<HeadlessDevice>) -> Result<(Batch<HeadlessDevice>, Picks), BatchError> {
+    gpu_batch!("picks", on(device); in_flight(2); |b| {
+        let table = b.input::<u32>(TABLE);
+        let idx = b.input::<u32>(PICKS);
+        let picked = gpu_task!(PICKS, |i| -> u32 { table[idx[i]] * 2u32 });
+        let total = gpu_task!(PICKS, |i| -> u32 { picked[i] + 1u32 });
+        Picks { table, idx, total }
+    })
+}
+
+/// The report of one launch: dispatch `dispatch` of frame `batch`, with at most the one planted fault `at`.
+fn check_pick_launch(launch: &DebugLaunch, batch: u64, dispatch: usize, planted: Option<usize>) {
+    assert_eq!(
+        (launch.batch, launch.dispatch),
+        (batch, dispatch),
+        "{launch}"
+    );
+    let Some(at) = planted else {
+        assert!(launch.report.is_clean(), "{launch}");
+        return;
+    };
+    assert_eq!(launch.report.faults.len(), 1, "{launch}");
+    let fault = &launch.report.faults[0];
+    assert_eq!(fault.kind, gust::debug::FaultKind::Index, "{launch}");
+    assert_eq!(fault.element, [at as u32, 0, 0], "{launch}");
+    assert_eq!(
+        [fault.args[0], fault.args[1]],
+        [TABLE + 3, TABLE],
+        "{launch}"
+    );
+    let (line, _) = position_of("table[idx[i]] * 2u32 })");
+    assert_eq!(fault.site.line, line, "{launch}: the body's own line");
+}
+
+#[test]
+fn a_gpu_batch_frame_reports_a_planted_fault_in_each_frame_that_has_one() {
+    let device = handle();
+    drain(&device);
+    let (mut batch, h) = build_picks(&device).unwrap();
+    let table: Vec<u32> = (0..TABLE).collect();
+    for frame in 0..6u64 {
+        // Odd frames carry a bad index, each at its own element; even frames are clean between them.
+        let planted = (frame % 2 == 1).then(|| 5 + 7 * frame as usize);
+        let mut idx: Vec<u32> = (0..PICKS).map(|i| i % TABLE).collect();
+        if let Some(at) = planted {
+            idx[at] = TABLE + 3;
+        }
+        let mut run = common::drive(batch.begin()).unwrap();
+        run.write(&h.table, &table).unwrap();
+        run.write(&h.idx, &idx).unwrap();
+        let ticket = run.ticket(&h.total).unwrap();
+        let submitted = run.submit().unwrap();
+        submitted.wait().unwrap();
+        let totals = common::drive(ticket).unwrap();
+        // Record, then run unchanged: every element but the planted one is what a plain batch writes.
+        for (i, total) in totals.iter().enumerate() {
+            if Some(i) != planted {
+                assert_eq!(
+                    *total,
+                    table[idx[i] as usize] * 2 + 1,
+                    "frame {frame}, element {i}"
+                );
+            }
+        }
+        let launches = device.take_debug_launches();
+        if !debug_build() {
+            assert!(launches.is_empty(), "{launches:?}");
+            continue;
+        }
+        assert_eq!(launches.len(), 2, "frame {frame}: {launches:?}");
+        eprintln!("debug_generated frame {frame}: {}", launches[0]);
+        check_pick_launch(&launches[0], frame, 0, planted);
+        check_pick_launch(&launches[1], frame, 1, None);
+    }
+    assert_eq!(device.debug_reports_dropped(), 0);
+}
+
+const CAP: u32 = 256;
+
+struct Counted {
+    size: Param<u32>,
+    n: Stage<u32, D1>,
+    x: Stage<u32, D1>,
+    c: Stage<u32, D1>,
+}
+
+/// A counted stage whose count input is as long as the parameter `size` (one word to begin with).
+fn build_counted(
+    device: &Arc<HeadlessDevice>,
+) -> Result<(Batch<HeadlessDevice>, Counted), BatchError> {
+    gpu_batch!("counted", on(device); in_flight(1); |b| {
+        let size = b.param::<u32>(1u32);
+        let n = b.input::<u32>(&size);
+        let x = b.input::<u32>(CAP);
+        let c = gpu_task!(count(n); CAP, |i| -> u32 { x[i] * 3u32 });
+        Counted { size, n, x, c }
+    })
+}
+
+/// A counted stage of a `gpu_batch!` is two debug kernels, the args kernel (dispatch 0) and the counted kernel (dispatch
+/// 1), and a frame reads both. An empty count buffer, the one input that would make the args kernel index past its
+/// buffer, is refused before any dispatch (`NotCount` when the batch is built, `IndependentLengthEmpty` when a frame
+/// resizes it to nothing), so no report can come from it: the frame that was refused leaves no report and no lease, and
+/// the next frame is clean. A count above the capacity is clamped, and clean.
+#[test]
+fn a_counted_gpu_batch_stage_reports_clean_args_and_counted_dispatches_and_an_empty_count_is_refused()
+ {
+    let device = handle();
+    drain(&device);
+    let x: Vec<u32> = (0..CAP).collect();
+    let before = device.buffer_pool_stats().outstanding;
+    let (mut batch, h) = build_counted(&device).unwrap();
+    for (frame, count) in [(0u64, 100u32), (1, 100_000)] {
+        let mut run = common::drive(batch.begin()).unwrap();
+        run.write(&h.n, &[count]).unwrap();
+        run.write(&h.x, &x).unwrap();
+        let ticket = run.ticket(&h.c).unwrap();
+        run.submit().unwrap().wait().unwrap();
+        let rows = common::drive(ticket).unwrap();
+        let live = count.min(CAP) as usize;
+        assert_eq!(
+            rows[..live],
+            x[..live].iter().map(|v| v * 3).collect::<Vec<_>>()[..]
+        );
+        let launches = device.take_debug_launches();
+        if !debug_build() {
+            assert!(launches.is_empty(), "{launches:?}");
+            continue;
+        }
+        assert_eq!(launches.len(), 2, "frame {frame}: {launches:?}");
+        for (dispatch, launch) in launches.iter().enumerate() {
+            assert_eq!(
+                (launch.batch, launch.dispatch),
+                (frame, dispatch),
+                "{launch}"
+            );
+            assert!(launch.report.is_clean(), "{launch}");
+        }
+    }
+    // The count buffer is empty: refused by the frame, before it records anything.
+    let mut run = common::drive(batch.begin()).unwrap();
+    let refused = run
+        .set(&h.size, 0)
+        .expect_err("an empty count buffer is refused");
+    eprintln!("debug_generated empty count: {refused:?}");
+    assert!(
+        matches!(
+            &refused,
+            BatchError::StageDevice { source, .. } if source.to_string().contains("IndependentLengthEmpty")
+                || format!("{source:?}").contains("IndependentLengthEmpty")
+        ),
+        "{refused:?}"
+    );
+    drop(run);
+    assert!(device.take_debug_launches().is_empty());
+    // The refused frame took no batch number and no lease: the next frame is batch 2, clean.
+    let mut run = common::drive(batch.begin()).unwrap();
+    run.write(&h.n, &[7]).unwrap();
+    run.write(&h.x, &x).unwrap();
+    let ticket = run.ticket(&h.c).unwrap();
+    run.submit().unwrap().wait().unwrap();
+    let _ = common::drive(ticket).unwrap();
+    let launches = device.take_debug_launches();
+    if debug_build() {
+        assert_eq!(launches.len(), 2, "{launches:?}");
+        assert!(
+            launches
+                .iter()
+                .all(|launch| launch.batch == 2 && launch.report.is_clean()),
+            "{launches:?}"
+        );
+    }
+    drop(batch);
+    assert_eq!(
+        device.buffer_pool_stats().outstanding,
+        before,
+        "the buffers of the batch and its debug leases are back in the pool"
+    );
+}
+
+struct Pair {
+    x: Stage<u32, D1>,
+    y: Stage<u32, D1>,
+    q: Stage<u32, D1>,
+    s: Stage<u32, D1>,
+}
+
+/// Two sibling stages under `fuse(on);`, the first checked and the second opted out.
+fn build_pair_mixed(
+    device: &Arc<HeadlessDevice>,
+) -> Result<(Batch<HeadlessDevice>, Pair), BatchError> {
+    gpu_batch!("pair-mixed", on(device); in_flight(1); fuse(on); |b| {
+        let x = b.input::<u32>(TABLE);
+        let y = b.input::<u32>(TABLE);
+        let q = gpu_task!(TABLE, |i| -> u32 { x[i] / y[i] });
+        let s = gpu_task!(debug = "off"; TABLE, |i| -> u32 { x[i] + y[i] });
+        Pair { x, y, q, s }
+    })
+}
+
+/// The same pair with both stages checked.
+fn build_pair_checked(
+    device: &Arc<HeadlessDevice>,
+) -> Result<(Batch<HeadlessDevice>, Pair), BatchError> {
+    gpu_batch!("pair-checked", on(device); in_flight(1); fuse(on); |b| {
+        let x = b.input::<u32>(TABLE);
+        let y = b.input::<u32>(TABLE);
+        let q = gpu_task!(TABLE, |i| -> u32 { x[i] / y[i] });
+        let s = gpu_task!(TABLE, |i| -> u32 { x[i] + y[i] });
+        Pair { x, y, q, s }
+    })
+}
+
+/// One frame of a pair batch with a zero divisor at element 3: the values and the reports taken.
+fn pair_frame(
+    device: &HeadlessDevice,
+    batch: &mut Batch<HeadlessDevice>,
+    h: &Pair,
+) -> (Vec<u32>, Vec<u32>, Vec<DebugLaunch>) {
+    let x: Vec<u32> = (0..TABLE).map(|i| i + 10).collect();
+    let mut y: Vec<u32> = (0..TABLE).map(|i| i % 5 + 1).collect();
+    y[3] = 0;
+    let mut run = common::drive(batch.begin()).unwrap();
+    run.write(&h.x, &x).unwrap();
+    run.write(&h.y, &y).unwrap();
+    let (q, s) = (run.ticket(&h.q).unwrap(), run.ticket(&h.s).unwrap());
+    run.submit().unwrap().wait().unwrap();
+    let (q, s) = (common::drive(q).unwrap(), common::drive(s).unwrap());
+    for i in (0..TABLE as usize).filter(|&i| i != 3) {
+        assert_eq!(q[i], x[i] / y[i], "q, element {i}");
+    }
+    for i in 0..TABLE as usize {
+        assert_eq!(s[i], x[i] + y[i], "s, element {i}");
+    }
+    (q, s, device.take_debug_launches())
+}
+
+#[test]
+fn an_opted_out_stage_beside_a_checked_one_runs_unfused_under_fuse_on_and_only_the_checked_one_reports()
+ {
+    let device = handle();
+    drain(&device);
+    let (mut mixed, h) = build_pair_mixed(&device).unwrap();
+    let (_, _, launches) = pair_frame(&device, &mut mixed, &h);
+    let (mut checked, h) = build_pair_checked(&device).unwrap();
+    let (_, _, control) = pair_frame(&device, &mut checked, &h);
+    if !debug_build() {
+        assert!(
+            launches.is_empty() && control.is_empty(),
+            "{launches:?} {control:?}"
+        );
+        return;
+    }
+    eprintln!(
+        "debug_generated mixed pair: {launches:?}\ndebug_generated checked pair: {control:?}"
+    );
+    // Both checked: one fused kernel, one report, with the zero divisor of element 3.
+    assert_eq!(control.len(), 1, "{control:?}");
+    assert_eq!(control[0].report.faults.len(), 1, "{}", control[0]);
+    assert_eq!(
+        control[0].report.faults[0].kind,
+        gust::debug::FaultKind::ZeroDivisor
+    );
+    assert_eq!(control[0].report.faults[0].element, [3, 0, 0]);
+    // One checked, one opted out: two kernels, so only the checked stage's own kernel reports, the same fault.
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert_eq!(launches[0].report.faults.len(), 1, "{}", launches[0]);
+    assert_eq!(
+        launches[0].report.faults[0].kind,
+        gust::debug::FaultKind::ZeroDivisor
+    );
+    assert_eq!(launches[0].report.faults[0].element, [3, 0, 0]);
+    assert_ne!(
+        launches[0].report.kernel, control[0].report.kernel,
+        "the checked stage of the mixed pair is its own kernel, not the fused one"
+    );
+}
+
+const ROWS: u32 = 300;
+const CELLS: u32 = 40;
+
+struct Spare {
+    cell: Stage<u32, D1>,
+    owner: Stage<u32, D1>,
+    seen: Stage<u32, D1>,
+}
+
+/// A carried deferred target: the reader stands before the writer, so a ticket of `owner` asks for the spare sync that
+/// merges the frame before. The writer reads `cell[i + 1]`, one past the end for the last row.
+#[allow(clippy::let_unit_value)]
+fn build_spare(device: &Arc<HeadlessDevice>) -> Result<(Batch<HeadlessDevice>, Spare), BatchError> {
+    gpu_batch!("spare", on(device); in_flight(1); |b| {
+        let cell = b.input::<u32>(ROWS);
+        let owner = b.deferred::<u32, LastWriter>(CELLS);
+        let seen = gpu_task!(CELLS, |k| -> u32 { owner[k] });
+        let _w = gpu_task!(ROWS, deferred(&mut owner), |i| { owner[cell[i + 1u32] % 40u32] = i * 3u32 + 7u32; });
+        Spare { cell, owner, seen }
+    })
+}
+
+#[test]
+fn the_spare_sync_of_a_carried_target_is_a_plain_kernel_and_the_frames_report_only_their_own_stages()
+ {
+    let device = handle();
+    drain(&device);
+    let base = device.buffer_pool_stats().outstanding;
+    let (mut batch, h) = build_spare(&device).unwrap();
+    let cell: Vec<u32> = (0..ROWS).map(|i| i % CELLS).collect();
+    for frame in 0..4u64 {
+        let mut run = common::drive(batch.begin()).unwrap();
+        run.write(&h.cell, &cell).unwrap();
+        // The ticket of the target asks for the spare sync of the frame before, in a submission of its own.
+        let owner = run.ticket(&h.owner).unwrap();
+        let seen = run.ticket(&h.seen).unwrap();
+        run.submit().unwrap().wait().unwrap();
+        let _ = (common::drive(owner).unwrap(), common::drive(seen).unwrap());
+        let launches = device.take_debug_launches();
+        if !debug_build() {
+            assert!(launches.is_empty(), "{launches:?}");
+            continue;
+        }
+        eprintln!("debug_generated spare frame {frame}: {launches:?}");
+        // The reader and the writer, both checked; the syncs (in the list and the spare one) are plain kernels.
+        assert_eq!(launches.len(), 2, "frame {frame}: {launches:?}");
+        assert!(
+            launches.iter().all(|launch| launch.batch == frame),
+            "{launches:?}"
+        );
+        assert!(launches[0].report.is_clean(), "{}", launches[0]);
+        assert_eq!(launches[1].report.faults.len(), 1, "{}", launches[1]);
+        let fault = &launches[1].report.faults[0];
+        assert_eq!(fault.kind, gust::debug::FaultKind::Index);
+        assert_eq!(fault.element, [ROWS - 1, 0, 0]);
+    }
+    assert_eq!(device.debug_reports_dropped(), 0);
+    drop(batch);
+    assert_eq!(
+        device.buffer_pool_stats().outstanding,
+        base,
+        "every debug buffer is back in the pool: none was left unread"
+    );
+}

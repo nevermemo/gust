@@ -37,10 +37,11 @@
 //! The program asserts no time. It prints the adapter and the backend, and asserts that every output of the debug kernel equals
 //! the plain kernel's, and that no assert fired in any run.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use gust::{Access, KernelDescriptor, ParameterKind};
+use gust::batch::{Batch, D1, FrameTiming, Stage};
+use gust::{Access, KernelDescriptor, ParameterKind, gpu_batch, gpu_task};
 use gust_wgpu::wgpu;
 use gust_wgpu::{
     BufferBinding, BufferDispatch, GpuBuffer, GpuBufferAccess, HeadlessDevice, PreparedBatch,
@@ -1526,6 +1527,10 @@ fn main() {
         generated_main(&device);
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("generated-batch") {
+        generated_batch_main(&Arc::new(device));
+        return;
+    }
     assert!(agents::update_plain::DESCRIPTOR.debug.is_none());
     println!(
         "automatic check sites in update: {}",
@@ -2211,4 +2216,338 @@ fn generated_main(device: &HeadlessDevice) {
             }
         );
     }
+}
+
+// --- spike S1g arm g3 (m15.dbg1c): the cost of instrumenting the stages of a `gpu_batch!` frame ---
+//
+// `debug_cost generated-batch` (run it with `GUST_DEBUG=1` only, the same release profile with debug assertions as
+// above) measures one frame of eight chained stages of g1's shape (the same six dependent table reads, the neighbour
+// read and the two divisions by a table value, on `u32` elements) as the generator makes it under the switch, against
+// the same frame with every stage opted out (`debug = "off";`). The stages run unfused, one after the other in one
+// frame, a frame in flight at a time.
+//
+// Kernel time is the frame's device time from hardware timestamps (`FrameTimes::span`, the begin of the first pass to
+// the end of the last; the copies of the debug buffers and of the ticket are outside it). Cells of 256, 2^16 and 2^20
+// elements; in one process three repeats of 20 timed rounds after 5 warm-up rounds, the two arms in alternating order.
+// Run it in three processes and take the median of the three per cell. The kill rule 2 of the spike is printed per
+// process: any cell above 1.5x.
+
+/// The eight stages of the frame, the same text for both arms (`$clause` is empty or `debug = "off";`).
+macro_rules! g3_frame {
+    ($name:literal, $device:expr, $n:expr; $($clause:tt)*) => {
+        gpu_batch!($name, on($device); in_flight(1); |b| {
+            b.frame_timing(FrameTiming::Frame);
+            let size = b.param::<u32>($n);
+            let cells = b.input::<u32>(CELLS as u32);
+            let x0 = b.input::<u32>(&size);
+        let x1 = gpu_task!($($clause)* &size, |i| -> u32 {
+            let st = x0[i];
+            let m = cells.len();
+            let j = (st ^ (i * 2654435761u32)) % m;
+            let c1 = cells[j];
+            let k = (j + c1 * 7u32 + 13u32) & (m - 1u32);
+            let c2 = cells[k];
+            let l = (k * 3u32 + c2) & (m - 1u32);
+            let c3 = cells[l];
+            let n2 = (l + c3 * 5u32 + 1u32) & (m - 1u32);
+            let c4 = cells[n2];
+            let p = (n2 * 11u32 + c4) & (m - 1u32);
+            let c5 = cells[p];
+            let r = (p + c5 * 3u32 + i) & (m - 1u32);
+            let c6 = cells[r];
+            let nb = (i + 1u32) % x0.len();
+            let bst = x0[nb];
+            let q = (st >> 3u32) / c2;
+            let q2 = (bst >> 5u32) / c6;
+            (st * 1664525u32 + 1013904223u32) ^ (q << 5u32) ^ (c4 + c5 + c1 + c3) ^ (q2 & 15u32)
+        });
+        let x2 = gpu_task!($($clause)* &size, |i| -> u32 {
+            let st = x1[i];
+            let m = cells.len();
+            let j = (st ^ (i * 2654435761u32)) % m;
+            let c1 = cells[j];
+            let k = (j + c1 * 7u32 + 13u32) & (m - 1u32);
+            let c2 = cells[k];
+            let l = (k * 3u32 + c2) & (m - 1u32);
+            let c3 = cells[l];
+            let n2 = (l + c3 * 5u32 + 1u32) & (m - 1u32);
+            let c4 = cells[n2];
+            let p = (n2 * 11u32 + c4) & (m - 1u32);
+            let c5 = cells[p];
+            let r = (p + c5 * 3u32 + i) & (m - 1u32);
+            let c6 = cells[r];
+            let nb = (i + 1u32) % x1.len();
+            let bst = x1[nb];
+            let q = (st >> 3u32) / c2;
+            let q2 = (bst >> 5u32) / c6;
+            (st * 1664525u32 + 1013904223u32) ^ (q << 5u32) ^ (c4 + c5 + c1 + c3) ^ (q2 & 15u32)
+        });
+        let x3 = gpu_task!($($clause)* &size, |i| -> u32 {
+            let st = x2[i];
+            let m = cells.len();
+            let j = (st ^ (i * 2654435761u32)) % m;
+            let c1 = cells[j];
+            let k = (j + c1 * 7u32 + 13u32) & (m - 1u32);
+            let c2 = cells[k];
+            let l = (k * 3u32 + c2) & (m - 1u32);
+            let c3 = cells[l];
+            let n2 = (l + c3 * 5u32 + 1u32) & (m - 1u32);
+            let c4 = cells[n2];
+            let p = (n2 * 11u32 + c4) & (m - 1u32);
+            let c5 = cells[p];
+            let r = (p + c5 * 3u32 + i) & (m - 1u32);
+            let c6 = cells[r];
+            let nb = (i + 1u32) % x2.len();
+            let bst = x2[nb];
+            let q = (st >> 3u32) / c2;
+            let q2 = (bst >> 5u32) / c6;
+            (st * 1664525u32 + 1013904223u32) ^ (q << 5u32) ^ (c4 + c5 + c1 + c3) ^ (q2 & 15u32)
+        });
+        let x4 = gpu_task!($($clause)* &size, |i| -> u32 {
+            let st = x3[i];
+            let m = cells.len();
+            let j = (st ^ (i * 2654435761u32)) % m;
+            let c1 = cells[j];
+            let k = (j + c1 * 7u32 + 13u32) & (m - 1u32);
+            let c2 = cells[k];
+            let l = (k * 3u32 + c2) & (m - 1u32);
+            let c3 = cells[l];
+            let n2 = (l + c3 * 5u32 + 1u32) & (m - 1u32);
+            let c4 = cells[n2];
+            let p = (n2 * 11u32 + c4) & (m - 1u32);
+            let c5 = cells[p];
+            let r = (p + c5 * 3u32 + i) & (m - 1u32);
+            let c6 = cells[r];
+            let nb = (i + 1u32) % x3.len();
+            let bst = x3[nb];
+            let q = (st >> 3u32) / c2;
+            let q2 = (bst >> 5u32) / c6;
+            (st * 1664525u32 + 1013904223u32) ^ (q << 5u32) ^ (c4 + c5 + c1 + c3) ^ (q2 & 15u32)
+        });
+        let x5 = gpu_task!($($clause)* &size, |i| -> u32 {
+            let st = x4[i];
+            let m = cells.len();
+            let j = (st ^ (i * 2654435761u32)) % m;
+            let c1 = cells[j];
+            let k = (j + c1 * 7u32 + 13u32) & (m - 1u32);
+            let c2 = cells[k];
+            let l = (k * 3u32 + c2) & (m - 1u32);
+            let c3 = cells[l];
+            let n2 = (l + c3 * 5u32 + 1u32) & (m - 1u32);
+            let c4 = cells[n2];
+            let p = (n2 * 11u32 + c4) & (m - 1u32);
+            let c5 = cells[p];
+            let r = (p + c5 * 3u32 + i) & (m - 1u32);
+            let c6 = cells[r];
+            let nb = (i + 1u32) % x4.len();
+            let bst = x4[nb];
+            let q = (st >> 3u32) / c2;
+            let q2 = (bst >> 5u32) / c6;
+            (st * 1664525u32 + 1013904223u32) ^ (q << 5u32) ^ (c4 + c5 + c1 + c3) ^ (q2 & 15u32)
+        });
+        let x6 = gpu_task!($($clause)* &size, |i| -> u32 {
+            let st = x5[i];
+            let m = cells.len();
+            let j = (st ^ (i * 2654435761u32)) % m;
+            let c1 = cells[j];
+            let k = (j + c1 * 7u32 + 13u32) & (m - 1u32);
+            let c2 = cells[k];
+            let l = (k * 3u32 + c2) & (m - 1u32);
+            let c3 = cells[l];
+            let n2 = (l + c3 * 5u32 + 1u32) & (m - 1u32);
+            let c4 = cells[n2];
+            let p = (n2 * 11u32 + c4) & (m - 1u32);
+            let c5 = cells[p];
+            let r = (p + c5 * 3u32 + i) & (m - 1u32);
+            let c6 = cells[r];
+            let nb = (i + 1u32) % x5.len();
+            let bst = x5[nb];
+            let q = (st >> 3u32) / c2;
+            let q2 = (bst >> 5u32) / c6;
+            (st * 1664525u32 + 1013904223u32) ^ (q << 5u32) ^ (c4 + c5 + c1 + c3) ^ (q2 & 15u32)
+        });
+        let x7 = gpu_task!($($clause)* &size, |i| -> u32 {
+            let st = x6[i];
+            let m = cells.len();
+            let j = (st ^ (i * 2654435761u32)) % m;
+            let c1 = cells[j];
+            let k = (j + c1 * 7u32 + 13u32) & (m - 1u32);
+            let c2 = cells[k];
+            let l = (k * 3u32 + c2) & (m - 1u32);
+            let c3 = cells[l];
+            let n2 = (l + c3 * 5u32 + 1u32) & (m - 1u32);
+            let c4 = cells[n2];
+            let p = (n2 * 11u32 + c4) & (m - 1u32);
+            let c5 = cells[p];
+            let r = (p + c5 * 3u32 + i) & (m - 1u32);
+            let c6 = cells[r];
+            let nb = (i + 1u32) % x6.len();
+            let bst = x6[nb];
+            let q = (st >> 3u32) / c2;
+            let q2 = (bst >> 5u32) / c6;
+            (st * 1664525u32 + 1013904223u32) ^ (q << 5u32) ^ (c4 + c5 + c1 + c3) ^ (q2 & 15u32)
+        });
+        let x8 = gpu_task!($($clause)* &size, |i| -> u32 {
+            let st = x7[i];
+            let m = cells.len();
+            let j = (st ^ (i * 2654435761u32)) % m;
+            let c1 = cells[j];
+            let k = (j + c1 * 7u32 + 13u32) & (m - 1u32);
+            let c2 = cells[k];
+            let l = (k * 3u32 + c2) & (m - 1u32);
+            let c3 = cells[l];
+            let n2 = (l + c3 * 5u32 + 1u32) & (m - 1u32);
+            let c4 = cells[n2];
+            let p = (n2 * 11u32 + c4) & (m - 1u32);
+            let c5 = cells[p];
+            let r = (p + c5 * 3u32 + i) & (m - 1u32);
+            let c6 = cells[r];
+            let nb = (i + 1u32) % x7.len();
+            let bst = x7[nb];
+            let q = (st >> 3u32) / c2;
+            let q2 = (bst >> 5u32) / c6;
+            (st * 1664525u32 + 1013904223u32) ^ (q << 5u32) ^ (c4 + c5 + c1 + c3) ^ (q2 & 15u32)
+        });
+            G3 { cells, x0, last: x8 }
+        })
+    };
+}
+
+struct G3 {
+    cells: Stage<u32, D1>,
+    x0: Stage<u32, D1>,
+    last: Stage<u32, D1>,
+}
+
+type G3Build = Result<(Batch<HeadlessDevice>, G3), gust::batch::Error>;
+
+fn g3_checked(device: &Arc<HeadlessDevice>, n: u32) -> G3Build {
+    g3_frame!("g3 checked", device, n;)
+}
+
+fn g3_plain(device: &Arc<HeadlessDevice>, n: u32) -> G3Build {
+    g3_frame!("g3 opted out", device, n; debug = "off";)
+}
+
+/// Runs a future that needs only the device to be polled.
+fn g3_drive<F: std::future::Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    let started = Instant::now();
+    loop {
+        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+            return value;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "a future stayed pending"
+        );
+        std::thread::yield_now();
+    }
+}
+
+/// One frame: the writes (the first frame only), the last stage's ticket, the frame's device time in microseconds.
+fn g3_round(
+    batch: &mut Batch<HeadlessDevice>,
+    h: &G3,
+    writes: Option<(&[u32], &[u32])>,
+) -> (f64, Vec<u32>) {
+    let mut run = g3_drive(batch.begin()).expect("a frame begins");
+    if let Some((cells, x0)) = writes {
+        run.write(&h.cells, cells).expect("write");
+        run.write(&h.x0, x0).expect("write");
+    }
+    let ticket = run.ticket(&h.last).expect("ticket");
+    let time = run.time();
+    run.submit().expect("submit").wait().expect("wait");
+    let out = g3_drive(ticket).expect("the last stage");
+    let times = g3_drive(time)
+        .expect("the frame's time")
+        .expect("hardware timestamps");
+    (times.span.as_secs_f64() * 1e6, out)
+}
+
+fn generated_batch_main(device: &Arc<HeadlessDevice>) {
+    let debug_build = agents::update::DESCRIPTOR.debug.is_some();
+    println!(
+        "S1G g3 build: GUST_DEBUG={:?} at compile time; debug kernels {}",
+        option_env!("GUST_DEBUG"),
+        debug_build
+    );
+    assert!(
+        device.supports_gpu_timestamps(),
+        "arm g3 needs hardware timestamps"
+    );
+    println!(
+        "kernel time: the frame's hardware-timestamp span; {WARM_UP} warm-up and {TIMED} timed rounds, {REPEATS} repeats, the two arms in alternating order; eight chained stages"
+    );
+    let cells = make_cells();
+    let mut worst = 0.0_f64;
+    for &n in &SIZES {
+        let x0: Vec<u32> = make_agents(n).iter().map(|agent| agent.state).collect();
+        let (mut checked, hc) = g3_checked(device, n as u32).expect("the checked frame builds");
+        let (mut plain, hp) = g3_plain(device, n as u32).expect("the opted-out frame builds");
+        let _ = device.take_debug_launches();
+        let (_, a) = g3_round(&mut checked, &hc, Some((&cells, &x0)));
+        let launches = device.take_debug_launches();
+        let (_, b) = g3_round(&mut plain, &hp, Some((&cells, &x0)));
+        let opted_out = device.take_debug_launches();
+        assert!(a == b, "g3 n = {n}: the two frames' outputs differ");
+        assert!(
+            a.iter().any(|word| *word != 0),
+            "g3 n = {n}: the frame wrote nothing"
+        );
+        assert!(opted_out.is_empty(), "the opted-out frame reports nothing");
+        if debug_build {
+            assert_eq!(launches.len(), 8, "one report per checked stage");
+            assert!(
+                launches.iter().all(|launch| launch.report.is_clean()),
+                "g3 n = {n}: a fault was recorded: {launches:?}"
+            );
+        } else {
+            assert!(launches.is_empty());
+        }
+        println!(
+            "\nS1G g3 n = {n}: outputs of both frames equal; {} reports from the checked frame, none from the opted-out one",
+            launches.len()
+        );
+        // The clocks leave idle.
+        for _ in 0..40 {
+            g3_round(&mut plain, &hp, None);
+        }
+        let (checked_series, plain_series) = paired(
+            || {
+                let (time, _) = g3_round(&mut checked, &hc, None);
+                let _ = device.take_debug_launches();
+                time
+            },
+            || g3_round(&mut plain, &hp, None).0,
+        );
+        let ratio = checked_series.median() / plain_series.median();
+        worst = worst.max(ratio);
+        let runs = |series: &Series| -> String {
+            series
+                .repeat_medians()
+                .iter()
+                .map(|value| format!("{value:.2}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        println!(
+            "S1G g3 n={n} 8 stages: checked runs [{}] median {:.2} us; opted out runs [{}] median {:.2} us; ratio {ratio:.3}",
+            runs(&checked_series),
+            checked_series.median(),
+            runs(&plain_series),
+            plain_series.median()
+        );
+    }
+    println!("\nS1G worst ratio g3 {worst:.3}");
+    println!(
+        "S1G rule 2 g3: {} (a cell above 1.5x fires it; worst {worst:.3})",
+        if worst > 1.5 {
+            "FIRES"
+        } else {
+            "does not fire"
+        }
+    );
 }

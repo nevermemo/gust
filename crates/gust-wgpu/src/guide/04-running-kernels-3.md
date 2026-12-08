@@ -104,11 +104,13 @@ A loop that must not be checked says `debug = "off";` in front of it (`par_for!(
 map function says `#[gpu_fn(debug = "off")]`, a `gpu_task!` says `gpu_task!(debug = "off"; n, [..], |i| -> T { .. })`. A
 `gpu_task!` is read before its values return: `Task::dispatch`, and the future that `Task::submit` returns, read the
 reports before they hand back the values; they then wait on the device the task ran on, so take them there with
-`take_debug_reports()` as above. The kernels of the stages of a `gpu_batch!` still carry `debug = "off"` under the
-switch for now (the clause parses on every such stage and does nothing yet). Under the switch a debug `par_for!`,
-`gpu_task!` or `#[gpu_fn]` kernel has these loud downsides, each with a text that names the way out: a release-profile
-build fails to compile (it needs debug assertions); a `par_for!` or `gpu_task!` with eight or more storage buffers is
-GUST-E0762; export mode is
+`take_debug_reports()` as above. The stages of a `gpu_batch!` are debug kernels under the switch too (m15.dbg1c): a
+stage says `debug = "off";` in front of its extent to opt out (`gpu_task!(debug = "off"; n, |i| -> T { .. })` inside
+the block), and its reports are read when its frame's submission is waited for (see the frame stages below). Under the
+switch a debug `par_for!`, `gpu_task!`, `gpu_batch!` stage or `#[gpu_fn]` kernel has these loud downsides, each with a
+text that names the way out: a release-profile build fails to compile (it needs debug assertions); a `par_for!`,
+`gpu_task!` or batch stage with eight or more storage buffers is GUST-E0762 (two stages that `fuse(on);` would join and
+that need a ninth binding together are simply not joined, and neither are two stages whose debug settings differ); export mode is
 GUST-E0763; a wasm32 build refuses the kernel at run time (`Error::DebugUnsupported`); and a precompiled or
 strict-profile build fails to compile, because a debug kernel has no precompiled artifact.
 
@@ -173,13 +175,14 @@ when it is recorded) and `dispatch` is the index among the dispatches of the sta
 A timed frame reads the same way: its timestamps cover the instrumented passes, and the copies come after the last one.
 A frame recorded into your own encoder (`FrameRun::encode`) and dropped before `Encoded::submitted` retires the stages'
 buffers (the encoder may still bind them), and one reported with a submission that did not carry its encoder is not read.
-A spare sync (the merge of a deferred target that `set` runs on its own before a resize) is a kernel `gpu_batch!`
-generates, so it is still `debug = "off"` (step 1c); the batch calls the hook for it too, and its submission is not
-waited for. The kernels that `gpu_batch!` generates for its own stages are still `debug = "off"` under the switch, so
-today the stages that report are those an `Op` prepares with `prepare_list` over written kernels, as `gust-algo`'s ops
-do (a written kernel reaches a stage only through a hand-written `Op`, D111). Frames of `gust-algo` ops ran under the
-switch with their buffers leased, but those tests never wait for their submissions, so no report of a `gust-algo` op was
-read. The device that runs the batch
+The kernels that `gpu_batch!` generates for its own stages report the same way (m15.dbg1c), as do the stages an `Op`
+prepares with `prepare_list` over written kernels, as `gust-algo`'s ops do (a written kernel reaches a stage only
+through a hand-written `Op`, D111). The syncs a batch generates for a deferred target stay plain kernels under the
+switch: the spare one (the merge of a carried target that a ticket or `set` runs on its own, in a submission that
+nobody waits for) would have its report read by nobody, and none of them holds an expression of yours to check; the
+writer stage that holds your body is a debug kernel. No `gust-algo` op can fault from a caller's input, so its frames
+report clean; `crates/gust-algo/tests/debug_frame.rs` waits for the frames of a sum, a scan and a compaction and finds
+their reports. The device that runs the batch
 needs the new `BatchDevice::frame_stages_begin` hook (the GPU device has it; a device that does not override it behaves
 as before).
 

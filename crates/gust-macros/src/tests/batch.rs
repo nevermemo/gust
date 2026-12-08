@@ -2002,25 +2002,150 @@ fn a_gpu_assert_in_a_stage_of_a_batch_is_refused_with_the_switch_on_or_off() {
     }
 }
 
+/// The expansion of a stage of a batch with no export directory (export mode refuses a debug kernel, GUST-E0763).
+fn stage_without_export(input: &str) -> String {
+    let tokens: TokenStream = input.parse().unwrap();
+    let environment = Environment {
+        manifest_dir: None,
+        export_dir: None,
+        package: Some("demo".to_owned()),
+        reported_file: Some("src/demo.rs".to_owned()),
+    };
+    gpu_task_in(tokens, &environment, Profile::Other, 1).to_string()
+}
+
+/// A free stage, a fused pair and a counted stage, as the batch macro writes them.
+const STAGES: [&str; 3] = [
+    "batch(b, \"s\"); n, [h: Stage<f32>], |i| -> f32 { h[i] }",
+    "batch(b, \"a\"); fused(\"c\"); N, [src: Stage<u32>], |i| -> u32 { src[i] }, N, [src: Stage<u32>], |i| -> u32 { src[i] }",
+    "batch(b, \"s\"); count(n); 8u32, [n: Stage<u32>, src: Stage<f32>], |i| -> f32 { src[i] }",
+];
+
 #[test]
-fn the_kernel_of_a_batch_stage_is_not_instrumented_under_the_switch() {
-    // A free stage, a fused pair and a counted stage: none is a debug kernel (m15.dbg1b pins the predicate that tells a
-    // stage from a standalone `gpu_task!`).
+fn the_kernel_of_a_batch_stage_is_a_debug_kernel_under_the_switch_unless_it_opts_out() {
+    // m15.dbg1c: a free stage, a fused pair and a counted stage (its `run_args` kernel too) are debug kernels under the
+    // switch, like a standalone `gpu_task!` (m15.dbg1b); the marker is read and removed by the module expansion.
     let _on = crate::slang::debug::force_switch(true);
-    for input in [
-        "batch(b, \"s\"); n, [h: Stage<f32>], |i| -> f32 { h[i] }",
-        "batch(b, \"a\"); fused(\"c\"); N, [src: Stage<u32>], |i| -> u32 { src[i] }, N, [src: Stage<u32>], |i| -> u32 { src[i] }",
-        "batch(b, \"s\"); count(n); 8u32, [n: Stage<u32>, src: Stage<f32>], |i| -> f32 { src[i] }",
-    ] {
-        let scratch = Scratch::new();
-        let text = stage(input, &scratch);
+    for input in STAGES {
+        let text = stage_without_export(input);
         assert!(!failed(&text), "{input}\n{text}");
-        let slang = scratch.slang();
-        assert!(!slang.is_empty(), "the stage exports a kernel: {input}");
-        for needle in ["__gust_debug", "__gust_chk", "__gust_zchk"] {
-            assert!(!slang.contains(needle), "{needle}: {input}\n{slang}");
+        for needle in ["__gust_debug", "DebugInfo", "__gust_chk"] {
+            assert!(text.contains(needle), "{needle}: {input}\n{text}");
+        }
+        assert!(!text.contains("__gust_generated"), "{input}\n{text}");
+    }
+    // The counted stage's args kernel follows the stage: the opt-out leaves both plain.
+    let counted = stage_without_export(STAGES[2]);
+    assert!(
+        counted.contains("__GUST_DEBUG_run_args") && counted.contains("__GUST_DEBUG_run "),
+        "{counted}"
+    );
+    let off = stage_without_export(
+        "batch(b, \"s\"); count(n); debug = \"off\"; 8u32, [n: Stage<u32>, src: Stage<f32>], |i| -> f32 { src[i] }",
+    );
+    assert!(!failed(&off), "{off}");
+    for needle in [
+        "__gust_debug",
+        "DebugInfo",
+        "__gust_chk",
+        "__gust_generated",
+    ] {
+        assert!(!off.contains(needle), "{needle}\n{off}");
+    }
+    let free_off = stage_without_export(
+        "batch(b, \"s\"); debug = \"off\"; n, [h: Stage<f32>], |i| -> f32 { h[i] }",
+    );
+    assert!(!free_off.contains("__gust_debug"), "{free_off}");
+    // A fused pair whose two stages both opt out is a plain kernel too.
+    let pair_off = stage_without_export(
+        "batch(b, \"a\"); fused(\"c\"); debug = \"off\"; N, [src: Stage<u32>], |i| -> u32 { src[i] }, debug = \"off\"; N, [src: Stage<u32>], |i| -> u32 { src[i] }",
+    );
+    assert!(
+        !failed(&pair_off) && !pair_off.contains("__gust_debug"),
+        "{pair_off}"
+    );
+}
+
+#[test]
+fn with_the_switch_unset_a_batch_stage_keeps_its_forced_opt_out_and_the_clause_changes_nothing() {
+    // m15.dbg1c, spike S1g kill rule 1: with the switch unset every stage expands as on main (the generator emits its
+    // `debug = "off"`, so no marker and no debug buffer), with the clause or without it.
+    let _off = crate::slang::debug::force_switch(false);
+    for input in STAGES {
+        let text = stage_without_export(input);
+        assert!(!failed(&text), "{input}\n{text}");
+        for needle in ["__gust_debug", "DebugInfo", "__gust_generated"] {
+            assert!(!text.contains(needle), "{needle}: {input}\n{text}");
         }
     }
+    let plain = stage_without_export(STAGES[0]);
+    let with = stage_without_export(
+        "batch(b, \"s\"); debug = \"off\"; n, [h: Stage<f32>], |i| -> f32 { h[i] }",
+    );
+    assert_eq!(plain, with);
+}
+
+#[test]
+fn the_deferred_sync_stays_a_plain_kernel_under_the_switch_and_the_writer_is_a_debug_kernel() {
+    // m15.dbg1c, item 3: the sync (the spare sync that `apply_pending` records is one) has no caller's index in it, and
+    // its submission is not waited for, so it stays plain under the switch; the writer carries the caller's body and
+    // is checked.
+    let sync = "batch(b, \"\"); defer(\"sync\"); 8u32, deferred(&mut owner), [owner: &mut Stage<u32>, par_for_val: Stage<u32>], |par_for_k| {}";
+    let writer = "batch(b, \"w\"); 8u32, deferred(&mut owner), [owner: &mut Stage<u32>, cell: Stage<u32>], |i| { owner[cell[i]] = i; }";
+    let _on = crate::slang::debug::force_switch(true);
+    let sync_text = stage_without_export(sync);
+    assert!(!failed(&sync_text), "{sync_text}");
+    assert!(
+        !sync_text.contains("__gust_debug") && !sync_text.contains("DebugInfo"),
+        "{sync_text}"
+    );
+    let writer_text = stage_without_export(writer);
+    assert!(!failed(&writer_text), "{writer_text}");
+    assert!(writer_text.contains("__gust_debug"), "{writer_text}");
+}
+
+#[test]
+fn the_texts_of_e0762_and_e0763_name_the_gpu_batch_spelling_on_a_stage_kernel() {
+    // m15.dbg1c, item 5: the generator's marker is `gpu_batch!`, so each text says `debug = "off";` in front of the stage
+    // (E0777 reads the same marker; its row is in the reader-gap test of `gpu_assert.rs`).
+    let _on = crate::slang::debug::force_switch(true);
+    // E0762: a stage with eight storage buffers has no binding left for the debug buffer.
+    let reads: Vec<String> = (0..7).map(|k| format!("r{k}")).collect();
+    let list: Vec<String> = reads
+        .iter()
+        .map(|name| format!("{name}: Stage<u32>"))
+        .collect();
+    let sum: Vec<String> = reads.iter().map(|name| format!("{name}[i]")).collect();
+    let eight = format!(
+        "batch(b, \"s\"); 8u32, [{}], |i| -> u32 {{ {} }}",
+        list.join(", "),
+        sum.join(" + ")
+    );
+    let text = stage_without_export(&eight);
+    assert!(failed(&text), "{text}");
+    assert_rendered_code(&text, Code::DebugBindingBudget);
+    assert!(
+        text.contains("in front of this stage of the `gpu_batch!`"),
+        "{text}"
+    );
+    assert!(!text.contains("#[kernel(..)]"), "{text}");
+    // E0763: export mode.
+    let scratch = Scratch::new();
+    let text = stage(STAGES[0], &scratch);
+    assert!(failed(&text), "{text}");
+    assert_rendered_code(&text, Code::DebugWithExport);
+    assert!(
+        text.contains("in front of this stage of the `gpu_batch!`"),
+        "{text}"
+    );
+    // With the clause the same stage exports, and the Slang has no debug buffer.
+    let scratch = Scratch::new();
+    let text = stage(
+        "batch(b, \"s\"); debug = \"off\"; n, [h: Stage<f32>], |i| -> f32 { h[i] }",
+        &scratch,
+    );
+    assert!(!failed(&text), "{text}");
+    assert!(!scratch.slang().contains("__gust_debug"));
 }
 
 #[test]
@@ -2043,7 +2168,7 @@ fn a_gpu_log_in_a_stage_of_a_batch_is_refused_with_the_switch_on_or_off() {
 #[test]
 fn the_debug_clause_on_a_batch_stage_is_forwarded_and_changes_no_token_with_the_switch_on_or_off() {
     // m15.dbg1a, ruling 3.3: `debug = "off";` parses on a stage of a `gpu_batch!` (it is forwarded as written, for
-    // `parse_options` to validate) and is inert until step 1c.
+    // `parse_options` to validate); the batch's own rewrite does not read it (m15.dbg1c: the stage's expansion does).
     let with_clause = BLOCK.replace(
         "gust::gpu_task!(&size, |x, y|",
         "gust::gpu_task!(debug = \"off\"; &size, |x, y|",

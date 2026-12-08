@@ -2872,7 +2872,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     assert_eq!(line, ci_call);
     assert_eq!(
         Step::DebugGpu.label(),
-        "GUST_DEBUG=1 cargo test --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph -- --test-threads=1 --show-output"
+        "GUST_DEBUG=1 cargo test --locked -p gust-compute-wgpu -p gust-algo --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph --test debug_frame -- --test-threads=1 --show-output"
     );
     assert!(Suite::Gpu.steps().contains(&Step::DebugGpu));
     assert!(!Suite::Unit.steps().contains(&Step::DebugGpu));
@@ -2881,13 +2881,16 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     let generated = include_str!("../../../crates/gust-wgpu/tests/debug_generated.rs");
     let captures = include_str!("../../../crates/gust-wgpu/tests/debug_capture.rs");
     let graph = include_str!("../../../crates/gust-wgpu/tests/debug_graph.rs");
+    // gust-algo's frame test (m15.dbg1c) is the one name of a file outside `gust-compute-wgpu`; the same call builds it.
+    let algo = include_str!("../../../crates/gust-algo/tests/debug_frame.rs");
     for name in super::DEBUG_GPU_TESTS {
         let needle = format!("fn {name}(");
         assert!(
             source.contains(&needle)
                 || generated.contains(&needle)
                 || captures.contains(&needle)
-                || graph.contains(&needle),
+                || graph.contains(&needle)
+                || algo.contains(&needle),
             "{name}"
         );
     }
@@ -2910,7 +2913,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     );
     assert!(!GPU_SUITE_CALL.contains(&"debug_graph"));
     assert!(!ALGO_GPU_CALL.contains(&"debug_graph"));
-    // The generated-kernel tests (m15.dbg1a, m15.dbg1b) are the twelve names before the capture ones, in the file of their own, declared
+    // The generated-kernel tests (m15.dbg1a, m15.dbg1b, m15.dbg1c) are the sixteen names before the capture ones, in the file of their own, declared
     // `test = false` the same way.
     assert!(
         manifest.contains(
@@ -2924,7 +2927,8 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
         source.matches("#[test]").count()
             + generated.matches("#[test]").count()
             + captures.matches("#[test]").count()
-            + graph.matches("#[test]").count(),
+            + graph.matches("#[test]").count()
+            + algo.matches("#[test]").count(),
         super::DEBUG_GPU_TESTS.len()
     );
     // The same for the log tests (m14.g4log): the second file of the one call, declared `test = false` the same way.

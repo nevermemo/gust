@@ -13,7 +13,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   `R32Float`, `R32Uint` and `Rgba32Float`; `Rgba16Float` allows the same uses by wgpu's table and is not tested here). The guide's chapter 5 states the order contract: on the encode paths GUST tracks
   nothing across calls and reorders nothing, and the caller's encoder order is the dependency order. Evidence is on the
   RTX 5090 (Vulkan) only; the 890M and the browser are owed. Nothing existing changes.
-- Added (m15.t1, M15 item 1, the step-through view of one element; provisional, D344; owner D238, D240):
+- Added (m15.t1, M15 item 1, the step-through view of one element, D385; provisional, D344; owner D238, D240):
   `Captured::trace_element(id)` runs one invocation of a captured call on the CPU twin under `GUST_DEBUG=1` and returns
   an `ElementTrace` (each `let`, assignment, store, `if` and `while` condition, statement `match` arm, `for` iteration,
   `return`, `gpu_assert!` and `gpu_log!`, with file, line and column; `Display` text and `to_json()`, whose events carry

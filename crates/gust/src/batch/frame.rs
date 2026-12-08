@@ -478,6 +478,10 @@ impl<D: BatchDevice> FrameRun<D> {
         device
             .frame_uploads(&mut frame, &mut encoder)
             .map_err(device_error::<D>)?;
+        // A spare sync is a frame too: the device sees its stage before it is recorded (`frame_stages_begin`).
+        device
+            .frame_stages_begin(&mut frame, &mut encoder, &[&*prepared])
+            .map_err(device_error::<D>)?;
         device
             .frame_stage(&mut encoder, &prepared)
             .map_err(device_error::<D>)?;
@@ -1062,7 +1066,7 @@ impl<D: BatchDevice> FrameRun<D> {
         device
             .frame_uploads(&mut frame, encoder)
             .map_err(device_error::<D>)?;
-        self.record_stages(encoder, &prepared)?;
+        self.record_stages(&mut frame, encoder, &prepared)?;
         for slot in &mut self.reads {
             slot.record(device, encoder);
         }
@@ -1076,11 +1080,18 @@ impl<D: BatchDevice> FrameRun<D> {
     /// ([`BatchDevice::frame_stages`]), which may put neighbouring stages into one pass.
     fn record_stages(
         &mut self,
+        frame: &mut D::Frame,
         encoder: &mut D::Encoder,
         prepared: &[Option<Arc<D::Prepared>>],
     ) -> Result<(), Error> {
         let core = Arc::clone(&self.core);
         let device = &*core.device;
+        // The stages the frame records, in order: the device sees them once before the first is recorded
+        // ([`BatchDevice::frame_stages_begin`]), and an untimed frame records them in one call below.
+        let recorded: Vec<&D::Prepared> = prepared.iter().flatten().map(|stage| &**stage).collect();
+        device
+            .frame_stages_begin(frame, encoder, &recorded)
+            .map_err(device_error::<D>)?;
         let mut timing = None;
         if let (Some(timed), Some(state)) = (self.timed.as_mut(), core.timing.as_ref()) {
             // The timed stages: the ones that have a pass (a stage over zero elements has none).
@@ -1110,10 +1121,8 @@ impl<D: BatchDevice> FrameRun<D> {
             }
         }
         let Some((groups, plan, mut clock)) = timing else {
-            let stages: Vec<&D::Prepared> =
-                prepared.iter().flatten().map(|stage| &**stage).collect();
             return device
-                .frame_stages(encoder, &stages)
+                .frame_stages(encoder, &recorded)
                 .map_err(device_error::<D>);
         };
         if plan.level == FrameTiming::Passes {

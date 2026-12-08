@@ -2491,15 +2491,43 @@ them in `wait` or `finish`, after the values; a `PendingRead` dropped unread los
 passes only, `host_elapsed` includes the read, and timings under the switch measure the instrumented kernels, not those
 of a build without it. The device keeps at most 4096 untaken reports: past that the oldest report of an earlier batch is
 dropped, never one of the batch being read, `HeadlessDevice::debug_reports_dropped` counts them, and the first dropped
-report that held a fault or log lines prints one line to stderr (provisional). A staged graph takes a debug kernel too
+report that held a fault or log lines prints one line to stderr (provisional). The frame stages of a `gpu_batch!` take a
+debug kernel too (m15.dbg2b, provisional, D344): a stage over a written kernel or a library op's dispatches
+(`HeadlessDevice::prepare_list`; a counted stage's two kernels through `CountedDevice::prepare_counted`) leases its
+debug buffers once, when the batch is sealed, and keeps them for its lifetime (one buffer per debug dispatch and one
+constant header per stage). The batch calls the new defaulted `BatchDevice::frame_stages_begin` once per frame, before
+it records the stages (timed frames included): the GPU device records into the frame's encoder the copies that reset the
+headers of the frame's debug stages. After the stages, and the tickets' copies, it records one copy per leased buffer
+into one staging buffer per frame, so a frame reports only its own faults, also with frames in flight, in one encoder,
+or submitted out of order. The reports are read when the frame's submission is waited for (`Submitted::wait`) or
+completes (`Submitted::finished`, or the `begin` that waits for the oldest of `in_flight(n)` frames), by the first
+waiter of the submission (it is `Clone`): a second waiter returns after that read ends and gets `Ok` whatever the read
+gave, and a read that fails returns its error to the waiter that read. A `DebugLaunch` of a frame carries the frame's own
+batch number (taken when the frame is recorded, one per frame that has a debug stage) and the index of the dispatch
+among the dispatches of the frame's stages, in stage order. A frame recorded into the caller's encoder and dropped before
+`Encoded::submitted` retires the leases of its stages, and a frame reported with a submission that did not carry its
+encoder (its epoch word says so) is not read and retires them. A frame nobody waits for loses its reports and prints the
+"dropped unread" line. While a `finished()` future that began a read is held and not polled, a `wait` on the same
+submission blocks, so drive it to its end or drop it. A spare sync (the merge of a deferred target that `set` runs on
+its own before a resize) is a kernel `gpu_batch!` generates, so it is still `debug = "off"` (step 1c); the batch calls
+the hook for it too, and its submission is not waited for. The kernels that `gpu_batch!` generates for its own stages
+are still `debug = "off"` under the switch, so today the stages that report are those an `Op` prepares with
+`prepare_list` over written kernels, as `gust-algo`'s ops do (a written kernel reaches a stage only through a
+hand-written `Op`, D111). Frames of `gust-algo` ops ran under the switch with their buffers leased, but those tests
+never wait for their submissions, so no report of a `gust-algo` op was read. Cost, builder-reported on one RTX 5090 over six processes of 20 timed rounds each, on a
+machine shared with other work (a measurement, not a promise): the read of a frame's reports, timed alone after the GPU
+was idle, was 4 to 8 microseconds per debug dispatch in a frame of 8 stages and 30 to 59 microseconds for a frame of one;
+the whole frame (recording, GPU run, copies and read) took 24 to 73 microseconds more per debug dispatch than the same
+frame of `debug = "off"` kernels with 8 stages, and 27 to 446 microseconds more with one stage (three of the six
+processes were above 183 microseconds, and the spread between processes was wide). With `GUST_DEBUG` unset a frame costs what it did: five alternating runs of each build of
+the `hostcost` example and of a frame loop of 1, 4, 16 and 64 stages stayed within each build's own spread. A staged graph takes a debug kernel too
 (m15.dbg2c, provisional, D344), in `run`, `dispatch`, `run_indirect` and `dispatch_indirect` nodes, in `execute_graph`
 and `execute_graph_timed`: validation counts the hidden buffer, each execution leases one buffer per debug node and
 binds it in a bind group of its own (a debug node keeps no bind group from one execution to the next), the copies are
 recorded after the last node, and the reports are read after the wait the graph already makes, with one mapping per
 execution; a timed graph's `host_elapsed` includes that read. One execution is one batch, and a report's `dispatch` is the
 position of its node among the dispatch nodes of the graph, counting the ones with no debug kernel. A graph with no debug kernel branches before any of this and runs as
-it did. Still refused with `Error::DebugPath`: a frame stage is inferred to refuse it (not tested for fused stages). A
-wasm32 build keeps `Error::DebugUnsupported`.
+it did. A wasm32 build keeps `Error::DebugUnsupported`.
 
 `capture` takes a debug kernel's call too (m15.capdbg, provisional, D344). It launches nothing, so the hidden debug buffer
 is not the call's to bind: the call check leaves it out and judges the buffers the call does bind. Every per-binding

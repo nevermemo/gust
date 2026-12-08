@@ -201,11 +201,11 @@ impl CountedDevice for HeadlessDevice {
         if launch == CountedLaunch::Indirect {
             // The counted kernel is prepared first: its device limits (the storage buffer count above all) are checked
             // before the args buffer or the args pipeline exist, so a refused stage leaves neither behind (m14.lim-b).
-            let counted_dispatches = {
+            let (counted_dispatches, counted_debug) = {
                 let call = counted(&keep, Extent::new(workgroup, 1, 1));
                 let dispatch =
                     BufferDispatch::new_extent(call.kernel(), call.extent(), call.bindings());
-                self.prepare_indirect(&dispatch, &crate::BindGroupSlot::default())?
+                self.prepare_stage_indirect(&dispatch)?
             };
             let buffer = Arc::new(self.counted_args_buffer());
             PROBE.with(|probe| {
@@ -214,36 +214,43 @@ impl CountedDevice for HeadlessDevice {
                     probe.args.push(Arc::downgrade(&buffer));
                 }
             });
-            let dispatches = {
+            let (dispatches, debug) = {
                 let grid_call = args(&keep, &buffer);
                 let grid = BufferDispatch::new_extent(
                     grid_call.kernel(),
                     grid_call.extent(),
                     grid_call.bindings(),
                 );
-                let mut prepared = self.prepare_extent_batch(&[grid])?;
+                let (mut prepared, mut debug) = self.prepare_stage_dispatches(&[grid])?;
+                // The counted dispatch comes second in the stage: a report names it as dispatch 1 of the stage.
+                debug.extend(counted_debug.into_iter().map(|mut part| {
+                    part.first += prepared.len();
+                    part
+                }));
                 prepared.extend(counted_dispatches);
-                prepared
+                (prepared, debug)
             };
             let raw = buffer.raw.clone();
             return Ok(GpuStage {
                 dispatches,
                 indirect: Some(raw),
+                debug,
                 _keep: Box::new((keep, buffer)),
             });
         }
         let [x, y] = grid_of(capacity, workgroup);
         debug_assert!(x <= GROUP_LIMIT && (y <= GROUP_LIMIT || capacity == 0));
-        let dispatches = {
+        let (dispatches, debug) = {
             let call = counted(&keep, Extent::new(x * workgroup, y, 1));
             let dispatch =
                 BufferDispatch::new_extent(call.kernel(), call.extent(), call.bindings());
-            self.prepare_extent_batch(&[dispatch])?
+            self.prepare_stage_dispatches(&[dispatch])?
         };
         let _ = (&args, launch);
         Ok(GpuStage {
             dispatches,
             indirect: None,
+            debug,
             _keep: Box::new(keep),
         })
     }

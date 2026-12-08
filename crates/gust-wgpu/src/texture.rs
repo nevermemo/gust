@@ -209,8 +209,9 @@ impl<F: TextureFormat> GpuTexture2d<F> {
     ///
     /// Within one pass a texture can be in one role only (wgpu's usage scopes): do not sample a texture in the pass
     /// that renders into it. Across passes of one encoder, wgpu orders the roles for you, in the order you record
-    /// them. Reading an uncleared texture before writing it is a caller error on both sides, and the contents are
-    /// unspecified (D39).
+    /// them. A texture from `create_texture_2d` starts as zeros. Do not rely on that for a texture GUST did not create
+    /// for you fresh (a pooled or adopted one, later slices): reading such a texture before writing it is a caller
+    /// error on both sides, and the contents are unspecified (D39).
     pub fn as_wgpu_view(&self) -> &wgpu::TextureView {
         &self.view
     }

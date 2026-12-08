@@ -68,7 +68,11 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   tests of `crates/gust-wgpu/tests/textures_frame.rs` (one texture in three roles with a raw render pass, the
   order contract through `encode_batch` and `encode_prepared`, a blended `R32Float` target on a device with
   `FLOAT32_BLENDABLE`, a texture ping-pong through `PairedBatch`, the launch paths, resident textures). The browser
-  half needs a page that opens its own device; the blended test skips where the adapter lacks the feature.
+  half needs a page that opens its own device; the blended test skips on a software adapter that lacks the feature
+  and fails on a hardware one. Which branch it takes on lavapipe (run or skip) is unknown until a `--nocapture` run on
+  lavapipe. Texel addresses of texture loads and stores are not checked under `GUST_DEBUG=1` (a debugging gap; the
+  evidence is the site kinds in `crates/gust-macros/src/slang/debug.rs` and the load and store emission in
+  `crates/gust-macros/src/slang/texture.rs`).
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
   `check-web` on the RTX 5090 (the M13 and M14 closes ran `check-full --skip-web`, D249, D358).

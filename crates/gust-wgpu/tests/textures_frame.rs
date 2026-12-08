@@ -15,7 +15,8 @@
 //! - The order contract: GUST stage, raw render pass using the texture, GUST stage, in one encoder, through
 //!   `encode_batch` and again through `encode_prepared`.
 //! - An additively blended `R32Float` target read by a kernel, on a device the caller opened with
-//!   `FLOAT32_BLENDABLE` and GUST adopted. A device whose adapter lacks the feature skips, loudly.
+//!   `FLOAT32_BLENDABLE` and GUST adopted. A software adapter that lacks the feature skips with a printed reason; a
+//!   hardware adapter that lacks it fails the test.
 //! - A two-texture ping-pong step on `Rgba32Float` through `prepare_batch` and `PairedBatch`, drawn in place each step.
 //! - The other launch paths of a texture kernel: `encode_batch`, `prepare_batch` with `encode_prepared`, and
 //!   `submit_batch_read`.
@@ -95,11 +96,13 @@ mod frame {
         }
     }
 
-    /// `out(x, y) = x + 100 y + 7`: the index grid a simulation writes.
+    /// `out(x, y) += x + 100 y + 7`: the index grid a simulation writes, in a read-write storage texture (a fresh
+    /// texture is zeros, so the first run leaves exactly `x + 100 y + 7`).
     #[kernel(workgroup_size(8, 8, 1))]
-    pub fn write_u1(id: SV_DispatchThreadID, mut out: WriteTexture2D<R32Uint>) {
+    pub fn write_u1(id: SV_DispatchThreadID, mut out: StorageTexture2D<R32Uint>) {
         if id.x < out.width() && id.y < out.height() {
-            out.store(id.x, id.y, id.x + 100u32 * id.y + 7u32);
+            let old = out.load(id.x, id.y);
+            out.store(id.x, id.y, old + id.x + 100u32 * id.y + 7u32);
         }
     }
 
@@ -180,7 +183,7 @@ fn fill_f(x: u32, y: u32) -> [f32; 4] {
 
 /// What the fill pass renders at texel `(x, y)` of an unsigned texture.
 fn fill_u(x: u32, y: u32) -> [u32; 4] {
-    [x + 100 * y + 7, x * 3, y * 5, 1]
+    [x * 9 + 31 * y + 11, x * 3, y * 5, 1]
 }
 
 /// What `write_f4` stores at texel `(x, y)`.
@@ -236,7 +239,7 @@ impl Kind {
     fn fill(self) -> &'static str {
         match self {
             Self::F1 | Self::F4 => "vec4<f32>(x + 64.0 * y, x * 0.5, y * 0.25, 1.0 + x)",
-            Self::U1 => "vec4<u32>(x + 100u * y + 7u, x * 3u, y * 5u, 1u)",
+            Self::U1 => "vec4<u32>(x * 9u + 31u * y + 11u, x * 3u, y * 5u, 1u)",
         }
     }
 
@@ -653,8 +656,10 @@ fn r32uint_a_kernel_writes_the_index_grid_and_the_pass_samples_it() {
     let grid_texture: GpuTexture2d<R32Uint> = device.create_texture_2d(W, H, all_uses()).unwrap();
     let shot: GpuTexture2d<R32Uint> = device.create_texture_2d(W, H, TextureUse::TARGET).unwrap();
     let raster = Raster::new(&device, Kind::U1, false);
+    let seen: GpuBuffer<u32> = zeros(&device, "seen");
 
     let bindings = [tex(&grid_texture, Access::ReadWrite)];
+    let read_bindings = [tex(&grid_texture, Access::ReadOnly), out_binding(&seen)];
     let counted = device.gust_submissions();
     let mut encoder = new_encoder(&device);
     let job = device
@@ -672,15 +677,32 @@ fn r32uint_a_kernel_writes_the_index_grid_and_the_pass_samples_it() {
         grid_texture.as_wgpu_view(),
         shot.as_wgpu_view(),
     );
+    raster.fill(&mut encoder, grid_texture.as_wgpu_view());
+    let second = device
+        .encode_batch(
+            &mut encoder,
+            &[BufferDispatch::new_extent(
+                &frame::read_u1::DESCRIPTOR,
+                grid(),
+                &read_bindings,
+            )],
+        )
+        .unwrap();
     let index = device.wgpu_queue().submit([encoder.finish()]);
     job.submitted(&index).wait().unwrap();
+    second.submitted(&index).wait().unwrap();
     assert_eq!(device.gust_submissions(), counted);
 
     let written = texels(|x, y| x + 100 * y + 7);
     assert_eq!(
+        device.read_typed_buffer(&seen).unwrap(),
+        texels(|x, y| fill_u(x, y)[0]),
+        "the second stage saw the pass's output, not the kernel's index grid"
+    );
+    assert_eq!(
         device.read_texture(&grid_texture).unwrap(),
-        written,
-        "the kernel's index grid"
+        texels(|x, y| fill_u(x, y)[0]),
+        "the texture ends as the pass left it"
     );
     let sampled: Vec<u32> = written.iter().map(|v| v + 1).collect();
     assert_eq!(
@@ -959,8 +981,9 @@ fn resident_textures_serve_frame_after_frame() {
 
 // ---- a blended R32Float target read by a kernel ----
 
-/// A device the caller opened with `FLOAT32_BLENDABLE` and GUST adopted, or `None` (printed) when the adapter does not
-/// offer the feature.
+/// A device the caller opened with `FLOAT32_BLENDABLE` and GUST adopted. A software adapter without the feature skips
+/// (`None`, printed); a hardware adapter without it fails the test. It opens its own device with the default options, so
+/// it ignores `GUST_TEST_SHADER_CHECKS`, which `common::device()` honours.
 fn blendable_device() -> Option<HeadlessDevice> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Backends::VULKAN;
@@ -975,8 +998,14 @@ fn blendable_device() -> Option<HeadlessDevice> {
         .features()
         .contains(wgpu::Features::FLOAT32_BLENDABLE)
     {
+        assert_eq!(
+            info.device_type,
+            wgpu::DeviceType::Cpu,
+            "hardware adapter {} does not offer FLOAT32_BLENDABLE; the blended R32Float test must not skip on hardware",
+            info.name
+        );
         println!(
-            "SKIPPED (blended R32Float test): adapter {} does not offer FLOAT32_BLENDABLE; nothing was tested",
+            "SKIPPED (blended R32Float test): software adapter {} lacks FLOAT32_BLENDABLE; nothing was tested",
             info.name
         );
         return None;

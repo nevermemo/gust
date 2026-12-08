@@ -25,16 +25,19 @@ nothing across calls and reorders nothing. The caller's encoder order is the dep
 stage, your render pass using the texture, GUST stage" is recorded into one encoder, with the two GUST stages through
 `encode_batch` (or `encode_prepared`), and submitted once, with no wait. The second stage sees what the pass rendered, and
 the pass sees what the first stage wrote, because wgpu orders the uses of a texture inside one encoder in the order you
-record them. GUST makes no submission of its own in such a frame (`gust_submissions` does not change). There is nothing to
+record them. A kernel with a texture parameter is refused by `encode_dispatch_indirect` today
+(`Error::UnsupportedParameter`), so a texture frame uses `encode_batch` or `encode_prepared`. GUST makes no submission of its own in such a frame (`gust_submissions` does not change). There is nothing to
 tell GUST about the pass. Inside one pass a texture can hold one role only (wgpu's usage rule): do not sample the texture
 in the pass that renders into it.
 
 A blended target is a case of the same rule: a pass that blends additively into an `R32Float` texture needs a device that
 has the `FLOAT32_BLENDABLE` feature, which you request when you open the device you then adopt (`HeadlessDevice::adopt`).
-A kernel of the same frame reads the blended result. `Rgba16Float` blends on every device, with no feature.
+A kernel of the same frame reads the blended result. `Rgba16Float` blends without a feature by wgpu's guaranteed table (not measured here).
 
-**Uncleared textures.** Reading an uncleared texture before writing it is a caller error, on the GPU and on the CPU twin
-alike, and the contents are unspecified (D39). Write the texture, or clear it in a pass, before a stage reads it.
+**Uncleared textures.** A texture from `create_texture_2d` starts as zeros. Do not rely on that for a texture GUST did
+not create for you fresh (a pooled or adopted one, later slices): reading such a texture before writing it is a caller
+error, on the GPU and on the CPU twin alike, and the contents are unspecified (D39). Write the texture, or clear it in a
+pass, before a stage reads it.
 
 ## Workgroup memory and barriers (G6)
 

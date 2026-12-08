@@ -301,8 +301,9 @@ pub(crate) fn trace_text_of(expr: &TokenStream) -> TokenStream {
 /// The `gust::trace::TraceValue` impl of one struct (named, tuple or unit), or nothing for a generic one: `Name { field:
 /// value, .. }` in declaration order, each field in its own spelling. It is emitted only under `GUST_DEBUG=1` (m15.t1),
 /// by `#[gpu_module]` for the module's structs and by `#[derive(GpuStruct)]` for a struct outside a module. The impl has
-/// no `cfg` of its own: a struct of a library crate is shown in the traced copy of a kernel of another crate, which the
-/// library's `test` cfg would hide.
+/// no `cfg` of its own, so the type prints wherever a traced kernel holds it. Today no traced kernel can hold a derived
+/// type (it reaches only the generated kernels of batch and task stages, which have no traced copy), and a struct that a
+/// shared `lib` module shows to an importer's traced kernel has no test.
 pub(crate) fn trace_value_impl(item: &syn::ItemStruct) -> TokenStream {
     if !item.generics.params.is_empty() {
         return TokenStream::new();

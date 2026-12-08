@@ -8,9 +8,6 @@
 //! each test opens the GPU briefly for that step only; the expected text is written here from the inputs, by hand.
 //! Without the variable the traced copy does not exist and the tests check that `trace_element` says so.
 
-// `shares::share` guards its division on purpose: the guard is what the trace shows.
-#![allow(clippy::manual_checked_ops)]
-
 mod common;
 
 use gust::capture::ReplayError;
@@ -78,6 +75,9 @@ mod sums {
 }
 
 const SHARES_AT: u32 = line!();
+// `shares::share` guards its division so element 0 does not divide by zero; T1 pre-registered a kernel calling a
+// dividing helper. Clippy would suggest `checked_div` for the guard.
+#[allow(clippy::manual_checked_ops)]
 #[gust::gpu_module]
 mod shares {
     fn share(total: uint, n: uint) -> uint {
@@ -446,11 +446,12 @@ fn shares_expected(e: u32) -> String {
     let divisor = e % 4;
     let result = total.checked_div(divisor).unwrap_or(0);
     let mut want = format!("shares::split, element ({e}, 0, 0)");
-    want += &at(base, 13, 9, &format!("let i = {e}"));
-    want += &at(base, 14, 9, "if i < out.len() && i < input.len(): true");
-    want += &at(base, 15, 13, &format!("let t = {total}"));
-    want += &at(base, 16, 13, &format!("let r = {result}"));
-    want += &at(base, 17, 13, &format!("out[{e}] = {result}"));
+    // The three lines of the comment and attribute above `mod shares` come before the kernel.
+    want += &at(base, 16, 9, &format!("let i = {e}"));
+    want += &at(base, 17, 9, "if i < out.len() && i < input.len(): true");
+    want += &at(base, 18, 13, &format!("let t = {total}"));
+    want += &at(base, 19, 13, &format!("let r = {result}"));
+    want += &at(base, 20, 13, &format!("out[{e}] = {result}"));
     want
 }
 

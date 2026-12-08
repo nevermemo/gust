@@ -20,6 +20,12 @@ pub const MAX_EVENTS: usize = 65_536;
 /// enums (the variant's name), and `#[derive(GpuStruct)]` and `#[derive(GpuEnum)]` do the same for theirs. Any other
 /// type prints `<not shown>`. The spelling is for people; the values are the CPU twin's, which may differ from the
 /// GPU's (D39).
+///
+/// Do not implement it for a `#[gpu_module]` type or a type that derives `GpuStruct` or `GpuEnum`: the traced build
+/// implements it, and the two impls would collide (E0119) only in that build.
+///
+/// The derives implement it under the switch, so such a type prints wherever a traced kernel holds it. Today no traced
+/// kernel can hold one: a derived type reaches only generated stage kernels, which have no traced copy.
 pub trait TraceValue {
     /// The value as the trace spells it.
     fn trace_text(&self) -> String;
@@ -286,7 +292,7 @@ impl TraceKind {
                 json_field("condition", condition, out);
                 json_flag("held", *held, out);
             }
-            Self::Log { text } => json_field("text", text, out),
+            Self::Log { text } => json_field("message", text, out),
             Self::Arm { scrutinee, arm } => {
                 json_field("scrutinee", scrutinee, out);
                 json_field("arm", arm, out);
@@ -411,7 +417,7 @@ impl ElementTrace {
     /// | `iteration` | `name`, `value` |
     /// | `return` | `value` (a string, or `null` for a bare `return`) |
     /// | `assert` | `condition`, `held` (a JSON boolean) |
-    /// | `log` | `text` (the formatted line) |
+    /// | `log` | `message` (the formatted line) |
     /// | `arm` | `scrutinee`, `arm` |
     /// | `untraced` | `what` |
     ///
@@ -622,7 +628,9 @@ pub fn __assert(file: &'static str, line: u32, column: u32, condition: &str, hel
     push(file, line, column, TraceKind::Assert { condition, held });
 }
 
-/// A `gpu_log!`: `format` with each hole replaced by the next argument's text. Macro support.
+/// A `gpu_log!`: `format` with each hole replaced by the next argument's text in the trace's spelling. The hole's
+/// letter is not applied: the arguments arrive as text, so a `{x}` hole shows decimal, `{f}` of an integer shows the
+/// integer and `{u}` of a float shows the float. Macro support.
 #[doc(hidden)]
 pub fn __log(file: &'static str, line: u32, column: u32, format: &str, arguments: &[String]) {
     let mut text = String::new();
@@ -780,7 +788,7 @@ mod tests {
             "\"return\",\"value\":null,\"text\":\"return\"",
             "\"return\",\"value\":\"5\",\"text\":\"return 5\"",
             "\"assert\",\"condition\":\"x < 1\",\"held\":true,\"text\":\"assert x < 1: true\"",
-            "\"log\",\"text\":\"a \\\"b\\\"\",\"text\":\"log: a \\\"b\\\"\"",
+            "\"log\",\"message\":\"a \\\"b\\\"\",\"text\":\"log: a \\\"b\\\"\"",
             "\"arm\",\"scrutinee\":\"mode\",\"arm\":\"Mode::Fast | Mode::Slow\",\"text\":\"match mode: arm Mode::Fast | Mode::Slow\"",
             "\"untraced\",\"what\":\"if let\",\"text\":\"untraced: if let\"",
         ];

@@ -186,7 +186,8 @@ pub enum ReplayError {
     },
     /// The twin refused the captured call.
     Twin(cpu::Error),
-    /// The capture holds no traced body: the build has no `GUST_DEBUG=1`, or the kernel's twin body is a variant's.
+    /// The capture holds no traced body: the build has no `GUST_DEBUG=1`, or the kernel has none (its portable body is
+    /// a variant function, or it uses workgroup memory or a by-value parameter).
     NotTraced,
 }
 
@@ -201,7 +202,7 @@ impl fmt::Display for ReplayError {
             Self::Twin(error) => write!(formatter, "the twin refused the captured call: {error}"),
             Self::NotTraced => write!(
                 formatter,
-                "this capture has no traced body (build with GUST_DEBUG=1; a kernel whose twin body is a variant has none)"
+                "this capture has no traced body (it needs a GUST_DEBUG=1 build; a kernel whose twin body is a variant, or that uses workgroup memory or a by-value parameter, has none)"
             ),
         }
     }
@@ -413,11 +414,13 @@ impl<K: Kernel> Captured<K> {
     /// are the CPU twin's (D39), and a `gpu_log!` line of the body is an event of the trace.
     ///
     /// Without `GUST_DEBUG=1` at build time there is no traced copy: [`ReplayError::NotTraced`]. The same holds for a
-    /// kernel whose twin body is a variant function, and for the kernels `par_for!`, `gpu_task!`, `gpu_batch!` and
-    /// `#[gpu_fn]` generate. An id outside the extent is [`ReplayError::OutOfExtent`]. A panic in the body is caught:
-    /// the call returns `Ok` with the events up to the panic and the message in
-    /// [`ElementTrace::panicked`](crate::trace::ElementTrace::panicked). A `panic = "abort"` build cannot keep that
-    /// trace.
+    /// kernel whose twin body is a variant function, for a kernel with workgroup memory or a by-value parameter, and
+    /// for the kernels `par_for!`, `gpu_task!`, `gpu_batch!` and `#[gpu_fn]` generate. An id outside the extent is
+    /// [`ReplayError::OutOfExtent`]. A panic in the body is caught: the call returns `Ok` with the events up to the
+    /// panic and the message in [`ElementTrace::panicked`](crate::trace::ElementTrace::panicked); the default panic
+    /// hook still prints its `panicked at` line to stderr. A `panic = "abort"` build cannot keep that trace. The traced
+    /// copy evaluates the condition of a `gpu_assert!` and each argument of a `gpu_log!` twice (once for the event,
+    /// once by the macro): keep them free of effects.
     pub fn trace_element(&self, id: [u32; 3]) -> Result<crate::trace::ElementTrace, ReplayError> {
         self.check(id)?;
         let traced = self.traced.ok_or(ReplayError::NotTraced)?;

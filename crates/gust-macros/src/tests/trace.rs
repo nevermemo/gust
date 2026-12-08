@@ -228,6 +228,26 @@ fn a_match_arm_that_is_a_value_keeps_its_value_and_says_untraced() {
 }
 
 #[test]
+fn an_arm_that_is_an_if_a_match_or_a_loop_keeps_its_value_with_no_semicolon() {
+    // Legal Rust whose value is dropped: the arms agree only if the walked arm stays the block's tail. (The macro test
+    // reads the parsed function, not the module, so it does not say whether the validator admits the form.)
+    let text = traced("match m { 0u32 => if c { 1u32 } else { 2u32 }, _ => 0u32 };");
+    assert_eq!(text.matches(&squash(call("__arm"))).count(), 2, "{text}");
+    // The `if` ends its arm (its branches carry an `Untraced` event of their own before the value).
+    assert!(text.contains("2u32}}},_=>"), "{text}");
+    assert!(!text.contains("2u32}};"), "{text}");
+    let text = traced("match m { 0u32 => match n { 0u32 => 5u32, _ => 6u32 }, _ => 0u32 };");
+    assert!(text.contains("6u32}}}"), "{text}");
+    assert!(!text.contains("6u32}};"), "{text}");
+    let text = traced("match m { 0u32 => loop { break; }, _ => { } }");
+    assert!(has(&text, "loop { break ; } }"), "{text}");
+    assert!(!has(&text, "loop { break ; } ; }"), "{text}");
+    // An assignment, a `while` and a `for` still end in `;`, as before.
+    let text = traced("match m { 0u32 => x = 1u32, _ => { } }");
+    assert!(has(&text, "x = 1u32 ; "), "{text}");
+}
+
+#[test]
 fn a_nested_match_walks_its_own_arms_and_one_in_expression_position_stays_out() {
     let text =
         traced("match a { 0u32 => { match b { 1u32 => { x = 1u32; } _ => { } } } _ => { } }");
@@ -348,7 +368,7 @@ fn a_struct_prints_its_name_and_its_fields_in_declaration_order() {
     let named = squash(value_impl(&parse_struct(
         "struct Particle { pos: f32, vel: f32, tag: u32 }",
     )));
-    // No `cfg` on the impl: a library crate's struct is shown in the traced copy of another crate's kernel.
+    // No `cfg` on the impl, so the type prints wherever a traced kernel holds it (none holds a derived type today).
     assert!(named.starts_with("impl::gust::trace::TraceValueforParticle"));
     assert!(named.contains(&squash("\"Particle {{ pos: {}, vel: {}, tag: {} }}\"")));
     assert!(named.find("self.pos").unwrap() < named.find("self.vel").unwrap());
@@ -462,7 +482,7 @@ fn the_struct_and_enum_derives_add_a_value_impl_under_the_switch_only() {
     let row = squash(crate::gpu_struct::derive(ROW.parse().unwrap()));
     assert!(row.contains("impl::gust::trace::TraceValueforRow"), "{row}");
     assert!(row.contains(&squash("\"Row {{ a: {}, b: {} }}\"")));
-    // A library struct is shown in the traced copy of a kernel of another crate: its impl has no `cfg` of its own.
+    // The impl has no `cfg` of its own, so the type prints wherever a traced kernel holds it.
     assert!(!row.contains("gust_dual") && !row.contains("cfg(test)"));
     let mode = squash(crate::gpu_enum::derive(MODE.parse().unwrap()));
     assert!(
@@ -471,4 +491,85 @@ fn the_struct_and_enum_derives_add_a_value_impl_under_the_switch_only() {
     );
     assert!(mode.contains(&squash("Self::C => ::std::string::String::from(\"C\")")));
     assert!(!mode.contains("gust_dual"));
+}
+
+// ---- Rule 1 of the spike: with the switch unset every expansion is main's ----
+
+/// The kernels of the spike's correctness test, as the macro sees them: a struct and a branch, a loop, a helper, a
+/// `gpu_log!` and `gpu_assert!` kernel, and a `cpu = "unsupported"` kernel.
+const CORPUS: &[(&str, &str)] = &[
+    (
+        "agents",
+        "mod agents {\n pub struct Particle { pub pos: float, pub vel: float, pub tag: uint }\n #[kernel(workgroup_size(64, 1, 1))]\n pub fn step(id: SV_DispatchThreadID, input: StructuredBuffer<Particle>, mut out: RWStructuredBuffer<Particle>) {\n  let i = id.x;\n  if i < out.len() && i < input.len() {\n   let p = input[i];\n   let d = Vec2::new(p.pos, p.vel);\n   let q = Particle { pos: d.x + d.y, vel: p.vel, tag: p.tag + 1u32 };\n   if p.vel > 1.0f32 {\n    out[i] = Particle { pos: q.pos, vel: 1.0f32, tag: q.tag };\n   } else {\n    out[i] = q;\n   }\n  }\n }\n}",
+    ),
+    (
+        "sums",
+        "mod sums {\n #[kernel(workgroup_size(64, 1, 1))]\n pub fn eight(id: SV_DispatchThreadID, input: StructuredBuffer<uint>, mut out: RWStructuredBuffer<uint>) {\n  let i = id.x;\n  if i < out.len() && i < input.len() {\n   let mut acc = 0u32;\n   for k in 0u32..8u32 {\n    acc += k * input[i];\n   }\n   out[i] = acc;\n  }\n }\n}",
+    ),
+    (
+        "shares",
+        "mod shares {\n fn share(total: uint, n: uint) -> uint {\n  if n == 0u32 { 0u32 } else { total / n }\n }\n #[kernel(workgroup_size(64, 1, 1))]\n pub fn split(id: SV_DispatchThreadID, input: StructuredBuffer<uint>, mut out: RWStructuredBuffer<uint>) {\n  let i = id.x;\n  if i < out.len() && i < input.len() {\n   let t = input[i];\n   let r = share(t, i % 4u32);\n   out[i] = r;\n  }\n }\n}",
+    ),
+    (
+        "logged",
+        "mod logged {\n #[kernel(workgroup_size(64, 1, 1))]\n pub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<uint>) {\n  let i = id.x;\n  gpu_log!(\"v {u}\", i);\n  gpu_assert!(i < 1000u32);\n  out[i] = 1u32;\n }\n}",
+    ),
+    (
+        "untwinned",
+        "mod untwinned {\n #[kernel(workgroup_size(64, 1, 1), cpu = \"unsupported\")]\n pub fn zero(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<uint>) {\n  let i = id.x;\n  if i < out.len() { out[i] = 0u32; }\n }\n}",
+    ),
+];
+
+/// FNV-1a of the expansion of each corpus module with the switch off, taken on main before the traced copy existed
+/// (the `Other` profile, then the `cpu` profile). To re-pin after a change of main's expansion that is not the trace's:
+/// set the switch off, print `fnv` of `raw_expansion` for each row and profile (the `dump_hashes` recipe: a throwaway
+/// test with `eprintln!`), check on the commit before the change that the old values matched, and paste the new ones.
+const MAIN_HASHES: &[(&str, u64, u64)] = &[
+    ("agents", 0x0ab4_3586_7edf_addc, 0x5817_1393_408f_5ce2),
+    ("sums", 0x71e4_46b1_2a64_6564, 0xe1b1_69c8_2b9d_0a21),
+    ("shares", 0x230c_e0e6_54a8_5535, 0x723a_2401_7e9f_aae5),
+    ("logged", 0xe612_00ee_af23_3719, 0x92f1_15a0_e1b5_7e62),
+    ("untwinned", 0x54be_8790_7e2a_2bf0, 0xd322_f35e_388b_204e),
+];
+
+fn fnv(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The expansion as the compiler's token printer spells it, white space kept.
+fn raw_expansion(source: &str, profile: Profile) -> String {
+    let module: syn::ItemMod = crate::diagnostics::testing::parse_str(source).unwrap();
+    expand_in(module, &environment(), profile)
+        .unwrap_or_else(|error| panic!("{error}"))
+        .to_string()
+}
+
+#[test]
+fn with_the_switch_off_every_expansion_is_mains() {
+    let _off = crate::slang::debug::force_switch(false);
+    for (name, source) in CORPUS {
+        let (_, other, cpu) = *MAIN_HASHES.iter().find(|row| row.0 == *name).unwrap();
+        let text = raw_expansion(source, Profile::Other);
+        assert!(!text.contains("__gust_trace") && !text.contains("with_trace"));
+        assert_eq!(fnv(&text), other, "{name} changed with the switch off");
+        let text = raw_expansion(source, Profile::Cpu);
+        assert_eq!(fnv(&text), cpu, "{name} (cpu) changed with the switch off");
+    }
+}
+
+#[test]
+fn the_switch_on_adds_the_traced_copy_to_a_twinned_kernel_only() {
+    let _on = crate::slang::debug::force_switch(true);
+    for (name, source) in CORPUS {
+        let text = raw_expansion(source, Profile::Other);
+        assert_eq!(
+            text.contains("__gust_trace_"),
+            *name != "untwinned",
+            "{name}"
+        );
+        let cpu = raw_expansion(source, Profile::Cpu);
+        assert!(!cpu.contains("__gust_trace"), "{name} (cpu)");
+    }
 }

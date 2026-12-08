@@ -237,7 +237,8 @@ impl Walker {
     /// One arm of a statement `match`: its body becomes a block that starts with the event naming the arm (after the
     /// guard, so only the arm taken records one), then the arm's own statements, walked. A block body is walked as a
     /// block. A body that is a statement form (an assignment, a store, an `if`, a loop, a macro, `return`, `break`,
-    /// `continue`) is walked as the statement it is. Any other body keeps its value as the block's tail, with an
+    /// `continue`) is walked as the statement it is, except that an `if`, `match` or `loop` body gets no `;`, so its
+    /// value stays the block's tail. Any other body keeps its value as the block's tail, with an
     /// `Untraced` event before it.
     fn arm(&self, scrutinee: &str, arm: &mut syn::Arm) {
         let at = self.at(&arm.pat);
@@ -255,14 +256,16 @@ impl Walker {
                 self.block(&mut inner.block);
                 statements.append(&mut inner.block.stmts);
             }
+            // These can give a value, so no `;` is added: the walked form stays the block's tail and the arm keeps the
+            // value it had (the other arms of a valued `match` need not be `()`).
+            Expr::If(_) | Expr::Match(_) | Expr::Loop(_) => {
+                self.expression_statement(body, None, &mut statements);
+            }
             Expr::Assign(_)
             | Expr::While(_)
             | Expr::ForLoop(_)
-            | Expr::Loop(_)
             | Expr::Return(_)
             | Expr::Macro(_)
-            | Expr::If(_)
-            | Expr::Match(_)
             | Expr::Break(_)
             | Expr::Continue(_) => {
                 self.expression_statement(

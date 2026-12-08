@@ -8,14 +8,21 @@ breaks existing code bumps the minor version, and the promise is described in th
 ## Unreleased
 
 - Added (m15.t1, M15 item 1, the step-through view of one element; provisional, D344; owner D238, D240):
-  `Captured::trace_element`, the twin's value at each step of one element, now covers a statement `match` (an event
-  `match <scrutinee>: arm <pattern>` names the arm taken, a guard included), module enums (a variant prints its name; a
-  struct or enum outside a module prints under the switch too), an array of more than 16 elements (the first 16, then
-  `... (N total)`), and a per-event JSON object (`ElementTrace::to_json`: each event carries the fields of its kind, then
-  `text`). New public items: `gust::trace::__arm` (macro support, hidden) and the `TraceKind::Arm` variant. A trace shows
-  the twin's values (D39), not the GPU's; `panic = "abort"` cannot keep it; a form the walker does not read is one
-  `Untraced` event; a generated kernel has no traced copy, and a variant-function portable body is `NotTraced`. With
-  `GUST_DEBUG` unset nothing changes, and no existing signature changes.
+  `Captured::trace_element(id)` runs one invocation of a captured call on the CPU twin under `GUST_DEBUG=1` and returns
+  an `ElementTrace` (each `let`, assignment, store, `if` and `while` condition, statement `match` arm, `for` iteration,
+  `return`, `gpu_assert!` and `gpu_log!`, with file, line and column; `Display` text and `to_json()`, whose events carry
+  the fields of their kind, then `text`). New public items: the module `gust::trace` (`ElementTrace`, `TraceEvent`,
+  `TraceKind`, `TraceValue`, `MAX_EVENTS`, `ARRAY_SHOWN`, and hidden macro support), their re-export from
+  `gust::debug`, `ReplayError::NotTraced`, and the hidden `Captured::with_trace`. Values print in one spelling: a
+  variant of a module enum prints its name, an array its first 16 elements and then `... (N total)`; the types that
+  derive `GpuStruct` or `GpuEnum` implement `TraceValue` under the switch too (a derived type reaches no traced kernel
+  today). Limits: a trace shows the twin's values (D39), not the GPU's; `panic = "abort"` cannot keep it; a form the
+  walker does not read is one `Untraced` event; a generated kernel, a kernel with workgroup memory or a by-value
+  parameter, and a kernel whose portable body is a variant function have no traced copy and return `NotTraced`; a
+  `gpu_log!` hole shows the argument's value in the trace's spelling, not converted by the hole's letter; the
+  condition of a `gpu_assert!` and the arguments of a `gpu_log!` are evaluated twice in the traced copy. With
+  `GUST_DEBUG` unset the macro output is unchanged and no existing signature changes (the library gains the always
+  compiled `gust::trace` module, the `#[non_exhaustive]` variant and one field of `Captured`).
 - Added (m15.dbg2b, step 2b of the debugging finish, D382; provisional, D344): the frame stages of a `gpu_batch!` (a stage
   over a written kernel or a library op's dispatches, a counted stage's counted kernel included; timed frames too) now
   take a kernel built with `GUST_DEBUG=1`. A stage leases its debug buffers once, when the batch is sealed

@@ -2802,20 +2802,24 @@ the CPU twin" that D238 asks for, in text and JSON as D240 asks. It exists only 
   Without the switch it returns `ReplayError::NotTraced`.
 - **What is traced.** A `let` (every name it binds, ident and tuple patterns, with its value), an assignment or compound
   assignment to a local or a field of a local (the place's new value), a store `buffer[index] = value` (the index and the
-  value stored, each operand evaluated once, the right one first as Rust does; for a compound assignment the element's new
+  value stored, each operand evaluated once, the right one first as Rust does for scalars; for a compound assignment the element's new
   value), the value of an `if` or `while` condition, the arm that a statement `match` took (after its guard, named by the
   matched expression and the arm's pattern as written), the loop variable at the start of each `for` iteration, a `return`
   (with its value), `gpu_assert!` (the condition's value; the macro then runs as written, so a failure panics with the
-  twin's own message) and `gpu_log!` (the line it writes, with its holes filled; a replay opens no log scope, so a trace
-  is where its lines show). The blocks inside a `block`, `loop`, `if`, `else if`, `while`, `for` and `match` arm are
-  walked.
+  twin's own message) and `gpu_log!` (its format with each hole filled by the argument's value in the trace's spelling, not
+  converted by the hole's letter: a `{x}` hole shows decimal, an `{f}` hole of an integer shows the integer; a replay
+  opens no log scope, so a trace is where the lines show). The blocks inside a `block`, `loop`, `if`, `else if`, `while`,
+  `for` and `match` arm are walked. The condition of a `gpu_assert!` and the arguments of a `gpu_log!` are evaluated
+  twice in the traced copy (once for the event, once by the macro); keep them free of effects.
 - **Value spelling.** A scalar as `Debug` (`3` and `3.0` differ; a float is the shortest text that reads back the same,
   `NaN` and `inf` as Rust prints them), a math vector or a tuple as `(a, b)`, an array as `[a, b]` with at most its first
   16 elements (a longer one ends `... (N total)`; the 16 is a choice, not a measurement), a struct as `Name { field: value }`
   in declaration order (a tuple struct as `Name(a, b)`), an enum as its variant's name, anything else as `<not shown>`
   (chosen by autoref specialisation, so a type never breaks the build). The structs and enums of a `#[gpu_module]`,
-  and the types that derive `GpuStruct` or `GpuEnum`, get an impl of `gust::trace::TraceValue` under the switch, with
-  no `cfg` of their own, so a library crate's type is shown in another crate's trace. The enum of a GPU module has no
+  and the types that derive `GpuStruct` or `GpuEnum`, get an impl of `gust::trace::TraceValue` under the switch, so
+  the type prints wherever a traced kernel holds it. Today no traced kernel can hold a derived type (it reaches only
+  generated stage kernels, which have no traced copy), and the shared `lib` module case has no test; a derived type
+  prints only through a direct probe (tested). The enum of a GPU module has no
   fields, so a variant prints as its name alone. The spelling is for people.
 - **The values are the twin's** (D39). A trace shows what the CPU computed; where the CPU and the GPU differ in an
   integer or float edge case, the trace shows the CPU's, and the difference is not chased.
@@ -2836,15 +2840,16 @@ the CPU twin" that D238 asks for, in text and JSON as D240 asks. It exists only 
   holds it. Each form has a macro test.
 - **No traced copy.** A kernel that a generator writes (`par_for!`, `gpu_task!`, `gpu_batch!`, `#[gpu_fn]`) has its
   `capture` in a module the user cannot name and no traced copy; a kernel whose portable body is a variant function has
-  none either and returns `NotTraced`; a kernel with a texture, a sampler, workgroup memory or a by-value parameter has
-  none. The first two of these may change.
+  none either and returns `NotTraced`; so does a kernel with workgroup memory or a by-value parameter (its `capture`
+  exists, the traced copy is skipped); a kernel with a texture or a sampler has no `capture` at all. The first two of
+  these may change.
 - **Bounded.** A trace keeps its first 65,536 events and counts the rest in `dropped`; `Display` then ends with a line
   naming the count (a constant of the code).
 - **JSON.** `ElementTrace::to_json()` is one line: `kernel`, `element`, `dropped`, `events` and `panicked` (a string or
   `null`). Each event is an object with `file`, `line`, `column`, `kind`, the fields of its kind and the display `text`.
   The kinds and their fields: `let` (`name`, `value`), `assign` (`place`, `value`), `store` (`buffer`, `index`, `value`),
   `branch` (`keyword`, `condition`, `taken`), `iteration` (`name`, `value`), `return` (`value`, a string or `null`),
-  `assert` (`condition`, `held`), `log` (`text`), `arm` (`scrutinee`, `arm`) and `untraced` (`what`). A value is a string
+  `assert` (`condition`, `held`), `log` (`message`, the formatted line), `arm` (`scrutinee`, `arm`) and `untraced` (`what`). A value is a string
   in the spelling above, so a non-finite float needs no special case; `taken` and `held` are JSON booleans. The `Display`
   text is not a stable format; the fields are the provisional contract (D344) and may change before 1.0.
 - **Evidence.** `crates/gust-wgpu/tests/debug_trace.rs` (nine tests, `GUST_DEBUG=1`, RTX 5090, text compared with

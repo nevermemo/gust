@@ -252,8 +252,10 @@ Like `run_element`, it changes the captured read-write buffers. The trace has on
 a `let` (each name it binds, with its value), an assignment to a local or a field, a store to a buffer (the index and
 the stored value), the value of each `if` and `while` condition, the arm that a statement `match` took, the loop
 variable at the start of each `for` iteration, a `return`, a `gpu_assert!` (with whether it held) and a `gpu_log!`
-(the line it would write: a replay opens no log scope, but a trace shows the lines). Each event has its file, line and
-column.
+(its format with each hole filled by the argument's value in the trace's spelling, not converted by the hole's letter: a
+`{x}` hole shows decimal; a replay opens no log scope, but a trace shows the lines). Each event has its file, line and
+column. The traced copy evaluates the condition of a `gpu_assert!` and each argument of a `gpu_log!` twice (once for the
+event, once by the macro), so keep them free of effects.
 
 - **The values are the twin's** (D39). A value that the CPU computes differently from the GPU, inside the differences
   this chapter documents, shows the CPU's. The trace is not a record of what the GPU did.
@@ -261,12 +263,14 @@ column.
   shortest text that reads back the same), a vector or a tuple as `(a, b)`, an array as `[a, b]` (the first 16
   elements, then `... (N total)` for a longer one), a struct as `Name { field: value }` in declaration order and an
   enum as its variant's name. A value of any other type prints as `<not shown>`; it never stops the build. The structs
-  and enums of a module are shown, and so are those that derive `GpuStruct` or `GpuEnum`.
+  and enums of a module are shown. The types that derive `GpuStruct` or `GpuEnum` implement the printing too, so they
+  show wherever a traced kernel holds one; today no traced kernel can, because a derived type reaches only generated
+  stage kernels, which have no traced copy.
 - **A trace keeps what happened up to a panic.** A failed `gpu_assert!` or an index past a buffer ends the trace with a
   line `panicked: <message>` (the `panicked` field of `ElementTrace`), and `trace_element` still returns `Ok`. A store
   records its event after it has run, so the store that panics has no event: a fault on a line of its own has its last
-  event on the line before it. A build with `panic = "abort"` cannot keep the trace, because the process ends at the
-  panic.
+  event on the line before it. The default panic hook still prints its `panicked at` line to standard error. A build
+  with `panic = "abort"` cannot keep the trace, because the process ends at the panic.
 - **Some forms are `Untraced`.** The walker reads tokens, not types. A statement it does not understand gets an event
   `untraced: <what>` at its line, never a silent gap, and runs as written. The forms are: `if let`, `while let`, a
   `let` with `else`, a `let` or `for` pattern that is not a name or a tuple of names, an assignment to a place that is
@@ -275,8 +279,9 @@ column.
   `match` arm that is only an expression. Nothing inside an expression is traced either: a `let` initialiser, a
   closure, a helper's body, a `match` that gives a value. A helper call shows as the value of the `let` that holds it.
 - **Not every kernel has a traced copy.** The kernels that `par_for!`, `gpu_task!`, `gpu_batch!` and `#[gpu_fn]`
-  generate have none, and a kernel whose portable body is a variant function is `NotTraced`, like a build without the
-  switch. A kernel with a texture or a sampler has no `capture` at all.
+  generate have none, and a kernel whose portable body is a variant function, and a kernel with workgroup memory or a
+  by-value parameter, are `NotTraced`, like a build without the switch. A kernel with a texture or a sampler has no
+  `capture` at all.
 - **A trace is bounded.** It keeps its first 65,536 events and counts the rest in `dropped` (a constant of the code,
   not a measurement).
 

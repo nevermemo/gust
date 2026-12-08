@@ -334,11 +334,18 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   the kernel has a buffer at compile time, and a buffer where it has a texture; a sampler is a `SamplerArg`, not a
   `Resource`, and is rejected the same way both ways (`tests/ui/typed-call-*-for-*`). The backend checks the kind,
   the texel layout, the texture's use against the parameter's access (read-only needs `SAMPLED`, read-write needs
-  `STORAGE`) and the device instance at submit. Formats are the eleven of `gust::texture::Format`
-  (`R32/Rg32/Rgba32` x `Uint/Sint/Float`, then `R16Float` and `Rgba16Float`); `StorageTexture2D` (read-write) exists
-  for the three r32 formats only, `WriteTexture2D` (write-only) for ten of the eleven: `R16Float` has no storage use
-  in GUST (wgpu guarantees none and GUST reads only the guaranteed table), so the macro refuses `WriteTexture2D<R16Float>`
-  (GUST-E0731) and the twin refuses a `R16Float` texture created with `STORAGE`.
+  `STORAGE`) and the device instance at submit. Formats are the thirteen of `gust::texture::Format`
+  (`R32/Rg32/Rgba32` x `Uint/Sint/Float`, then `R16Float`, `Rgba16Float`, `Rg16Float` and `R16Uint`);
+  `StorageTexture2D` (read-write) exists for the three r32 formats only, `WriteTexture2D` (write-only) for ten of the
+  thirteen: `R16Float`, `Rg16Float` and `R16Uint` have no storage use in GUST (wgpu guarantees none and GUST reads only
+  the guaranteed table), so a kernel cannot write them on core WebGPU, the macro refuses `WriteTexture2D<R16Float>`,
+  `WriteTexture2D<Rg16Float>` and `WriteTexture2D<R16Uint>` (GUST-E0731), and the twin refuses such a texture created
+  with `STORAGE`. The portable choices are `R32Float`, `Rg32Float`, `Rgba16Float` and `R32Uint`.
+  *`Rg16Float` and `R16Uint` (m15.fmt16b, provisional, D344).* `Rg16Float` is two `f16` lanes seen as `Vec2` and uses
+  the `f16` rules below. `R16Uint` is the first 16-bit integer format: a kernel and the host see `u32`, the texture
+  keeps 16 bits. A value above 65535 is outside its domain (documented, not chased, D39): a host write and the twin keep
+  the low 16 bits, so 65536 reads back as 0. Both are sampled and render targets; `R16Uint` is neither filterable
+  nor blendable.
   *The 16-bit float formats (D232).* A kernel and the host see `f32` lanes (`f32`, `Vec4`); the texture stores `f16`.
   The twin stores the `f32` form and quantizes it (round to nearest, ties to even) on every write and store, so
   `read` gives what the GPU texture would hold. Exact on the GPU and the twin: every value representable in `f16`,

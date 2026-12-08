@@ -202,8 +202,9 @@ fn every_format_round_trips_bit_for_bit() {
     assert_round_trip::<Rgba32Uint>(&device);
     assert_round_trip::<Rgba32Sint>(&device);
     assert_round_trip::<Rgba32Float>(&device);
-    // The nine 32-bit markers are nine of the eleven formats; the two 16-bit float formats are in `textures16.rs`.
-    assert_eq!(Format::ALL.len(), 11);
+    // The nine 32-bit markers are nine of the thirteen formats; the 16-bit formats are in `textures16.rs` and
+    // `textures_16b.rs`.
+    assert_eq!(Format::ALL.len(), 13);
 }
 
 #[test]

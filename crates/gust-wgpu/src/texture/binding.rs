@@ -146,7 +146,7 @@ impl HeadlessDevice {
             },
             (access, Some(format)) => {
                 let mapped = mapped_format(parameter.name, format)?;
-                // A format the device does not allow as storage (`R16Float`: wgpu guarantees it no storage use, and GUST
+                // A format the device does not allow as storage (`R16Float`, `Rg16Float`, `R16Uint`: wgpu guarantees it no storage use, and GUST
                 // reads only the guaranteed table) is refused here, before the kernel is compiled, in the words of
                 // every other format mismatch.
                 if !allowed_uses(mapped, self.device.features()).contains(TextureUse::STORAGE) {

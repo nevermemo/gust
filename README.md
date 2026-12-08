@@ -780,13 +780,16 @@ A kernel can take 2-D textures (D64, D90) through four parameter types:
 | --- | --- | --- |
 | `Texture2D<T>` | sampled; `T` is `f32`, `u32`, `i32` or a 2- or 4-wide vector of them | `load`, `sample` (float `T` only), `width`, `height` |
 | `StorageTexture2D<F>` | read-write; `F` is `R32Float`, `R32Uint` or `R32Sint` | `load`, `store`, `width`, `height` |
-| `WriteTexture2D<F>` | write-only; `F` is any of the ten formats with a storage use | `store`, `width`, `height` |
+| `WriteTexture2D<F>` | write-only; `F` is any of the ten formats with a storage use (not `R16Float`, `Rg16Float` or `R16Uint`) | `store`, `width`, `height` |
 | `Sampler` | none | the first argument of `sample` |
 
-The formats are `R32`, `Rg32` and `Rgba32` in `Float`, `Uint` and `Sint`, and the 16-bit floats `R16Float` and
-`Rgba16Float` (`gust::texture::Format`). A 16-bit float texture is seen as `f32` or `Vec4` by a kernel and the host and
-stored as `f16`: sampled and a render target for both, write-only storage for `Rgba16Float` only (`R16Float` has no
-storage use in GUST, so `WriteTexture2D<R16Float>` is GUST-E0731). The twin quantizes on write; a value representable in
+The formats are `R32`, `Rg32` and `Rgba32` in `Float`, `Uint` and `Sint`, the 16-bit floats `R16Float`, `Rg16Float` and
+`Rgba16Float`, and the 16-bit integer `R16Uint` (`gust::texture::Format`). A 16-bit float texture is seen as `f32`, `Vec2`
+or `Vec4` by a kernel and the host and stored as `f16`: sampled and a render target for all three, write-only storage
+for `Rgba16Float` only. `R16Float`, `Rg16Float` and `R16Uint` have no storage use in GUST, so a kernel cannot write them
+on core WebGPU and `WriteTexture2D<R16Float>` (and the other two) is GUST-E0731; the portable choices are `R32Float`,
+`Rg32Float`, `Rgba16Float` and `R32Uint`. `R16Uint` is seen as `u32` and a value above 65535 keeps its low 16 bits. The
+twin quantizes on write; a value representable in
 `f16` is exact, other kernel stores, overflow, NaN payloads and filtered samples may differ on a GPU, a documented
 limitation, and a linear `sample` of a 16-bit texture needs `float32-filterable` in GUST, like any float texture.
 Texel addresses are `u32` and `sample` takes normalised `f32` coordinates. Three-wide texels and the other converting

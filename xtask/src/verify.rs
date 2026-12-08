@@ -1831,12 +1831,16 @@ pub(crate) struct GpuSuitePin {
 /// `tests/debug_trace.rs` (`test = false`, counted in no plain run), and `DEBUG_GPU_TESTS` names them (101 names in
 /// all); the unit tests of the new `gust::trace` module sit in the `gust` library, which this suite does not count.
 ///
+/// Slice m15.fmt16b (2026-12-08): 843 over 86 becomes 853 over 87, from the new test file `tests/textures_16b.rs` (ten
+/// GPU tests, one `test result:` line); no unit test or doc test of `gust-compute-wgpu` is added (the `gust` library's
+/// are not in this suite). Counted until the slice's Gpu suite run replaces it with the measured number.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 843,
-    result_lines: 86,
+    passed: 853,
+    result_lines: 87,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -1932,9 +1936,12 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///
 /// Slice m15.tex0 (2026-12-08): the twelve tests and the one result line of the new `tests/textures_frame.rs` (see
 /// [`GPU_SUITE_PIN`]) take it from 844 over 86 to 856 over 87, counted; the next `GpuRoute` run checks it.
+///
+/// Slice m15.fmt16b (2026-12-08): the ten tests and the one result line of the new `tests/textures_16b.rs` (see
+/// [`GPU_SUITE_PIN`]) take it from 856 over 87 to 866 over 88, counted; the next `GpuRoute` run checks it.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 856,
-    result_lines: 87,
+    passed: 866,
+    result_lines: 88,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

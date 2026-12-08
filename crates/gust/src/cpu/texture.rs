@@ -42,7 +42,7 @@ use core::marker::PhantomData;
 
 use super::{CpuBinding, CpuData, CpuDevice, Error, require_kind};
 use crate::texture::{
-    Address, Filter, Filterable, Format, Sampler, SamplerOptions, TextureFormat, TextureUse,
+    Address, Filter, Filterable, Sampler, SamplerOptions, TextureFormat, TextureUse,
 };
 use crate::{Access, BindingKind, GpuPod, LengthRule, Resource, SamplerArg, SamplerDevice, kind};
 
@@ -342,15 +342,15 @@ impl<F: TextureFormat> Resource for CpuTexture2d<F> {
 impl CpuDevice {
     /// A texture of this device, `width` by `height` texels of format `F`, every texel `F::Texel::default()` (zero),
     /// created for `uses`. [`Error::TextureSize`] when a side is zero or the texel count exceeds `u32::MAX`, and
-    /// [`Error::TextureUse`] for `R16Float` with `STORAGE`: that format has no storage use in GUST (wgpu guarantees
-    /// none), and the twin refuses it as the GPU does.
+    /// [`Error::TextureUse`] for `R16Float`, `Rg16Float` or `R16Uint` with `STORAGE`: those formats have no storage use
+    /// in GUST (wgpu guarantees none), and the twin refuses them as the GPU does.
     pub fn texture_2d<F: TextureFormat>(
         &self,
         width: u32,
         height: u32,
         uses: TextureUse,
     ) -> Result<CpuTexture2d<F>, Error> {
-        if F::FORMAT == Format::R16Float && uses.contains(TextureUse::STORAGE) {
+        if !F::FORMAT.has_storage_use() && uses.contains(TextureUse::STORAGE) {
             return Err(Error::TextureUse {
                 parameter: "texture_2d",
                 required: uses,

@@ -70,11 +70,15 @@ impl SampleClass {
     }
 }
 
-/// A texel format of the dialect: the nine 32-bit formats, whose store is unconverted (decisions D62 and D64), and the
-/// two 16-bit float formats `R16Float` and `Rgba16Float` (D232, D345). A 16-bit float format converts on store: a
-/// kernel and the host see `f32` lanes (`f32`, [`Vec4`]) and the texture keeps `f16`. A value representable in `f16`
-/// is exact; any other is rounded by the device on a kernel store (not specified by WGSL, so a documented limitation,
-/// D39), and by the host and the twin to nearest even. The 8-bit formats are not in the list.
+/// A texel format of the dialect: the nine 32-bit formats, whose store is unconverted (decisions D62 and D64), the
+/// three 16-bit float formats `R16Float`, `Rgba16Float` and `Rg16Float` (D232, D345), and the 16-bit integer format
+/// `R16Uint`. A 16-bit float format converts on store: a kernel and the host see `f32` lanes (`f32`, [`Vec2`],
+/// [`Vec4`]) and the texture keeps `f16`. A value representable in `f16` is exact; any other is rounded by the device
+/// on a kernel store (not specified by WGSL, so a documented limitation, D39), and by the host and the twin to nearest
+/// even. `R16Uint` is seen as `u32`; a value above 65535 is outside its domain, and the host write and the twin keep
+/// the low 16 bits (D39). `R16Float`, `Rg16Float` and `R16Uint` have no storage use: a kernel cannot write them on
+/// core WebGPU, and the portable choices are `R32Float`, `Rg32Float`, `Rgba16Float` and `R32Uint`. The 8-bit formats
+/// are not in the list.
 ///
 /// The names follow WebGPU's format names, so `gust-compute-wgpu` maps a variant to a `wgpu::TextureFormat` with one
 /// `match` arm each. The enum is `#[non_exhaustive]`: a later format is not a breaking change.
@@ -91,7 +95,9 @@ impl SampleClass {
 /// assert!(Format::R32Float.read_write());
 /// assert!(!Format::Rg32Float.read_write());
 /// assert!(!Format::R16Float.read_write());
-/// assert_eq!(Format::ALL.len(), 11);
+/// assert!(!Format::Rg16Float.has_storage_use());
+/// assert_eq!(Format::R16Uint.texel_bytes(), 2);
+/// assert_eq!(Format::ALL.len(), 13);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -119,6 +125,13 @@ pub enum Format {
     R16Float,
     /// Four `f16` channels, seen as `Vec4` by a kernel and the host. Sampled, a render target and write-only storage.
     Rgba16Float,
+    /// Two `f16` channels, seen as `Vec2` by a kernel and the host. Sampled and a render target; no storage use in
+    /// GUST (wgpu guarantees none), so a kernel cannot write it on core WebGPU. Provisional (D344).
+    Rg16Float,
+    /// One 16-bit unsigned channel, seen as `u32` by a kernel and the host. Values above 65535 are outside the domain:
+    /// the host write and the twin keep the low 16 bits (D39). Sampled and a render target; no storage use in GUST, so
+    /// a kernel cannot write it on core WebGPU. Not filterable and not blendable. Provisional (D344).
+    R16Uint,
 }
 
 impl Format {
@@ -135,6 +148,8 @@ impl Format {
         Self::Rgba32Float,
         Self::R16Float,
         Self::Rgba16Float,
+        Self::Rg16Float,
+        Self::R16Uint,
     ];
 
     /// WebGPU's name of the format, which is also its WGSL storage-texture format name: `r32uint`, `rg32float`, ...
@@ -151,6 +166,8 @@ impl Format {
             Self::Rgba32Float => "rgba32float",
             Self::R16Float => "r16float",
             Self::Rgba16Float => "rgba16float",
+            Self::Rg16Float => "rg16float",
+            Self::R16Uint => "r16uint",
         }
     }
 
@@ -176,14 +193,16 @@ impl Format {
             Self::Rgba32Float => "rgba32f",
             Self::R16Float => "r16f",
             Self::Rgba16Float => "rgba16f",
+            Self::Rg16Float => "rg16f",
+            Self::R16Uint => "r16ui",
         }
     }
 
     /// The number of channels: 1, 2 or 4.
     pub const fn channels(self) -> u32 {
         match self {
-            Self::R32Uint | Self::R32Sint | Self::R32Float | Self::R16Float => 1,
-            Self::Rg32Uint | Self::Rg32Sint | Self::Rg32Float => 2,
+            Self::R32Uint | Self::R32Sint | Self::R32Float | Self::R16Float | Self::R16Uint => 1,
+            Self::Rg32Uint | Self::Rg32Sint | Self::Rg32Float | Self::Rg16Float => 2,
             Self::Rgba32Uint | Self::Rgba32Sint | Self::Rgba32Float | Self::Rgba16Float => 4,
         }
     }
@@ -191,7 +210,9 @@ impl Format {
     /// The size of one stored texel in bytes: four per channel, two per channel of a 16-bit format.
     pub const fn texel_bytes(self) -> u32 {
         match self {
-            Self::R16Float | Self::Rgba16Float => self.channels() * 2,
+            Self::R16Float | Self::Rgba16Float | Self::Rg16Float | Self::R16Uint => {
+                self.channels() * 2
+            }
             _ => self.channels() * 4,
         }
     }
@@ -199,22 +220,38 @@ impl Format {
     /// The class of value a read of the format yields.
     pub const fn sample_class(self) -> SampleClass {
         match self {
-            Self::R32Uint | Self::Rg32Uint | Self::Rgba32Uint => SampleClass::Uint,
+            Self::R32Uint | Self::Rg32Uint | Self::Rgba32Uint | Self::R16Uint => SampleClass::Uint,
             Self::R32Sint | Self::Rg32Sint | Self::Rgba32Sint => SampleClass::Sint,
             Self::R32Float
             | Self::Rg32Float
             | Self::Rgba32Float
             | Self::R16Float
-            | Self::Rgba16Float => SampleClass::Float,
+            | Self::Rgba16Float
+            | Self::Rg16Float => SampleClass::Float,
         }
     }
 
     /// Whether a storage texture of the format may be read and written (`read_write`): WebGPU's baseline allows it
-    /// for the `r32` formats only (decision D120 keeps the wider forms write-only). Every format but `R16Float` may be
-    /// written in the dialect; `R16Float` has no storage use in GUST, because wgpu guarantees none and GUST reads only
-    /// the guaranteed table.
+    /// for the `r32` formats only (decision D120 keeps the wider forms write-only). Every format but `R16Float`,
+    /// `Rg16Float` and `R16Uint` may be written in the dialect; those three have no storage use in GUST, because wgpu
+    /// guarantees none and GUST reads only the guaranteed table ([`has_storage_use`](Self::has_storage_use)).
     pub const fn read_write(self) -> bool {
         matches!(self, Self::R32Uint | Self::R32Sint | Self::R32Float)
+    }
+
+    /// Whether a kernel may bind a texture of the format as storage at all (`WriteTexture2D<F>`, and
+    /// `StorageTexture2D<F>` for the `r32` formats). False for `R16Float`, `Rg16Float` and `R16Uint`: wgpu's
+    /// guaranteed table gives them sampled and render-target uses only, so a kernel cannot write them on core WebGPU.
+    /// The portable choices are `R32Float`, `Rg32Float`, `Rgba16Float` and `R32Uint`.
+    ///
+    /// ```
+    /// use gust::texture::Format;
+    ///
+    /// assert!(Format::Rgba16Float.has_storage_use());
+    /// assert!(!Format::R16Uint.has_storage_use());
+    /// ```
+    pub const fn has_storage_use(self) -> bool {
+        !matches!(self, Self::R16Float | Self::Rg16Float | Self::R16Uint)
     }
 }
 
@@ -225,7 +262,8 @@ impl fmt::Display for Format {
 }
 
 /// The marker type of one [`Format`]: it ties the format to the Rust type of one texel. Sealed: the eleven markers of
-/// this module ([`R32Uint`] to [`Rgba32Float`], [`R16Float`] and [`Rgba16Float`]) are the only implementors.
+/// this module ([`R32Uint`] to [`Rgba32Float`], [`R16Float`], [`Rgba16Float`], [`Rg16Float`] and [`R16Uint`]) are the
+/// only implementors.
 ///
 /// ```
 /// use gust::texture::{Format, R32Float, TextureFormat};
@@ -382,6 +420,11 @@ fn decode_f16_lanes(bytes: &[u8]) -> impl Iterator<Item = f32> + '_ {
         .map(|pair| f32_from_f16_bits(u16::from_le_bytes(*pair)))
 }
 
+/// A `u32` texel of a 16-bit unsigned format: the low 16 bits, which is what the texture keeps.
+const fn mask_u16(texel: u32) -> u32 {
+    texel & 0xffff
+}
+
 fn quantize_f16(value: f32) -> f32 {
     f32_from_f16_bits(f16_bits_from_f32(value))
 }
@@ -492,6 +535,61 @@ texture_formats! {
                 .0
                 .iter()
                 .map(|lane| Vec4::new(lane[0], lane[1], lane[2], lane[3]))
+                .collect()
+        }
+    };
+    /// Marker: [`Format::Rg16Float`], texel [`Vec2`] (the stored texel is its `f16` form).
+    Rg16Float => Vec2, 2 {
+        fn quantize(texel: Vec2) -> Vec2 {
+            Vec2::new(quantize_f16(texel.x), quantize_f16(texel.y))
+        }
+
+        fn encode(texels: &[Vec2]) -> Cow<'_, [u8]> {
+            Cow::Owned(encode_f16_lanes(texels.iter().flat_map(|t| [t.x, t.y])))
+        }
+
+        fn decode(bytes: &[u8]) -> Vec<Vec2> {
+            let lanes: Vec<f32> = decode_f16_lanes(bytes).collect();
+            assert!(
+                lanes.len().is_multiple_of(2),
+                "{} bytes are not a whole number of 4-byte texels",
+                bytes.len()
+            );
+            lanes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|lane| Vec2::new(lane[0], lane[1]))
+                .collect()
+        }
+    };
+    /// Marker: [`Format::R16Uint`], texel `u32` (the stored texel is its low 16 bits; a larger value is outside the
+    /// domain).
+    R16Uint => u32, 2 {
+        fn quantize(texel: u32) -> u32 {
+            mask_u16(texel)
+        }
+
+        fn encode(texels: &[u32]) -> Cow<'_, [u8]> {
+            Cow::Owned(
+                texels
+                    .iter()
+                    .flat_map(|&texel| (mask_u16(texel) as u16).to_le_bytes())
+                    .collect(),
+            )
+        }
+
+        fn decode(bytes: &[u8]) -> Vec<u32> {
+            assert!(
+                bytes.len().is_multiple_of(2),
+                "{} bytes are not a whole number of 2-byte texels",
+                bytes.len()
+            );
+            bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u32::from(u16::from_le_bytes(*pair)))
                 .collect()
         }
     };
@@ -1042,6 +1140,22 @@ mod tests {
                 SampleClass::Float,
                 false,
             ),
+            (
+                Format::Rg16Float,
+                "rg16float",
+                "rg16f",
+                2,
+                SampleClass::Float,
+                false,
+            ),
+            (
+                Format::R16Uint,
+                "r16uint",
+                "r16ui",
+                1,
+                SampleClass::Uint,
+                false,
+            ),
         ];
         assert_eq!(table.len(), Format::ALL.len());
         for (index, (format, name, slang, channels, class, read_write)) in
@@ -1080,11 +1194,15 @@ mod tests {
     }
 
     #[test]
-    fn the_eleven_markers_agree_with_the_format_list() {
+    fn the_thirteen_markers_agree_with_the_format_list() {
         assert_eq!(Format::R16Float.texel_bytes(), 2);
         assert_eq!(Format::Rgba16Float.texel_bytes(), 8);
+        assert_eq!(Format::Rg16Float.texel_bytes(), 4);
+        assert_eq!(Format::R16Uint.texel_bytes(), 2);
         marker::<R16Float>(Format::R16Float);
         marker::<Rgba16Float>(Format::Rgba16Float);
+        marker::<Rg16Float>(Format::Rg16Float);
+        marker::<R16Uint>(Format::R16Uint);
         marker::<R32Uint>(Format::R32Uint);
         marker::<R32Sint>(Format::R32Sint);
         marker::<R32Float>(Format::R32Float);
@@ -1389,6 +1507,58 @@ mod tests {
         let encoded = R32Float::encode(&words);
         assert!(matches!(encoded, Cow::Borrowed(_)));
         assert_eq!(R32Float::decode(&encoded), words);
+    }
+
+    #[test]
+    fn rg16_float_and_r16_uint_quantize_encode_and_decode() {
+        let pair = Rg16Float::quantize(Vec2::new(0.1, -65504.0));
+        assert_eq!((pair.x, pair.y), (0.099_975_586, -65504.0));
+        let source = [Vec2::new(1.0, -2.0), Vec2::new(0.5, 0.0)];
+        let bytes = Rg16Float::encode(&source);
+        assert_eq!(
+            bytes.as_ref(),
+            [0x00, 0x3c, 0x00, 0xc0, 0x00, 0x38, 0x00, 0x00]
+        );
+        let back = Rg16Float::decode(&bytes);
+        assert_eq!(
+            (back[0].x, back[0].y, back[1].x, back[1].y),
+            (1.0, -2.0, 0.5, 0.0)
+        );
+        // A 16-bit unsigned texel keeps its low 16 bits: 65535 is the largest in the domain, 65536 wraps to 0.
+        assert_eq!(R16Uint::quantize(65535), 65535);
+        assert_eq!(R16Uint::quantize(65536), 0);
+        assert_eq!(R16Uint::quantize(0x0001_0100 | 7), 0x0107);
+        let encoded = R16Uint::encode(&[0, 1, 255, 256, 65534, 65535, 65537]);
+        assert_eq!(
+            encoded.as_ref(),
+            [0, 0, 1, 0, 255, 0, 0, 1, 254, 255, 255, 255, 1, 0]
+        );
+        assert_eq!(R16Uint::decode(&encoded), [0, 1, 255, 256, 65534, 65535, 1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "whole number")]
+    fn a_partial_texel_is_refused_by_the_two_channel_sixteen_bit_decode() {
+        let _ = Rg16Float::decode(&[0; 2]);
+    }
+
+    #[test]
+    #[should_panic(expected = "whole number")]
+    fn a_trailing_odd_byte_is_refused_by_the_sixteen_bit_unsigned_decode() {
+        let _ = R16Uint::decode(&[0, 1, 2]);
+    }
+
+    #[test]
+    fn only_the_three_formats_without_storage_say_so() {
+        let without: Vec<Format> = Format::ALL
+            .iter()
+            .copied()
+            .filter(|format| !format.has_storage_use())
+            .collect();
+        assert_eq!(
+            without,
+            [Format::R16Float, Format::Rg16Float, Format::R16Uint]
+        );
     }
 
     #[test]

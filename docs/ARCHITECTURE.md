@@ -559,8 +559,8 @@ rule; when another stage of the block could not be read, the line says the place
 with neither kind of target has no such line.
 
 Textures (slices mx.t1 to mx.t3, D64, D90, D92). `gust::texture` names no wgpu type (D02). It holds the formats
-(`Format`, eleven variants, tied to the Rust type of one texel by the sealed marker types `R32Uint` to `Rgba32Float`
-and `R16Float`, `Rgba16Float`),
+(`Format`, thirteen variants, tied to the Rust type of one texel by the sealed marker types `R32Uint` to `Rgba32Float`
+and `R16Float`, `Rgba16Float`, `Rg16Float`, `R16Uint`),
 `TextureUse`, `SamplerOptions` (`Filter`, `Address`) and the kernel-side shadow types `Texture2D<T>`,
 `StorageTexture2D<F>`, `WriteTexture2D<F>` and `Sampler`. `ParameterKind` has two more variants, `Texture` and
 `Sampler`, and both take a binding slot in the order of the parameters, like a buffer. A texture is a `Resource` of

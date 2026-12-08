@@ -517,7 +517,7 @@ impl CpuDevice {
     /// [`Resource`] with no new binding type, and the aliasing rule applies to it as to any texture: two parameters
     /// naming the same cell with a write between them are [`Error::Aliased`], two different levels or layers are not.
     ///
-    /// The mip levels must be `1` to [`full_mip_levels`](crate::texture::full_mip_levels) of the size and the layers
+    /// The mip levels must be `1` to [`full_mip_levels`] of the size and the layers
     /// `1` to 256 (WebGPU's default limit; the GPU uses the device's own). **A count outside that range is
     /// [`Error::TextureSize`]** (the twin has no variant of its own for it yet; the error names the request's width and
     /// height), as are the size errors of [`texture_2d`](Self::texture_2d), which this call also returns.

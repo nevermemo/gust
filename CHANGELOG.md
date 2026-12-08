@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Added (m15.texshare, M15 item 2 slice T1; provisional, D344): adopting a texture the caller created.
+- Added (m15.texshare, M15 item 2 slice T1, D389; provisional, D344): adopting a texture the caller created.
   `HeadlessDevice::adopt_texture_2d::<F>(wgpu::Texture) -> Result<GpuTexture2d<F>, Error>` wraps a
   renderer's target (or a surface texture whose format GUST has; `Bgra8Unorm` and the 8-bit formats are refused as
   `format`) so a kernel can sample, load or store it in the same encoder as the caller's passes. It refuses,

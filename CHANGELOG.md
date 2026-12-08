@@ -7,6 +7,16 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.dbg1d, step 1d of the debugging finish, first half; provisional, D344; owner D240): a `gpu_assert!` or a
+  `gpu_log!` may stand as a statement in the body of a `par_for!`. With `GUST_DEBUG=1` it records a site like one in a
+  written kernel; with the switch unset the kernel is the one it was. `debug = "off";` removes only the automatic
+  checks, so a kernel with an assert or a log stays a debug kernel, and `GUST-E0763` then tells you to remove the
+  assert or log. A closure written inside the body still gets `GUST-E0761` or `GUST-E0776`. The closure of a
+  `gpu_task!` and a stage of a `gpu_batch!` still refuse both macros in this half. Under `GUST_DEBUG=1` a `par_for!` with
+  an assert or a log keeps the limits of a debug kernel even with `debug = "off";`: eight or more storage buffers is
+  `GUST-E0762`, a release-profile build and a strict-profile or precompiled build fail to compile, and export mode is
+  `GUST-E0763`. Changed texts: `GUST-E0763` for any kernel with a `gpu_assert!` or `gpu_log!` (written kernels
+  included) now says to remove it instead of offering `debug = "off"`.
 - Added (m15.texshare, M15 item 2 slice T1, D389; provisional, D344): adopting a texture the caller created.
   `HeadlessDevice::adopt_texture_2d::<F>(wgpu::Texture) -> Result<GpuTexture2d<F>, Error>` wraps a
   renderer's target (or a surface texture whose format GUST has; `Bgra8Unorm` and the 8-bit formats are refused as

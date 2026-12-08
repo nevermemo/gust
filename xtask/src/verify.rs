@@ -1836,6 +1836,9 @@ pub(crate) struct GpuSuitePin {
 /// `tests/debug_generated.rs` (`test = false`, in no plain run) and one test file to `gust-algo`
 /// (`tests/debug_frame.rs`), which runs in the call of `gust-algo` (no pin) and, with the switch on, in the same call
 /// as `DEBUG_GPU_TESTS` (107 names in all with m15.t1's nine, `DEBUG_GPU_ARGS` names `-p gust-algo --test debug_frame` too).
+/// Step 1d of m15.dbgfin (slice m15.dbg1d, 2026-12-08): the slice moves no pin. It adds tests to `tests/debug_generated.rs`
+/// (`test = false`, in no plain run), which `DEBUG_GPU_TESTS` names (the `par_for!` half: five with the twin test, 112
+/// names in all).
 ///
 /// Slice m15.texpool (2026-12-08): 843 over 86 becomes 864 over 87 (fix round 1 added two tests to the first count of
 /// 862): the fifteen GPU tests and the one `test result:`

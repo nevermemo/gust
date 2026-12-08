@@ -108,7 +108,8 @@ reports before they hand back the values; they then wait on the device the task 
 stage says `debug = "off";` in front of its extent to opt out (`gpu_task!(debug = "off"; n, |i| -> T { .. })` inside
 the block), and its reports are read when its frame's submission is waited for (see the frame stages below). Under the
 switch a debug `par_for!`, `gpu_task!`, `gpu_batch!` stage or `#[gpu_fn]` kernel has these loud downsides, each with a
-text that names the way out: a release-profile build fails to compile (it needs debug assertions); a `par_for!`,
+text that names the way out (or, for a loop with a `gpu_assert!` or `gpu_log!` in its body, removing it, which
+`debug = "off";` does not do): a release-profile build fails to compile (it needs debug assertions); a `par_for!`,
 `gpu_task!` or batch stage with eight or more storage buffers is GUST-E0762 (two stages that the grouping would join and
 that need a ninth binding together are simply not joined, and neither are two stages whose debug settings differ); export mode is
 GUST-E0763; a wasm32 build refuses the kernel at run time (`Error::DebugUnsupported`); and a precompiled or

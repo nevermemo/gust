@@ -632,7 +632,7 @@ pub(crate) const DIFFTEST_UNIT_STEPS: [Step; 3] = [DIFFTEST_CLIPPY, DIFFTEST_TES
 /// The Gpu tier's differential batch: all eight seeds on the first adapter, and the `short_circuit` GPU test.
 const DIFFTEST_GPU: Step = Step::CheckDifftest(&[]);
 /// The `cargo test` call of [`Step::DebugGpu`]: the `gpu_assert!` tests (`debug_assert`, `DEBUG_GPU_TESTS`), the
-/// `gpu_log!` tests (`debug_log`, `DEBUG_LOG_TESTS`), the generated-kernel tests (`debug_generated`, seventeen of
+/// `gpu_log!` tests (`debug_log`, `DEBUG_LOG_TESTS`), the generated-kernel tests (`debug_generated`, twenty-two of
 /// `DEBUG_GPU_TESTS`, the ones before the capture and graph names), the capture tests (`debug_capture`, eleven of it)
 /// and the staged-graph tests (`debug_graph`, five of it) and the step-through trace tests (`debug_trace`, nine
 /// of it) of `gust-compute-wgpu`, and the frame test of `gust-algo` (`debug_frame`, the last name; the one test
@@ -663,12 +663,12 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 23] = [
     "--test-threads=1",
     "--show-output",
 ];
-/// The tests of `tests/debug_assert.rs` (eleven of them for the frame stages of a batch, m15.dbg2b), then the seventeen
-/// of `tests/debug_generated.rs` (m15.dbg1a, m15.dbg1b, m15.dbg1c), then the eleven of `tests/debug_capture.rs`
+/// The tests of `tests/debug_assert.rs` (eleven of them for the frame stages of a batch, m15.dbg2b), then the
+/// twenty-two of `tests/debug_generated.rs` (m15.dbg1a, m15.dbg1b, m15.dbg1c, m15.dbg1d), then the eleven of `tests/debug_capture.rs`
 /// (m15.capdbg), then the five of `tests/debug_graph.rs` (m15.dbg2c), then the nine of `tests/debug_trace.rs`
 /// (m15.t1), then the one of gust-algo's `tests/debug_frame.rs` (m15.dbg1c), each of which must pass under
 /// `GUST_DEBUG=1`.
-pub(crate) const DEBUG_GPU_TESTS: [&str; 107] = [
+pub(crate) const DEBUG_GPU_TESTS: [&str; 112] = [
     "a_failing_assert_reports_its_site_and_element",
     "a_passing_assert_reports_nothing",
     "the_cpu_twin_panics_on_a_failing_element_like_assert",
@@ -740,6 +740,12 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 107] = [
     "a_par_for_with_debug_off_has_no_debug_buffer_and_no_report",
     "a_par_for_on_the_default_device_reports_on_the_default_device",
     "a_par_for_reports_on_the_device_it_ran_on_and_not_on_the_default_one",
+    // m15.dbg1d: `gpu_assert!` and `gpu_log!` in a `par_for!` body.
+    "a_par_for_gpu_assert_reports_r0003_at_the_planted_elements_with_its_own_line",
+    "a_par_for_gpu_assert_on_the_default_device_reports_on_the_default_device",
+    "a_par_for_gpu_log_records_the_lines_in_element_order",
+    "an_opted_out_par_for_still_reports_its_assert_and_nothing_automatic",
+    "the_cpu_twin_of_a_par_for_with_an_assert_panics_and_with_a_log_records_the_lines",
     "a_gpu_fn_divisor_that_is_zero_reports_r0002_at_the_functions_line_through_every_call",
     "a_gpu_fn_with_debug_off_has_no_debug_buffer_and_no_report",
     "a_gpu_fn_in_a_module_takes_debug_off_too",

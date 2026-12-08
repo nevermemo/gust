@@ -1818,12 +1818,16 @@ pub(crate) struct GpuSuitePin {
 /// `tests/debug_assert.rs` (debug kernels in the frame stages of a batch), which is `test = false` and counts in no
 /// plain run; `DEBUG_GPU_TESTS` names them (92 names in all after the merge).
 ///
+/// Slice m15.tex0 (2026-12-08): 831 over 85 becomes 843 over 86, counted from the new test file
+/// `tests/textures_frame.rs` (twelve GPU tests, one `test result:` line); no doc test is added. The lane's own run of
+/// that file on the RTX 5090 printed twelve passed; the Gpu suite measures the sum.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 831,
-    result_lines: 85,
+    passed: 843,
+    result_lines: 86,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -1916,9 +1920,12 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///
 /// Step 2b of m15.dbgfin (slice m15.dbg2b): the four unit tests of the library's `debug::tests` (see
 /// [`GPU_SUITE_PIN`]) take it from 840 to 844 over 86, counted.
+///
+/// Slice m15.tex0 (2026-12-08): the twelve tests and the one result line of the new `tests/textures_frame.rs` (see
+/// [`GPU_SUITE_PIN`]) take it from 844 over 86 to 856 over 87, counted; the next `GpuRoute` run checks it.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 844,
-    result_lines: 86,
+    passed: 856,
+    result_lines: 87,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

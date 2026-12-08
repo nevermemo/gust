@@ -47,8 +47,12 @@ mod binding;
 mod calls;
 mod owned;
 mod pooled;
+mod sub;
 
-pub use owned::{OwnedTexture2d, TextureOptions};
+pub use gust::texture::TextureOptions;
+pub use owned::OwnedTexture2d;
+pub use sub::GpuSubTexture2d;
+pub(crate) use sub::SubViews;
 
 pub(crate) use binding::{
     TextureCounts, check_texture_dimensions, sampler_parameter_is_valid,
@@ -136,6 +140,12 @@ fn wgpu_usages(uses: TextureUse) -> wgpu::TextureUsages {
 /// takes it where a kernel declares a texture parameter, and the use it was created with ([`TextureUse`]) must fit that
 /// parameter (a sampled one needs `SAMPLED`, a storage one `STORAGE`), checked at submit ([`Error::TextureUse`]).
 ///
+/// A texture made with more than one mip level or array layer
+/// ([`create_texture_2d_with`](HeadlessDevice::create_texture_2d_with), provisional) is used one sub-resource at a time:
+/// [`level`](Self::level), [`layer`](Self::layer) and [`sub`](Self::sub) return a [`GpuSubTexture2d`] to bind, write
+/// ([`HeadlessDevice::write_subtexture`]) and read ([`HeadlessDevice::read_subtexture`]). The whole chain or array is
+/// refused with [`Error::TextureSubresource`] where a texture is bound, written or read.
+///
 /// The texel type comes from the format marker (`f32` for `R32Float`), and a texture starts as zeros:
 ///
 /// ```
@@ -160,8 +170,13 @@ pub struct GpuTexture2d<F: TextureFormat> {
     view: wgpu::TextureView,
     width: u32,
     height: u32,
+    mip_levels: u32,
+    layers: u32,
     uses: TextureUse,
     device_id: u64,
+    /// The one-level one-layer views of a texture with more than one level or layer, made on first use (`None` for a
+    /// plain texture, whose level 0 layer 0 is `view`). Shared with the pool, which keeps it with an idle allocation.
+    subs: Option<Arc<SubViews>>,
     /// The right to put the allocation back in the device's texture pool: `Some` for a texture an
     /// [`OwnedTexture2d`] took from the pool, `None` for one made by `create_texture_2d`. It is shared, so that a
     /// prepared batch that binds the texture can hold it too (`PreparedBatch`): the allocation goes back when the
@@ -181,6 +196,16 @@ impl<F: TextureFormat> GpuTexture2d<F> {
         self.height
     }
 
+    /// The number of mip levels (1 unless created with [`TextureOptions::with_mip_levels`]).
+    pub const fn mip_levels(&self) -> u32 {
+        self.mip_levels
+    }
+
+    /// The number of array layers (1 unless created with [`TextureOptions::with_layers`]).
+    pub const fn layers(&self) -> u32 {
+        self.layers
+    }
+
     /// The uses the texture was created with.
     pub const fn uses(&self) -> TextureUse {
         self.uses
@@ -196,13 +221,55 @@ impl<F: TextureFormat> GpuTexture2d<F> {
         self.device_id
     }
 
+    /// One mip level of one array layer, borrowed: the resource a kernel binds. [`Error::TextureSubresource`] when
+    /// `level` is not below [`mip_levels`](Self::mip_levels) or `layer` not below [`layers`](Self::layers). The first
+    /// call for a (level, layer) of a texture with more than one makes its view (a wgpu object, no GPU work and no
+    /// submission); later calls, on this texture and on a recycled one, return the same view. Provisional (D344).
+    pub fn sub(&self, level: u32, layer: u32) -> Result<GpuSubTexture2d<'_, F>, Error> {
+        self.sub_of("sub", level, layer)
+    }
+
+    /// `sub(level, 0)`: mip level `level` of layer 0.
+    pub fn level(&self, level: u32) -> Result<GpuSubTexture2d<'_, F>, Error> {
+        self.sub_of("level", level, 0)
+    }
+
+    /// `sub(0, layer)`: array layer `layer` at mip level 0.
+    pub fn layer(&self, layer: u32) -> Result<GpuSubTexture2d<'_, F>, Error> {
+        self.sub_of("layer", 0, layer)
+    }
+
+    fn sub_of(
+        &self,
+        operation: &str,
+        level: u32,
+        layer: u32,
+    ) -> Result<GpuSubTexture2d<'_, F>, Error> {
+        if level >= self.mip_levels || layer >= self.layers {
+            return Err(Error::TextureSubresource {
+                operation: operation.to_owned(),
+                reason: format!(
+                    "level {level} of layer {layer} does not exist: the texture has {} mip levels and {} layers",
+                    self.mip_levels, self.layers
+                ),
+            });
+        }
+        let view = match &self.subs {
+            Some(subs) => subs.view(&self.raw, level, layer),
+            None => &self.view,
+        };
+        Ok(GpuSubTexture2d::new(self, level, layer, view))
+    }
+
     /// Expose the underlying texture for advanced wgpu code.
     pub fn as_wgpu_texture(&self) -> &wgpu::Texture {
         &self.raw
     }
 
-    /// The texture's default view: the whole texture, one level, one layer, its own format. It is the view GUST binds
-    /// for its kernels, and it is yours to bind in a raw `wgpu` pass of your own, in the same encoder as a GUST
+    /// The texture's default view: the whole texture (every mip level, `D2Array` when it has more than one layer), its
+    /// own format. For a texture with one level and one layer it is the view GUST binds for its kernels; a texture with
+    /// more of either binds one [`sub`](Self::sub)-resource at a time, and this whole-chain view is for a pass of your
+    /// own (a renderer sampling every level). It is yours to bind in a raw `wgpu` pass of your own, in the same encoder as a GUST
     /// batch, so one texture can serve a kernel and a renderer in one frame with no copy. Provisional (D344).
     ///
     /// What the texture must have been created with ([`uses`](Self::uses)) depends on the use:
@@ -329,6 +396,10 @@ pub(crate) struct TextureBinding<'a> {
     pub(crate) format: Format,
     pub(crate) width: u32,
     pub(crate) height: u32,
+    /// The mip levels and array layers of the texture this binding names, which a submit refuses above one (a
+    /// sub-resource binding carries 1 and 1).
+    pub(crate) levels: u32,
+    pub(crate) layers: u32,
     pub(crate) uses: TextureUse,
     /// The lease of a pooled texture, which a prepared batch holds for as long as it can run (`None` for a texture
     /// the pool does not own).
@@ -338,8 +409,28 @@ pub(crate) struct TextureBinding<'a> {
 impl<'a> BufferBinding<'a> {
     /// A binding of `texture`: `ReadOnly` for a sampled parameter, `ReadWrite` for a storage one.
     fn new_texture<F: TextureFormat>(texture: &'a GpuTexture2d<F>, access: Access) -> Self {
+        Self::new_texture_of(
+            texture,
+            &texture.view,
+            (0, 0),
+            (texture.width, texture.height),
+            (texture.mip_levels, texture.layers),
+            access,
+        )
+    }
+
+    /// A binding of `view` of `texture`: the (level, layer) identity, the size of that level and the counts the texture
+    /// is bound with (`(1, 1)` for a sub-resource, the texture's own for a whole texture).
+    pub(super) fn new_texture_of<F: TextureFormat>(
+        texture: &'a GpuTexture2d<F>,
+        view: &'a wgpu::TextureView,
+        (level, layer): (u32, u32),
+        (width, height): (u32, u32),
+        (levels, layers): (u32, u32),
+        access: Access,
+    ) -> Self {
         Self {
-            raw: Raw::Texture(&texture.raw),
+            raw: Raw::Texture(&texture.raw, level, layer),
             len: 1,
             layout: <F::Texel as GpuPod>::LAYOUT,
             buffer_access: if access == Access::ReadOnly {
@@ -354,10 +445,12 @@ impl<'a> BufferBinding<'a> {
             kind: BindingKind::Texture,
             bytes: 0,
             texture: Some(TextureBinding {
-                view: &texture.view,
+                view,
                 format: F::FORMAT,
-                width: texture.width,
-                height: texture.height,
+                width,
+                height,
+                levels,
+                layers,
                 uses: texture.uses,
                 lease: texture.lease.as_ref(),
             }),

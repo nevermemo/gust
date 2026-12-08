@@ -44,8 +44,8 @@ unspecified (D39). Write the texture, or clear it in a pass, before a stage read
 `OwnedTexture2d<F>` (provisional) is the texture counterpart of `GpuVec`: it owns a `DeviceHandle`, so `read` and `write`
 need no device argument, and its allocation comes from the device's `TexturePool` and goes back to it when the handle
 drops. It is a `Resource` like `GpuTexture2d`, so a typed call takes `&owned`; `as_texture` is the inner `GpuTexture2d` and
-`as_wgpu_view` is the view for a raw pass. `TextureOptions` carries the uses today (a `TextureUse` converts into it) and
-will carry mip levels and layers later.
+`as_wgpu_view` is the view for a raw pass. `TextureOptions` (in `gust::texture`; `gust_wgpu::TextureOptions` is the same
+type) carries the uses (a `TextureUse` converts into it), the mip levels and the array layers.
 
 ```rust
 use gust::TextureUse;
@@ -105,6 +105,86 @@ the keys of every texture that was taken at it.
 
 The evidence is from the RTX 5090 (builder-reported); the Radeon 890M and the browser halves are owed. Spike P1
 measured the pool's host-time gain on the RTX 5090 only.
+
+### Mip levels and array layers: one sub-resource at a time
+
+A texture made with `TextureOptions::with_mip_levels(n)` or `with_layers(n)` (provisional) holds many images of one
+format. GUST binds, writes and reads **one of them at a time**: `texture.level(k)`, `texture.layer(i)` and
+`texture.sub(level, layer)` return a `GpuSubTexture2d`, a borrowed value that is a texture resource wherever a kernel
+declares a `Texture2D`, `StorageTexture2D` or `WriteTexture2D` parameter. Its size is the level's own
+(`max(1, width >> level)` by `max(1, height >> level)`), so `width()` and `height()` in the kernel are that level's, and
+`load`, `store` and `sample` address that level only (`sample` reads level 0 of what it is given, which is the level).
+The kernel dialect did not change.
+
+```rust,no_run
+use gust::texture::{R32Float, TextureOptions, TextureUse};
+use gust_wgpu::{DeviceHandle, HeadlessDevice, OwnedTexture2d};
+
+# fn main() -> Result<(), gust_wgpu::Error> {
+let device = DeviceHandle::new(HeadlessDevice::new()?);
+let uses = TextureUse::SAMPLED | TextureUse::STORAGE;
+let options = TextureOptions::new().with_uses(uses).with_mip_levels(3);
+let chain = OwnedTexture2d::<R32Float>::zeroed_on(&device, 16, 16, options)?;
+let level = chain.level(2)?; // 4 by 4
+device.write_subtexture(&level, &[1.0; 16])?;
+assert_eq!(device.read_subtexture(&level)?, [1.0; 16]);
+# Ok(())
+# }
+```
+
+*A whole chain or array does not bind.* A texture with more than one level or layer bound as a whole, and
+`write_texture`, `read_texture`, `read_texture_async` and `from_texels_on` on it, are `Error::TextureSubresource`: its
+default wgpu view is another dimension (`D2Array` for layers) than the layout asks for, and "level 0 of layer 0" would
+be a silent choice. A `level` or `layer` out of range is the same error. A texture with one level and one layer has one
+sub-resource, `sub(0, 0)`, which is the texture itself (the same view, the same identity). Creation with zero levels,
+more levels than `full_mip_levels(width, height)`, zero layers or more layers than the device allows is refused before
+the pool is touched.
+
+*Aliasing: the identity is (texture, level, layer).* Two bindings of one call alias when they name the same texture,
+level and layer and one of them writes:
+
+| Binding pair in one call | Result |
+| --- | --- |
+| the same sub-resource twice, one or both storage | `Error::AliasedBinding`, naming both parameters |
+| the same sub-resource sampled twice | accepted |
+| level `k` sampled, level `k + 1` of the same layer storage | accepted |
+| layer 0 sampled, layer 1 storage, same level | accepted |
+| a plain texture and its own `level(0)` or `sub(0, 0)`, one a write | `Error::AliasedBinding` |
+| a sub-resource of another texture, any access | accepted |
+
+Several dispatches of one `grid` batch that read the level a dispatch before wrote record **one compute pass**, and
+wgpu orders them inside it, so a downsample chain is one batch of dependent dispatches. In a kernel that binds a level
+read-write, let each invocation touch only its own texels; the order of invocations is not defined.
+
+*The pool and the lease.* The pool key has a field for the levels and one for the layers and matches exactly, a
+recycled chain is the same allocation, and the one-level views of its sub-resources are kept with it, so `level(k)`
+gives the same view object every time (a prepared batch reuses its bind group only when consecutive launches name the
+same views). Pool bytes count every level and layer. A prepared batch or an encoded job that binds a level holds the
+chain's lease, like a whole texture.
+
+*Your own raw pass over a level or a layer (wgpu's rules, not GUST's).* `GpuSubTexture2d::as_wgpu_view` is a one-level,
+one-layer `D2` view of exactly that sub-resource: it is attachment-legal (a render pass may draw into it), and it is
+what a storage or sampled binding of your own wants. The default view of the whole chain (`as_wgpu_view` of the
+texture) has every level and, for layers, is `D2Array`. GUST checks nothing about a pass of yours. wgpu's usage rules
+hold in it: one pass cannot sample the whole chain and render into one of its levels (the same subresource in two
+usages), and a texture must have the use the pass makes of it (`TextureUse::TARGET` for an attachment). Keep the texture
+alive until you submit your encoder. A raw pass that samples the whole chain after GUST's compute passes in the same
+encoder is fine; that is the usual way to use a chain the kernels filled.
+
+*`R32Float` filtering.* Without the device feature `float32-filterable`, an `R32Float` chain cannot be sampled by a
+filtering sampler, and a sampler with a **linear mip filter** is refused on the non-filtering layout in GUST's own words
+(`Error::TextureFilter`, before wgpu's `create_bind_group` would refuse it). `SamplerOptions::mip_filter` is read only by
+a pass of yours that samples the whole chain through `GpuSampler::as_wgpu_sampler`; a kernel's `sample` has no level of
+detail. Use an `Rgba16Float` chain where you want a trilinear read on every device.
+
+*The twin.* `CpuDevice::texture_2d_set` makes a `CpuTexture2dSet`, one plain `CpuTexture2d` per (level, layer) with its
+own size; `level`, `layer` and `sub` give the cell to pass to a kernel (an `Option`: `None` is the GPU's
+`TextureSubresource`). The set itself is not a resource, which is the twin of the refusal to bind a whole chain. Limits of
+the twin: at most 256 layers; the mip filter changes nothing and there is no level of detail; a `Rgba16Float` store
+rounds to nearest even, which is not a promise about the GPU's own rounding (a D39 ledger row, measured, never a gate).
+
+The evidence is from the RTX 5090 (builder-reported); the lavapipe half is from the continuous-integration run of the
+spike's probe, and the Radeon 890M and the browser halves are owed (D341).
 
 ## Workgroup memory and barriers (G6)
 

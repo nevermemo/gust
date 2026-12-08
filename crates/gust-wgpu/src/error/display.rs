@@ -304,6 +304,9 @@ impl fmt::Display for Error {
                 height,
                 reason,
             } => write!(formatter, "texture of {width}x{height} texels: {reason}"),
+            Self::TextureSubresource { operation, reason } => {
+                write!(formatter, "texture sub-resource, `{operation}`: {reason}")
+            }
             Self::SamplerOptions { filter, address } => write!(
                 formatter,
                 "this backend maps no sampler with filter {filter:?} and address mode {address:?}",

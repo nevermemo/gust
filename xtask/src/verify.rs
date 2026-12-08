@@ -1844,12 +1844,16 @@ pub(crate) struct GpuSuitePin {
 /// `OwnedTexture2d`, `TextureOptions`, the guide's pool section). Measured by the Gpu suite on the RTX 5090 (see the
 /// slice's hand-back for the printed pin line).
 ///
+/// Slice m15.texsub (2026-12-08): 864 over 87 becomes 880 over 88: the fourteen GPU tests and the one `test result:` line
+/// of the new `tests/texture_sub.rs`, and two more tests (one is the `no_run` doc test of `GpuSubTexture2d`; the other
+/// is in the measured total). Measured by the Gpu suite on the RTX 5090 (880 over 88 is what it printed).
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 864,
-    result_lines: 87,
+    passed: 880,
+    result_lines: 88,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -1949,9 +1953,12 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// Slice m15.texpool (2026-12-08): the twenty-one tests and the one result line of the slice (see [`GPU_SUITE_PIN`])
 /// take it from 856 over 87 to 877 over 88, counted (the Gpu pin's measured change, plus the same two tests of fix
 /// round 1); the next `GpuRoute` run checks it.
+///
+/// Slice m15.texsub (2026-12-08): the sixteen tests and the one result line the Gpu pin gained (see [`GPU_SUITE_PIN`])
+/// take it from 877 over 88 to 893 over 89, counted; the next `GpuRoute` run checks it.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 877,
-    result_lines: 88,
+    passed: 893,
+    result_lines: 89,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

@@ -370,6 +370,20 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   does where the specification leaves it open is the ledger rows KM-12 (a texel address outside the texture), KM-13
   (the weights of a linear read) and KM-14 (a nearest read next to a texel edge). `examples/texture-threshold` and the
   `texture_ops` kernel of `tests/cpu-target` run textures end to end, on the GPU and on the production CPU target.
+  *Mip levels and array layers (slice m15.texsub; provisional, D344).* A texture with more than one mip level or array
+  layer is used one sub-resource at a time. The unit that is bound, written and read is one (level, layer): on the GPU a
+  `GpuSubTexture2d` (`level(k)`, `layer(i)`, `sub(level, layer)`), on the twin a cell of a `CpuTexture2dSet` (one plain
+  `CpuTexture2d` per (level, layer)). Its size is the level's own, `max(1, width >> level)` by `max(1, height >> level)`,
+  so `width()`, `height()`, `load`, `store` and `sample` in a kernel are that level's; `sample` has no level of detail.
+  The identity for the aliasing rule is (texture, level, layer): the same one twice with a write is refused
+  (`Error::AliasedBinding` on the GPU, `cpu::Error::Aliased` on the twin), two levels or two layers of one texture are
+  not aliases. A whole chain or array is not a resource: bound, written or read whole it is `Error::TextureSubresource`
+  on the GPU (the twin's set is simply not a resource, and its out-of-range accessors return `None`). The twin holds at
+  most 256 layers (a GPU device may hold more; D39). A linear mip filter in `SamplerOptions` binds only on a device with
+  `float32-filterable`, and no kernel reads it (a raw pass of the caller's may); the twin ignores it. The `f16` store
+  of an `Rgba16Float` level is rounded to nearest even on the twin; the GPU's own rounding is recorded by
+  `crates/gust-wgpu/tests/texture_sub.rs` and is a D39 ledger row, never a gate. Measured on the RTX 5090 only (the
+  lavapipe half comes from the continuous-integration run of the spike's probe; the 890M and the browser halves are owed).
 - **The `pixel` shape at run time (slices mx.p1b and mx.p1c; D61, D62, D120, D127, D128).** A `pixel` kernel is the body
   of a `grid` kernel run once for each element of a one-dimensional call, as a fragment shader. The contract below is
   what the code does and what the tests ran. Every run it cites is

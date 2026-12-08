@@ -23,8 +23,8 @@ mod texture;
 
 pub use growable::{GpuPool, GrowthRecord};
 pub(crate) use readback::{PooledReadback, StagedReadback};
+pub(crate) use texture::{Allocation, TextureKey, TextureLease};
 pub use texture::{DEFAULT_TEXTURE_POOL_BYTES_MAX, TexturePool, TexturePoolStats};
-pub(crate) use texture::{TextureKey, TextureLease};
 
 /// Allocations of at most this many bytes are pooled by their exact size; larger ones by the next power of two (or
 /// by the device's `max_buffer_size` when that is smaller).

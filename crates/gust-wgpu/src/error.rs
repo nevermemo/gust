@@ -447,6 +447,16 @@ pub enum Error {
         /// What is wrong with the size.
         reason: String,
     },
+    /// A mip level or array layer of a texture is out of range, or a texture with more than one level or layer was
+    /// used whole where only one level and layer make sense (bound to a kernel, written or read back as a whole, filled
+    /// from one slice of texels). Use `level(k)`, `layer(i)` or `sub(level, layer)` and bind or transfer that
+    /// (provisional, D344).
+    TextureSubresource {
+        /// The parameter's name, or the operation that met the sub-resource.
+        operation: String,
+        /// What is wrong, and the fix.
+        reason: String,
+    },
     /// `create_sampler` was given a filter or an address mode this backend has no mapping for (both enums are
     /// `#[non_exhaustive]`, so a newer `gust` can name one).
     SamplerOptions {

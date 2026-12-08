@@ -19,7 +19,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   the `HeadlessDevice` wraps; GUST cannot check it, and a texture of another device of the same adapter was observed to
   panic in wgpu's default error handler at the first bind group. The CPU twin has no adopted texture. Evidence is on
   the RTX 5090 (Vulkan) only; the 890M and the browser are owed. Nothing existing changes.
-- Added (m15.texpool, M15 item 2 slice T2; provisional, D344): resident textures with pooled storage. New public items:
+- Added (m15.texpool, M15 item 2 slice T2, D387; provisional, D344): resident textures with pooled storage. New public items:
   `OwnedTexture2d<F>` (a texture that owns a `DeviceHandle`, as `GpuVec` does: `zeroed_on`, `uncleared_on`,
   `from_texels_on`, `read`, `read_async`, `write`, `as_texture`, `as_wgpu_view`, `as_wgpu_texture`, `width`, `height`,
   `uses`, `format`, `device`, `device_id`, and a `Resource` impl so it binds like `GpuTexture2d`); `TextureOptions`

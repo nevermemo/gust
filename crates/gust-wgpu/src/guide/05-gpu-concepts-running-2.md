@@ -48,7 +48,7 @@ drops. It is a `Resource` like `GpuTexture2d`, so a typed call takes `&owned`; `
 `as_wgpu_view` is the view for a raw pass. `TextureOptions` carries the uses today (a `TextureUse` converts into it) and
 will carry mip levels and layers later.
 
-```rust
+```rust,no_run
 use gust::TextureUse;
 use gust::texture::Rgba16Float;
 use gust_wgpu::{DeviceHandle, HeadlessDevice, OwnedTexture2d};

@@ -30,6 +30,8 @@
 
 use core::fmt;
 
+pub use crate::trace::{ElementTrace, TraceEvent, TraceKind, TraceValue};
+
 /// The layout version the host writes into word 0.
 pub const VERSION: u32 = 1;
 /// The number of header words.

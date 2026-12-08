@@ -634,9 +634,10 @@ const DIFFTEST_GPU: Step = Step::CheckDifftest(&[]);
 /// The `cargo test` call of [`Step::DebugGpu`]: the `gpu_assert!` tests (`debug_assert`, `DEBUG_GPU_TESTS`), the
 /// `gpu_log!` tests (`debug_log`, `DEBUG_LOG_TESTS`), the generated-kernel tests (`debug_generated`, twelve of
 /// `DEBUG_GPU_TESTS`, the ones before the capture and graph names), the capture tests (`debug_capture`, eleven of it)
-/// and the staged-graph tests (`debug_graph`, the last five of it) of `gust-compute-wgpu`, one thread (the default-device tests of `debug_generated` need it),
+/// and the staged-graph tests (`debug_graph`, five of it) and the step-through trace tests (`debug_trace`, the last nine
+/// of it) of `gust-compute-wgpu`, one thread (the default-device tests of `debug_generated` need it),
 /// with the output of passing tests shown (the report text is in it).
-pub(crate) const DEBUG_GPU_ARGS: [&str; 17] = [
+pub(crate) const DEBUG_GPU_ARGS: [&str; 19] = [
     "test",
     "--locked",
     "-p",
@@ -651,14 +652,17 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 17] = [
     "debug_capture",
     "--test",
     "debug_graph",
+    "--test",
+    "debug_trace",
     "--",
     "--test-threads=1",
     "--show-output",
 ];
 /// The tests of `tests/debug_assert.rs` (eleven of them for the frame stages of a batch, m15.dbg2b), then the twelve
 /// of `tests/debug_generated.rs` (m15.dbg1a, m15.dbg1b), then the eleven of `tests/debug_capture.rs` (m15.capdbg),
-/// then the five of `tests/debug_graph.rs` (m15.dbg2c), each of which must pass under `GUST_DEBUG=1`.
-pub(crate) const DEBUG_GPU_TESTS: [&str; 92] = [
+/// then the five of `tests/debug_graph.rs` (m15.dbg2c), then the nine of `tests/debug_trace.rs` (m15.t1), each of which
+/// must pass under `GUST_DEBUG=1`.
+pub(crate) const DEBUG_GPU_TESTS: [&str; 101] = [
     "a_failing_assert_reports_its_site_and_element",
     "a_passing_assert_reports_nothing",
     "the_cpu_twin_panics_on_a_failing_element_like_assert",
@@ -756,6 +760,16 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 92] = [
     "a_debug_graph_refused_by_validation_returns_its_leases_and_takes_no_batch",
     "a_dispatch_indirect_node_with_a_debug_kernel_reports_its_planted_fault",
     "the_same_graphs_give_the_same_values_with_or_without_the_switch",
+    // m15.t1: the step-through view of one element, in `tests/debug_trace.rs`.
+    "agents_step_traces_four_elements_exactly",
+    "sums_eight_traces_the_loop_exactly",
+    "shares_split_traces_a_helper_call_as_the_value_of_its_let",
+    "a_gpu_log_kernel_traces_its_log_events_in_statement_order",
+    "a_gpu_assert_kernel_traces_a_held_assert_and_keeps_the_trace_of_a_failed_one",
+    "a_fault_the_gpu_reports_is_traced_up_to_the_reported_line",
+    "a_match_kernel_traces_the_arm_taken_and_a_module_enum_prints_its_variant",
+    "a_long_array_prints_its_first_sixteen_elements_and_its_total",
+    "a_struct_and_an_enum_outside_a_module_print_under_the_switch",
 ];
 /// The tests of `tests/debug_log.rs` (m14.g4log), each of which must pass under `GUST_DEBUG=1` in the same call. The last
 /// three are step 2d's: the GPU against the CPU twin's log sink.

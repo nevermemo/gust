@@ -2,6 +2,11 @@
 
 use super::*;
 
+// The traced copy of a kernel's twin body, under `GUST_DEBUG=1` (m15.t1). A `#[path]` module so that
+// `expand/mod.rs` stays as it is.
+#[path = "trace.rs"]
+mod trace;
+
 /// One body of a kernel as the expansion built it (M8, D139): the pieces of its descriptor that differ from body to
 /// body. Every body is built in every build; the descriptor of the kernel takes the selected one's.
 pub(super) struct BuiltBody {
@@ -283,6 +288,12 @@ fn expand_kernels(
             PodRules::Storage
         };
         generated.push(gpu_pod_impl(item, &rules)?);
+        if crate::slang::debug::switch_on()
+            && !profile.is_cpu()
+            && !matches!(identity, Identity::Site { .. })
+        {
+            generated.push(trace::value_impl(item));
+        }
     }
 
     // A field-less enum is `#[repr(u32)]` unless it says `repr(i32)`, and `Clone` and `Copy`; the user derives the
@@ -299,6 +310,13 @@ fn expand_kernels(
             item.attrs.push(syn::parse_quote!(#[repr(u32)]));
         }
         item.attrs.push(syn::parse_quote!(#[derive(Clone, Copy)]));
+        // Under `GUST_DEBUG=1` the enum prints in a trace as its variant's name (m15.t1), like the structs above.
+        if crate::slang::debug::switch_on()
+            && !profile.is_cpu()
+            && !matches!(identity, Identity::Site { .. })
+        {
+            generated.push(trace::enum_impl(item));
+        }
     }
 
     for item in items.iter_mut() {
@@ -732,6 +750,39 @@ fn expand_kernels(
                 .portable()
                 .map(|index| bodies.function(index).to_owned()),
         };
+        // The traced copy of the twin body (m15.t1): only under `GUST_DEBUG=1`, only where `capture` replays a
+        // twin (not the `cpu` profile, not a kernel with a texture or a sampler), and only when the portable body is
+        // this function (a variant's body is not traced yet). With the switch off nothing below runs.
+        let traced = (crate::slang::debug::switch_on()
+            && !profile.is_cpu()
+            && cpu != CpuTwin::Unsupported
+            && portable.as_deref() == Some(original_name_text.as_str())
+            // A generated kernel (`par_for!`, `gpu_task!`, ...) has its `capture` in a module the user cannot name.
+            && crate::slang::debug::generated_form(&function.attrs).is_none()
+            && !matches!(identity, Identity::Site { .. })
+            && function.sig.inputs.iter().all(|input| match input {
+                syn::FnArg::Typed(input) => !matches!(
+                    parameter_flavor_in(stage, &input.ty),
+                    ParameterFlavor::SampledTexture
+                        | ParameterFlavor::StorageTexture
+                        | ParameterFlavor::WriteTexture
+                        | ParameterFlavor::Sampler
+                        | ParameterFlavor::Workgroup
+                        | ParameterFlavor::Value
+                ),
+                syn::FnArg::Receiver(_) => false,
+            }))
+        .then(|| {
+            let name = format_ident!("__gust_trace_{}", original_name);
+            let recorded = reported
+                .as_deref()
+                .map(|reported| {
+                    origin::recorded_path(reported, manifest_dir.and_then(Path::to_str))
+                })
+                .unwrap_or_default();
+            generated.push(trace::traced_copy(function, name.clone(), &recorded));
+            name
+        });
         // Whether the twin opens a log scope is the portable body's fact, which may be a variant function later in the
         // source (m14.g4log, step 2d): both forms of the twin are built here and the end of the walk keeps the one the
         // portable body's log sites call for.
@@ -749,6 +800,7 @@ fn expand_kernels(
                         profile,
                         &scatter_stage_of(&function.attrs),
                         logs,
+                        traced.as_ref(),
                     )
                 }
                 // No twin, but a call can still be captured: `capture` says so (`NoTwin`).

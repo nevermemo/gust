@@ -186,6 +186,9 @@ pub enum ReplayError {
     },
     /// The twin refused the captured call.
     Twin(cpu::Error),
+    /// The capture holds no traced body: the build has no `GUST_DEBUG=1`, or the kernel has none (its portable body is
+    /// a variant function, or it uses workgroup memory or a by-value parameter).
+    NotTraced,
 }
 
 impl fmt::Display for ReplayError {
@@ -197,6 +200,10 @@ impl fmt::Display for ReplayError {
                 extent.x, extent.y, extent.z
             ),
             Self::Twin(error) => write!(formatter, "the twin refused the captured call: {error}"),
+            Self::NotTraced => write!(
+                formatter,
+                "this capture has no traced body (it needs a GUST_DEBUG=1 build; a kernel whose twin body is a variant, or that uses workgroup memory or a by-value parameter, has none)"
+            ),
         }
     }
 }
@@ -205,7 +212,7 @@ impl std::error::Error for ReplayError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Twin(error) => Some(error),
-            Self::OutOfExtent { .. } => None,
+            Self::OutOfExtent { .. } | Self::NotTraced => None,
         }
     }
 }
@@ -362,6 +369,8 @@ pub struct Captured<K: Kernel> {
     extent: Extent,
     slots: Vec<Slot>,
     replay: ReplayFn,
+    /// The replay of the traced copy of the twin body (`GUST_DEBUG=1` builds only).
+    traced: Option<ReplayFn>,
     kernel: PhantomData<fn() -> K>,
 }
 
@@ -388,7 +397,53 @@ impl<K: Kernel> Captured<K> {
             extent,
             slots,
             replay,
+            traced: None,
             kernel: PhantomData,
+        }
+    }
+
+    /// Give the capture the replay of the traced body, which `trace_element` runs. Macro support.
+    #[doc(hidden)]
+    pub fn with_trace(mut self, traced: ReplayFn) -> Self {
+        self.traced = Some(traced);
+        self
+    }
+
+    /// Run exactly one invocation, `id`, on the traced copy of the twin body and return what it did, statement by
+    /// statement (provisional, m15.t1). It changes the buffers as [`run_element`](Self::run_element) does. The values
+    /// are the CPU twin's (D39), and a `gpu_log!` line of the body is an event of the trace.
+    ///
+    /// Without `GUST_DEBUG=1` at build time there is no traced copy: [`ReplayError::NotTraced`]. The same holds for a
+    /// kernel whose twin body is a variant function, for a kernel with workgroup memory or a by-value parameter, and
+    /// for the kernels `par_for!`, `gpu_task!`, `gpu_batch!` and `#[gpu_fn]` generate. An id outside the extent is
+    /// [`ReplayError::OutOfExtent`]. A panic in the body is caught: the call returns `Ok` with the events up to the
+    /// panic and the message in [`ElementTrace::panicked`](crate::trace::ElementTrace::panicked); the default panic
+    /// hook still prints its `panicked at` line to stderr. A `panic = "abort"` build cannot keep that trace. The traced
+    /// copy evaluates the condition of a `gpu_assert!` and each argument of a `gpu_log!` twice (once for the event,
+    /// once by the macro): keep them free of effects.
+    pub fn trace_element(&self, id: [u32; 3]) -> Result<crate::trace::ElementTrace, ReplayError> {
+        self.check(id)?;
+        let traced = self.traced.ok_or(ReplayError::NotTraced)?;
+        let scope = crate::trace::TraceScope::open(&K::DESCRIPTOR, id);
+        // The unwind is caught so the events up to the panic are kept. Sound here: the capture's state is `RefCell`
+        // cells (a borrow guard is released by the unwind, never poisoned), the twin runs on this thread, and the
+        // buffers keep whatever the body wrote before it panicked, as with `run_element`.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.run_with(
+                traced,
+                &mut core::iter::once(UVec3 {
+                    x: id[0],
+                    y: id[1],
+                    z: id[2],
+                }),
+            )
+        }));
+        match outcome {
+            Ok(result) => {
+                result?;
+                Ok(scope.finish(None))
+            }
+            Err(payload) => Ok(scope.finish(Some(crate::trace::panic_message(&*payload)))),
         }
     }
 
@@ -491,10 +546,18 @@ impl<K: Kernel> Captured<K> {
     }
 
     fn run(&self, ids: &mut dyn Iterator<Item = UVec3>) -> Result<(), ReplayError> {
+        self.run_with(self.replay, ids)
+    }
+
+    fn run_with(
+        &self,
+        replay: ReplayFn,
+        ids: &mut dyn Iterator<Item = UVec3>,
+    ) -> Result<(), ReplayError> {
         for slot in &self.slots {
             slot.data.restore()?;
         }
-        (self.replay)(&self.device, self.extent, &self.slots, ids)?;
+        replay(&self.device, self.extent, &self.slots, ids)?;
         Ok(())
     }
 }

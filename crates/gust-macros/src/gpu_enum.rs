@@ -152,6 +152,61 @@ fn literal_word(expression: &syn::Expr) -> syn::Result<u32> {
         .map_err(|_| refuse("a discriminant fits in a `u32`"))
 }
 
+/// The `gust::trace::TraceValue` impl of an enum: the variant's name, and its fields after it when it has any (`Name {
+/// field: value }` or `Name(value, ..)`, the spelling of a struct). It is emitted only under `GUST_DEBUG=1` (m15.t1), by
+/// `#[gpu_module]` for the module's enums and by `#[derive(GpuEnum)]` for an enum outside a module, with no `cfg` of its
+/// own (see `gpu_struct::trace_value_impl`). A GPU enum has no fields today (a variant with data is refused); the field
+/// arms are for the day it has.
+pub(crate) fn trace_value_impl(
+    name: &syn::Ident,
+    variants: &syn::punctuated::Punctuated<syn::Variant, syn::Token![,]>,
+) -> TokenStream {
+    let arms = variants.iter().map(|variant| {
+        let ident = &variant.ident;
+        let label = ident.unraw().to_string();
+        match &variant.fields {
+            syn::Fields::Unit => quote!(Self::#ident => ::std::string::String::from(#label)),
+            syn::Fields::Named(fields) => {
+                let names: Vec<_> = fields
+                    .named
+                    .iter()
+                    .map(|field| field.ident.clone().expect("a named field"))
+                    .collect();
+                let holes = names
+                    .iter()
+                    .map(|field| format!("{}: {{}}", field.unraw()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let format = format!("{label} {{{{ {holes} }}}}");
+                let texts = names
+                    .iter()
+                    .map(|field| crate::gpu_struct::trace_text_of(&quote!(#field)));
+                quote!(Self::#ident { #(#names),* } => ::std::format!(#format, #(#texts),*))
+            }
+            syn::Fields::Unnamed(fields) => {
+                let bound: Vec<_> = (0..fields.unnamed.len())
+                    .map(|index| format_ident!("__gust_field_{}", index))
+                    .collect();
+                let holes = vec!["{}"; bound.len()].join(", ");
+                let format = format!("{label}({holes})");
+                let texts = bound
+                    .iter()
+                    .map(|field| crate::gpu_struct::trace_text_of(&quote!(#field)));
+                quote!(Self::#ident(#(#bound),*) => ::std::format!(#format, #(#texts),*))
+            }
+        }
+    });
+    quote! {
+        impl ::gust::trace::TraceValue for #name {
+            fn trace_text(&self) -> ::std::string::String {
+                match self {
+                    #(#arms,)*
+                }
+            }
+        }
+    }
+}
+
 /// The two impls, each a `match`.
 fn emit(
     name: &syn::Ident,
@@ -170,7 +225,15 @@ fn emit(
         #[repr(u32)]
         enum #name { #(#idents = #literals),* }
     };
+    // Under `GUST_DEBUG=1` the enum prints in a trace (m15.t1); with the switch off the expansion is what it was.
+    let trace = if crate::slang::debug::switch_on() {
+        trace_value_impl(name, variants)
+    } else {
+        TokenStream::new()
+    };
     quote! {
+        #trace
+
         #[automatically_derived]
         impl ::gust::__GpuElementKind for #name {}
 

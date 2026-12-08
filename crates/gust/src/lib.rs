@@ -236,6 +236,7 @@ pub mod texture;
 #[cfg(feature = "slang-runtime")]
 #[cfg_attr(docsrs, doc(cfg(feature = "slang-runtime")))]
 pub mod toolchain;
+pub mod trace;
 
 pub use abi::{
     GpuPod, MATRIX_LAYOUT, MatrixLayout, ResourceLayout, ScalarKind, ShaderLayoutRules,

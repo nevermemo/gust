@@ -286,6 +286,69 @@ pub(crate) fn canonical(name: &str) -> TokenStream {
     }
 }
 
+/// The text of the value of `expr` as a trace spells it (`gust::trace::TraceValue`, or `<not shown>` through autoref
+/// specialisation, so a type never breaks the build). Shared by the traced copy of a kernel body and the
+/// `TraceValue` impls below (m15.t1).
+pub(crate) fn trace_text_of(expr: &TokenStream) -> TokenStream {
+    quote! {
+        {
+            use ::gust::trace::{__NotShown as _, __Shown as _};
+            (&::gust::trace::__Probe(&(#expr))).__text()
+        }
+    }
+}
+
+/// The `gust::trace::TraceValue` impl of one struct (named, tuple or unit), or nothing for a generic one: `Name { field:
+/// value, .. }` in declaration order, each field in its own spelling. It is emitted only under `GUST_DEBUG=1` (m15.t1),
+/// by `#[gpu_module]` for the module's structs and by `#[derive(GpuStruct)]` for a struct outside a module. The impl has
+/// no `cfg` of its own, so the type prints wherever a traced kernel holds it. Today no traced kernel can hold a derived
+/// type (it reaches only the generated kernels of batch and task stages, which have no traced copy), and a struct that a
+/// shared `lib` module shows to an importer's traced kernel has no test.
+pub(crate) fn trace_value_impl(item: &syn::ItemStruct) -> TokenStream {
+    if !item.generics.params.is_empty() {
+        return TokenStream::new();
+    }
+    let name = &item.ident;
+    let label = name.unraw().to_string();
+    let field_text = |member: TokenStream| trace_text_of(&quote!(self.#member));
+    let body = match &item.fields {
+        syn::Fields::Named(fields) => {
+            let names: Vec<_> = fields
+                .named
+                .iter()
+                .map(|field| field.ident.clone().expect("a named field"))
+                .collect();
+            let holes = names
+                .iter()
+                .map(|field| format!("{}: {{}}", field.unraw()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let format = format!("{label} {{{{ {holes} }}}}");
+            let texts = names.iter().map(|field| field_text(quote!(#field)));
+            if names.is_empty() {
+                quote!(::std::string::String::from(#label))
+            } else {
+                quote!(::std::format!(#format, #(#texts),*))
+            }
+        }
+        syn::Fields::Unnamed(fields) => {
+            let indices = (0..fields.unnamed.len()).map(syn::Index::from);
+            let holes = vec!["{}"; fields.unnamed.len()].join(", ");
+            let format = format!("{label}({holes})");
+            let texts = indices.map(|index| field_text(quote!(#index)));
+            quote!(::std::format!(#format, #(#texts),*))
+        }
+        syn::Fields::Unit => quote!(::std::string::String::from(#label)),
+    };
+    quote! {
+        impl ::gust::trace::TraceValue for #name {
+            fn trace_text(&self) -> ::std::string::String {
+                #body
+            }
+        }
+    }
+}
+
 /// The impls, the layout assertions and the callback macro.
 ///
 /// The `GpuPod` impl and its assertions are `#[gpu_module]`'s own (`expand::pod::gpu_pod_impl`, storage rules): the offset
@@ -343,8 +406,16 @@ fn emit(name: &syn::Ident, fields: &syn::FieldsNamed, model: &Model) -> syn::Res
     let pod = crate::expand::pod::gpu_pod_impl(&item, &crate::expand::pod::PodRules::Storage)?;
     let definition = definition(name, fields);
     let callback = format_ident!("__gust_struct_{}", name.unraw());
+    // Under `GUST_DEBUG=1` the struct prints in a trace (m15.t1); with the switch off the expansion is what it was.
+    let trace = if crate::slang::debug::switch_on() {
+        trace_value_impl(&item)
+    } else {
+        TokenStream::new()
+    };
     Ok(quote! {
         #pod
+
+        #trace
 
         #[automatically_derived]
         impl ::gust::__GpuStructSealed for #name {}

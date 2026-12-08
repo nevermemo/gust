@@ -32,6 +32,7 @@ pub(super) fn cpu_twin_items(
     profile: Profile,
     scatter_stage: &str,
     logs: bool,
+    traced: Option<&syn::Ident>,
 ) -> syn::Result<TokenStream> {
     if cpu == CpuTwin::Unsupported {
         return capture::no_twin_items(stage, kernel, inputs, profile);
@@ -282,6 +283,7 @@ pub(super) fn cpu_twin_items(
             sampler_labels: &sampler_labels,
         },
         profile,
+        traced,
     );
     Ok(quote! {
         #twin

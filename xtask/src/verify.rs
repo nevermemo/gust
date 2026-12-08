@@ -1023,11 +1023,14 @@ pub(crate) const RELEASE_LEDGER_TESTS: [&str; 6] = [
 ];
 
 /// The clippy call for `crates/gust-wgpu/tests/debug_assert.rs`, `debug_log.rs`, `debug_generated.rs`,
-/// `debug_capture.rs` and `debug_graph.rs`. Each file is
+/// `debug_capture.rs`, `debug_graph.rs` and `debug_trace.rs`. Each file is
 /// declared `test = false` in the crate's manifest (so the plain Gpu step never builds it with the switch off, m14.g3a1),
 /// and `--all-targets` selects only targets with `test = true`; this call names them, so the workspace clippy call
 /// before it does not leave them unlinted.
-pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 17] = [
+///
+/// This call runs with the switch unset, like every clippy call of a gate and of CI: no gate lints the traced copy of
+/// a kernel body (`GUST_DEBUG=1`, m15.t1). Land ran it by hand under the switch over the targets that build.
+pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 19] = [
     "clippy",
     "--locked",
     "-p",
@@ -1042,6 +1045,8 @@ pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 17] = [
     "debug_capture",
     "--test",
     "debug_graph",
+    "--test",
+    "debug_trace",
     "--",
     "-D",
     "warnings",
@@ -1821,6 +1826,10 @@ pub(crate) struct GpuSuitePin {
 /// Slice m15.tex0 (2026-12-08): 831 over 85 becomes 843 over 86, counted from the new test file
 /// `tests/textures_frame.rs` (twelve GPU tests, one `test result:` line); no doc test is added. The lane's own run of
 /// that file on the RTX 5090 printed twelve passed; the Gpu suite measures the sum.
+/// Stage 3 Land of m15.t1 (2026-12-08): the slice moves no pin. Its own Gpu suite, on a base without m15.tex0,
+/// measured 85 test result lines and 831 passed on the RTX 5090; merged after m15.tex0 the pins stay 843 over 86. The slice adds nine tests in a new file,
+/// `tests/debug_trace.rs` (`test = false`, counted in no plain run), and `DEBUG_GPU_TESTS` names them (101 names in
+/// all); the unit tests of the new `gust::trace` module sit in the `gust` library, which this suite does not count.
 ///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature

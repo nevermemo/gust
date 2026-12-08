@@ -73,6 +73,16 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   lavapipe. Texel addresses of texture loads and stores are not checked under `GUST_DEBUG=1` (a debugging gap; the
   evidence is the site kinds in `crates/gust-macros/src/slang/debug.rs` and the load and store emission in
   `crates/gust-macros/src/slang/texture.rs`).
+- The 890M half of m15.t1 (stage 3 Land of M15 item 1; builder-reported GPU runs were on the RTX 5090 only): the nine
+  tests of `crates/gust-wgpu/tests/debug_trace.rs` under `GUST_DEBUG=1` (`Captured::trace_element` over debug kernels:
+  a struct and a branch, a loop, a helper call, `gpu_log!`, `gpu_assert!` held and failed, the fault the GPU reports
+  traced up to its line, a `match` on a module enum, a long array, the derives' value impls). Chrome and wasm32 are not
+  covered: a debug kernel is refused there.
+- Clippy under the switch (m15.t1, Q16.3 item 4): no gate or CI job runs clippy with `GUST_DEBUG=1`, so the traced
+  copies of `trace_element` are linted only by hand. Land ran the clippy call of `DEBUG_ASSERT_CLIPPY` and workspace
+  clippy under the switch once (builder-reported; the workspace call fails only on the refusals that the switch gives
+  main too, GUST-E0762 and GUST-E0765, and on the errors that follow from them: E0433 in `shape-bench` module `px` and
+  E0432 in `cargo-gust` `export_vector_tests.rs`). Fix round 1 repeated the `DEBUG_ASSERT_CLIPPY` call under the switch.
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
   `check-web` on the RTX 5090 (the M13 and M14 closes ran `check-full --skip-web`, D249, D358).
@@ -161,6 +171,7 @@ changed.
 | (no new item) the kernel of a standalone `gpu_task!` as a debug kernel under `GUST_DEBUG=1` (reports read in `Task::dispatch` or the future `Task::submit` returns; the clause `debug = "off";` in front of its shape is its opt-out and now has an effect); the `Error::DebugPath` text adds `gpu_log!` | behaviour under the switch, diagnostic text | D378 | 2026-12-07 | `debug_generated.rs` under `GUST_DEBUG=1` on the RTX 5090; the 890M half is owed; the stages of `gpu_batch!` stay `debug = "off"` until step 1c |
 | `gust::batch::BatchDevice::frame_stages_begin` (defaulted trait method, called once per frame before its stages); (no new item) `GUST_DEBUG=1` kernels in the frame stages of a `gpu_batch!` (a library op's or a written kernel's dispatches, counted stages included, timed frames too): leased once at the seal, header resets before the passes and copies after, read at `Submitted::wait` or `finished` | trait method, behaviour | D382 | 2026-12-07 | lane m15.dbg2b (step 2b); `Error::DebugPath` stays, its text lists the supported paths; the kernels `gpu_batch!` generates stay `debug = "off"` until step 1c |
 | `gust_wgpu::GpuTexture2d::as_wgpu_view` (the texture's default view, for a raw render pass of the caller that samples it or renders into it); (no new item) the order contract on the encode paths: GUST tracks nothing across calls and reorders nothing, the caller's encoder order is the dependency order | method, documented behaviour | D383 | 2026-12-08 | lane m15.tex0 (slice T0), `tests/textures_frame.rs` on the RTX 5090; the 890M and browser halves are owed (D341) |
+| `gust::capture::Captured::trace_element`; `ReplayError::NotTraced`; `gust::trace::{ElementTrace, TraceEvent, TraceKind, TraceValue, MAX_EVENTS, ARRAY_SHOWN}` (re-exported from `gust::debug`; `ElementTrace` has `to_json`); the hidden `Captured::with_trace` and the `gust::trace::__*` support items (functions, `__Probe`, `__Shown`, `__NotShown`); (no new item) `GUST_DEBUG=1` adds the traced copy `__gust_trace_<kernel>` and a `TraceValue` impl for each struct and enum of a module and for each `GpuStruct` and `GpuEnum` derive | method, error variant, types, trait, constants, behaviour under the switch | pending (the coordinator records the row) | 2026-12-08 | lane m15.t1 (stage 3 Land); the display text is for people and not stable, the JSON fields (`kind` and the parts of each kind) are the provisional contract; no traced copy for generated kernels, for a kernel with workgroup memory or a by-value parameter, or for a kernel whose portable body is a variant function; the 890M half is owed |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

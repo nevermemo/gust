@@ -81,7 +81,7 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   frames, completion and wait, frames in flight and out of order, timed frames, encoded frames, a dropped frame, a lost
   device, two waiters on one cloned submission, a counted stage) under `GUST_DEBUG=1`. Native only: wasm32 refuses a
   debug kernel when a stage is sealed.
-- The 890M half of m15.dbg2bcost (D341; the D row is the coordinator's; builder-reported GPU runs were on the RTX 5090
+- The 890M half of m15.dbg2bcost (D401, D341; builder-reported GPU runs were on the RTX 5090
   only): the `debug_assert`, `debug_generated` and gust-algo `debug_frame` files under `GUST_DEBUG=1` (they ran on the
   RTX 5090 with the switch on and off), after a blocking `Submitted::wait` of a debug frame stopped waiting for all
   device work. `collect_blocking` (the debug job path) keeps its device-wide wait. No new test. Native only.

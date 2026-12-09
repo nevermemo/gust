@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Fixed (m15.dbg2bcost, M15 item 1; provisional, D344): under `GUST_DEBUG=1`, a blocking `Submitted::wait` of a
+- Fixed (m15.dbg2bcost, M15 item 1, D401; provisional, D344): under `GUST_DEBUG=1`, a blocking `Submitted::wait` of a
   `gpu_batch!` frame with debug stages waited for all work on the device when it read the frame's reports, so with
   `in_flight(n)` it also waited for every frame submitted after it. It now waits for its own submission and polls for
   its own mapping only. A device loss or poll error caused by later work no longer fails an earlier frame's blocking

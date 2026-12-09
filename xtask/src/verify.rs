@@ -1896,12 +1896,16 @@ pub(crate) struct GpuSuitePin {
 /// the RTX 5090 measured 923 over 91 (the pin matched). On top of main's 938 over 93 that is 939 over 93, counted;
 /// the merge gate's Gpu suite measures it.
 ///
+/// Slice m15.texio (slice T3, 2026-12-09; fix round 1): the thirteen GPU tests and the one `test result:` line of the new
+/// `tests/texture_io.rs`, and one doc test (the guide's region and in-frame read example), take 939 over 93 to 953 over
+/// 94, counted on top of main's 939 over 93 (the measured number is in the slice's report, not here).
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 939,
-    result_lines: 93,
+    passed: 953,
+    result_lines: 94,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -2027,9 +2031,13 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///
 /// Slice m15.texcap2 (2026-12-09): the one added test of the Gpu pin (see [`GPU_SUITE_PIN`]) takes it from 951 over 94 to
 /// 952 over 94, counted; the next `GpuRoute` run checks it.
+///
+/// Slice m15.texio (slice T3, 2026-12-09; fix round 1): the same thirteen tests, one doc test and one result line of
+/// the Gpu pin (see
+/// [`GPU_SUITE_PIN`]) take it from 952 over 94 to 966 over 95, counted; the next `GpuRoute` run checks it.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 952,
-    result_lines: 94,
+    passed: 966,
+    result_lines: 95,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

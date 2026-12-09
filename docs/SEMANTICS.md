@@ -365,7 +365,10 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   `Texture2D<T>` (sampled), `StorageTexture2D<R32*>`, `WriteTexture2D<F>` and `Sampler` parameters, and the typed
   `dispatch` and `dispatch_extent` take `gust_wgpu::GpuTexture2d<F>` and `GpuSampler` for them. `load` and `store` are
   exact: on all nine 32-bit formats the GPU and the twin agree bit for bit and with an independent host expectation, and
-  `read_texture` returns what `write_texture` stored (`crates/gust-wgpu/tests/textures.rs`). `sample` is outside the
+  `read_texture` returns what `write_texture` stored (`crates/gust-wgpu/tests/textures.rs`); so do the region calls
+  (`write_texture_region`, `read_texture_region`, `encode_read_texture`; provisional, D344): a rectangle of a level is
+  written and read back bit for bit against a host model, the 256-byte padding of a readback row is removed, and the
+  twin's `write_region` and `read_region` are the same host model (`crates/gust-wgpu/tests/texture_io.rs`). `sample` is outside the
   exact contract (D92; section 4 has the formula and the bound): the twin implements the WebGPU formula in `f32`, so a
   `sample` has a twin, and a GPU result is accepted inside the stated bound
   `|gpu - twin| <= 2^-8 * (max - min of the four texels) + 2 * ulp(max |texel|)` for a linear read

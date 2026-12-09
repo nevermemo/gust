@@ -22,7 +22,8 @@ mod readback;
 mod texture;
 
 pub use growable::{GpuPool, GrowthRecord};
-pub(crate) use readback::{PooledReadback, StagedReadback};
+pub use readback::{EncodedTextureRead, PendingTextureRead};
+pub(crate) use readback::{PooledReadback, RowLayout, StagedReadback};
 pub(crate) use texture::{Allocation, TextureKey, TextureLease};
 pub use texture::{DEFAULT_TEXTURE_POOL_BYTES_MAX, TexturePool, TexturePoolStats};
 
@@ -31,9 +32,9 @@ pub use texture::{DEFAULT_TEXTURE_POOL_BYTES_MAX, TexturePool, TexturePoolStats}
 #[doc(hidden)]
 pub const EXACT_CLASS_BYTES: u64 = 64 * 1024;
 
-/// A staged graph's read-back staging buffer whose size class is above this many bytes (64 MiB) is not pooled: it is
-/// a fresh buffer of the transfer's size, dropped after use, and the pool's stats and cap never see it.
-#[cfg(not(target_arch = "wasm32"))]
+/// A staged graph's or texture read's read-back staging buffer whose size class is above this many bytes (64 MiB) is
+/// not pooled: it is a fresh buffer of the transfer's size, dropped after use, and the pool's stats and cap never see
+/// it.
 pub(crate) const STAGING_POOL_CEILING_BYTES: u64 = 64 << 20;
 
 /// The word that a frame recorded into a caller's encoder copies into its epoch buffer: nonzero, so that the zeroed
@@ -77,7 +78,7 @@ pub struct PoolStats {
     /// Buffers dropped on return because a mapping was still pending or active: a mapped buffer is never reused.
     pub discarded_mapped: u64,
     /// Buffers dropped on return because a command buffer you submit still holds a copy into them (a dropped
-    /// `EncodedRead`, see `encode_batch_read`): never reused.
+    /// `EncodedRead`, see `encode_batch_read`, or an `EncodedTextureRead`, see `encode_read_texture`): never reused.
     pub retired: u64,
     /// Idle buffers now.
     pub free_buffers: usize,
@@ -163,12 +164,13 @@ impl PoolShared {
 /// * An uncleared hand-out (`HeadlessDevice::uncleared_buffer`) is not zeroed by the pool: a recycled one holds what
 ///   its previous user left until the call that takes it in its `clear` list zeroes it.
 /// * A buffer with a mapping pending or active is never put back, so it can never be handed out while mapped. A
-///   staging buffer that a recorded command still copies into, whose `EncodedRead` was dropped, is retired in the same
-///   way (`PoolStats::retired`).
-/// * The read-back staging buffers of a staged graph (`HeadlessDevice::execute_graph`) come from the pool too,
-///   uncleared: they count in the stats and in the byte cap, next to the idle storage of `GpuVec`s. One whose size
-///   class is above 64 MiB is the exception: it is a fresh buffer, dropped after use, and changes no stat. A graph's
-///   uploads do not use the pool.
+///   staging buffer that a recorded command still copies into, whose `EncodedRead` or `EncodedTextureRead` was
+///   dropped, is retired in the same way (`PoolStats::retired`).
+/// * The read-back staging buffers of a staged graph (`HeadlessDevice::execute_graph`) and of the texture reads
+///   (`read_texture`, `read_subtexture`, `read_texture_region` and their async forms, and `encode_read_texture`) come
+///   from the pool too, uncleared: they count in the stats and in the byte cap, next to the idle storage of
+///   `GpuVec`s. One whose size class is above 64 MiB is the exception: it is a fresh buffer, dropped after use, and
+///   changes no stat. A graph's uploads do not use the pool.
 ///
 /// [`HeadlessDevice::buffer_pool`] is the pool of a device. `clear` drops the idle buffers, and `set_max_bytes`
 /// changes the idle cap:
@@ -273,7 +275,6 @@ impl BufferPool {
     }
 
     /// A lease on a buffer that never belongs to the pool: no stat counts it, and it is dropped with the lease.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn unpooled_lease(&self, buffer: wgpu::Buffer) -> Lease {
         Lease {
             buffer,

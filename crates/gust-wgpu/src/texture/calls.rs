@@ -11,8 +11,12 @@ use gust::texture::{
 use super::{
     GpuSampler, GpuSubTexture2d, GpuTexture2d, SubViews, allowed_uses, mapped_format, wgpu_usages,
 };
-use crate::pool::{Allocation, TextureKey};
-use crate::{Completion, Error, HeadlessDevice, MappingReady, PendingMapping};
+use crate::pool::{
+    Allocation, EncodedTextureRead, PendingTextureRead, RowLayout, TextureKey, TextureLease,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{Completion, MappingReady, PendingMapping};
+use crate::{Error, HeadlessDevice};
 
 impl HeadlessDevice {
     /// Create a 2-D texture of format `F`, `width` by `height` texels, for the given uses.
@@ -240,11 +244,67 @@ impl HeadlessDevice {
         )
     }
 
+    /// Replace the `size.0` by `size.1` (width by height) texels of `sub` whose top left corner is `origin` with
+    /// `texels`, row-major over the region: texel `(x, y)` of the region is `texels[y * size.0 + x]`. The texels
+    /// outside the region keep their contents. `sub` is a level and layer of a texture
+    /// ([`GpuTexture2d::sub`](GpuTexture2d::sub), `level`, `layer`); for a texture with one level and one layer,
+    /// `texture.sub(0, 0)?` is the whole texture. Provisional (D344).
+    ///
+    /// The write is a `Queue::write_texture`, like [`write_texture`](Self::write_texture): ordered after every earlier
+    /// submission and before the next one, and it makes no submission of GUST's own.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::ForeignPersistentBuffer`] for a texture of another device.
+    /// - [`Error::TextureCopyUsage`] naming `COPY_DST` for an adopted texture that lacks it (a texture GUST creates has it).
+    /// - [`Error::TextureSize`] for a region with a zero side or one that is not inside the level, and when `texels` is
+    ///   not exactly `size.0 * size.1` long. Nothing is written.
+    pub fn write_texture_region<F: TextureFormat>(
+        &self,
+        sub: &GpuSubTexture2d<'_, F>,
+        origin: (u32, u32),
+        size: (u32, u32),
+        texels: &[F::Texel],
+    ) -> Result<(), Error> {
+        self.validate_texture_device(sub.parent())?;
+        sub.parent().require_copy_usage(
+            wgpu::TextureUsages::COPY_DST,
+            "COPY_DST",
+            "write_texture_region",
+        )?;
+        check_region(
+            "write_texture_region",
+            (sub.width(), sub.height()),
+            origin,
+            size,
+        )?;
+        self.write_texels_at::<F>(
+            sub.as_wgpu_texture(),
+            (sub.level(), sub.layer()),
+            origin,
+            size,
+            texels,
+        )
+    }
+
     /// The host write of `texels` into (`level`, `layer`) of `raw`, whose size there is `width` by `height`.
     fn write_texels<F: TextureFormat>(
         &self,
         raw: &wgpu::Texture,
+        level_layer: (u32, u32),
+        size: (u32, u32),
+        texels: &[F::Texel],
+    ) -> Result<(), Error> {
+        self.write_texels_at::<F>(raw, level_layer, (0, 0), size, texels)
+    }
+
+    /// The host write of `texels` into the region of (`level`, `layer`) of `raw` at `origin`, `width` by `height`
+    /// texels. The caller has checked that the region is inside the level.
+    fn write_texels_at<F: TextureFormat>(
+        &self,
+        raw: &wgpu::Texture,
         (level, layer): (u32, u32),
+        (x, y): (u32, u32),
         (width, height): (u32, u32),
         texels: &[F::Texel],
     ) -> Result<(), Error> {
@@ -260,11 +320,7 @@ impl HeadlessDevice {
             wgpu::TexelCopyTextureInfo {
                 texture: raw,
                 mip_level: level,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: 0,
-                    z: layer,
-                },
+                origin: wgpu::Origin3d { x, y, z: layer },
                 aspect: wgpu::TextureAspect::All,
             },
             &F::encode(texels),
@@ -287,6 +343,8 @@ impl HeadlessDevice {
     /// Blocks the calling thread until the copy has completed; not available on `wasm32`, where
     /// [`read_texture_async`](Self::read_texture_async) is the readback. The copy goes through a staging buffer
     /// whose rows are padded to 256 bytes (WebGPU's rule for a texture-to-buffer copy); the padding is removed here.
+    /// The staging buffer is the pool's ([`buffer_pool_stats`](Self::buffer_pool_stats)) up to the 64 MiB class and an
+    /// exact fresh buffer above it, as for a staged graph's read-back.
     ///
     /// # Errors
     ///
@@ -300,9 +358,7 @@ impl HeadlessDevice {
         &self,
         texture: &GpuTexture2d<F>,
     ) -> Result<Vec<F::Texel>, Error> {
-        let readback = self.start_texture_readback(texture)?;
-        readback.wait(&self.device)?;
-        crate::block_on_mapping(readback.finish(&self.device))
+        self.start_texture_readback(texture)?.wait(self)
     }
 
     /// [`read_texture`](Self::read_texture) of one mip level of one layer: its texels row-major over the level's own
@@ -313,9 +369,7 @@ impl HeadlessDevice {
         &self,
         sub: &GpuSubTexture2d<'_, F>,
     ) -> Result<Vec<F::Texel>, Error> {
-        let readback = self.start_subtexture_readback(sub)?;
-        readback.wait(&self.device)?;
-        crate::block_on_mapping(readback.finish(&self.device))
+        self.start_subtexture_readback(sub)?.wait(self)
     }
 
     /// [`read_subtexture`](Self::read_subtexture) without blocking the caller (the behaviour of
@@ -324,9 +378,7 @@ impl HeadlessDevice {
         &self,
         sub: &GpuSubTexture2d<'_, F>,
     ) -> Result<Vec<F::Texel>, Error> {
-        self.start_subtexture_readback(sub)?
-            .finish(&self.device)
-            .await
+        self.start_subtexture_readback(sub)?.finish(self).await
     }
 
     #[cfg_attr(
@@ -349,59 +401,218 @@ impl HeadlessDevice {
         &self,
         texture: &GpuTexture2d<F>,
     ) -> Result<Vec<F::Texel>, Error> {
-        self.start_texture_readback(texture)?
-            .finish(&self.device)
+        self.start_texture_readback(texture)?.finish(self).await
+    }
+
+    /// Read the `size.0` by `size.1` (width by height) texels of `sub` whose top left corner is `origin`, row-major
+    /// over the region (the layout of [`write_texture_region`](Self::write_texture_region)). `sub` is a level and layer
+    /// of a texture; `texture.sub(0, 0)?` is the whole texture when it has one level and one layer. Provisional (D344).
+    ///
+    /// Blocks the calling thread (native only; [`read_texture_region_async`](Self::read_texture_region_async) is the
+    /// readback on `wasm32`). It is one counted submission of GUST's own. The copy goes through a pooled staging
+    /// buffer ([`buffer_pool_stats`](Self::buffer_pool_stats)) whose rows are padded to 256 bytes; the padding is
+    /// removed here and the buffer goes back to the pool.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::ForeignPersistentBuffer`] for a texture of another device.
+    /// - [`Error::TextureCopyUsage`] naming `COPY_SRC` for an adopted texture that lacks it.
+    /// - [`Error::TextureSize`] for a region with a zero side or one that is not inside the level.
+    /// - [`Error::DeviceLimit`] naming `max_buffer_size` when the padded staging buffer is larger than the device's
+    ///   limit.
+    /// - [`Error::OutOfMemory`] when the adapter has no memory for the staging buffer.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_texture_region<F: TextureFormat>(
+        &self,
+        sub: &GpuSubTexture2d<'_, F>,
+        origin: (u32, u32),
+        size: (u32, u32),
+    ) -> Result<Vec<F::Texel>, Error> {
+        self.start_region_read(sub, origin, size, "read_texture_region")?
+            .wait(self)
+    }
+
+    /// [`read_texture_region`](Self::read_texture_region) without blocking the caller (the behaviour of
+    /// [`read_texture_async`](Self::read_texture_async)). The errors are the same. Provisional (D344).
+    pub async fn read_texture_region_async<F: TextureFormat>(
+        &self,
+        sub: &GpuSubTexture2d<'_, F>,
+        origin: (u32, u32),
+        size: (u32, u32),
+    ) -> Result<Vec<F::Texel>, Error> {
+        self.start_region_read(sub, origin, size, "read_texture_region")?
+            .finish(self)
             .await
     }
 
-    /// Copy `texture` into a mappable staging buffer, submit the copy and request the mapping.
+    /// Record the read of a region of `sub` into `encoder`, which you submit: the copy into a pooled staging buffer is
+    /// the only command recorded, after whatever your encoder holds (a GUST batch from
+    /// [`encode_batch`](Self::encode_batch), a pass of your own), so the read sees that frame's writes to the texture.
+    /// This call makes 0 counted submissions ([`gust_submissions`](Self::gust_submissions)). After your
+    /// `queue.submit`, call [`EncodedTextureRead::submitted`] with its index to request the mapping; it returns the
+    /// [`PendingTextureRead`] to `finish` or `wait` for (the shape of [`encode_batch_read`](Self::encode_batch_read)).
+    /// Provisional (D344).
+    ///
+    /// The region rules and the errors are those of [`read_texture_region`](Self::read_texture_region); every one
+    /// is raised before anything is recorded, so an error leaves `encoder` as it was. The read holds the lease of a
+    /// pooled texture ([`OwnedTexture2d`](crate::OwnedTexture2d)), so dropping the handle before your submission
+    /// cannot hand its allocation out again; a texture from [`create_texture_2d`](Self::create_texture_2d) or an
+    /// adopted one is kept alive by wgpu through the encoder. Do not change the texture with commands you add after
+    /// this call until your submission (the copy reads it when the encoder runs). The texture needs the `COPY_SRC`
+    /// use (a texture GUST creates has it). Dropping the [`EncodedTextureRead`] without `submitted` retires the
+    /// staging buffer instead of returning it to the pool
+    /// ([`PoolStats::retired`](crate::PoolStats::retired)); the commands you submit still run.
+    pub fn encode_read_texture<F: TextureFormat>(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        sub: &GpuSubTexture2d<'_, F>,
+        origin: (u32, u32),
+        size: (u32, u32),
+    ) -> Result<EncodedTextureRead<F>, Error> {
+        self.validate_texture_device(sub.parent())?;
+        sub.parent().require_copy_usage(
+            wgpu::TextureUsages::COPY_SRC,
+            "COPY_SRC",
+            "encode_read_texture",
+        )?;
+        check_region(
+            "encode_read_texture",
+            (sub.width(), sub.height()),
+            origin,
+            size,
+        )?;
+        self.record_texture_copy::<F>(
+            encoder,
+            sub.as_wgpu_texture(),
+            (sub.level(), sub.layer()),
+            origin,
+            size,
+            sub.parent().lease.clone(),
+        )
+    }
+
+    /// The host read of a region: checks, one encoder of GUST's own, one counted submission, the mapping requested.
+    fn start_region_read<F: TextureFormat>(
+        &self,
+        sub: &GpuSubTexture2d<'_, F>,
+        origin: (u32, u32),
+        size: (u32, u32),
+        operation: &'static str,
+    ) -> Result<PendingTextureRead<F>, Error> {
+        self.validate_texture_device(sub.parent())?;
+        sub.parent()
+            .require_copy_usage(wgpu::TextureUsages::COPY_SRC, "COPY_SRC", operation)?;
+        check_region(operation, (sub.width(), sub.height()), origin, size)?;
+        self.submit_texture_read::<F>(
+            sub.as_wgpu_texture(),
+            (sub.level(), sub.layer()),
+            origin,
+            size,
+            sub.parent().lease.clone(),
+        )
+    }
+
+    /// Record the copy of a region into a fresh encoder of GUST's own, submit it (one counted submission) and request
+    /// the mapping. The caller has checked the device, `COPY_SRC` and the region.
+    fn submit_texture_read<F: TextureFormat>(
+        &self,
+        raw: &wgpu::Texture,
+        level_layer: (u32, u32),
+        origin: (u32, u32),
+        size: (u32, u32),
+        texture: Option<Arc<TextureLease>>,
+    ) -> Result<PendingTextureRead<F>, Error> {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("GUST texture readback encoder"),
+            });
+        let pending =
+            self.record_texture_copy::<F>(&mut encoder, raw, level_layer, origin, size, texture)?;
+        let submission = self.submit_counted([encoder.finish()]);
+        Ok(pending.submitted(&submission))
+    }
+
+    /// Take a pooled staging buffer for the region and record `copy_texture_to_buffer` into `encoder`; the result is
+    /// unsubmitted. The caller has checked the device, `COPY_SRC` and the region.
+    fn record_texture_copy<F: TextureFormat>(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        raw: &wgpu::Texture,
+        (level, layer): (u32, u32),
+        (x, y): (u32, u32),
+        (width, height): (u32, u32),
+        texture: Option<Arc<TextureLease>>,
+    ) -> Result<EncodedTextureRead<F>, Error> {
+        let layout = RowLayout::new(width, height, F::BYTES);
+        let lease = self.lease_texture_staging(layout.staging_bytes())?;
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: raw,
+                mip_level: level,
+                origin: wgpu::Origin3d { x, y, z: layer },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: lease.buffer(),
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(layout.padded_row()),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        Ok(EncodedTextureRead::recorded(
+            lease, layout, self.id, texture,
+        ))
+    }
+
+    /// The pooled readback of the whole of `texture` (see [`read_texture`](Self::read_texture)).
     fn start_texture_readback<F: TextureFormat>(
         &self,
         texture: &GpuTexture2d<F>,
-    ) -> Result<TextureReadback<F>, Error> {
+    ) -> Result<PendingTextureRead<F>, Error> {
         self.validate_texture_device(texture)?;
         texture.require_copy_usage(wgpu::TextureUsages::COPY_SRC, "COPY_SRC", "read_texture")?;
         Self::require_whole_texture(texture, "read_texture")?;
-        self.start_readback::<F>(&texture.raw, (0, 0), (texture.width, texture.height))
+        self.submit_texture_read::<F>(
+            &texture.raw,
+            (0, 0),
+            (0, 0),
+            (texture.width, texture.height),
+            texture.lease.clone(),
+        )
     }
 
-    /// The readback of one level of one layer (see [`read_subtexture`](Self::read_subtexture)).
+    /// The pooled readback of one level of one layer (see [`read_subtexture`](Self::read_subtexture)).
     fn start_subtexture_readback<F: TextureFormat>(
         &self,
         sub: &GpuSubTexture2d<'_, F>,
-    ) -> Result<TextureReadback<F>, Error> {
+    ) -> Result<PendingTextureRead<F>, Error> {
         self.validate_texture_device(sub.parent())?;
         sub.parent().require_copy_usage(
             wgpu::TextureUsages::COPY_SRC,
             "COPY_SRC",
             "read_subtexture",
         )?;
-        self.start_readback::<F>(
+        self.submit_texture_read::<F>(
             sub.as_wgpu_texture(),
             (sub.level(), sub.layer()),
+            (0, 0),
             (sub.width(), sub.height()),
+            sub.parent().lease.clone(),
         )
-    }
-
-    /// Copy (`level`, `layer`) of `raw`, `width` by `height` there, into a mappable staging buffer, submit the copy and
-    /// request the mapping.
-    fn start_readback<F: TextureFormat>(
-        &self,
-        raw: &wgpu::Texture,
-        (level, layer): (u32, u32),
-        (width, height): (u32, u32),
-    ) -> Result<TextureReadback<F>, Error> {
-        let readback =
-            self.start_raw_texture_readback(raw, F::BYTES, (level, layer), (width, height))?;
-        Ok(TextureReadback {
-            raw: readback,
-            format: PhantomData,
-        })
     }
 
     /// The erased half of a texture readback: copy (`level`, `layer`) of `raw`, `width` by `height` texels there
     /// (`bytes_per_texel` each), into a mappable staging buffer, submit the copy and request the mapping. The caller has
-    /// checked the device and `COPY_SRC`; the typed readbacks and `capture` share it.
+    /// checked the device and `COPY_SRC`; `capture` (native only) is its caller.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn start_raw_texture_readback(
         &self,
         raw: &wgpu::Texture,
@@ -512,7 +723,8 @@ impl HeadlessDevice {
 }
 
 /// A texture readback after its copy was submitted and its mapping requested, before any decode: the bytes of the
-/// texels as stored, which the typed [`TextureReadback`] decodes with its format and `capture` hands to `gust`.
+/// texels as stored, which `capture` hands to `gust` (the host texture reads use [`PendingTextureRead`] instead).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct RawTextureReadback {
     mapping: PendingMapping,
     height: usize,
@@ -522,6 +734,7 @@ pub(crate) struct RawTextureReadback {
     padded_row: usize,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl RawTextureReadback {
     /// Block until the device has finished the submitted work (see `TypedReadback::wait`).
     #[cfg(not(target_arch = "wasm32"))]
@@ -555,21 +768,27 @@ impl RawTextureReadback {
     }
 }
 
-/// A typed texture readback: the raw readback and the format that decodes it.
-struct TextureReadback<F> {
-    raw: RawTextureReadback,
-    format: PhantomData<fn() -> F>,
-}
-
-impl<F: TextureFormat> TextureReadback<F> {
-    /// Block until the device has finished the submitted work (see `TypedReadback::wait`).
-    #[cfg(not(target_arch = "wasm32"))]
-    fn wait(&self, device: &wgpu::Device) -> Result<(), Error> {
-        self.raw.wait(device)
-    }
-
-    /// Await the mapping, copy the rows out without their padding, unmap and decode.
-    async fn finish(self, device: &wgpu::Device) -> Result<Vec<F::Texel>, Error> {
-        Ok(F::decode(&self.raw.finish(device).await?))
-    }
+/// [`Error::TextureSize`] unless the region of `size` at `origin` is not empty and lies inside a level of `level_size`.
+fn check_region(
+    operation: &str,
+    (level_width, level_height): (u32, u32),
+    (x, y): (u32, u32),
+    (width, height): (u32, u32),
+) -> Result<(), Error> {
+    let reason = if width == 0 || height == 0 {
+        format!("{operation}: a region needs at least one texel along each axis")
+    } else if u64::from(x) + u64::from(width) > u64::from(level_width)
+        || u64::from(y) + u64::from(height) > u64::from(level_height)
+    {
+        format!(
+            "{operation}: the region {width}x{height} at ({x}, {y}) is not inside the {level_width}x{level_height} level"
+        )
+    } else {
+        return Ok(());
+    };
+    Err(Error::TextureSize {
+        width,
+        height,
+        reason,
+    })
 }

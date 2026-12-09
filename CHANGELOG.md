@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Added (m15.texcap, M15 item 2 slice T7; provisional, D344): `capture` of texture and sampler kernels. The generated
+- Added (m15.texcap, M15 item 2 slice T7, D393; provisional, D344): `capture` of texture and sampler kernels. The generated
   `capture` of a kernel with `Texture2D`, `StorageTexture2D`, `WriteTexture2D` or `Sampler` parameters used to return
   `Error::Unsupported`; it now copies each bound texture whole (the mip level and array layer the call binds) and
   records each sampler, and

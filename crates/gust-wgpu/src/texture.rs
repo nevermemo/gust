@@ -12,17 +12,20 @@
 //!
 //! # The two layout variants
 //!
-//! A float texture of the dialect is a 32-bit float one, and WebGPU filters those only on a device that enabled
-//! `float32-filterable`. The bind-group layout of a kernel is therefore built per device in one of two variants, from
-//! the features the device actually has ([`HeadlessDevice::float32_filterable`]):
+//! A 32-bit float texture is filtered by WebGPU only on a device that enabled `float32-filterable`; a 16-bit float one
+//! is filtered on every device. The bind-group layout of a kernel is therefore one of two variants:
 //!
-//! | | with the feature | without it |
+//! | | filterable | non-filterable |
 //! | --- | --- | --- |
 //! | sampled float texture | `Float { filterable: true }` | `Float { filterable: false }` |
 //! | sampler | `Filtering` | `NonFiltering` |
 //!
-//! Sampled `u32` and `i32` textures are `Uint` and `Sint` in both. At submit a [`Filter::Linear`] sampler under the
-//! variant without the feature is [`Error::TextureFilter`]; a [`Filter::Nearest`] one binds under either.
+//! A device with [`HeadlessDevice::float32_filterable`] always uses the filterable one. On a device without the feature
+//! the kernel is built non-filterable, and each launch chooses (m15.texfilter): when a sampler is bound and every
+//! sampled float texture it binds is of a 16-bit format, the launch takes the filterable variant, a second pipeline built
+//! on first need and cached in the first one; otherwise it keeps the non-filterable one. A [`Filter::Linear`] sampler
+//! (or a linear mip filter) in a launch that keeps the non-filterable variant is [`Error::TextureFilter`]; a
+//! [`Filter::Nearest`] one binds under either. Sampled `u32` and `i32` textures are `Uint` and `Sint` in both.
 //!
 //! # Storage textures
 //!
@@ -95,7 +98,7 @@ pub(crate) fn mapped_format(what: &str, format: Format) -> Result<wgpu::TextureF
 
 /// A format of the class: the one whose wgpu sample type stands for every format of it. The 32-bit formats of the
 /// dialect agree within a class; the 16-bit float ones are filterable on every device, so a texture of one binds to
-/// the same layout entry (a linear sampler stays refused without `float32-filterable`: the layout variant is per device).
+/// the same layout entry, and to the filterable variant a launch of only 16-bit float textures takes (`binding.rs`).
 fn class_format(class: SampleClass) -> Option<wgpu::TextureFormat> {
     match class {
         SampleClass::Float => Some(wgpu::TextureFormat::R32Float),
@@ -302,8 +305,9 @@ impl<F: TextureFormat> GpuTexture2d<F> {
 
 /// A sampler, owned by one [`HeadlessDevice`]: the argument of a typed call for a kernel's `Sampler` parameter.
 ///
-/// It is a [`SamplerArg`], not a [`Resource`]. A [`Filter::Linear`] sampler can be created on any device but bound
-/// only on one that enabled `float32-filterable` ([`HeadlessDevice::float32_filterable`]).
+/// It is a [`SamplerArg`], not a [`Resource`]. A [`Filter::Linear`] sampler can be created on any device. It binds over
+/// 16-bit float textures everywhere, and over a 32-bit float texture only on a device that enabled `float32-filterable`
+/// ([`HeadlessDevice::float32_filterable`]).
 ///
 /// ```
 /// use gust::texture::{Address, Filter, SamplerOptions};

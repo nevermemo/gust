@@ -113,26 +113,98 @@ impl HeadlessDevice {
         &self,
         parameter: &ParameterDescriptor,
         class: SampleClass,
+        filterable_layout: bool,
     ) -> Result<wgpu::TextureSampleType, Error> {
-        class_format(class)
+        let sample_type = class_format(class)
             .and_then(|format| format.sample_type(None, Some(self.device.features())))
             .ok_or_else(|| Error::InvalidResourceLayout {
                 parameter: parameter.name.to_owned(),
                 actual: parameter.resource_layout.map(Box::new),
-            })
+            })?;
+        // The filterable variant (see the module documentation of `texture.rs`) asks for a filterable float entry on a
+        // device that did not enable `float32-filterable`; it is taken only when every bound float texture is filterable.
+        Ok(match sample_type {
+            wgpu::TextureSampleType::Float { .. } if filterable_layout => {
+                wgpu::TextureSampleType::Float { filterable: true }
+            }
+            other => other,
+        })
     }
 
-    /// The layout entry type of a texture or sampler parameter, under this device's layout variant.
+    /// Whether a launch takes the filterable layout variant on a device that did not enable `float32-filterable`: a
+    /// bound sampler filters (a linear filter or a linear mip filter), and every sampled float texture bound to the
+    /// kernel is of a format wgpu filters without the feature (the 16-bit float formats; a kernel with no sampled float
+    /// parameter has none to refuse). A launch of nearest samplers only keeps the device's own variant, and so does a
+    /// bound 32-bit float texture, or a binding that does not pair with its parameter, where a linear sampler is
+    /// [`Error::TextureFilter`]. A device with the feature always answers `false`: its own variant is already the
+    /// filterable one.
+    ///
+    /// `bindings` are the resource bindings (buffers and textures, no samplers) in declaration order, as the call checks
+    /// pair them.
+    pub(crate) fn launch_takes_filterable_layout(
+        &self,
+        kernel: &gust::KernelDescriptor,
+        bindings: &[BufferBinding<'_>],
+        samplers: &[GpuSamplerBinding<'_>],
+    ) -> bool {
+        // Only a sampler that filters needs the variant: a launch of nearest samplers keeps the device's own layout
+        // (and its cache entry), which binds them as it always did.
+        let filters = samplers.iter().any(|sampler| {
+            let options = sampler.options();
+            options.filter != Filter::Nearest || options.mip_filter != Filter::Nearest
+        });
+        if self.float32_filterable() || !filters {
+            return false;
+        }
+        let Ok(resources) = crate::validate_kernel(kernel) else {
+            return false;
+        };
+        let features = self.device.features();
+        let mut bound = bindings.iter();
+        for parameter in resources
+            .iter()
+            .filter(|parameter| parameter.kind != gust::ParameterKind::Sampler)
+        {
+            let binding = bound.next();
+            let sampled_float = texture_layout(parameter).is_some_and(|texture| {
+                texture.access == TextureAccess::Sampled && texture.class == SampleClass::Float
+            });
+            if !sampled_float {
+                continue;
+            }
+            let filterable = binding
+                .and_then(|binding| binding.texture)
+                .and_then(|texture| super::wgpu_format(texture.format))
+                .and_then(|format| format.sample_type(None, Some(features)))
+                .is_some_and(|sample_type| {
+                    matches!(
+                        sample_type,
+                        wgpu::TextureSampleType::Float { filterable: true }
+                    )
+                });
+            if !filterable {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The layout entry type of a texture or sampler parameter, under this device's layout variant, or under the
+    /// filterable one (`filterable_layout`: every sampled float entry `filterable: true` and every sampler `Filtering`,
+    /// see [`launch_takes_filterable_layout`](Self::launch_takes_filterable_layout)).
     pub(crate) fn texture_binding_type(
         &self,
         parameter: &ParameterDescriptor,
+        filterable_layout: bool,
     ) -> Result<wgpu::BindingType, Error> {
         if parameter.kind == gust::ParameterKind::Sampler {
-            return Ok(wgpu::BindingType::Sampler(if self.float32_filterable() {
-                wgpu::SamplerBindingType::Filtering
-            } else {
-                wgpu::SamplerBindingType::NonFiltering
-            }));
+            return Ok(wgpu::BindingType::Sampler(
+                if self.float32_filterable() || filterable_layout {
+                    wgpu::SamplerBindingType::Filtering
+                } else {
+                    wgpu::SamplerBindingType::NonFiltering
+                },
+            ));
         }
         let texture = texture_layout(parameter).ok_or_else(|| Error::InvalidResourceLayout {
             parameter: parameter.name.to_owned(),
@@ -140,7 +212,11 @@ impl HeadlessDevice {
         })?;
         Ok(match (texture.access, texture.format) {
             (TextureAccess::Sampled, _) => wgpu::BindingType::Texture {
-                sample_type: self.sampled_sample_type(parameter, texture.class)?,
+                sample_type: self.sampled_sample_type(
+                    parameter,
+                    texture.class,
+                    filterable_layout,
+                )?,
                 view_dimension: wgpu::TextureViewDimension::D2,
                 multisampled: false,
             },
@@ -259,8 +335,10 @@ pub(crate) fn validate_texture_binding(
 }
 
 /// The submit-time checks of one sampler binding: its device, and its filter and mip filter against the device's layout
-/// variant. A [`Filter::Linear`] sampler, or one with a linear mip filter, needs `float32-filterable`
-/// ([`Error::TextureFilter`] without it); an all-[`Filter::Nearest`] one binds under either variant.
+/// variant. A [`Filter::Linear`] sampler, or one with a linear mip filter, needs the filterable layout variant
+/// (`float32_filterable`: the device has the feature, or the launch takes the second variant,
+/// [`HeadlessDevice::launch_takes_filterable_layout`]); [`Error::TextureFilter`] without it. An all-[`Filter::Nearest`]
+/// one binds under either variant.
 pub(crate) fn validate_sampler_binding(
     device_id: u64,
     float32_filterable: bool,

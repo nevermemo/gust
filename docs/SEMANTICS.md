@@ -379,7 +379,16 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   and bound and has not been run. The difftest generator has no texture construct, so it never emits `sample`, and the
   production CPU target's texture kernel uses `load` and `store` only. A 32-bit float texture is linearly filterable
   only on a device that enabled `float32-filterable` (a `FeaturesPolicy::Adapter` device on an adapter that offers it);
-  without it a linear sampler is `Error::TextureFilter` (D64). Binding one texture to two parameters of a call is
+  without it a linear sampler over one is `Error::TextureFilter` (D64). A 16-bit float texture (`R16Float`,
+  `Rg16Float`, `Rgba16Float`) is linearly filterable on every device: on a device without the feature a launch takes the
+  layout variant by its bound formats (m15.texfilter). When every sampled float texture it binds is of a 16-bit format
+  the kernel runs a second, filterable layout variant (every sampled float entry filterable, every sampler filtering),
+  built on first need (a launch whose samplers are all nearest keeps the first layout) or by `precompile`, and cached.
+  If the launch binds any 32-bit float texture, it keeps the device's own variant, and
+  a linear sampler (or a linear mip filter) in it is `Error::TextureFilter` whichever parameter the sampler is used
+  with, because a layout per parameter would be a variant per combination. `capture` judges a call the same way
+  (`check_sampled_call`); `encode_dispatch_indirect` takes the variant as a launch does.
+  Binding one texture to two parameters of a call is
   refused before anything runs (`cpu::Error::Aliased` on the twin, `Error::AliasedBinding` on the GPU). What the GPU
   does where the specification leaves it open is the ledger rows KM-12 (a texel address outside the texture), KM-13
   (the weights of a linear read) and KM-14 (a nearest read next to a texel edge). `examples/texture-threshold` and the
@@ -393,8 +402,9 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   (`Error::AliasedBinding` on the GPU, `cpu::Error::Aliased` on the twin), two levels or two layers of one texture are
   not aliases. A whole chain or array is not a resource: bound, written or read whole it is `Error::TextureSubresource`
   on the GPU (the twin's set is simply not a resource, and its out-of-range accessors return `None`). The twin holds at
-  most 256 layers (a GPU device may hold more; D39). A linear mip filter in `SamplerOptions` binds only on a device with
-  `float32-filterable`, and no kernel reads it (a raw pass of the caller's may); the twin ignores it. The `f16` store
+  most 256 layers (a GPU device may hold more; D39). A linear mip filter in `SamplerOptions` binds on a device with
+  `float32-filterable` and, like a linear filter, over 16-bit float textures on any device (never in a launch that binds
+  a 32-bit float texture without it), and no kernel reads it (a raw pass of the caller's may); the twin ignores it. The `f16` store
   of an `Rgba16Float` level is rounded to nearest even on the twin; on the RTX 5090 the GPU's store matched round
   toward zero on every measured channel (64 of 64, 16 of 16 and 4 of 4 on levels 1 to 3, where nearest even matched 28,
   10 and 4; `crates/gust-wgpu/tests/texture_sub.rs`) and is a D39 limitation, never a gate; other adapters are not
@@ -1256,8 +1266,8 @@ numbers of this page are kept, so this section carries the number 5a.
   silently binds the surface to an unrelated device of the surface's own instance, and GUST cannot detect either. A
   device GUST opened itself lives in a private instance and is never given to a surface. The adopted device keeps the
   semantics of an opened one, with these differences: its limits are the device's own; an optional feature the caller
-  did not enable degrades (timestamps, coherent storage and `float32-filterable` report false, a linear sampler is
-  `Error::TextureFilter`, the SPIR-V route falls back to WGSL) and a capability whose feature is missing is
+  did not enable degrades (timestamps, coherent storage and `float32-filterable` report false, a linear sampler over a
+  32-bit float texture is `Error::TextureFilter`, the SPIR-V route falls back to WGSL) and a capability whose feature is missing is
   `Error::MissingFeatures`; GUST's blocking calls wait for every submission on the queue, including the renderer's;
   an error scope the caller holds on the same thread also catches the errors of GUST's infallible paths; GUST never
   calls `destroy`. Adopting one device twice makes two GUST devices whose buffers refuse to mix. `set_default_device`
@@ -2613,7 +2623,8 @@ captured as a buffer kernel is, and the replay runs the twin's body over the cop
   `StorageTexture2D<R32Uint>` (read-write) and `WriteTexture2D<Rgba32Float>` and `WriteTexture2D<Rgba16Float>`.
 - *Samplers* are recorded as their `SamplerOptions` (`Captured::sampler`) and rebound to a twin sampler of the same
   options. A call the device would refuse is refused by `capture` with the dispatch's error, including a linear sampler
-  on a device without `float32-filterable` (`Error::TextureFilter`).
+  on a device without `float32-filterable` (`Error::TextureFilter`; a call that binds only 16-bit float textures is not refused,
+  as its launch is not, m15.texfilter).
 - *What the replay is.* A `load` is exact. A nearest `sample` is exact away from a texel edge; the twin's linear formula
   lies outside the exact contract (D92), so a replay of a linear `sample` can differ from the GPU's within the error
   domain of section 3.5. The twin checks every texel address: a `load` or `store` out of range panics ("index out of

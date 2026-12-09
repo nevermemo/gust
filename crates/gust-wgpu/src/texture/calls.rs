@@ -676,11 +676,12 @@ impl HeadlessDevice {
 
     /// Create a sampler with the given options (the same address mode on both axes).
     ///
-    /// A [`Filter::Linear`] sampler is created on any device and bound only on one that enabled
-    /// `float32-filterable` ([`float32_filterable`](Self::float32_filterable)); binding it elsewhere is
+    /// A [`Filter::Linear`] sampler is created on any device. It binds over 16-bit float textures on every device, and
+    /// over a 32-bit float texture only on one that enabled `float32-filterable`
+    /// ([`float32_filterable`](Self::float32_filterable)); a launch that binds a 32-bit float texture elsewhere is
     /// [`Error::TextureFilter`] at submit. A [`Filter::Nearest`] sampler binds on every device. The same holds for the
-    /// mip filter ([`SamplerOptions::mip_filter`]): a linear one binds only on a device with `float32-filterable`,
-    /// because the non-filtering layout asks wgpu for a sampler that filters nowhere. A kernel never reads it (its
+    /// mip filter ([`SamplerOptions::mip_filter`]), because the non-filtering layout asks wgpu for a sampler that
+    /// filters nowhere. A kernel never reads it (its
     /// `sample` reads level 0 of the level it is bound to); it is for a pass of your own through
     /// [`GpuSampler::as_wgpu_sampler`].
     pub fn create_sampler(&self, options: SamplerOptions) -> Result<GpuSampler, Error> {

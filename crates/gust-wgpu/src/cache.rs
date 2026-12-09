@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     hash::{Hash, Hasher},
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use gust::{
@@ -47,11 +47,16 @@ use gust::{
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PipelineCacheStats {
-    /// The number of compiled kernels held in the cache.
+    /// The number of compiled kernels held in the cache. The filterable layout variant of a kernel (built on a device
+    /// without `float32-filterable` for a launch that samples 16-bit float textures linearly, or by `precompile`) is
+    /// part of its kernel's entry: it is not counted here.
     pub entries: usize,
-    /// The number of lookups that found a compiled kernel in the cache.
+    /// The number of lookups that found a compiled kernel in the cache. A launch that takes the variant looks the kernel
+    /// up first (a hit or a miss as for any launch); finding the variant afterwards is not counted again, so a launch
+    /// is one lookup whichever layout it takes.
     pub hits: u64,
-    /// The number of lookups that compiled the kernel and stored it.
+    /// The number of lookups that compiled the kernel and stored it, and the builds of a filterable layout variant
+    /// (one per kernel at most). Hits plus misses can therefore exceed the number of lookups by the variants built.
     pub misses: u64,
 }
 
@@ -240,10 +245,25 @@ impl Pipeline {
 }
 
 pub(crate) struct CachedKernel {
-    pub(crate) _shader: wgpu::ShaderModule,
+    /// The shader module; the filterable layout variant is built from a clone of it (the module does not depend on the
+    /// layout variant).
+    pub(crate) shader: wgpu::ShaderModule,
     pub(crate) bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) _pipeline_layout: wgpu::PipelineLayout,
     pub(crate) pipeline: Pipeline,
+    /// The kernel built again with the filterable layout variant (every sampled float entry `filterable: true`, every
+    /// sampler `Filtering`), made on the first launch that needs it on a device without `float32-filterable` and kept for
+    /// every later one (m15.texfilter). Always empty in the variant itself and on a device with the feature.
+    pub(crate) filterable_variant: Mutex<Option<Arc<CachedKernel>>>,
+}
+
+impl CachedKernel {
+    /// The variant slot; a poisoned lock still holds a whole value (a built `Arc` or nothing).
+    pub(crate) fn lock_filterable_variant(&self) -> MutexGuard<'_, Option<Arc<CachedKernel>>> {
+        self.filterable_variant
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 #[derive(Default)]

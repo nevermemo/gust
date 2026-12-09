@@ -10,10 +10,9 @@ breaks existing code bumps the minor version, and the promise is described in th
 - Added (m15.texcap, M15 item 2 slice T7, D393; provisional, D344): `capture` of texture and sampler kernels. The generated
   `capture` of a kernel with `Texture2D`, `StorageTexture2D`, `WriteTexture2D` or `Sampler` parameters used to return
   `Error::Unsupported`; it now copies each bound texture whole (the mip level and array layer the call binds) and
-  records each sampler, and
-  `run_element`, `run_until` and `run_all` replay the twin over them. New items in `gust::capture`: the device traits
-  `CaptureTextures` and `CaptureSamplers`, the stored-bytes struct `TextureBytes`, and `Captured::texture::<F>(name)` and
-  `Captured::sampler(name)`; `HeadlessDevice` implements both traits. A sampled texture is held on the twin in the
+  records each sampler, and `run_element`, `run_until` and `run_all` replay the twin over them. New items in
+  `gust::capture`: the device traits `CaptureTextures` and `CaptureSamplers`, the stored-bytes struct `TextureBytes`, and
+  `Captured::texture::<F>(name)` and `Captured::sampler(name)`; `HeadlessDevice` implements both traits. A sampled texture is held on the twin in the
   32-bit format of its texel type (`Rgba32Float` for `Vec4`, so a sampled `Rgba16Float` texture is read as
   `texture::<Rgba32Float>`); a storage or write-only texture is held in its own format and restored before every run.
   A texture without `COPY_SRC` (an adopted one) is `capture::Error::Read` with `Error::TextureCopyUsage { operation:
@@ -23,7 +22,9 @@ breaks existing code bumps the minor version, and the promise is described in th
   `CaptureTextures` (and `CaptureSamplers` with a sampler) of the device, where it needed `CaptureDevice`; a
   buffer-only kernel keeps `CaptureDevice` and its expansion does not change. The doc sentence in the generated
   `capture` changed, so four expansion hashes moved (the `Other` profile of the four twinned kernels). Evidence is on
-  the RTX 5090 (Vulkan) only; the 890M is owed.
+  the RTX 5090 (Vulkan) only; the 890M is owed. Fixed (m15.texcap2): a direct `CaptureTextures::capture_texture` call
+  on a texture with more than one mip level or layer is `Error::TextureSubresource` in every build profile (it was a
+  debug assertion, and a release build copied level 0).
 - The pinned Slang is now 2026.23.1 (D392; `cargo gust slang install` fetches it; run `cargo gust build` again for a committed
   artifact set, whose reflection records and manifest name the compiler). Measured on the committed Slang sources
   (every fixture and golden entry, compiled to WGSL and SPIR-V with the flags of `check-artifacts`): no output byte

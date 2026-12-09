@@ -211,8 +211,8 @@ as an input and an output) is refused by `capture` with the same error the dispa
   `DeviceOptions::default().with_capture(true)`; without it the capture fails with `PersistentBufferNotReadable` and a
   hint that names the option. Read-write buffers, `GpuVec`s, pool buffers and uniforms need nothing.
 - **Textures and samplers are captured too** (provisional). Each bound texture is copied whole, at the mip level and
-  layer the call binds, as the GPU holds it at that moment, and each bound sampler is recorded with its options. Read a storage or write-only texture with its own
-  format, `captured.texture::<R32Uint>("field")`; they keep their pre-call texels and are restored before every run, like
+  layer the call binds, as the GPU holds it at that moment, and each bound sampler is recorded with its options. Read a
+  storage or write-only texture with its own format, `captured.texture::<R32Uint>("field")`; they keep their pre-call texels and are restored before every run, like
   a read-write buffer. A sampled `Texture2D<T>` has no format in the kernel, so its copy is held in the 32-bit format of
   its texel type (`R32Float` for `f32`, `Rgba32Float` for `Vec4`, `R32Uint` for `u32`), even when the GPU texture is
   `Rgba16Float`: read it as `captured.texture::<Rgba32Float>("image")`; the marker the texture was bound with gives

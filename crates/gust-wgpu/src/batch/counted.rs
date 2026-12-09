@@ -196,7 +196,13 @@ impl CountedDevice for HeadlessDevice {
         KA: Kernel,
         R: 'static,
     {
-        let launch = effective_launch(launch, self.indirect_execution());
+        // The args kernel writes up to GROUP_LIMIT groups along x and the host never sees the grid, so the REAL
+        // device's limit (never the one `with_limits` emulates, which no indirect launch is held to) must allow it.
+        let launch = effective_launch(
+            launch,
+            self.indirect_execution()
+                && indirect_grid_fits(self.device.limits().max_compute_workgroups_per_dimension),
+        );
         #[cfg(not(target_arch = "wasm32"))]
         if launch == CountedLaunch::Indirect {
             // The counted kernel is prepared first: its device limits (the storage buffer count above all) are checked
@@ -256,18 +262,24 @@ impl CountedDevice for HeadlessDevice {
     }
 }
 
-/// The launch a device takes for a counted stage: the wanted one, except that an adapter without indirect execution
-/// takes the bounded launch (wgpu would otherwise fail at encode). The flags are the input so that the choice can be
-/// tested without a device.
+/// The launch a device takes for a counted stage: the wanted one, except that a device that cannot run the indirect
+/// launch (an adapter without indirect execution, wgpu would otherwise fail at encode; a real per-dimension limit
+/// below [`GROUP_LIMIT`], where the args kernel's grid would be zeroed or dropped with no report) takes the bounded
+/// launch, which the host checks and cuts like any direct dispatch (a launch that cannot be cut is refused as
+/// `DeviceLimit`). The facts are the input so that the choice can be tested without a device.
 #[must_use]
-pub(crate) const fn effective_launch(
-    wanted: CountedLaunch,
-    indirect_execution: bool,
-) -> CountedLaunch {
+pub(crate) const fn effective_launch(wanted: CountedLaunch, indirect_runs: bool) -> CountedLaunch {
     match wanted {
-        CountedLaunch::Indirect if !indirect_execution => CountedLaunch::Bounded,
+        CountedLaunch::Indirect if !indirect_runs => CountedLaunch::Bounded,
         other => other,
     }
+}
+
+/// Whether a grid of the args kernel (at most [`GROUP_LIMIT`] groups along x, then y) is within a device's real
+/// per-dimension limit.
+#[must_use]
+pub(crate) const fn indirect_grid_fits(real_limit: u32) -> bool {
+    real_limit >= GROUP_LIMIT
 }
 
 impl HeadlessDevice {
@@ -296,6 +308,31 @@ mod tests {
             assert_eq!(
                 effective_launch(CountedLaunch::Bounded, indirect_execution),
                 CountedLaunch::Bounded
+            );
+        }
+    }
+
+    /// A real limit below the args kernel's widest grid would drop the dispatch with no report: the indirect launch is
+    /// not taken there (m15.cntlimit). Every limit from the WebGPU default up fits.
+    #[test]
+    fn a_real_limit_below_the_group_limit_takes_the_bounded_launch() {
+        for (limit, fits) in [
+            (0, false),
+            (4, false),
+            (GROUP_LIMIT - 1, false),
+            (GROUP_LIMIT, true),
+            (GROUP_LIMIT + 1, true),
+            (u32::MAX, true),
+        ] {
+            assert_eq!(indirect_grid_fits(limit), fits, "limit {limit}");
+            assert_eq!(
+                effective_launch(CountedLaunch::Indirect, indirect_grid_fits(limit)),
+                if fits {
+                    CountedLaunch::Indirect
+                } else {
+                    CountedLaunch::Bounded
+                },
+                "limit {limit}"
             );
         }
     }

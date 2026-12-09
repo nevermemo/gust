@@ -1310,7 +1310,16 @@ numbers of this page are kept, so this section carries the number 5a.
   buffer with the host's, on the Radeon 890M and the RTX 5090. This is a test of that one stage over two adapters, not
   the claim that the pieces see each other's writes: atomics on one cell commute, so the order of the pieces is not
   needed. A counted stage runs under the indirect launch, which is neither split nor refused for its workgroup count
-  (5a): a counted atomic stage above the limit is not tested.
+  (5a): a counted atomic stage above the limit is not tested. A counted stage's grid is two-dimensional, x at most 65535
+  and the rest along y, written by the GPU, so a limit lowered with `with_limits` (which only emulates a weaker target
+  and never applies to an indirect launch) leaves the indirect launch whole; the bounded launch of the same stage is cut
+  into pieces like any direct dispatch, or refused as `DeviceLimit` (`split dispatches`) when the pieces are too many.
+  A device whose REAL per-dimension limit is below 65535 takes the bounded launch for every counted stage, so the
+  indirect grid is never one the device would drop (`m15.cntlimit`). Tested on the RTX 5090
+  (`crates/gust-wgpu/tests/counted_limit.rs`): 65537 groups (x = 65535, y = 2) with every row against the host
+  reference on both launches, a device lowered to four groups on both launches, and the refusal for too many pieces.
+  The real-limit rule has a unit test only (`a_real_limit_below_the_group_limit_takes_the_bounded_launch`): no device
+  here has a real limit below 65535.
 - **The old value of `atomic_add` (`m11.fetch`).** `let old = atomic_add(&mut c[i], 1u32);` (also `i32`, and with a
   type annotation) binds the value the cell held before this invocation's add; the call must be the whole initializer
   of the `let`. It lowers to the same Slang call as the statement form, `c[i].add(..)` (Slang's `Atomic<T>.add` returns

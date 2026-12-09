@@ -92,7 +92,17 @@ silently zeroes a dispatch whose count exceeds the real device's per-dimension l
 on Vulkan (wgpu-core also needs the adapter's `INDIRECT_EXECUTION` and
 `COMPUTE_SHADERS` downlevel flags, which Vulkan adapters set); without that flag the count reaches the GPU unvalidated. Either way the kernel
 that writes the arguments must clamp. `HeadlessDevice::with_limits` does not apply
-to indirect counts, because wgpu enforces the limits of the device it opened. An
+to indirect counts, because wgpu enforces the limits of the device it opened.
+
+Measured on an RTX 5090 (Vulkan, real limit 65535, a kernel of one-thread workgroups that marks its own row; test file
+`crates/gust-wgpu/tests/counted_limit.rs`): on a device GUST opened, an indirect x of 65535 runs 65535 threads and an
+x of 65536 runs none, and `execute_graph` returns no error. On a device GUST adopted from an instance with the default flags the
+result is the same, none. On a device GUST adopted from an instance created without
+`InstanceFlags::VALIDATION_INDIRECT_CALL`, an x of 65536 ran all 65536 threads, so what an adopted device does with
+an indirect count above its limit depends on the flags of the instance it came from, and the hardware's own limit
+may be higher than the one the device asked for. Only this one adapter was measured. Counted stages of a batch are
+not exposed to it: they write at most 65535 groups along x, and a device whose real limit is lower takes the bounded
+launch. An
 arguments buffer that the same dispatch also binds read-write is rejected
 (`AliasedBinding`); binding it read-only is accepted.
 

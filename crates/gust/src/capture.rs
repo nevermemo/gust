@@ -45,8 +45,10 @@
 //!   `R32Sint`, and the integer vectors likewise. Read it with `texture::<R32Float>("tex")` even when the GPU texture
 //!   was `R16Float`; the marker it was bound with gives `None`. The values are exactly the ones the GPU would load. The
 //!   carrier does not round: an edit of the copy is not narrowed to `f16`. Like a read-only buffer it is not restored.
-//! - A storage or write-only texture (`StorageTexture2D<F>`, `WriteTexture2D<F>`) is held in its own format `F`, so a
-//!   store rounds as the GPU texture would. Its contents before the call (every texel, written or not) are kept and
+//! - A storage or write-only texture (`StorageTexture2D<F>`, `WriteTexture2D<F>`) is held in its own format `F`. The
+//!   twin rounds a store to that format to nearest, ties to even; the GPU's rounding of a store may differ by one `f16`
+//!   ulp (the RTX 5090 was measured rounding toward zero, D391), so a replay of an `f16` store can differ from the GPU
+//!   in the last bit (a D39 limitation). Its contents before the call (every texel, written or not) are kept and
 //!   restored before every run, like a read-write buffer; after a run [`Captured::texture`] reads the result.
 //! - A sampler is held as its options ([`Captured::sampler`]).
 //!
@@ -56,7 +58,8 @@
 //! [`Error::Read`], never skipped and never filled with zeros. An uncleared pooled texture is copied as the GPU holds
 //! it, which may be its previous owner's data (the twin's own uncleared texture holds zeros). A replay differs from the
 //! GPU where the twin's arithmetic does (D39) and in `sample`, whose twin formula lies outside the exact contract (D92);
-//! a nearest `sample` and every `load` are exact. A signaling-NaN `f16` texel becomes quiet when restored (D39). The
+//! a nearest `sample` is exact away from a texel edge and every `load` is exact. A signaling-NaN `f16` texel becomes
+//! quiet in the twin's copy (D39). The
 //! replay checks every texel address (an out-of-range one panics, "index out of bounds"), which the GPU run does not.
 //! A texture store is shown as an `untraced` event by [`Captured::trace_element`]; bind its value to a `let` first to
 //! see it.
@@ -818,5 +821,76 @@ impl<K: Kernel> Captured<K> {
         }
         replay(&self.device, self.extent, &self.slots, ids)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::texture::{R32Float, Rgba32Float};
+
+    /// A copy of `format` and `width` by `height` texels with `length` bytes.
+    fn copy(format: Format, width: u32, height: u32, length: usize) -> TextureBytes {
+        TextureBytes {
+            width,
+            height,
+            format,
+            uses: TextureUse::SAMPLED | TextureUse::STORAGE,
+            bytes: vec![0; length],
+        }
+    }
+
+    /// `texture_slot` of `copy` for the marker `R32Float`, with `restore` set for a storage slot.
+    fn slot_of(copy: &TextureBytes, restore: bool) -> Result<Slot, Error<()>> {
+        texture_slot::<(), R32Float>("tex", copy, restore, &CpuDevice::new())
+    }
+
+    #[test]
+    fn a_texel_type_that_does_not_match_the_format_is_an_element_type_error() {
+        // The control: the right format and length decode, sampled and storage.
+        assert!(slot_of(&copy(Format::R32Float, 2, 1, 8), false).is_ok());
+        assert!(slot_of(&copy(Format::R32Float, 2, 1, 8), true).is_ok());
+        // A sampled slot of `f32` texels over an `R32Uint` copy: `decode_texels` finds no `f32` view of it.
+        match slot_of(&copy(Format::R32Uint, 2, 1, 8), false) {
+            Err(Error::Twin {
+                parameter: "tex",
+                error: cpu::Error::ElementType { parameter: "tex" },
+            }) => {}
+            Err(other) => panic!("expected Twin(ElementType), got {other:?}"),
+            Ok(_) => panic!("a texel type that does not match the format must not make a slot"),
+        }
+        // A storage slot of `R32Float` over a copy of another format: the format itself must match.
+        match slot_of(&copy(Format::Rgba32Float, 1, 1, 16), true) {
+            Err(Error::Twin {
+                parameter: "tex",
+                error: cpu::Error::ElementType { parameter: "tex" },
+            }) => {}
+            Err(other) => panic!("expected Twin(ElementType), got {other:?}"),
+            Ok(_) => panic!("a storage copy of another format must not make a slot"),
+        }
+        // The same copy is fine as a sampled slot of its own texel type (the carrier is the format's own).
+        let wide = copy(Format::Rgba32Float, 1, 1, 16);
+        assert!(texture_slot::<(), Rgba32Float>("tex", &wide, false, &CpuDevice::new()).is_ok());
+    }
+
+    #[test]
+    fn a_copy_of_the_wrong_length_is_a_texture_length_error() {
+        for restore in [false, true] {
+            // One byte short of two `R32Float` texels, and one byte over.
+            for length in [7, 9] {
+                match slot_of(&copy(Format::R32Float, 2, 1, length), restore) {
+                    Err(Error::Twin {
+                        parameter: "tex",
+                        error:
+                            cpu::Error::TextureLength {
+                                expected: 8,
+                                actual,
+                            },
+                    }) => assert_eq!(actual, length),
+                    Err(other) => panic!("expected Twin(TextureLength), got {other:?}"),
+                    Ok(_) => panic!("a copy of the wrong length must not make a slot"),
+                }
+            }
+        }
     }
 }

@@ -130,18 +130,25 @@ pub struct BufferBinding<'a> {
 
 /// The identity of what a [`BufferBinding`] binds, for the aliasing rule of a call and the staged graph's hazard
 /// check (slice mx.p1b: this replaces the 4-byte identity buffer a texture carried since mx.t2). Two identities are
-/// equal when they are the same wgpu allocation; a buffer is never a texture.
+/// equal when they are the same wgpu allocation; a buffer is never a texture. A texture's identity is the texture, its
+/// mip level and its array layer (slice m15.texsub): two levels or two layers of one texture are two identities, so
+/// they may be bound in one call (the aliasing rule and the graph's hazards see them apart), and a plain texture is
+/// always level 0, layer 0.
 #[derive(Clone, Copy)]
 pub(crate) enum Raw<'a> {
     Buffer(&'a wgpu::Buffer),
-    Texture(&'a wgpu::Texture),
+    /// The texture, its mip level and its array layer.
+    Texture(&'a wgpu::Texture, u32, u32),
 }
 
 impl PartialEq for Raw<'_> {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Buffer(first), Self::Buffer(second)) => same_buffer(first, second),
-            (Self::Texture(first), Self::Texture(second)) => first == second,
+            (
+                Self::Texture(first, level, layer),
+                Self::Texture(second, other_level, other_layer),
+            ) => first == second && level == other_level && layer == other_layer,
             _ => false,
         }
     }
@@ -149,7 +156,8 @@ impl PartialEq for Raw<'_> {
 
 impl Eq for Raw<'_> {}
 
-/// Hashes what [`PartialEq`] compares (the wgpu allocation), so equal identities hash alike.
+/// Hashes what [`PartialEq`] compares (the wgpu allocation, and for a texture its level and layer), so equal
+/// identities hash alike.
 impl std::hash::Hash for Raw<'_> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         match self {
@@ -157,9 +165,11 @@ impl std::hash::Hash for Raw<'_> {
                 0_u8.hash(state);
                 buffer.hash(state);
             }
-            Self::Texture(texture) => {
+            Self::Texture(texture, level, layer) => {
                 1_u8.hash(state);
                 texture.hash(state);
+                level.hash(state);
+                layer.hash(state);
             }
         }
     }
@@ -286,7 +296,7 @@ impl<'a> BufferBinding<'a> {
     pub(crate) fn buffer(&self) -> &'a wgpu::Buffer {
         match self.raw {
             Raw::Buffer(buffer) => buffer,
-            Raw::Texture(_) => unreachable!("a texture binding is never used as a buffer"),
+            Raw::Texture(..) => unreachable!("a texture binding is never used as a buffer"),
         }
     }
 

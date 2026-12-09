@@ -752,6 +752,118 @@ impl fmt::Debug for TextureUse {
     }
 }
 
+/// The number of mip levels of a full chain for a texture of `width` by `height` texels: `floor(log2(max(width,
+/// height))) + 1`, so a 64 by 16 texture has 7 levels (64 by 16 down to 1 by 1). A zero side counts as one, so the
+/// result is at least 1. It is a pure function (no device) and the upper limit of
+/// [`TextureOptions::with_mip_levels`]. Provisional (D344).
+///
+/// ```
+/// use gust::texture::full_mip_levels;
+///
+/// assert_eq!(full_mip_levels(1, 1), 1);
+/// assert_eq!(full_mip_levels(64, 16), 7);
+/// assert_eq!(full_mip_levels(5, 9), 4);
+/// ```
+pub const fn full_mip_levels(width: u32, height: u32) -> u32 {
+    let larger = if width > height { width } else { height };
+    if larger == 0 {
+        1
+    } else {
+        u32::BITS - larger.leading_zeros()
+    }
+}
+
+/// What a texture constructor takes beside the size: the uses, the mip levels and the array layers. Both devices take
+/// it: `gust_wgpu::OwnedTexture2d`'s constructors and [`CpuDevice::texture_2d_set`](crate::cpu::CpuDevice::texture_2d_set).
+/// It is `#[non_exhaustive]`, so a field added later breaks no caller; build it with [`new`](Self::new) and the `with_`
+/// methods. A [`TextureUse`] converts into it, and then the texture has one level and one layer. Provisional (D344).
+///
+/// A texture with more than one level or layer is bound one level or layer at a time (`level(k)`, `layer(i)`,
+/// `sub(level, layer)` on the GPU texture; the twin's set hands out one plain texture per level and layer).
+///
+/// ```
+/// use gust::TextureUse;
+/// use gust::texture::TextureOptions;
+///
+/// let options = TextureOptions::new().with_uses(TextureUse::SAMPLED | TextureUse::TARGET);
+/// assert_eq!(options.uses(), TextureUse::SAMPLED | TextureUse::TARGET);
+/// assert_eq!((options.mip_levels(), options.layers()), (1, 1));
+/// assert_eq!(TextureOptions::from(TextureUse::STORAGE).uses(), TextureUse::STORAGE);
+/// assert_eq!(TextureOptions::default().uses(), TextureUse::NONE);
+///
+/// let chain = TextureOptions::new().with_mip_levels(3).with_layers(2);
+/// assert_eq!((chain.mip_levels(), chain.layers()), (3, 2));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TextureOptions {
+    uses: TextureUse,
+    mip_levels: u32,
+    layers: u32,
+}
+
+impl Default for TextureOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TextureOptions {
+    /// Options with no use beyond the copies every texture has ([`TextureUse::NONE`]), one mip level and one layer.
+    pub const fn new() -> Self {
+        Self {
+            uses: TextureUse::NONE,
+            mip_levels: 1,
+            layers: 1,
+        }
+    }
+
+    /// The same options with the uses `uses`: `SAMPLED` for a `Texture2D` parameter, `STORAGE` for a
+    /// `StorageTexture2D` or `WriteTexture2D` one, `TARGET` for a render attachment. The format must allow them.
+    #[must_use]
+    pub const fn with_uses(mut self, uses: TextureUse) -> Self {
+        self.uses = uses;
+        self
+    }
+
+    /// The same options with `levels` mip levels. A constructor accepts `1` to [`full_mip_levels`] of the texture's
+    /// size; zero, or more than that, is refused before any allocation.
+    #[must_use]
+    pub const fn with_mip_levels(mut self, levels: u32) -> Self {
+        self.mip_levels = levels;
+        self
+    }
+
+    /// The same options with `layers` array layers. A constructor accepts `1` to the device's limit (WebGPU's default
+    /// is 256, which the twin uses); zero, or more than that, is refused before any allocation.
+    #[must_use]
+    pub const fn with_layers(mut self, layers: u32) -> Self {
+        self.layers = layers;
+        self
+    }
+
+    /// The uses.
+    pub const fn uses(&self) -> TextureUse {
+        self.uses
+    }
+
+    /// The number of mip levels asked for (1 unless set).
+    pub const fn mip_levels(&self) -> u32 {
+        self.mip_levels
+    }
+
+    /// The number of array layers asked for (1 unless set).
+    pub const fn layers(&self) -> u32 {
+        self.layers
+    }
+}
+
+impl From<TextureUse> for TextureOptions {
+    fn from(uses: TextureUse) -> Self {
+        Self::new().with_uses(uses)
+    }
+}
+
 /// How a sampler reads between texels.
 ///
 /// ```
@@ -827,12 +939,29 @@ pub struct SamplerOptions {
     pub filter: Filter,
     /// What it does outside `[0, 1]`.
     pub address: Address,
+    /// How the sampler reads between mip levels: [`Filter::Nearest`] (the default) takes the nearest level,
+    /// [`Filter::Linear`] blends the two neighbouring levels (trilinear, with a linear `filter`). Only a pass of your
+    /// own that samples the whole chain through `GpuSampler::as_wgpu_sampler` reads it: a kernel's `sample` reads level
+    /// 0 of the level it is bound to, and the CPU twin ignores it. A non-nearest mip filter binds, like a linear
+    /// `filter`, only on a device with `float32-filterable` (provisional, D344).
+    pub mip_filter: Filter,
 }
 
 impl SamplerOptions {
-    /// Options with the given filter and address mode.
+    /// Options with the given filter and address mode, and a nearest mip filter.
     pub const fn new(filter: Filter, address: Address) -> Self {
-        Self { filter, address }
+        Self {
+            filter,
+            address,
+            mip_filter: Filter::Nearest,
+        }
+    }
+
+    /// These options with the mip filter replaced by `mip_filter` (see the field).
+    #[must_use]
+    pub const fn with_mip_filter(mut self, mip_filter: Filter) -> Self {
+        self.mip_filter = mip_filter;
+        self
     }
 
     /// These options with the filter replaced by `filter`.
@@ -1271,8 +1400,16 @@ mod tests {
             SamplerOptions::new(Filter::Linear, Address::Repeat),
             SamplerOptions {
                 filter: Filter::Linear,
-                address: Address::Repeat
+                address: Address::Repeat,
+                mip_filter: Filter::Nearest,
             }
+        );
+        assert_eq!(defaults.mip_filter, Filter::Nearest);
+        assert_eq!(
+            SamplerOptions::default()
+                .with_mip_filter(Filter::Linear)
+                .mip_filter,
+            Filter::Linear
         );
         assert_eq!(
             SamplerOptions::default()

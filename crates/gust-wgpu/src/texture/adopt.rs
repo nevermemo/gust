@@ -92,8 +92,10 @@ impl HeadlessDevice {
     /// - `format`: the texture's format is that of `F` (and `F` is a format this backend maps).
     /// - `dimension`: the texture is 2-D.
     /// - `samples`: one sample per texel (a multisampled texture cannot be bound as a texture or a storage texture).
-    /// - `mip levels`: one mip level (slice T4 owns levels).
-    /// - `layers`: one array layer (slice T4 owns layers).
+    /// - `mip levels`: one mip level (a texture GUST creates may have levels,
+    ///   [`with_mip_levels`](gust::texture::TextureOptions::with_mip_levels); adopting one is not supported).
+    /// - `layers`: one array layer (a texture GUST creates may have layers,
+    ///   [`with_layers`](gust::texture::TextureOptions::with_layers); adopting one is not supported).
     /// - `size`: each side is at most this device's `max_texture_dimension_2d`.
     /// - `usages`: at least one of `TEXTURE_BINDING`, `STORAGE_BINDING` and `RENDER_ATTACHMENT`, which become
     ///   [`TextureUse::SAMPLED`], [`TextureUse::STORAGE`] and [`TextureUse::TARGET`]
@@ -105,7 +107,9 @@ impl HeadlessDevice {
     ///
     /// - **The copy usages.** A texture without `COPY_SRC` adopts, and [`read_texture`](Self::read_texture) of it is
     ///   [`Error::TextureCopyUsage`], not a wgpu validation error. The same holds for `COPY_DST` and
-    ///   [`write_texture`](Self::write_texture). Kernels that bind the texture need neither.
+    ///   [`write_texture`](Self::write_texture). [`write_subtexture`](Self::write_subtexture),
+    ///   [`read_subtexture`](Self::read_subtexture) and [`read_subtexture_async`](Self::read_subtexture_async) of its
+    ///   `level(0)` need the same copy usages. Kernels that bind the texture need neither.
     /// - **Attachment-only usages.** A texture with `TRANSIENT_ATTACHMENT | RENDER_ATTACHMENT` adopts as
     ///   [`TextureUse::TARGET`], but it has no GUST use: no kernel binds it and it cannot be copied.
     /// - **The contents.** They are whatever the caller left. Do not rely on zeros (D39).
@@ -202,8 +206,11 @@ impl HeadlessDevice {
             view,
             width,
             height,
+            mip_levels: 1,
+            layers: 1,
             uses,
             device_id: self.id,
+            subs: None,
             lease: None,
             format: PhantomData,
         })

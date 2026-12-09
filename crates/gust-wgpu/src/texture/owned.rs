@@ -1,62 +1,14 @@
 //! `OwnedTexture2d<F>`: a texture that holds its device and lives in the device's texture pool (slice m15.texpool,
-//! M15 item 2, rows R1 and R2), and the options its constructors take.
+//! M15 item 2, rows R1 and R2). The options its constructors take are [`TextureOptions`] of `gust::texture`
+//! (slice m15.texsub moved them there so both devices take one type; `gust_wgpu::TextureOptions` is a re-export).
 
 use std::fmt;
 
-use gust::texture::{Format, TextureFormat, TextureUse};
+use gust::texture::{Format, TextureFormat, TextureOptions, TextureUse};
 use gust::{Access, LengthRule, Resource};
 
-use super::{GpuTexture2d, pooled::Start};
+use super::{GpuSubTexture2d, GpuTexture2d, pooled::Start};
 use crate::{BufferBinding, DeviceHandle, Error, HeadlessDevice};
-
-/// What a texture constructor of this crate takes beside the size: today the uses, later (slice T4) the mip levels and
-/// array layers. It is `#[non_exhaustive]`, so a field added later breaks no caller; build it with
-/// [`new`](Self::new) and the `with_` methods. A [`TextureUse`] converts into it, so a constructor accepts either.
-/// Provisional (D344).
-///
-/// ```
-/// use gust::TextureUse;
-/// use gust_wgpu::TextureOptions;
-///
-/// let options = TextureOptions::new().with_uses(TextureUse::SAMPLED | TextureUse::TARGET);
-/// assert_eq!(options.uses(), TextureUse::SAMPLED | TextureUse::TARGET);
-/// assert_eq!(TextureOptions::from(TextureUse::STORAGE).uses(), TextureUse::STORAGE);
-/// assert_eq!(TextureOptions::default().uses(), TextureUse::NONE);
-/// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct TextureOptions {
-    uses: TextureUse,
-}
-
-impl TextureOptions {
-    /// Options with no use beyond the copies every texture has ([`TextureUse::NONE`]).
-    pub const fn new() -> Self {
-        Self {
-            uses: TextureUse::NONE,
-        }
-    }
-
-    /// The same options with the uses `uses`: `SAMPLED` for a `Texture2D` parameter, `STORAGE` for a
-    /// `StorageTexture2D` or `WriteTexture2D` one, `TARGET` for a render attachment. The format must allow them
-    /// ([`HeadlessDevice::create_texture_2d`] lists the refusals).
-    #[must_use]
-    pub const fn with_uses(mut self, uses: TextureUse) -> Self {
-        self.uses = uses;
-        self
-    }
-
-    /// The uses.
-    pub const fn uses(&self) -> TextureUse {
-        self.uses
-    }
-}
-
-impl From<TextureUse> for TextureOptions {
-    fn from(uses: TextureUse) -> Self {
-        Self::new().with_uses(uses)
-    }
-}
 
 /// A 2-D texture of format `F` that holds its device ([`DeviceHandle`]) and takes its allocation from the device's
 /// [`TexturePool`](crate::TexturePool), as [`GpuVec`](crate::GpuVec) does for buffers. Dropping it gives the allocation
@@ -160,6 +112,11 @@ impl<F: TextureFormat> OwnedTexture2d<F> {
     /// pool, overwritten whole by a host write ([`HeadlessDevice::write_texture`]; ordered after every earlier
     /// submission and before the next one). [`Error::TextureSize`] unless `texels` holds exactly `width * height`
     /// texels, checked before the pool is touched; the other errors are those of [`zeroed_on`](Self::zeroed_on).
+    ///
+    /// **A texture with more than one mip level or layer is refused** ([`Error::TextureSubresource`], before the pool is
+    /// touched): one slice of texels cannot fill a chain without a silent choice of level and layer. Make it with
+    /// [`zeroed_on`](Self::zeroed_on) or [`uncleared_on`](Self::uncleared_on) and write each
+    /// [`sub`](Self::sub)-resource ([`HeadlessDevice::write_subtexture`]).
     pub fn from_texels_on(
         device: &DeviceHandle,
         width: u32,
@@ -167,12 +124,23 @@ impl<F: TextureFormat> OwnedTexture2d<F> {
         options: impl Into<TextureOptions>,
         texels: &[F::Texel],
     ) -> Result<Self, Error> {
+        let options = options.into();
         let expected = u64::from(width) * u64::from(height);
         if width != 0 && height != 0 && texels.len() as u64 != expected {
             return Err(Error::TextureSize {
                 width,
                 height,
                 reason: format!("expected {expected} texels, got {}", texels.len()),
+            });
+        }
+        if options.mip_levels() > 1 || options.layers() > 1 {
+            return Err(Error::TextureSubresource {
+                operation: "from_texels_on".to_owned(),
+                reason: format!(
+                    "{} mip levels and {} layers cannot be filled from one slice of texels: make the texture with `zeroed_on` or `uncleared_on` and write each `level(k)` or `layer(i)` with `write_subtexture`",
+                    options.mip_levels(),
+                    options.layers()
+                ),
             });
         }
         let texture = Self::uncleared_on(device, width, height, options)?;
@@ -187,7 +155,7 @@ impl<F: TextureFormat> OwnedTexture2d<F> {
         options: TextureOptions,
         start: Start,
     ) -> Result<Self, Error> {
-        let texture = device.pooled_texture_2d::<F>(width, height, options.uses(), start)?;
+        let texture = device.pooled_texture_2d::<F>(width, height, options, start)?;
         Ok(Self {
             texture,
             device: DeviceHandle::clone(device),
@@ -204,9 +172,37 @@ impl<F: TextureFormat> OwnedTexture2d<F> {
         self.texture.height()
     }
 
+    /// The number of mip levels (1 unless created with [`TextureOptions::with_mip_levels`]).
+    pub const fn mip_levels(&self) -> u32 {
+        self.texture.mip_levels()
+    }
+
+    /// The number of array layers (1 unless created with [`TextureOptions::with_layers`]).
+    pub const fn layers(&self) -> u32 {
+        self.texture.layers()
+    }
+
     /// The uses the texture was created with.
     pub const fn uses(&self) -> TextureUse {
         self.texture.uses()
+    }
+
+    /// One mip level of one array layer ([`GpuTexture2d::sub`]), borrowed from this handle: bind it to a kernel
+    /// ([`Resource`]), write it ([`HeadlessDevice::write_subtexture`]) or read it back
+    /// ([`HeadlessDevice::read_subtexture`]). A prepared batch or an encoded job that binds it holds this texture's
+    /// lease like a whole texture. [`Error::TextureSubresource`] when out of range. Provisional (D344).
+    pub fn sub(&self, level: u32, layer: u32) -> Result<GpuSubTexture2d<'_, F>, Error> {
+        self.texture.sub(level, layer)
+    }
+
+    /// `sub(level, 0)` ([`GpuTexture2d::level`]).
+    pub fn level(&self, level: u32) -> Result<GpuSubTexture2d<'_, F>, Error> {
+        self.texture.level(level)
+    }
+
+    /// `sub(0, layer)` ([`GpuTexture2d::layer`]).
+    pub fn layer(&self, layer: u32) -> Result<GpuSubTexture2d<'_, F>, Error> {
+        self.texture.layer(layer)
     }
 
     /// The format of the texture.
@@ -242,7 +238,9 @@ impl<F: TextureFormat> OwnedTexture2d<F> {
     }
 
     /// Copy the texels to the host, row-major. Blocks the calling thread (native only); the errors are those of
-    /// [`HeadlessDevice::read_texture`]. The read is one submission of GUST's own, like every readback.
+    /// [`HeadlessDevice::read_texture`] (a texture with more than one level or layer is `Error::TextureSubresource`:
+    /// read it one sub-resource at a time with `read_subtexture`). The read is one submission of GUST's own, like every
+    /// readback.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read(&self) -> Result<Vec<F::Texel>, Error> {
         self.device.read_texture(&self.texture)
@@ -254,7 +252,8 @@ impl<F: TextureFormat> OwnedTexture2d<F> {
     }
 
     /// Replace the whole contents with `texels`, row-major ([`HeadlessDevice::write_texture`]): [`Error::TextureSize`]
-    /// unless there are exactly `width * height` of them. It makes no submission.
+    /// unless there are exactly `width * height` of them; a texture with more than one level or layer is
+    /// `Error::TextureSubresource` (use `write_subtexture`). It makes no submission.
     pub fn write(&self, texels: &[F::Texel]) -> Result<(), Error> {
         self.device.write_texture(&self.texture, texels)
     }

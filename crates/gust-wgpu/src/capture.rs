@@ -8,7 +8,8 @@
 //! [`DeviceOptions::capture`](crate::DeviceOptions::capture). Any other is [`Error::PersistentBufferNotReadable`],
 //! and the error message of the capture names that option. A texture can be copied when its wgpu texture has
 //! `COPY_SRC`: every texture GUST creates does, an adopted one has what its creator gave it, and one without it is
-//! [`Error::TextureCopyUsage`] (operation `"capture"`), raised before any copy is encoded. Native only: the copy blocks,
+//! [`Error::TextureCopyUsage`] (operation `"capture"`), raised before that texture's copy is encoded (a parameter
+//! declared before it may already have been copied). Native only: the copy blocks,
 //! like `read_typed_buffer`. Each copy is one GUST submission.
 
 use gust::capture::{BufferCopy, CaptureDevice, CaptureSamplers, CaptureTextures, TextureBytes};
@@ -74,49 +75,59 @@ impl CaptureDevice for HeadlessDevice {
     fn hint(error: &Error) -> Option<&'static str> {
         match error {
             Error::PersistentBufferNotReadable => Some(NOT_CAPTURABLE_HINT),
-            Error::TextureCopyUsage { .. } => Some(TEXTURE_NOT_CAPTURABLE_HINT),
+            Error::TextureCopyUsage {
+                operation: "capture",
+                ..
+            } => Some(TEXTURE_NOT_CAPTURABLE_HINT),
             _ => None,
         }
     }
 }
 
 impl CaptureTextures for HeadlessDevice {
-    /// Copy the whole bound texture, level 0 and layer 0 (every texture a call can bind today is one level and one
-    /// layer), to the host as stored bytes. The `COPY_SRC` check is on the wgpu texture's own usage and falls before
-    /// the copy is encoded, so a refused texture submits nothing.
+    /// Copy the bound sub-resource (the mip level and array layer the binding names, at that level's size) to the host
+    /// as stored bytes. A plain texture is level 0, layer 0; a whole chain or array never gets here (the call check
+    /// refuses it). The `COPY_SRC` check is on the wgpu texture's own usage and falls before the copy is encoded, so a
+    /// refused texture submits nothing.
     fn capture_texture(&self, binding: &BufferBinding<'_>) -> Result<TextureBytes, Error> {
         if binding.device_id != self.id {
             return Err(Error::ForeignPersistentBuffer);
         }
-        let (Raw::Texture(raw), Some(texture)) = (binding.raw, binding.texture) else {
+        let (Raw::Texture(raw, level, layer), Some(texture)) = (binding.raw, binding.texture)
+        else {
             unreachable!(
                 "a texture parameter is bound to a texture (the call check proved the kind)"
             );
         };
-        // Every field is named: a field a later slice adds (the bound level and layer of a sub-texture) stops this from
-        // compiling until capture reads it, so no path reads level 0 by default.
+        // Every field is named, so the next field a slice adds stops this from compiling until capture reads it.
+        // `width` and `height` are the bound level's own size; `levels` and `layers` are 1 here, because the call check
+        // refuses a whole chain or array (`Error::TextureSubresource`) before any copy.
         let TextureBinding {
             view: _,
             format,
             width,
             height,
+            levels,
+            layers,
             uses,
             lease: _,
         } = texture;
+        debug_assert_eq!(
+            (levels, layers),
+            (1, 1),
+            "check_call refuses a whole chain or array"
+        );
         if !raw.usage().contains(wgpu::TextureUsages::COPY_SRC) {
             return Err(Error::TextureCopyUsage {
                 operation: "capture",
                 missing: "COPY_SRC",
             });
         }
-        let (level, layer) = (0, 0);
         let readback = self.start_raw_texture_readback(
             raw,
             format.texel_bytes(),
-            width,
-            height,
-            level,
-            layer,
+            (level, layer),
+            (width, height),
         )?;
         readback.wait(&self.device)?;
         let bytes = block_on_mapping(readback.finish(&self.device))?;

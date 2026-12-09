@@ -9,20 +9,48 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 - Added (m15.texcap, M15 item 2 slice T7; provisional, D344): `capture` of texture and sampler kernels. The generated
   `capture` of a kernel with `Texture2D`, `StorageTexture2D`, `WriteTexture2D` or `Sampler` parameters used to return
-  `Error::Unsupported`; it now copies each bound texture whole (level 0, layer 0) and records each sampler, and
+  `Error::Unsupported`; it now copies each bound texture whole (the mip level and array layer the call binds) and
+  records each sampler, and
   `run_element`, `run_until` and `run_all` replay the twin over them. New items in `gust::capture`: the device traits
-  `CaptureTextures` and `CaptureSamplers`, the carrier `TextureBytes`, and `Captured::texture::<F>(name)` and
+  `CaptureTextures` and `CaptureSamplers`, the stored-bytes struct `TextureBytes`, and `Captured::texture::<F>(name)` and
   `Captured::sampler(name)`; `HeadlessDevice` implements both traits. A sampled texture is held on the twin in the
   32-bit format of its texel type (`Rgba32Float` for `Vec4`, so a sampled `Rgba16Float` texture is read as
   `texture::<Rgba32Float>`); a storage or write-only texture is held in its own format and restored before every run.
   A texture without `COPY_SRC` (an adopted one) is `capture::Error::Read` with `Error::TextureCopyUsage { operation:
-  "capture", missing: "COPY_SRC" }` and a hint, before any copy is encoded. `trace_element` shows a texture `store` as
+  "capture", missing: "COPY_SRC" }` and a hint, before that texture's copy is encoded (a parameter declared before it
+  may already have been copied). `trace_element` shows a texture `store` as
   an `untraced` event. One bound is tightened: the generated `capture` of a texture or sampler kernel needs
   `CaptureTextures` (and `CaptureSamplers` with a sampler) of the device, where it needed `CaptureDevice`; a
   buffer-only kernel keeps `CaptureDevice` and its expansion does not change. The doc sentence in the generated
   `capture` changed, so four expansion hashes moved (the `Other` profile of the four twinned kernels). Evidence is on
   the RTX 5090 (Vulkan) only; the 890M is owed.
-- Added (m15.texshare, M15 item 2 slice T1; provisional, D344): adopting a texture the caller created.
+- Added (m15.texsub, M15 item 2 slice T4, D391; provisional, D344): mip levels and array layers as bindable sub-resources.
+  `GpuSubTexture2d<'a, F>` (a borrowed one-level one-layer view of a texture, a `Resource` of kind texture with the level's own
+  size), made by `level(k)`, `layer(i)` and `sub(level, layer)` on `GpuTexture2d` and `OwnedTexture2d`; the texture's
+  `mip_levels()` and `layers()`; `HeadlessDevice::create_texture_2d_with`, `write_subtexture`, `read_subtexture` and
+  `read_subtexture_async`; `Error::TextureSubresource`; `gust::texture::TextureOptions` gains `with_mip_levels` and
+  `with_layers` (the type moved to `gust::texture`, and `gust_wgpu::TextureOptions` stays as a re-export);
+  `gust::texture::full_mip_levels`; `SamplerOptions::mip_filter` and `with_mip_filter`; and on the twin
+  `CpuTexture2dSet` with `CpuDevice::texture_2d_set`, `texture_2d_set_uncleared` and `texture_2d_set_poisoned`. The
+  identity of a binding for the aliasing rule is (texture, level, layer): two levels or two layers of one texture are
+  not aliases, the same one twice with a write is `Error::AliasedBinding`. A whole chain or array is refused where a
+  texture is bound and where it is written or read (`Error::TextureSubresource`), as is `from_texels_on` of one. A linear
+  mip filter binds only on a device with `float32-filterable` (`Error::TextureFilter` otherwise). Nothing existing
+  changes except the `Debug` text of `SamplerOptions` and `TextureOptions`, which gain fields: a texture with one level
+  and one layer behaves as before, its `level(0)` is the texture itself, and
+  `SamplerOptions` (`#[non_exhaustive]`) gains a field that defaults to `Nearest`. Evidence is on the RTX 5090 (Vulkan)
+  only; the 890M and the browser are owed.
+- Added (m15.dbg1d, step 1d of the debugging finish, first half, D390; provisional, D344; owner D240): a `gpu_assert!` or a
+  `gpu_log!` may stand as a statement in the body of a `par_for!`. With `GUST_DEBUG=1` it records a site like one in a
+  written kernel; with the switch unset the kernel is the one it was. `debug = "off";` removes only the automatic
+  checks, so a kernel with an assert or a log stays a debug kernel, and `GUST-E0763` then tells you to remove the
+  assert or log. A closure written inside the body still gets `GUST-E0761` or `GUST-E0776`. The closure of a
+  `gpu_task!` and a stage of a `gpu_batch!` still refuse both macros in this half. Under `GUST_DEBUG=1` a `par_for!` with
+  an assert or a log keeps the limits of a debug kernel even with `debug = "off";`: eight or more storage buffers is
+  `GUST-E0762`, a release-profile build and a strict-profile or precompiled build fail to compile, and export mode is
+  `GUST-E0763`. Changed texts: `GUST-E0763` for any kernel with a `gpu_assert!` or `gpu_log!` (written kernels
+  included) now says to remove it instead of offering `debug = "off"`.
+- Added (m15.texshare, M15 item 2 slice T1, D389; provisional, D344): adopting a texture the caller created.
   `HeadlessDevice::adopt_texture_2d::<F>(wgpu::Texture) -> Result<GpuTexture2d<F>, Error>` wraps a
   renderer's target (or a surface texture whose format GUST has; `Bgra8Unorm` and the 8-bit formats are refused as
   `format`) so a kernel can sample, load or store it in the same encoder as the caller's passes. It refuses,

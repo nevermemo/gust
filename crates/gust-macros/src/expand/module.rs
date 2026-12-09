@@ -439,13 +439,26 @@ fn expand_kernels(
         let debug_log_sites = emitted.log_sites;
         let is_debug_kernel = !debug_sites.is_empty() || !debug_log_sites.is_empty();
         if is_debug_kernel && export_mode {
-            let opt_out = match crate::slang::debug::generated_opt_out(&function.attrs) {
-                // A generated kernel: the generator's spelling (m15.dbg1a, D240).
-                Some(spelling) => format!(
-                    "{spelling}, which has no `gpu_assert!` or `gpu_log!` of its own, to leave it without automatic checks"
-                ),
-                None => "add `debug = \"off\"` to a kernel that has no `gpu_assert!` or `gpu_log!`"
-                    .to_owned(),
+            // A kernel that has an assert or a log of its own stays a debug kernel under `debug = "off"` (the option
+            // removes only the automatic checks), so the opt-out is no way out for it: the text offers removing the
+            // macro instead (m15.dbg1d). The text of a kernel without one is as it was.
+            let has_assert_or_log = debug_sites
+                .iter()
+                .any(|site| site.kind == crate::slang::debug::SiteKind::Assert)
+                || !debug_log_sites.is_empty();
+            let opt_out = if has_assert_or_log {
+                "remove the `gpu_assert!` or `gpu_log!`".to_owned()
+            } else {
+                match crate::slang::debug::generated_opt_out(&function.attrs) {
+                    // A generated kernel: the generator's spelling (m15.dbg1a, D240).
+                    Some(spelling) => format!(
+                        "{spelling}, which has no `gpu_assert!` or `gpu_log!` of its own, to leave it without automatic checks"
+                    ),
+                    None => {
+                        "add `debug = \"off\"` to a kernel that has no `gpu_assert!` or `gpu_log!`"
+                            .to_owned()
+                    }
+                }
             };
             return Err(diagnostics::error(
                 Code::DebugWithExport,

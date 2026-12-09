@@ -381,6 +381,23 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   does where the specification leaves it open is the ledger rows KM-12 (a texel address outside the texture), KM-13
   (the weights of a linear read) and KM-14 (a nearest read next to a texel edge). `examples/texture-threshold` and the
   `texture_ops` kernel of `tests/cpu-target` run textures end to end, on the GPU and on the production CPU target.
+  *Mip levels and array layers (slice m15.texsub; provisional, D344).* A texture with more than one mip level or array
+  layer is used one sub-resource at a time. The unit that is bound, written and read is one (level, layer): on the GPU a
+  `GpuSubTexture2d` (`level(k)`, `layer(i)`, `sub(level, layer)`), on the twin a cell of a `CpuTexture2dSet` (one plain
+  `CpuTexture2d` per (level, layer)). Its size is the level's own, `max(1, width >> level)` by `max(1, height >> level)`,
+  so `width()`, `height()`, `load`, `store` and `sample` in a kernel are that level's; `sample` has no level of detail.
+  The identity for the aliasing rule is (texture, level, layer): the same one twice with a write is refused
+  (`Error::AliasedBinding` on the GPU, `cpu::Error::Aliased` on the twin), two levels or two layers of one texture are
+  not aliases. A whole chain or array is not a resource: bound, written or read whole it is `Error::TextureSubresource`
+  on the GPU (the twin's set is simply not a resource, and its out-of-range accessors return `None`). The twin holds at
+  most 256 layers (a GPU device may hold more; D39). A linear mip filter in `SamplerOptions` binds only on a device with
+  `float32-filterable`, and no kernel reads it (a raw pass of the caller's may); the twin ignores it. The `f16` store
+  of an `Rgba16Float` level is rounded to nearest even on the twin; on the RTX 5090 the GPU's store matched round
+  toward zero on every measured channel (64 of 64, 16 of 16 and 4 of 4 on levels 1 to 3, where nearest even matched 28,
+  10 and 4; `crates/gust-wgpu/tests/texture_sub.rs`) and is a D39 limitation, never a gate; other adapters are not
+  measured. Measured on the RTX 5090 only (the lavapipe half comes from the continuous-integration
+  run of the spike's probe, and T4's own tests run on lavapipe in the merge's CI run; the 890M and the browser halves are
+  owed).
 - **The `pixel` shape at run time (slices mx.p1b and mx.p1c; D61, D62, D120, D127, D128).** A `pixel` kernel is the body
   of a `grid` kernel run once for each element of a one-dimensional call, as a fragment shader. The contract below is
   what the code does and what the tests ran. Every run it cites is
@@ -2561,8 +2578,10 @@ unwinds as a panic through the replay call, and the GPU fault reports of the rea
 `capture` copies every texture a call binds and records every sampler. A kernel with texture or sampler parameters is
 captured as a buffer kernel is, and the replay runs the twin's body over the copies. The rules:
 
-- *The copy is whole and exact.* A texture is copied whole, level 0 and layer 0 (every texture a call can bind today
-  has one level and one layer), as the GPU holds it at that moment; the call blocks and is native only. Every texel is
+- *The copy is whole and exact.* A texture is copied whole at the mip level and array layer the call binds (a
+  `GpuSubTexture2d` from `level(k)`, `layer(i)` or `sub(level, layer)`, at that level's own size; a plain texture is
+  level 0, layer 0), as the GPU holds it at that moment; a whole chain or array bound to a parameter is refused by
+  `capture` as by a dispatch (`Error::TextureSubresource`). The call blocks and is native only. Every texel is
   copied, written or not. The copy sees every submission made before it and never an encoder the caller has not yet
   submitted. An uncleared pooled texture is copied as the GPU holds it (its previous owner's data may be in it); the
   twin's own uncleared texture holds zeros.
@@ -2572,7 +2591,9 @@ captured as a buffer kernel is, and the replay runs the twin's body over the cop
   `Captured::texture::<Rgba32Float>`; the marker it was bound with gives `None`. The carrier holds the values the GPU
   would load (already rounded by the texture) and does not round again; an edit of the copy is not narrowed to `f16`.
   Like a read-only buffer it is not restored before a run.
-- *Storage and write-only textures.* They are held in their own format, so a store rounds as the GPU texture does. The
+- *Storage and write-only textures.* They are held in their own format. The twin rounds a store to that format to
+  nearest, ties to even; the GPU's rounding of a store may differ by one `f16` ulp (the RTX 5090 rounds toward zero,
+  D391's ledger row), so a replay of an `f16` store can differ from the GPU in the last bit (a D39 difference). The
   pre-call contents (every texel) are kept and restored before every run, like a read-write buffer, so a texel the
   kernel does not write keeps its captured value in the replay. The GPU tests run `StorageTexture2D<R32Float>` and
   `StorageTexture2D<R32Uint>` (read-write) and `WriteTexture2D<Rgba32Float>` and `WriteTexture2D<Rgba16Float>`.
@@ -2583,10 +2604,10 @@ captured as a buffer kernel is, and the replay runs the twin's body over the cop
   lies outside the exact contract (D92), so a replay of a linear `sample` can differ from the GPU's within the error
   domain of section 3.5. The twin checks every texel address: a `load` or `store` out of range panics ("index out of
   bounds"), which the GPU run does not (D39: a difference between the twin's checks and the GPU's behaviour is a
-  documented limitation). A signaling-NaN `f16` texel becomes quiet when restored.
+  documented limitation). A signaling-NaN `f16` texel becomes quiet in the twin's copy.
 - *Refusals.* A texture without `COPY_SRC` (only an adopted texture can lack it) is `capture::Error::Read` carrying
-  `Error::TextureCopyUsage { operation: "capture", missing: "COPY_SRC" }` and a hint, raised before any copy is
-  encoded, never skipped and never replaced by zeros. A texel type that does not match the format of the bound texture
+  `Error::TextureCopyUsage { operation: "capture", missing: "COPY_SRC" }` and a hint, raised before that texture's
+  copy is encoded (a parameter declared before it may already have been copied), never skipped and never replaced by zeros. A texel type that does not match the format of the bound texture
   is `capture::Error::Twin` carrying `cpu::Error::ElementType`, never a zero texture.
 - *The bound that tightens.* The generated `capture` of a texture kernel now needs `CaptureTextures` (and
   `CaptureSamplers` when it has a sampler) of the device, where it needed `CaptureDevice` and returned an error before.
@@ -2602,8 +2623,14 @@ only; the Radeon 890M half is owed.
 launch past the device's per-dimension workgroup limit is refused as for any kernel without one. A `grid` kernel only; a
 kernel that already has eight storage buffers is refused (GUST-E0762) because the buffer would be the ninth; export mode
 refuses a kernel with an assert (GUST-E0763) until its record has a layout. A fault in a helper is not reported:
-`gpu_assert!` stands in the kernel body (GUST-E0761), and the generated kernel of a `par_for!`, a `gpu_task!` or a stage
-of a `gpu_batch!` has no place for one either (GUST-E0761, with the switch on or off). A pixel kernel with an assert is
+`gpu_assert!` stands in the kernel body (GUST-E0761). The body of a `par_for!` is a kernel body (m15.dbg1d): an assert
+there is checked and reported like one in a written kernel, and with `debug = "off";` in front of the loop the kernel
+stays a debug kernel with the assert's own site only (the clause removes the automatic checks, never an assert the
+user wrote). Such a kernel keeps every limit of a debug kernel listed here (GUST-E0762, export mode GUST-E0763, the
+release-profile and strict-profile refusals); the way out is to remove the assert or log or to build without
+`GUST_DEBUG`. In a closure inside that body it is GUST-E0761 as in a written kernel, and in an expression position
+GUST-E0313. The closure of a `gpu_task!` or a stage of a `gpu_batch!` has no place for one yet (GUST-E0761, with the
+switch on or off). A pixel kernel with an assert is
 refused by the shape classifier as GUST-E0723 in both builds; the emitter keeps its own refusal (GUST-E0761) as a
 defence, which no source reaches through `#[gpu_module]`. In an instance of a generic kernel (section 19) each of these
 errors names the instance, its generic kernel and its type map. Known limit (m15.dbg1c, D column: none yet, the
@@ -2625,7 +2652,7 @@ the switch unset nothing changes: no Slang, no binding, every golden and record 
   `GUST-R0002` like the same division in the kernel's own body. An access of a storage buffer cannot stand in a helper
   (D154), so a helper has divisor sites only, and an array parameter of a helper is never index checked.
   `gpu_assert!` still cannot stand in a helper, a method or a closure (GUST-E0761). The generated kernels of `par_for!`,
-  `gpu_task!`, `gpu_batch!` and `#[map]` are the exception below.
+  `gpu_task!`, `gpu_batch!` and `#[map]` are the exception below (the body of a `par_for!` may hold an assert, m15.dbg1d).
 - How a helper knows the element: a kernel with a helper site declares a private global `static uint3 __gust_element;`,
   and its entry stores the invocation into it before any statement. A helper's check reads that global. A kernel with no
   reachable helper site declares neither: its Slang is what it was without this feature, byte for byte, and with the
@@ -2793,8 +2820,8 @@ statement of a kernel body that records one formatted line under `GUST_DEBUG=1` 
 (D238, D240: a bounded `printf`-style log read back by the host).
 
 - **Where it is allowed.** In the body of a grid (`compute`) kernel, anywhere a statement may stand, an `if` or a `for`
-  included. In a helper function, a method, a closure, or the generated kernel of a `par_for!`, a `gpu_task!` or a stage
-  of a `gpu_batch!` it is GUST-E0776, with the switch on or off (a helper is emitted before the debug declarations, so a
+  included, and in the body of a `par_for!` (m15.dbg1d). In a helper function, a method, a closure, or the closure of a
+  `gpu_task!` or a stage of a `gpu_batch!` it is GUST-E0776, with the switch on or off (a helper is emitted before the debug declarations, so a
   log there would have no buffer; D240 says an explicit request is never silently skipped). In a `pixel` kernel the
   shape classifier refuses the kernel first, as GUST-E0723, in both builds. A kernel with a `gpu_log!` and nothing else
   is a debug kernel under the switch, also with `debug = "off"` (the option removes only the automatic checks), and it
@@ -2933,8 +2960,8 @@ the CPU twin" that D238 asks for, in text and JSON as D240 asks. It exists only 
 - **No traced copy.** A kernel that a generator writes (`par_for!`, `gpu_task!`, `gpu_batch!`, `#[gpu_fn]`) has its
   `capture` in a module the user cannot name and no traced copy; a kernel whose portable body is a variant function has
   none either and returns `NotTraced`; so does a kernel with workgroup memory or a by-value parameter (its `capture`
-  exists, the traced copy is skipped); a kernel with a texture or a sampler has no `capture` at all. The first two of
-  these may change.
+  exists, the traced copy is skipped). A kernel with a texture or a sampler has a traced copy (m15.texcap). The first
+  two of these may change.
 - **Bounded.** A trace keeps its first 65,536 events and counts the rest in `dropped`; `Display` then ends with a line
   naming the count (a constant of the code).
 - **JSON.** `ElementTrace::to_json()` is one line: `kernel`, `element`, `dropped`, `events` and `panicked` (a string or

@@ -2855,7 +2855,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     }
     assert_eq!(
         named.join(" "),
-        "clippy --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph --test debug_trace -- -D warnings"
+        "clippy --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph --test debug_trace --test debug_capture_textures -- -D warnings"
     );
     // CI runs the same call on its own line: it must stay equal to the constant.
     let ci = include_str!("../../../.github/workflows/ci.yml").replace("\r\n", "\n");
@@ -2928,7 +2928,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     );
     assert!(!GPU_SUITE_CALL.contains(&"debug_graph"));
     assert!(!ALGO_GPU_CALL.contains(&"debug_graph"));
-    // The generated-kernel tests (m15.dbg1a, m15.dbg1b, m15.dbg1c) are the seventeen names before the capture ones, in the file of their own, declared
+    // The generated-kernel tests (m15.dbg1a, m15.dbg1b, m15.dbg1c, m15.dbg1d) are the twenty-two names before the capture ones, in the file of their own, declared
     // `test = false` the same way.
     assert!(
         manifest.contains(

@@ -210,15 +210,17 @@ as an input and an output) is refused by `capture` with the same error the dispa
 - **Read-only buffers need an option.** A read-only storage buffer can only be copied if the device was opened with
   `DeviceOptions::default().with_capture(true)`; without it the capture fails with `PersistentBufferNotReadable` and a
   hint that names the option. Read-write buffers, `GpuVec`s, pool buffers and uniforms need nothing.
-- **Textures and samplers are captured too** (provisional). Each bound texture is copied whole, as the GPU holds it at
-  that moment, and each bound sampler is recorded with its options. Read a storage or write-only texture with its own
+- **Textures and samplers are captured too** (provisional). Each bound texture is copied whole, at the mip level and
+  layer the call binds, as the GPU holds it at that moment, and each bound sampler is recorded with its options. Read a storage or write-only texture with its own
   format, `captured.texture::<R32Uint>("field")`; they keep their pre-call texels and are restored before every run, like
   a read-write buffer. A sampled `Texture2D<T>` has no format in the kernel, so its copy is held in the 32-bit format of
   its texel type (`R32Float` for `f32`, `Rgba32Float` for `Vec4`, `R32Uint` for `u32`), even when the GPU texture is
   `Rgba16Float`: read it as `captured.texture::<Rgba32Float>("image")`; the marker the texture was bound with gives
   `None`. `captured.sampler("filter")` gives the sampler's options. A texture the device cannot copy (an adopted
   texture created without `COPY_SRC`) is refused with `Error::Read`, never skipped. The twin checks every texel address,
-  so a `load` or `store` out of range panics in the replay where the GPU run does not.
+  so a `load` or `store` out of range panics in the replay where the GPU run does not. The twin rounds an `f16` store to
+  nearest even, and the RTX 5090 was measured rounding toward zero, so the replay of an `f16` store can differ from the
+  GPU in the last bit.
 - **No twin, no capture:** a kernel with `cpu = "unsupported"` (or none of whose bodies runs without a capability)
   returns `NoTwin`, because there is no twin to replay on.
 - **A debug kernel can be replayed.** Under `GUST_DEBUG=1` most kernels are debug kernels, and `capture` accepts their
@@ -288,8 +290,8 @@ event, once by the macro), so keep them free of effects.
   closure, a helper's body, a `match` that gives a value. A helper call shows as the value of the `let` that holds it.
 - **Not every kernel has a traced copy.** The kernels that `par_for!`, `gpu_task!`, `gpu_batch!` and `#[gpu_fn]`
   generate have none, and a kernel whose portable body is a variant function, and a kernel with workgroup memory or a
-  by-value parameter, are `NotTraced`, like a build without the switch. A kernel with a texture or a sampler has no
-  `capture` at all.
+  by-value parameter, are `NotTraced`, like a build without the switch. A kernel with a texture or a sampler is traced
+  like any other; a texture `store` shows as `untraced`.
 - **A trace is bounded.** It keeps its first 65,536 events and counts the rest in `dropped` (a constant of the code,
   not a measurement).
 

@@ -5,7 +5,8 @@
 //! What the pool guarantees, each pinned by a test:
 //!
 //! * **Exact match only.** An idle texture serves a request only when format, width, height, mip levels, layers and
-//!   usage bits are all equal. There is no size class and no rounding up.
+//!   usage bits are all equal. There is no size class and no rounding up. A texture with more than one level or layer
+//!   keeps its cache of one-level one-layer views while it is idle, so a recycled chain hands out the same view objects.
 //! * **Uncleared hand-outs only.** The pool serves a texture without clearing it: a recycled one holds what its
 //!   previous owner left. A *zeroed* hand-out is always a fresh creation (wgpu zero-fills a new texture), so it never
 //!   takes an idle texture, is never recycled, and counts as `zeroed`, not as a hit or a miss. When it drops it is
@@ -27,6 +28,8 @@ use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
+
+use crate::texture::SubViews;
 
 /// The most bytes the texture pool keeps idle by default (1 GiB). Past it the least recently returned textures are
 /// dropped.
@@ -50,19 +53,21 @@ pub(crate) struct TextureKey {
 }
 
 impl TextureKey {
-    /// The key of a one-level, one-layer 2-D texture.
-    pub(crate) fn plane(
+    /// The key of a 2-D texture with `mip_levels` levels and `layers` array layers.
+    pub(crate) fn new(
         format: wgpu::TextureFormat,
         width: u32,
         height: u32,
+        mip_levels: u32,
+        layers: u32,
         usage: wgpu::TextureUsages,
     ) -> Self {
         Self {
             format,
             width,
             height,
-            mip_levels: 1,
-            layers: 1,
+            mip_levels,
+            layers,
             usage: usage.bits(),
         }
     }
@@ -132,9 +137,15 @@ pub struct TexturePoolStats {
     pub outstanding_bytes: u64,
 }
 
+/// A pooled allocation: the wgpu texture, its default view and, for a texture with more than one level or layer, the
+/// cache of its one-level one-layer views (it travels with the allocation, so a recycled chain keeps its views and a
+/// bind group over them stays reusable).
+pub(crate) type Allocation = (wgpu::Texture, wgpu::TextureView, Option<Arc<SubViews>>);
+
 struct Idle {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+    subs: Option<Arc<SubViews>>,
     tick: u64,
 }
 
@@ -168,7 +179,7 @@ impl State {
     }
 
     /// Put a texture on the idle list, or drop it when it alone exceeds the cap.
-    fn push(&mut self, key: TextureKey, texture: wgpu::Texture, view: wgpu::TextureView) {
+    fn push(&mut self, key: TextureKey, allocation: Allocation) {
         let bytes = key.bytes();
         if bytes > self.max_bytes {
             self.stats.evicted += 1;
@@ -176,9 +187,11 @@ impl State {
         }
         self.tick += 1;
         let tick = self.tick;
+        let (texture, view, subs) = allocation;
         self.free.entry(key).or_default().push(Idle {
             texture,
             view,
+            subs,
             tick,
         });
         self.free_bytes += bytes;
@@ -306,8 +319,8 @@ impl TexturePool {
         released_bytes
     }
 
-    /// An idle texture of exactly this key and its default view, or `None` (counted as a miss).
-    pub(crate) fn take_idle(&self, key: &TextureKey) -> Option<(wgpu::Texture, wgpu::TextureView)> {
+    /// An idle texture of exactly this key with its default view and view cache, or `None` (counted as a miss).
+    pub(crate) fn take_idle(&self, key: &TextureKey) -> Option<Allocation> {
         let mut state = self.shared.lock();
         let taken = state.free.get_mut(key).and_then(Vec::pop);
         if let Some(idle) = taken {
@@ -316,7 +329,7 @@ impl TexturePool {
             }
             state.free_bytes -= key.bytes();
             state.stats.hits += 1;
-            Some((idle.texture, idle.view))
+            Some((idle.texture, idle.view, idle.subs))
         } else {
             state.stats.misses += 1;
             None
@@ -328,8 +341,7 @@ impl TexturePool {
     pub(crate) fn lease(
         &self,
         key: TextureKey,
-        texture: wgpu::Texture,
-        view: wgpu::TextureView,
+        allocation: Allocation,
         zeroed: bool,
     ) -> TextureLease {
         {
@@ -341,8 +353,7 @@ impl TexturePool {
             }
         }
         TextureLease {
-            texture,
-            view,
+            allocation,
             key,
             keep: !zeroed,
             pool: self.clone(),
@@ -363,8 +374,7 @@ impl std::fmt::Debug for TexturePool {
 /// `GpuTexture2d` holds one behind an `Arc`, and so does every prepared batch that binds the texture, so the allocation
 /// returns when the last of them is gone.
 pub(crate) struct TextureLease {
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
+    allocation: Allocation,
     key: TextureKey,
     /// Whether the texture goes back on the idle list when the lease drops: `false` for a zeroed hand-out, which is
     /// discarded instead.
@@ -378,7 +388,7 @@ impl Drop for TextureLease {
         state.stats.outstanding -= 1;
         state.stats.outstanding_bytes -= self.key.bytes();
         if self.keep {
-            state.push(self.key, self.texture.clone(), self.view.clone());
+            state.push(self.key, self.allocation.clone());
         } else {
             state.stats.discarded += 1;
         }
@@ -387,8 +397,8 @@ impl Drop for TextureLease {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    //! The key's mip-level and layer fields: no public call makes a pooled texture with either yet (slice T4 will), so
-    //! the pool is driven with raw wgpu textures here.
+    //! The key's mip-level and layer fields, with the pool driven by raw wgpu textures (the live pool with a chain is
+    //! `tests/texture_sub.rs`).
 
     use super::*;
     use crate::HeadlessDevice;
@@ -441,7 +451,7 @@ mod tests {
         let (texture, view) = raw(&device, 3, 2, usage);
         {
             let mut state = pool.shared.lock();
-            state.push(stored, texture, view);
+            state.push(stored, (texture, view, None));
         }
         // Levels 16x16, 8x8 and 4x4 at 8 bytes a texel, two layers.
         assert_eq!(stored.bytes(), (256 + 64 + 16) * 8 * 2);

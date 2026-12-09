@@ -421,6 +421,45 @@ fn the_debug_build_is_refused_in_export_mode_and_costs_nothing_without_an_assert
 }
 
 #[test]
+fn the_export_mode_text_of_a_written_kernel_offers_removing_an_assert_and_keeps_its_old_opt_out_text()
+ {
+    // m15.dbg1d, ruling Q3.6: the E0763 text of a written kernel with an assert or a log says to remove it (the opt-out
+    // is no way out for it); the text of a written kernel with automatic sites only is as it was, byte for byte.
+    use crate::expand::{Environment, Profile, expand_in};
+    let environment = Environment {
+        manifest_dir: None,
+        export_dir: Some(std::path::PathBuf::from("records")),
+        package: Some("demo".to_owned()),
+        reported_file: None,
+    };
+    let _on = crate::slang::debug::force_switch(true);
+    let text_of = |source: &str| {
+        let module: syn::ItemMod = crate::diagnostics::testing::parse_str(source).unwrap();
+        let error = expand_in(module, &environment, Profile::Other).expect_err(source);
+        assert_code(&error, Code::DebugWithExport);
+        error.to_string()
+    };
+    let with_assert = text_of(ASSERT_KERNEL);
+    assert!(
+        with_assert.contains(
+            "build without `GUST_DEBUG` to export (or remove the `gpu_assert!` or `gpu_log!`)"
+        ),
+        "{with_assert}"
+    );
+    assert!(
+        !with_assert.contains("add `debug = \"off\"`"),
+        "{with_assert}"
+    );
+    let automatic_only = text_of(NO_ASSERT_KERNEL);
+    assert!(
+        automatic_only.contains(
+            "build without `GUST_DEBUG` to export (or add `debug = \"off\"` to a kernel that has no `gpu_assert!` or `gpu_log!`)"
+        ),
+        "{automatic_only}"
+    );
+}
+
+#[test]
 fn gpu_assert_is_refused_in_a_closure_a_method_and_a_pixel_kernel() {
     for switch in [false, true] {
         let _forced = crate::slang::debug::force_switch(switch);
@@ -442,6 +481,74 @@ fn gpu_assert_is_refused_in_a_closure_a_method_and_a_pixel_kernel() {
     for switch in [false, true] {
         let _forced = crate::slang::debug::force_switch(switch);
         assert_rendered_code(&expanded_pixel_kernel(body), Code::ShapeExcluded);
+    }
+}
+
+#[test]
+fn a_store_inside_an_assert_condition_is_refused_with_the_switch_on_or_off() {
+    // m15.dbg1d, Q4 item 2: the written kernel's answer, which the stages of `par_for!`, `gpu_task!` and `gpu_batch!`
+    // share (a block with a store has no lowering in a condition). A store in an assert is never invisible.
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        let source = with_kernel("", "gpu_assert!({ out[id.x] = 1u32; true });");
+        assert_rejected(&source, Code::UnsupportedExpression);
+    }
+}
+
+#[test]
+fn an_atomic_call_inside_an_assert_or_a_log_is_refused_with_the_switch_on_or_off() {
+    // m15.dbg1d fix round 1 (S2, ruling Q4 item 2): the written kernel's answers, which a `par_for!` body shares (see
+    // `tests/par_for.rs`). An atomic call has no value in an expression position (GUST-E0606), and a block that holds
+    // the call has no lowering in a condition or an argument (GUST-E0811). As a plain statement the call is accepted.
+    let kernel = |body: &str| {
+        format!(
+            "mod m {{ #[kernel] pub fn run(id: SV_DispatchThreadID, mut counter: RWStructuredBuffer<uint>, mut out: RWStructuredBuffer<uint>) {{ {body} out[id.x] = id.x; }} }}"
+        )
+    };
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        translate(&kernel("atomic_add(&mut counter[0u32], 1u32);"))
+            .unwrap_or_else(|error| panic!("a plain atomic statement is accepted: {error}"));
+        for (body, code) in [
+            (
+                "gpu_assert!(atomic_add(&mut counter[0u32], 1u32) < 100u32);",
+                Code::AtomicAsValue,
+            ),
+            (
+                "gpu_assert!(atomic_min(&mut counter[0u32], 1u32) < 100u32);",
+                Code::AtomicAsValue,
+            ),
+            (
+                "gpu_assert!(atomic_max(&mut counter[0u32], 1u32) < 100u32);",
+                Code::AtomicAsValue,
+            ),
+            (
+                "gpu_assert!(atomic_exchange(&mut counter[0u32], 1u32) < 100u32);",
+                Code::AtomicAsValue,
+            ),
+            (
+                "gpu_assert!(atomic_compare_exchange(&mut counter[0u32], 0u32, 1u32) < 100u32);",
+                Code::AtomicAsValue,
+            ),
+            (
+                "gpu_assert!({ atomic_add(&mut counter[0u32], 1u32); true });",
+                Code::UnsupportedExpression,
+            ),
+            (
+                "gpu_log!(\"{u}\", atomic_add(&mut counter[0u32], 1u32));",
+                Code::AtomicAsValue,
+            ),
+            (
+                "gpu_log!(\"{u}\", atomic_exchange(&mut counter[0u32], 1u32));",
+                Code::AtomicAsValue,
+            ),
+            (
+                "gpu_log!(\"{u}\", { atomic_add(&mut counter[0u32], 1u32); 3u32 });",
+                Code::UnsupportedExpression,
+            ),
+        ] {
+            assert_rejected(&kernel(body), code);
+        }
     }
 }
 

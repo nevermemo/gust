@@ -150,7 +150,9 @@ pub use headless::*;
 pub use pool::{BufferPool, GpuPool, GrowthRecord, PoolStats, TexturePool, TexturePoolStats};
 pub(crate) use readback::*;
 pub use render_use::RenderUse;
-pub use texture::{GpuSampler, GpuSamplerBinding, GpuTexture2d, OwnedTexture2d, TextureOptions};
+pub use texture::{
+    GpuSampler, GpuSamplerBinding, GpuSubTexture2d, GpuTexture2d, OwnedTexture2d, TextureOptions,
+};
 pub(crate) use typed_call::*;
 pub use vec::GpuVec;
 /// The `wgpu` this crate is built against, so that a renderer names the same copy, with the same features, as the

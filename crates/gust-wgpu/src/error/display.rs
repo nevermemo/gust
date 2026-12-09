@@ -304,6 +304,9 @@ impl fmt::Display for Error {
                 height,
                 reason,
             } => write!(formatter, "texture of {width}x{height} texels: {reason}"),
+            Self::TextureSubresource { operation, reason } => {
+                write!(formatter, "texture sub-resource, `{operation}`: {reason}")
+            }
             Self::TextureAdoption { check, reason } => write!(
                 formatter,
                 "`adopt_texture_2d` refused the texture (check `{check}`): {reason}",

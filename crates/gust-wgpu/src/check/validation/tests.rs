@@ -387,9 +387,56 @@ fn raw_compares_the_resource_and_a_buffer_never_equals_a_texture() {
         .expect("a texture");
     assert!(Raw::Buffer(&first.raw) == Raw::Buffer(&first.raw));
     assert!(Raw::Buffer(&first.raw) != Raw::Buffer(&second.raw));
-    assert!(Raw::Texture(texture.as_wgpu_texture()) == Raw::Texture(texture.as_wgpu_texture()));
-    assert!(Raw::Texture(texture.as_wgpu_texture()) != Raw::Texture(other.as_wgpu_texture()));
-    assert!(Raw::Buffer(&first.raw) != Raw::Texture(texture.as_wgpu_texture()));
+    assert!(
+        Raw::Texture(texture.as_wgpu_texture(), 0, 0)
+            == Raw::Texture(texture.as_wgpu_texture(), 0, 0)
+    );
+    assert!(
+        Raw::Texture(texture.as_wgpu_texture(), 0, 0)
+            != Raw::Texture(other.as_wgpu_texture(), 0, 0)
+    );
+    assert!(Raw::Buffer(&first.raw) != Raw::Texture(texture.as_wgpu_texture(), 0, 0));
+}
+
+/// The identity of a texture is (texture, level, layer): the same texture with another level or layer is another
+/// identity, equal identities hash alike, and a plain texture is (0, 0).
+#[test]
+fn raw_tells_the_levels_and_layers_of_one_texture_apart() {
+    use std::hash::{BuildHasher, RandomState};
+
+    let device = HeadlessDevice::new().expect("a GPU adapter");
+    let options = gust::texture::TextureOptions::new()
+        .with_uses(gust::texture::TextureUse::SAMPLED)
+        .with_mip_levels(3)
+        .with_layers(2);
+    let chain = device
+        .create_texture_2d_with::<gust::texture::R32Float>(8, 8, options)
+        .expect("a chain");
+    let other = device
+        .create_texture_2d_with::<gust::texture::R32Float>(8, 8, options)
+        .expect("a chain");
+    let texture = chain.as_wgpu_texture();
+    let identity = |level, layer| Raw::Texture(texture, level, layer);
+    assert!(identity(1, 0) == identity(1, 0));
+    assert!(identity(0, 0) != identity(1, 0), "another level");
+    assert!(identity(0, 0) != identity(0, 1), "another layer");
+    assert!(
+        identity(1, 0) != identity(0, 1),
+        "level and layer are not interchangeable"
+    );
+    assert!(
+        identity(1, 1) != Raw::Texture(other.as_wgpu_texture(), 1, 1),
+        "another texture"
+    );
+    let state = RandomState::new();
+    assert_eq!(
+        state.hash_one(identity(2, 1)),
+        state.hash_one(identity(2, 1))
+    );
+    assert_ne!(
+        state.hash_one(identity(2, 1)),
+        state.hash_one(identity(1, 2))
+    );
 }
 
 #[test]

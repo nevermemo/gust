@@ -328,7 +328,9 @@ fn validate_extent_inner(
     // One resource may be bound twice only when both bindings are read-only. The access of each binding
     // equals its parameter's access here, and the check names both parameters in declaration order. A texture
     // is compared by its own identity (`Raw`): a storage texture bound twice is refused, a sampled one twice is
-    // accepted (wgpu allows two read-only uses of one texture), and a texture never equals a buffer.
+    // accepted (wgpu allows two read-only uses of one texture), and a texture never equals a buffer. A texture's
+    // identity is its texture, mip level and array layer, so two levels or two layers of one texture are not the same
+    // resource here.
     for (index, (first_parameter, first)) in resource_parameters.iter().zip(bindings).enumerate() {
         for (second_parameter, second) in resource_parameters.iter().zip(bindings).skip(index + 1) {
             if first.raw == second.raw

@@ -2,5 +2,5 @@
 # error is a `compile_error!` and has no rustc code, so `code: none`; the line is the log.
 code: none
 file: gpu-log-par-for/src/main.rs
-line: 10
-message: [GUST-E0776] `gpu_log!` stands in the body of a `#[kernel]` function
+line: 11
+message: [GUST-E0776] `gpu_log!` stands in the body of a kernel only, not in a helper, a method or a closure

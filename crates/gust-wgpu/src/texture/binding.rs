@@ -177,7 +177,8 @@ impl HeadlessDevice {
     }
 }
 
-/// The submit-time checks of one texture binding against its parameter, in this order: the format (a storage parameter
+/// The submit-time checks of one texture binding against its parameter, in this order: the texture is one level and one
+/// layer ([`Error::TextureSubresource`]), the format (a storage parameter
 /// needs its exact format, a sampled one a format of its sample class: [`Error::TextureFormat`]), the device, the
 /// access the binding was made with, then the use the texture was created with ([`Error::TextureUse`]: a sampled
 /// parameter needs `SAMPLED`, a storage one `STORAGE`).
@@ -189,6 +190,17 @@ pub(crate) fn validate_texture_binding(
 ) -> Result<(), Error> {
     let layout =
         texture_layout(parameter).expect("validate_kernel keeps coherent texture parameters");
+    // A texture with more than one mip level or layer binds one sub-resource at a time (m15.texsub): its default view is
+    // a `D2Array` or a multi-level view, not the `D2` one-level view the layout entry asks wgpu for.
+    if texture.levels > 1 || texture.layers > 1 {
+        return Err(Error::TextureSubresource {
+            operation: parameter.name.to_owned(),
+            reason: format!(
+                "the texture has {} mip levels and {} layers and binds one at a time: bind `level(k)`, `layer(i)` or `sub(level, layer)`",
+                texture.levels, texture.layers
+            ),
+        });
+    }
     match layout.format {
         Some(format) if texture.format != format => {
             return Err(Error::TextureFormat {
@@ -246,9 +258,9 @@ pub(crate) fn validate_texture_binding(
     Ok(())
 }
 
-/// The submit-time checks of one sampler binding: its device, and its filter against the device's layout variant. A
-/// [`Filter::Linear`] sampler needs `float32-filterable` ([`Error::TextureFilter`] without it); a
-/// [`Filter::Nearest`] one binds under either variant.
+/// The submit-time checks of one sampler binding: its device, and its filter and mip filter against the device's layout
+/// variant. A [`Filter::Linear`] sampler, or one with a linear mip filter, needs `float32-filterable`
+/// ([`Error::TextureFilter`] without it); an all-[`Filter::Nearest`] one binds under either variant.
 pub(crate) fn validate_sampler_binding(
     device_id: u64,
     float32_filterable: bool,
@@ -262,6 +274,16 @@ pub(crate) fn validate_sampler_binding(
         return Err(Error::TextureFilter {
             parameter: parameter.name.to_owned(),
             filter: sampler.options.filter,
+            feature: FLOAT32_FILTERABLE_NAME,
+        });
+    }
+    // The non-filtering layout variant asks wgpu for a sampler that filters nowhere, and wgpu counts a linear mip filter
+    // as filtering: it would refuse at `create_bind_group` ("Sampler binding expects filtering = false, but given a
+    // sampler with filtering = true", V1b). GUST refuses first, in its own words.
+    if sampler.options.mip_filter != Filter::Nearest && !float32_filterable {
+        return Err(Error::TextureFilter {
+            parameter: parameter.name.to_owned(),
+            filter: sampler.options.mip_filter,
             feature: FLOAT32_FILTERABLE_NAME,
         });
     }

@@ -9,8 +9,9 @@
 
 mod common;
 
+use gust::capture::ReplayError;
 use gust::math::Vec4;
-use gust::texture::{R32Float, R32Uint, Rgba32Float, TextureUse};
+use gust::texture::{Address, Filter, R32Float, R32Uint, Rgba32Float, SamplerOptions, TextureUse};
 use gust::{Extent, pod_slice_as_bytes};
 use gust_wgpu::{DeviceOptions, GpuBufferAccess, HeadlessDevice};
 
@@ -62,6 +63,30 @@ mod dtex {
     pub fn trace_u(id: SV_DispatchThreadID, src: Texture2D<u32>, mut out: RWStructuredBuffer<u32>) {
         let v = src.load(2u32, 1u32);
         out[id.x] = v;
+    }
+
+    /// A `let` of a nearest `sample` at a texel centre (texel 2 of 6 across, texel 2 of 5 down), with a sampler.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn trace_s(
+        id: SV_DispatchThreadID,
+        src: Texture2D<f32>,
+        smp: Sampler,
+        mut out: RWStructuredBuffer<f32>,
+    ) {
+        let v = src.sample(smp, 0.5f32 / 6.0f32 * 5.0f32, 0.5f32);
+        out[id.x] = v;
+    }
+
+    /// A load past the end of the texture: the twin panics, and the trace keeps the events up to it.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn trace_far(
+        id: SV_DispatchThreadID,
+        src: Texture2D<f32>,
+        mut out: RWStructuredBuffer<f32>,
+    ) {
+        let near = src.load(0u32, 0u32);
+        let far = src.load(100u32 + id.x, 0u32);
+        out[id.x] = near + far;
     }
 
     /// An in-place update of a read-write storage texture.
@@ -160,16 +185,30 @@ fn a_texture_store_is_an_untraced_event_in_the_element_trace() {
 
     if !debug_build() {
         // Without the switch there is no traced copy: the trace says so, the replay still works.
-        assert!(captured.trace_element([2, 1, 0]).is_err());
+        assert!(matches!(
+            captured.trace_element([2, 1, 0]),
+            Err(ReplayError::NotTraced)
+        ));
         captured.run_element([2, 1, 0]).unwrap();
         return;
     }
     let trace = captured.trace_element([2, 1, 0]).unwrap();
     assert!(trace.panicked.is_none(), "{trace}");
-    let text = trace.to_string();
-    assert!(
-        text.contains("untraced"),
-        "a texture store is an untraced event: {text}"
+    // The `untraced` event sits at the line of the store in the kernel above.
+    let store_line = 1 + include_str!("debug_capture_textures.rs")
+        .lines()
+        .position(|line| line.contains("out.store("))
+        .expect("the kernel stores into the texture") as u32;
+    let untraced: Vec<u32> = trace
+        .events
+        .iter()
+        .filter(|event| event.kind.to_string().starts_with("untraced"))
+        .map(|event| event.line)
+        .collect();
+    assert_eq!(
+        untraced,
+        [store_line],
+        "a texture store is one untraced event, at its own line: {trace}"
     );
     // The trace ran the body: the texel is written, and only that texel.
     let copy = captured.texture::<Rgba32Float>("out").unwrap().read();
@@ -231,7 +270,10 @@ fn a_let_of_a_loaded_texel_traces_the_host_texel_for_f32_vec4_and_u32() {
     let captureu = dtex::trace_u::capture(&device, &dtex::trace_u::call(1, &srcu, &outu)).unwrap();
 
     if !debug_build() {
-        assert!(captured.trace_element([0, 0, 0]).is_err());
+        assert!(matches!(
+            captured.trace_element([0, 0, 0]),
+            Err(ReplayError::NotTraced)
+        ));
         return;
     }
     let f = floats[at];
@@ -275,4 +317,124 @@ fn a_debug_storage_texture_is_restored_before_each_replay() {
         want,
         "the second run starts from the captured texels"
     );
+}
+
+#[test]
+fn a_let_of_a_nearest_sample_traces_the_host_texel() {
+    let device = device();
+    // Texel (2, 2) of a W by H texture is index 2 * W + 2 (row-major); the kernel samples at its centre.
+    let at = (2 * W + 2) as usize;
+    let floats: Vec<f32> = (0..W * H).map(|i| i as f32 * 0.5 + 0.25).collect();
+    let src = device
+        .create_texture_2d::<R32Float>(W, H, TextureUse::SAMPLED)
+        .unwrap();
+    device.write_texture(&src, &floats).unwrap();
+    let options = SamplerOptions::new(Filter::Nearest, Address::ClampToEdge);
+    let smp = device.create_sampler(options).unwrap();
+    let out = device.create_typed_buffer("out", &[0.0f32], GpuBufferAccess::ReadWrite);
+    let captured =
+        dtex::trace_s::capture(&device, &dtex::trace_s::call(1, &src, &smp, &out)).unwrap();
+    assert_eq!(captured.sampler("smp"), Some(options));
+
+    if !debug_build() {
+        assert!(matches!(
+            captured.trace_element([0, 0, 0]),
+            Err(ReplayError::NotTraced)
+        ));
+        return;
+    }
+    dtex::trace_s::dispatch(&device, 1, &src, &smp, &out).unwrap();
+    let gpu = device.read_typed_buffer::<f32>(&out).unwrap();
+    assert_eq!(gpu[0], floats[at], "the GPU sampled the host texel");
+    let trace = captured.trace_element([0, 0, 0]).unwrap();
+    assert_eq!(
+        let_v(&trace),
+        Some(format!("let v = {:?}", floats[at])),
+        "{trace}"
+    );
+}
+
+#[test]
+fn a_storage_texture_traced_twice_starts_from_the_captured_texels_both_times() {
+    let device = device();
+    let extent = Extent::new(W, H, 1);
+    let input: Vec<u32> = (0..W * H).map(|i| 100 + i).collect();
+    let field = device
+        .create_texture_2d::<R32Uint>(W, H, TextureUse::STORAGE)
+        .unwrap();
+    device.write_texture(&field, &input).unwrap();
+    let captured = dtex::bump::capture(&device, &dtex::bump::call_extent(extent, &field)).unwrap();
+    if !debug_build() {
+        assert!(matches!(
+            captured.trace_element([2, 1, 0]),
+            Err(ReplayError::NotTraced)
+        ));
+        return;
+    }
+    let at = (W + 2) as usize;
+    for round in 0..2 {
+        let trace = captured.trace_element([2, 1, 0]).unwrap();
+        assert!(trace.panicked.is_none(), "{trace}");
+        let after = captured.texture::<R32Uint>("field").unwrap().read();
+        assert_eq!(
+            after[at],
+            input[at] + 5,
+            "round {round}: bumped once, not twice"
+        );
+        let others: Vec<(usize, u32)> = after
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(i, v)| *i != at && *v != input[*i])
+            .collect();
+        assert!(
+            others.is_empty(),
+            "round {round}: only one texel changed: {others:?}"
+        );
+    }
+}
+
+#[test]
+fn a_load_past_the_texture_gives_a_trace_with_the_panic_and_the_events_before_it() {
+    let device = device();
+    let src = device
+        .create_texture_2d::<R32Float>(W, H, TextureUse::SAMPLED)
+        .unwrap();
+    device
+        .write_texture(&src, &vec![1.5f32; (W * H) as usize])
+        .unwrap();
+    let out = device.create_typed_buffer("out", &[0.0f32], GpuBufferAccess::ReadWrite);
+    let captured =
+        dtex::trace_far::capture(&device, &dtex::trace_far::call(1, &src, &out)).unwrap();
+    if !debug_build() {
+        assert!(matches!(
+            captured.trace_element([0, 0, 0]),
+            Err(ReplayError::NotTraced)
+        ));
+        return;
+    }
+    let trace = captured
+        .trace_element([0, 0, 0])
+        .expect("a panic inside the body is a trace, not an error");
+    assert!(trace.panicked.is_some(), "the far load panics: {trace}");
+    let near = trace
+        .events
+        .iter()
+        .map(|event| event.kind.to_string())
+        .find(|text| text.starts_with("let near = "));
+    assert_eq!(near, Some("let near = 1.5".to_owned()), "{trace}");
+    assert!(
+        let_v_named(&trace, "far").is_none(),
+        "the let that panicked has no value: {trace}"
+    );
+}
+
+/// The text of the `let <name>` event of a trace, or `None` when the trace has none.
+fn let_v_named(trace: &gust::trace::ElementTrace, name: &str) -> Option<String> {
+    let prefix = format!("let {name} = ");
+    trace
+        .events
+        .iter()
+        .map(|event| event.kind.to_string())
+        .find(|text| text.starts_with(&prefix))
 }

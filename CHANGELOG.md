@@ -30,7 +30,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   waits for its own submission and maps a poll failure through `poll_failed`, so a lost device gives the device-lost
   error where `read_texture` gave `Error::Poll` before. Evidence is on the RTX 5090
   (Vulkan) only; the 890M and the browser are owed (D341).
-- Changed (m15.texfilter, M15 item 2 slice S6; provisional, D344: a refusal narrows, nothing is added): on a device
+- Changed (m15.texfilter, M15 item 2 slice S6, D400; provisional, D344: a refusal narrows, nothing is added): on a device
   without `float32-filterable` (the default policy, and the default browser device), a linear sampler, or a linear mip
   filter, over `R16Float`, `Rg16Float` or `Rgba16Float` textures now binds and filters, where it was
   `Error::TextureFilter`. A launch takes its layout variant from the bound formats: when every sampled float texture it

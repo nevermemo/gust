@@ -1034,8 +1034,9 @@ pub(crate) struct IndirectCheck<'device> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl HeadlessDevice {
-    /// The device's check pipeline, built on first use.
-    fn indirect_check_pipeline(&self) -> &IndirectCheckPipeline {
+    /// The device's check pipeline, built on first use. A timed graph calls it in its pre-pass, so the first compile never
+    /// happens under the profiler lock.
+    pub(crate) fn indirect_check_pipeline(&self) -> &IndirectCheckPipeline {
         self.debug.check_pipeline.get_or_init(|| {
             let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
                 binding,
@@ -1255,7 +1256,7 @@ mod tests {
     fn the_check_shader_holds_the_layout_numbers_of_the_report_buffer() {
         // The hand-written WGSL repeats the layout of `gust::debug`; the numbers cannot drift unseen.
         for (name, value) in [
-            ("SITE_NONE", gust::debug::LAUNCH_FAULT_SITE),
+            ("LAUNCH_FAULT_SITE", gust::debug::LAUNCH_FAULT_SITE),
             ("KIND_INDIRECT_COUNT", gust::debug::KIND_INDIRECT_COUNT),
             ("HEADER_WORDS", gust::debug::HEADER_WORDS as u32),
             ("FAULT_WORDS", gust::debug::FAULT_WORDS as u32),

@@ -7,7 +7,7 @@
 // has one form everywhere. The constants repeat `gust::debug` (the layout of the buffer); a unit test of the host crate
 // checks that they are the same numbers.
 
-const SITE_NONE: u32 = 4294967295u;
+const LAUNCH_FAULT_SITE: u32 = 4294967295u;
 const KIND_INDIRECT_COUNT: u32 = 3u;
 const HEADER_WORDS: u32 = 8u;
 const FAULT_WORDS: u32 = 8u;
@@ -41,7 +41,7 @@ fn gust_indirect_check() {
     let slot = atomicAdd(&report[3], 1u);
     if (slot < capacity) {
         let at = HEADER_WORDS + slot * FAULT_WORDS;
-        atomicStore(&report[at], SITE_NONE);
+        atomicStore(&report[at], LAUNCH_FAULT_SITE);
         atomicStore(&report[at + 1u], x);
         atomicStore(&report[at + 2u], y);
         atomicStore(&report[at + 3u], z);

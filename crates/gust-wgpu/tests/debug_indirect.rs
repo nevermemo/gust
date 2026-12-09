@@ -59,7 +59,8 @@ mod kernels {
         }
     }
 
-    /// `debug = "off"` with a `gpu_assert!` of its own: it keeps a debug descriptor (and so a report buffer).
+    /// `debug = "off"` with a `gpu_assert!` of its own: it keeps a debug descriptor (and so a report buffer). The
+    /// assert can never fail; it is only there to keep the descriptor.
     #[kernel(workgroup_size(1, 1, 1), debug = "off")]
     pub fn mark_off_asserted(id: SV_DispatchThreadID, mut marks: RWStructuredBuffer<uint>) {
         gpu_assert!(id.x < marks.len() + 1u32);
@@ -464,12 +465,25 @@ fn a_graph_count_at_the_limit_or_zero_is_clean_through_both_nodes() {
     for node in [Node::RunIndirect, Node::DispatchIndirect] {
         for (words, expected) in [([limit, 1, 1], u64::from(limit)), ([0, 0, 0], 0)] {
             for timed in [false, true] {
+                let before = gust_wgpu::batch_passes_recorded();
                 let (launches, ran, report) = run_graph(&device, node, false, words, timed);
+                assert_eq!(
+                    gust_wgpu::batch_passes_recorded() - before,
+                    1,
+                    "{node:?} {words:?}: the debug node adds the one check pass"
+                );
                 assert_clean(only(&launches));
                 assert_eq!(ran, expected, "{node:?} {words:?}");
                 assert_graph_numbers(&report);
-                // The same graph over a kernel with no descriptor: no report, the same numbers.
+                // The same graph over a kernel with no descriptor: no report, no check pass, the same numbers.
+                // (`workgroups` is always 0 for an indirect node, so its comparison proves nothing by itself.)
+                let before = gust_wgpu::batch_passes_recorded();
                 let (plain, plain_ran, plain_report) = run_graph(&device, node, true, words, timed);
+                assert_eq!(
+                    gust_wgpu::batch_passes_recorded(),
+                    before,
+                    "{node:?} {words:?}: a node with no descriptor adds no pass"
+                );
                 assert!(plain.is_empty(), "{plain:?}");
                 assert_eq!(plain_ran, expected);
                 assert_eq!(

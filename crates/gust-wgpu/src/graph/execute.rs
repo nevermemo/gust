@@ -213,7 +213,12 @@ impl HeadlessDevice {
                         );
                         let placeholder =
                             BufferDispatch::new(dispatch.kernel, 1, dispatch.bindings);
-                        self.prepare_indirect(&placeholder, slot)?
+                        let prepared = self.prepare_indirect(&placeholder, slot)?;
+                        // The check's pipeline is built here too (m15.indcheck), never under the profiler lock.
+                        if dispatch.kernel.debug.is_some() && !prepared.is_empty() {
+                            let _ = self.indirect_check_pipeline();
+                        }
+                        prepared
                     }
                     _ => Vec::new(),
                 };

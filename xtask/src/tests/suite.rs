@@ -2855,7 +2855,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     }
     assert_eq!(
         named.join(" "),
-        "clippy --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph --test debug_trace --test debug_capture_textures -- -D warnings"
+        "clippy --locked -p gust-compute-wgpu --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph --test debug_trace --test debug_capture_textures --test debug_indirect -- -D warnings"
     );
     // CI runs the same call on its own line: it must stay equal to the constant.
     let ci = include_str!("../../../.github/workflows/ci.yml").replace("\r\n", "\n");
@@ -2952,8 +2952,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
         super::DEBUG_GPU_TESTS.len()
     );
     // The indirect-count check tests (m15.indcheck) are the twelve names before gust-algo's, in a file of their own,
-    // declared `test = false` the same way. The clippy call of `DEBUG_ASSERT_CLIPPY` does not name this file yet: its
-    // line in `.github/workflows/ci.yml` is outside the slice's allowed files (the hand-back says so).
+    // declared `test = false` the same way.
     assert!(
         manifest.contains(
             "[[test]]\nname = \"debug_indirect\"\npath = \"tests/debug_indirect.rs\"\ntest = false\n"
@@ -2962,8 +2961,8 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     );
     assert!(!GPU_SUITE_CALL.contains(&"debug_indirect"));
     assert!(!ALGO_GPU_CALL.contains(&"debug_indirect"));
-    // The texture-capture tests (m15.texcap) are the five names before gust-algo's, in a file of their own, declared
-    // `test = false` the same way.
+    // The texture-capture tests (m15.texcap) are the eight names before the indirect names and gust-algo's, in a file
+    // of their own, declared `test = false` the same way.
     assert!(
         manifest.contains(
             "[[test]]\nname = \"debug_capture_textures\"\npath = \"tests/debug_capture_textures.rs\"\ntest = false\n"

@@ -188,10 +188,16 @@ alive until you submit your encoder. A raw pass that samples the whole chain aft
 encoder is fine; that is the usual way to use a chain the kernels filled.
 
 *`R32Float` filtering.* Without the device feature `float32-filterable`, an `R32Float` chain cannot be sampled by a
-filtering sampler, and a sampler with a **linear mip filter** is refused on the non-filtering layout in GUST's own words
-(`Error::TextureFilter`, before wgpu's `create_bind_group` would refuse it). `SamplerOptions::mip_filter` is read only by
-a pass of yours that samples the whole chain through `GpuSampler::as_wgpu_sampler`; a kernel's `sample` has no level of
-detail. Use an `Rgba16Float` chain where you want a trilinear read on every device.
+filtering sampler, and a sampler with a **linear mip filter** is refused in GUST's own words (`Error::TextureFilter`,
+before wgpu's `create_bind_group` would refuse it). The layout is chosen per launch from the bound formats: a launch
+whose sampled float textures are all 16-bit (`R16Float`, `Rg16Float`, `Rgba16Float`) filters linearly on every device,
+default policy included (the kernel's second layout variant is built on the first such launch, or by `precompile`, and
+kept; a launch of nearest samplers keeps the first layout). A launch that binds a 32-bit float texture beside them keeps
+the refusal for a linear sampler, even one meant for the 16-bit texture; sample the two in separate kernels, or open the
+device with `FeaturesPolicy::Adapter`. `capture` judges a call as the launch does.
+`SamplerOptions::mip_filter` is read only by a pass of yours that samples the whole chain through
+`GpuSampler::as_wgpu_sampler`; a kernel's `sample` has no level of detail. Use an `Rgba16Float` chain where you want a
+trilinear read on every device.
 
 *The twin.* `CpuDevice::texture_2d_set` makes a `CpuTexture2dSet`, one plain `CpuTexture2d` per (level, layer) with its
 own size; `level`, `layer` and `sub` give the cell to pass to a kernel (an `Option`: `None` is the GPU's
@@ -205,6 +211,60 @@ measured.
 The evidence is from the RTX 5090 (builder-reported); the lavapipe half is from the continuous-integration run of the
 spike's probe (T4's own tests run on lavapipe in the merge's CI run), and the Radeon 890M and the browser halves are owed
 (D341).
+
+### Regions, and a read in your own encoder
+
+`write_texture` and `read_texture` take a whole texture. For a part of one, `HeadlessDevice::write_texture_region`,
+`read_texture_region` and `read_texture_region_async` (provisional) take a `GpuSubTexture2d`, an origin and a size, both
+`(x, y)` pairs in texels of that level. `texture.sub(0, 0)?` is the whole texture when it has one level and one layer;
+for a chain or an array it is `level(k)`, `layer(i)` or `sub(level, layer)`, and the region is checked against that
+level's own size. Texels travel row-major over the region (`texels[y * width + x]` of the region). A region that is empty
+or not inside the level, or a slice of the wrong length, is `Error::TextureSize`; a texture without `COPY_DST` (for a
+write) or `COPY_SRC` (for a read) is `Error::TextureCopyUsage`, which only an adopted texture can be. The other texels
+are untouched. A write is a `Queue::write_texture` and makes no GUST submission; a blocking read is one.
+
+A texture-to-buffer copy needs each row of the staging buffer padded to a multiple of 256 bytes. GUST pads the staging
+rows and takes the padding out again, so a row of 252, 256 or 260 bytes reads back alike. Every host texture read now
+stages through the same pool as a buffer read (`buffer_pool_stats`): the staging buffer is taken from the pool and goes
+back when the read has finished. A read whose staging class is above 64 MiB is the exception, as for a staged graph: it
+gets an exact fresh buffer that the pool never counts.
+
+To read inside a frame, `encode_read_texture(&mut encoder, &sub, origin, size)` records the copy into **your** encoder, after
+whatever the encoder already holds (a GUST batch from `encode_batch`, a pass of your own), and makes no submission.
+It returns an `EncodedTextureRead`, whose only method is `submitted`, in the shape of `encode_batch_read`. After your
+`queue.submit`, call `submitted(&index)` on it, which gives the `PendingTextureRead`; then `wait(&device)` (native) or
+await `finish(&device)`. A read recorded after a kernel of the same encoder sees that kernel's writes; one recorded
+before it sees the old texels. An `EncodedTextureRead` dropped before `submitted` retires its staging buffer instead of
+returning it to the pool (`PoolStats::retired`), because your encoder still copies into it. The read holds the lease of a
+pooled texture until it finishes, so dropping the `OwnedTexture2d` before your submission cannot hand its allocation to
+a new owner whose texels the copy would then read.
+
+```rust,no_run
+use gust::texture::{R32Uint, TextureUse};
+use gust_wgpu::{HeadlessDevice, wgpu};
+
+# fn main() -> Result<(), gust_wgpu::Error> {
+let device = HeadlessDevice::new()?;
+let texture = device.create_texture_2d::<R32Uint>(8, 4, TextureUse::SAMPLED)?;
+let whole = texture.sub(0, 0)?;
+device.write_texture_region(&whole, (2, 1), (3, 2), &[1, 2, 3, 4, 5, 6])?;
+assert_eq!(device.read_texture_region(&whole, (3, 1), (1, 2))?, [2, 5]);
+
+// The same read inside a frame of your own: no GUST submission.
+let mut encoder = device
+    .wgpu_device()
+    .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+let pending = device.encode_read_texture(&mut encoder, &whole, (2, 1), (3, 2))?;
+let index = device.wgpu_queue().submit([encoder.finish()]);
+assert_eq!(pending.submitted(&index).wait(&device)?, [1, 2, 3, 4, 5, 6]);
+# Ok(())
+# }
+```
+
+The CPU twin has `CpuTexture2d::write_region` and `read_region` with the same origin, size and row-major order (a
+region outside the texture is `Error::TextureCoordinate` there, a zero side `Error::TextureSize`, a slice of the wrong
+length `Error::TextureLength`). The evidence is from
+the RTX 5090 (builder-reported); the Radeon 890M and browser halves are owed (D341).
 
 ### A texture your renderer made: adoption
 

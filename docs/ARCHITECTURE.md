@@ -392,9 +392,12 @@ one `HeadlessDevice`; `create_texture_2d`, `write_texture`, `read_texture` (nati
 `create_sampler`. `wgpu_format` is the one `match` from `gust::texture::Format` to `wgpu::TextureFormat`, and the size
 and sample type of a format are wgpu's own `block_copy_size` and `sample_type`, not a second table. A readback strips
 the 256-byte row padding, and a texture larger than `max_buffer_size` reads back as `DeviceLimit`. The bind-group layout
-of a kernel is built per device in one of two variants from the features the device really has. With
-`float32-filterable` an `f32` sampled texture is filterable and takes a filtering sampler; without it the texture is
-unfilterable, and a linear sampler is `Error::TextureFilter` at submit while a nearest one binds either way.
+of a kernel is built in one of two variants from the features the device really has. With `float32-filterable` an
+`f32` sampled texture is filterable and takes a filtering sampler. Without it the device's own variant makes it
+unfilterable, and a linear sampler in a launch that binds an `f32` texture is `Error::TextureFilter` at submit while a
+nearest one binds either way; a launch whose sampled float textures are all 16-bit and whose samplers filter takes the
+second (filterable) variant, chosen per launch from the bound formats, built from the same shader module on first need
+(or by `precompile`) and kept beside the first.
 `FeaturesPolicy` is the knob (`Adapter` under `DeviceOptions::default()`, `Default` under `HeadlessDevice::new()` and on
 `wasm32`). The binding access comes from the parameter type: a `WriteTexture2D` is bound write-only (any of the ten
 formats with a storage use) and a `StorageTexture2D` read-write (only the three `r32` formats), because wgpu refuses read-write for a wider

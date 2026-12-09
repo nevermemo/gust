@@ -144,6 +144,12 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   clippy under the switch once (builder-reported; the workspace call fails only on the refusals that the switch gives
   main too, GUST-E0762 and GUST-E0765, and on the errors that follow from them: E0433 in `shape-bench` module `px` and
   E0432 in `cargo-gust` `export_vector_tests.rs`). Fix round 1 repeated the `DEBUG_ASSERT_CLIPPY` call under the switch.
+- The 890M and browser halves of m15.texio (slice T3, D399; builder-reported GPU runs were on the RTX 5090
+  only; D341 owes the 890M): the tests of `crates/gust-wgpu/tests/texture_io.rs` (regions at every edge and of one
+  texel, rows at and across the 256-byte padding, a region of a level and of a layer, a kernel's `load` of a region
+  write, a read recorded in the caller's encoder before and after a kernel with no GUST submission, the staging buffer
+  back in the pool, dropped pending reads, each refusal, an `Rgba16Float` texture). The browser half needs a page that
+  opens its own device; there `read_texture_region_async` is the readback and `wait` does not exist.
 - The 890M half of m15.texpaths (D396; slice T5a, `encode_dispatch_indirect` with texture kernels; native only: the call has no
   browser form; builder-reported GPU runs were on the RTX 5090 only; D341 owes the 890M): the tests of
   `crates/gust-wgpu/tests/texture_indirect.rs` (a grid written by a kernel launching a storage-texture kernel, a sampled
@@ -194,6 +200,11 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   nearest-`sample` replays at texel centres and the `Rgba16Float` carrier are the parts most likely to differ on another
   adapter, and so is the rounding of an `f16` store (the RTX 5090 rounds toward zero, D391; the twin rounds to nearest
   even, so the test holds the two to one `f16` ulp and prints how often the GPU rounded up).
+- The 890M half and the browser half of m15.texfilter (slice S6, D400; builder-reported GPU runs were on the RTX 5090 only):
+  `crates/gust-wgpu/tests/texture_filter.rs` on the 890M, and a browser page that opens the default device and samples a
+  16-bit float texture linearly (the slice mainly serves that device; nothing here has run in a browser). Open items of
+  the slice: the generated host's `new` still takes the caller's `float32_filterable`, and a launch that
+  binds a 32-bit float texture keeps the refusal for every linear sampler of the kernel.
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
   `check-web` on the RTX 5090 (the M13 and M14 closes ran `check-full --skip-web`, D249, D358).
@@ -291,6 +302,8 @@ changed.
 | `gust_wgpu::HeadlessDevice::adopt_texture_2d::<F>(wgpu::Texture) -> Result<GpuTexture2d<F>, Error>`; `Error::TextureAdoption { check, reason }` and `Error::TextureCopyUsage { operation, missing }` (`write_texture` and `read_texture` of a texture without `COPY_DST` or `COPY_SRC`); (no new item) an adopted texture has no pool lease and never returns to the pool, and has no twin | method, error variants, behaviour | D389 | 2026-12-08 | lane m15.texshare (slice T1), `tests/texture_adopt.rs` on the RTX 5090; the precondition "the texture comes from this device" is the caller's (a texture of a second device of one adapter panicked in wgpu at `create_bind_group`); the 890M and browser halves are owed (D341) |
 | (no new item) `gpu_assert!` and `gpu_log!` accepted as statements in the body of a `par_for!` (a debug kernel under `GUST_DEBUG=1`, and `debug = "off";` keeps the asserts and logs of the body); the `GUST-E0763` text for a kernel with an assert or a log says to remove it; the `GUST-E0761` and `GUST-E0776` texts for a `gpu_task!` closure or a `gpu_batch!` stage name the `par_for!` way out | behaviour under the switch, diagnostic texts | D390 | 2026-12-08 | lane m15.dbg1d (half 1, `par_for!` only; the closures of `gpu_task!` and the stages of `gpu_batch!` still refuse both macros); `debug_generated.rs` (four GPU tests and the CPU twin test) under `GUST_DEBUG=1` on the RTX 5090; not run by the lane: the 890M half (D341), the GpuRoute suite, and a standing switch-off twin test (none; the twin test ran once by hand without the switch, and the macro tests pin the switch-off Slang and module name) |
 | `gust::capture::{CaptureTextures, CaptureSamplers, TextureBytes}` (the device traits and the stored-bytes struct a device's texture copy returns), `Captured::texture::<F>(name)` and `Captured::sampler(name)`; the generated `capture` of a kernel with texture or sampler parameters now works (it returned `Error::Unsupported` before) and needs `CaptureTextures` (and `CaptureSamplers` with a sampler) of the device where it needed `CaptureDevice`: the one tightened bound, texture kernels only; `HeadlessDevice` implements both; a texture without `COPY_SRC` is `capture::Error::Read` with `Error::TextureCopyUsage { operation: "capture", .. }`; a texture store is an `untraced` event in `trace_element` | traits, struct, methods, behaviour, one bound | D393 | 2026-12-08 | lane m15.texcap (slice T7), `tests/capture_textures.rs` and `tests/debug_capture_textures.rs` on the RTX 5090; the 890M half is owed (D341) |
+| `gust_wgpu::HeadlessDevice::{write_texture_region, read_texture_region, read_texture_region_async, encode_read_texture}`, `gust_wgpu::EncodedTextureRead` (`submitted`), `gust_wgpu::PendingTextureRead` (`finish`, `wait`), `gust::cpu::texture::CpuTexture2d::{write_region, read_region}`; (no new item) `read_texture`, `read_texture_async`, `read_subtexture` and `read_subtexture_async` stage through the buffer pool up to the 64 MiB class (a lease taken and returned, `PoolStats::returned`) instead of a fresh buffer, an `EncodedTextureRead` dropped before `submitted` retires its lease | methods, type, behaviour | D399 | 2026-12-09 | lane m15.texio (slice T3), `tests/texture_io.rs` on the RTX 5090 and the region tests of `crates/gust/tests/textures_twin.rs`; the 890M and browser halves are owed (D341) |
+| (no new item) a linear sampler, or a linear mip filter, over `R16Float`, `Rg16Float` or `Rgba16Float` textures binds on a device without `float32-filterable`; `Error::TextureFilter` stays for a launch that binds a 32-bit float texture | behaviour (a refusal narrows) | D400 | 2026-12-09 | lane m15.texfilter (slice S6), `tests/texture_filter.rs` on the RTX 5090; the 890M and browser halves are owed (D341) |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

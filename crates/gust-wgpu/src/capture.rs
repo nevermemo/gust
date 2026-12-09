@@ -146,7 +146,9 @@ impl CaptureTextures for HeadlessDevice {
 
 impl CaptureSamplers for HeadlessDevice {
     /// [`check_call`](CaptureDevice::check_call) with the call's samplers: a linear sampler on a device opened without
-    /// `float32-filterable` is [`Error::TextureFilter`], as at a dispatch.
+    /// `float32-filterable` is [`Error::TextureFilter`], as at a dispatch: a linear sampler over 16-bit float textures
+    /// passes on every device (the launch would take the filterable layout variant), one in a call that binds a 32-bit
+    /// float texture does not.
     fn check_sampled_call(
         &self,
         kernel: &KernelDescriptor,
@@ -156,7 +158,8 @@ impl CaptureSamplers for HeadlessDevice {
     ) -> Result<(), Error> {
         crate::validate_capture_extent(
             self.id,
-            self.float32_filterable(),
+            self.float32_filterable()
+                || self.launch_takes_filterable_layout(kernel, bindings, samplers),
             kernel,
             extent,
             bindings,

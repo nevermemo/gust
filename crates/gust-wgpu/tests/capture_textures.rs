@@ -751,6 +751,70 @@ fn a_linear_sample_replays_within_the_linear_error_bound() {
     }
 }
 
+/// A linear sample of a 16-bit float texture binds on a device without `float32-filterable` (m15.texfilter), so the
+/// capture of the call is allowed, as the dispatch is: the replay is within `linear_error_bound` of the GPU.
+#[test]
+fn a_linear_sample_of_a_sixteen_bit_texture_is_captured_on_a_device_without_filtering() {
+    // A device that copies read-only buffers and does not ask for `float32-filterable` (`FeaturesPolicy::Default`).
+    let device = HeadlessDevice::with_options(
+        DeviceOptions::default()
+            .with_capture(true)
+            .with_features(FeaturesPolicy::Default),
+    )
+    .expect("Vulkan adapter required; this test must not silently skip");
+    assert!(
+        !device.float32_filterable(),
+        "this test needs a device without float32-filterable"
+    );
+    let src = texture::<R16Float>(&device, TextureUse::SAMPLED, &floats());
+    let sampler = device
+        .create_sampler(SamplerOptions::new(Filter::Linear, Address::ClampToEdge))
+        .unwrap();
+    // A quarter of a texel to the right of each texel centre of row 1.
+    let columns: Vec<u32> = (0..W - 1).collect();
+    let us: Vec<f32> = columns
+        .iter()
+        .map(|x| (*x as f32 + 0.75) / W as f32)
+        .collect();
+    let us_buffer = device.create_typed_buffer("us", &us, GpuBufferAccess::ReadOnly);
+    let params = device
+        .create_uniform(
+            "params",
+            &cap::Params {
+                gain: 1.0,
+                pad0: 0.0,
+                pad1: 0.0,
+                pad2: 0.0,
+            },
+        )
+        .unwrap();
+    let n = us.len() as u32;
+    let out = out_buffer::<f32>(&device, n);
+    let call = cap::sample_at::call(n, &params, &us_buffer, &src, &sampler, &out);
+    let captured = cap::sample_at::capture(&device, &call)
+        .expect("a linear sample of a 16-bit texture is captured, as it dispatches");
+    cap::sample_at::dispatch(&device, n, &params, &us_buffer, &src, &sampler, &out).unwrap();
+    let gpu = device.read_typed_buffer::<f32>(&out).unwrap();
+    captured.run_all().unwrap();
+    let twin = captured.buffer::<f32>("out").unwrap().read();
+    for (i, x) in columns.iter().enumerate() {
+        let (a, b) = (float_at(*x, 1), float_at(*x + 1, 1));
+        let bound = linear_error_bound([a, b, a, b]);
+        let reference = a + (b - a) * 0.25;
+        assert!(
+            (gpu[i] - reference).abs() <= bound,
+            "column {x}: GPU {} against the host reference {reference} (bound {bound})",
+            gpu[i]
+        );
+        assert!(
+            (gpu[i] - twin[i]).abs() <= bound,
+            "column {x}: GPU {} against twin {} (bound {bound})",
+            gpu[i],
+            twin[i]
+        );
+    }
+}
+
 #[test]
 fn a_nearest_sample_replays_the_clamp_and_repeat_address_modes() {
     let device = capture_device();

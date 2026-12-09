@@ -284,6 +284,73 @@ fn swapping_the_samplers_swaps_the_filters() {
     assert_eq!(texels, [[12.5, 0.0, 3.0, 3.0], [35.5, 16.0, 7.0, -3.0]]);
 }
 
+/// The twin of `gust-wgpu`'s `tests/texture_filter.rs` (m15.texfilter): the same hand values as
+/// `swapping_the_samplers_swaps_the_filters`, with the two float textures in their 16-bit formats (`R16Float`,
+/// `Rg16Float`). Every texel is exact in `f16`, so the linear mix is the exact `12.5` and `27.5 + 8` of that test, and
+/// the nearest read of `pair` is the texel itself.
+#[test]
+fn a_linear_sample_of_sixteen_bit_float_textures_is_the_hand_value() {
+    use gust::texture::{R16Float, Rg16Float};
+
+    let device = CpuDevice::new();
+    let sampled = TextureUse::SAMPLED;
+    let scalar = device.texture_2d::<R16Float>(3, 1, sampled).unwrap();
+    scalar.write(&[10.0, 20.0, 30.0]).unwrap();
+    let pair = device.texture_2d::<Rg16Float>(3, 1, sampled).unwrap();
+    pair.write(&[
+        Vec2::new(0.0, 0.0),
+        Vec2::new(4.0, 8.0),
+        Vec2::new(8.0, 16.0),
+    ])
+    .unwrap();
+    let counts = device.texture_2d::<Rgba32Uint>(2, 1, sampled).unwrap();
+    counts
+        .write(&[UVec4::new(1, 0, 0, 2), UVec4::new(3, 0, 0, 4)])
+        .unwrap();
+    let offsets = device.texture_2d::<Rg32Sint>(2, 1, sampled).unwrap();
+    offsets
+        .write(&[IVec2::new(5, 2), IVec2::new(1, 4)])
+        .unwrap();
+    let nearest = device.sampler(SamplerOptions::new(Filter::Nearest, Address::ClampToEdge));
+    let bilinear = device.sampler(SamplerOptions::new(Filter::Linear, Address::ClampToEdge));
+    for (first, second, expected) in [
+        // `scalar` nearest, `pair` linear.
+        (
+            &nearest,
+            &bilinear,
+            [[11.0, 2.0, 3.0, 3.0], [37.0, 14.0, 7.0, -3.0]],
+        ),
+        // The samplers swapped: `scalar` linear, `pair` nearest.
+        (
+            &bilinear,
+            &nearest,
+            [[12.5, 0.0, 3.0, 3.0], [35.5, 16.0, 7.0, -3.0]],
+        ),
+    ] {
+        let gathered = device
+            .texture_2d::<Rgba32Float>(2, 1, TextureUse::STORAGE)
+            .unwrap();
+        textures::gather::dispatch_extent(
+            &device,
+            Extent::new(4, 2, 1),
+            &scalar,
+            &pair,
+            &counts,
+            &offsets,
+            first,
+            second,
+            &gathered,
+        )
+        .expect("the twin of `gather` refused the call");
+        let texels: Vec<[f32; 4]> = gathered
+            .read()
+            .iter()
+            .map(|t| [t.x, t.y, t.z, t.w])
+            .collect();
+        assert_eq!(texels, expected);
+    }
+}
+
 // ---- mip levels and array layers (slice m15.texsub, M15 item 2, row T4) ----
 //
 // The twin of `gust-wgpu`'s `tests/texture_sub.rs`: a `CpuTexture2dSet` is one plain `CpuTexture2d` per (level, layer),
@@ -1120,4 +1187,169 @@ fn a_twin_fill_over_a_grid_writes_one_cell_of_a_set_and_nothing_else() {
             }
         }
     }
+}
+
+/// The host model of a region of a row-major `u32` texture `width` wide.
+fn region_of(model: &[u32], width: u32, origin: (u32, u32), size: (u32, u32)) -> Vec<u32> {
+    let mut out = Vec::new();
+    for y in origin.1..origin.1 + size.1 {
+        for x in origin.0..origin.0 + size.0 {
+            out.push(model[(y * width + x) as usize]);
+        }
+    }
+    out
+}
+
+/// Twin of `tests/texture_io.rs` tests A and B (`gust-compute-wgpu`): the same regions, at every corner and edge, of one
+/// texel and the whole texture, and at the widths whose rows are at and across 256 bytes, on the same host model.
+#[test]
+fn twin_regions_write_and_read_back_against_the_host_model() {
+    let device = CpuDevice::new();
+    for (width, height) in [(70u32, 40u32), (63, 5), (64, 5), (65, 5), (129, 5)] {
+        let texture = device
+            .texture_2d::<R32Uint>(width, height, TextureUse::STORAGE)
+            .unwrap();
+        let mut model = vec![7777u32; (width * height) as usize];
+        texture.write(&model).unwrap();
+        let regions = [
+            ((0, 0), (5u32.min(width), 3u32.min(height))),
+            ((width - 1, 0), (1, height)),
+            ((0, height - 1), (width, 1)),
+            ((width - 1, height - 1), (1, 1)),
+            ((width / 2, height / 2), (1, 1)),
+            ((0, 0), (width, height)),
+        ];
+        for (index, (origin, size)) in regions.into_iter().enumerate() {
+            let texels: Vec<u32> = (0..size.0 * size.1)
+                .map(|i| (index as u32 + 1).wrapping_mul(2_654_435_761) ^ i.wrapping_mul(40_503))
+                .collect();
+            texture.write_region(origin, size, &texels).unwrap();
+            for row in 0..size.1 {
+                for col in 0..size.0 {
+                    model[((origin.1 + row) * width + origin.0 + col) as usize] =
+                        texels[(row * size.0 + col) as usize];
+                }
+            }
+            assert_eq!(
+                texture.read_region(origin, size).unwrap(),
+                texels,
+                "{width}x{height} region {index}"
+            );
+            assert_eq!(
+                texture.read(),
+                model,
+                "{width}x{height} region {index}: the rest"
+            );
+            assert_eq!(
+                texture.read_region((0, 0), (width, height)).unwrap(),
+                region_of(&model, width, (0, 0), (width, height))
+            );
+        }
+    }
+}
+
+/// Twin of `tests/texture_io.rs` test C: a region of a mip level and of an array layer is a region of that cell.
+#[test]
+fn twin_regions_of_a_level_and_a_layer_leave_the_other_cells_alone() {
+    let device = CpuDevice::new();
+    let set = set_of::<R32Uint>(&device, 16, 16, 3, 2);
+    for layer in 0..2 {
+        for level in 0..3 {
+            let side = 16u32 >> level;
+            let cell = set.sub(level, layer).unwrap();
+            let texels: Vec<u32> = (0..side * side)
+                .map(|i| i + 1000 * (level + 3 * layer))
+                .collect();
+            cell.write(&texels).unwrap();
+        }
+    }
+    let cell = set.sub(1, 1).unwrap();
+    cell.write_region((5, 6), (3, 2), &[1, 2, 3, 4, 5, 6])
+        .unwrap();
+    assert_eq!(
+        cell.read_region((5, 6), (3, 2)).unwrap(),
+        [1, 2, 3, 4, 5, 6]
+    );
+    for layer in 0..2 {
+        for level in 0..3 {
+            let side = 16u32 >> level;
+            let mut want: Vec<u32> = (0..side * side)
+                .map(|i| i + 1000 * (level + 3 * layer))
+                .collect();
+            if (level, layer) == (1, 1) {
+                for (i, v) in [1u32, 2, 3, 4, 5, 6].into_iter().enumerate() {
+                    let (col, row) = (i as u32 % 3, i as u32 / 3);
+                    want[((6 + row) * side + 5 + col) as usize] = v;
+                }
+            }
+            assert_eq!(
+                set.sub(level, layer).unwrap().read(),
+                want,
+                "cell {level}/{layer}"
+            );
+        }
+    }
+}
+
+/// Twin of the refusals of `tests/texture_io.rs` test H: a region outside the texture, a zero side and a wrong count
+/// write nothing, and a 16-bit float format rounds each texel of a region to nearest even.
+#[test]
+fn twin_regions_refuse_what_the_gpu_refuses_and_round_f16_texels() {
+    use gust::cpu::Error;
+    use gust::texture::R16Float;
+
+    let device = CpuDevice::new();
+    let texture = device
+        .texture_2d::<R32Uint>(8, 6, TextureUse::STORAGE)
+        .unwrap();
+    let model: Vec<u32> = (0..48).collect();
+    texture.write(&model).unwrap();
+    for (origin, size) in [
+        ((7, 0), (2, 1)),
+        ((0, 5), (1, 2)),
+        ((8, 0), (1, 1)),
+        ((0, 0), (9, 1)),
+        ((u32::MAX, 0), (2, 1)),
+    ] {
+        let texels = vec![9u32; (size.0 * size.1) as usize];
+        assert!(
+            matches!(
+                texture.write_region(origin, size, &texels),
+                Err(Error::TextureCoordinate { .. })
+            ),
+            "write {origin:?} {size:?}"
+        );
+        assert!(
+            matches!(
+                texture.read_region(origin, size),
+                Err(Error::TextureCoordinate { .. })
+            ),
+            "read {origin:?} {size:?}"
+        );
+    }
+    for size in [(0, 1), (1, 0), (0, 0)] {
+        assert!(matches!(
+            texture.write_region((3, 3), size, &[]),
+            Err(Error::TextureSize { .. })
+        ));
+        assert!(matches!(
+            texture.read_region((3, 3), size),
+            Err(Error::TextureSize { .. })
+        ));
+    }
+    assert!(matches!(
+        texture.write_region((1, 1), (2, 2), &[1, 2, 3]),
+        Err(Error::TextureLength {
+            expected: 4,
+            actual: 3
+        })
+    ));
+    assert_eq!(texture.read(), model, "a refusal writes nothing");
+
+    let half = device
+        .texture_2d::<R16Float>(4, 2, TextureUse::SAMPLED)
+        .unwrap();
+    half.write_region((1, 0), (2, 1), &[1.0 + 2.0_f32.powi(-12), 0.5])
+        .unwrap();
+    assert_eq!(half.read_region((1, 0), (2, 1)).unwrap(), [1.0, 0.5]);
 }

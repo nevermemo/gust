@@ -791,7 +791,8 @@ on core WebGPU and `WriteTexture2D<R16Float>` (and the other two) is GUST-E0731;
 `Rg32Float`, `Rgba16Float` and `R32Uint`. `R16Uint` is seen as `u32` and a value above 65535 keeps its low 16 bits. The
 twin quantizes on write; a value representable in
 `f16` is exact, other kernel stores, overflow, NaN payloads and filtered samples may differ on a GPU, a documented
-limitation, and a linear `sample` of a 16-bit texture needs `float32-filterable` in GUST, like any float texture.
+limitation. A linear `sample` of a 16-bit float texture needs no device feature (the 16-bit formats filter on every
+device), where one of an `f32` texture needs `float32-filterable`.
 Texel addresses are `u32` and `sample` takes normalised `f32` coordinates. Three-wide texels and the other converting
 formats (8-bit, normalised, sRGB) are not admitted. On the host, `gust_wgpu::GpuTexture2d<F>` comes from
 `create_texture_2d` with a `TextureUse` (`SAMPLED` or `STORAGE`), and `write_texture`, `read_texture` and `read_texture_async` move texels;
@@ -819,7 +820,8 @@ limit of 0.2.0.
 
 A linear sample of an `f32` texture needs the device feature `float32-filterable`, which a native
 `DeviceOptions::default()` requests when the adapter has it and `HeadlessDevice::new()` and the browser do not; without
-it a linear sampler is `Error::TextureFilter` at submit. Binding one texture to two parameters of a call is refused, and
+it a linear sampler in a launch that binds an `f32` texture is `Error::TextureFilter` at submit (a launch that binds only
+16-bit float textures filters without it). Binding one texture to two parameters of a call is refused, and
 the staged graph refuses kernels with a texture or sampler parameter. A `pixel` kernel takes sampled textures and
 samplers, not storage ones. The reflection gate checks each texture binding against the compiler (schema 3 of the
 helper, see [architecture](docs/ARCHITECTURE.md)).

@@ -23,6 +23,33 @@ breaks existing code bumps the minor version, and the promise is described in th
   `KIND_INDIRECT_COUNT`). The check is one extra one-thread pass in the same encoder; the launch then runs as in
   release. A kernel with no debug descriptor is not checked and records nothing new. Evidence is on the RTX 5090
   (Vulkan) only; the 890M is owed (D341). Native only, as the calls.
+- Added (m15.texio, M15 item 2 slice T3, D399; provisional, D344): region transfers and a texture read inside your own frame.
+  `HeadlessDevice::write_texture_region`, `read_texture_region` (native) and `read_texture_region_async` take a
+  `GpuSubTexture2d`, an origin and a size and move the texels of that rectangle, row-major over the region;
+  `HeadlessDevice::encode_read_texture` records the read into a caller's encoder with no submission of GUST's own and
+  returns an `EncodedTextureRead` whose `submitted` gives a `PendingTextureRead` (`finish`, `wait`), in the shape of
+  `encode_batch_read` (`EncodedRead`, `PendingRead`); the read holds the lease of a pooled texture until it finishes;
+  `CpuTexture2d::write_region` and `read_region` are the twin's. A region outside the level or with a zero side is
+  `Error::TextureSize` (`Error::TextureCoordinate` and `Error::TextureSize` on the twin); a missing `COPY_SRC` or
+  `COPY_DST` on an adopted texture is `Error::TextureCopyUsage`. Changed without a signature change: `read_texture`,
+  `read_texture_async`, `read_subtexture` and `read_subtexture_async` now stage through the buffer pool up to the
+  64 MiB class (`buffer_pool_stats` counts the lease and the return), as a staged graph's read-back does, and use an
+  exact fresh buffer that the pool never sees above it, instead of a fresh buffer each time. A blocking whole read also
+  waits for its own submission and maps a poll failure through `poll_failed`, so a lost device gives the device-lost
+  error where `read_texture` gave `Error::Poll` before. Evidence is on the RTX 5090
+  (Vulkan) only; the 890M and the browser are owed (D341).
+- Changed (m15.texfilter, M15 item 2 slice S6, D400; provisional, D344: a refusal narrows, nothing is added): on a device
+  without `float32-filterable` (the default policy, and the default browser device), a linear sampler, or a linear mip
+  filter, over `R16Float`, `Rg16Float` or `Rgba16Float` textures now binds and filters, where it was
+  `Error::TextureFilter`. A launch takes its layout variant from the bound formats: when every sampled float texture it
+  binds is of a 16-bit format, the kernel runs a second layout variant (every sampled float entry filterable, every
+  sampler filtering), built from the first one's shader module on the first launch that needs it (a launch of nearest samplers keeps the
+  first layout) or by `precompile` for a kernel with a sampler, and cached beside the first (the cache counts it as one miss;
+  `PipelineCacheStats::entries` is unchanged). `Error::TextureFilter` stays for a linear sampler in a launch that binds a
+  32-bit float texture on such a device, whichever parameter the sampler is used with. No public item changes, and no
+  golden, export or precompiled artifact. The prepared, the indirect (`encode_dispatch_indirect`) and the capture paths take the variant too. Open: the generated
+  host's `new` still takes the caller's `float32_filterable`. Evidence is on the RTX
+  5090 (Vulkan) only; the 890M and the browser are owed.
 - Changed (m15.texpaths, M15 item 2 slice T5a, D396; provisional, D344): `HeadlessDevice::encode_dispatch_indirect` takes a kernel
   with texture and sampler parameters. Before, such a kernel was refused with `Error::UnsupportedParameter`; now it is
   checked as every other launch is (a texture's format, device, access and use, aliasing by the identity of texture, mip

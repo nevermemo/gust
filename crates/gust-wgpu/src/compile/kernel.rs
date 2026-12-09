@@ -6,6 +6,8 @@ use gust::{Access, KernelDescriptor, ParameterDescriptor, ParameterKind, Shape};
 use std::sync::Arc;
 
 impl HeadlessDevice {
+    /// The cached kernel of `kernel` under the device's own layout variant (buffer-only one-shots and precompilation).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn cached_kernel(
         &self,
         kernel: &KernelDescriptor,
@@ -13,6 +15,55 @@ impl HeadlessDevice {
     ) -> Result<Arc<CachedKernel>, Error> {
         self.cached_kernel_outcome(kernel, resources)
             .map(|(cached, _)| cached)
+    }
+
+    /// The cached kernel of `kernel` for one launch: the device's own layout variant, or, when `filterable_layout` (the
+    /// launch binds only filterable float textures on a device without `float32-filterable`:
+    /// [`HeadlessDevice::launch_takes_filterable_layout`]), the second variant. The second variant is built on first
+    /// need, kept in the base entry and counted once as a cache miss; every later launch, with either variant, reuses
+    /// both.
+    pub(crate) fn cached_kernel_for_launch(
+        &self,
+        kernel: &KernelDescriptor,
+        resources: &[&ParameterDescriptor],
+        filterable_layout: bool,
+    ) -> Result<Arc<CachedKernel>, Error> {
+        let (base, _) = self.cached_kernel_outcome(kernel, resources)?;
+        if !filterable_layout || self.float32_filterable() {
+            return Ok(base);
+        }
+        self.filterable_variant_of(&base, kernel, resources)
+    }
+
+    /// The filterable layout variant of `base`, built on first need from the base's shader module (a new bind group
+    /// layout, pipeline layout and pipeline only: no second compiler run and no second route event) and kept in `base`.
+    /// The build is one cache miss; a build that lost a race is dropped and not counted. `precompile` calls it for a
+    /// kernel with a sampler parameter on a device without `float32-filterable`.
+    pub(crate) fn filterable_variant_of(
+        &self,
+        base: &Arc<CachedKernel>,
+        kernel: &KernelDescriptor,
+        resources: &[&ParameterDescriptor],
+    ) -> Result<Arc<CachedKernel>, Error> {
+        if let Some(variant) = base.lock_filterable_variant().clone() {
+            return Ok(variant);
+        }
+        let built = Arc::new(self.compile_kernel(kernel, resources, true, Some(&base.shader))?);
+        let (variant, made) = {
+            let mut slot = base.lock_filterable_variant();
+            match slot.clone() {
+                // A build that lost a race to another thread is dropped, as a lost compile race is.
+                Some(variant) => (variant, false),
+                None => {
+                    *slot = Some(Arc::clone(&built));
+                    (built, true)
+                }
+            }
+        };
+        if made {
+            self.lock_pipeline_cache().misses += 1;
+        }
+        Ok(variant)
     }
 
     /// [`Self::cached_kernel`], and which branch it took: what the cache counted for this lookup. The address of the
@@ -43,7 +94,7 @@ impl HeadlessDevice {
             }
         }
 
-        let compiled = Arc::new(self.compile_kernel(kernel, resources)?);
+        let compiled = Arc::new(self.compile_kernel(kernel, resources, false, None)?);
         let mut cache = self.lock_pipeline_cache();
         if let Some(cached) = cache.contents.get(&content).cloned() {
             cache.hits += 1;
@@ -80,10 +131,15 @@ impl HeadlessDevice {
         Err(no_artifact(kernel))
     }
 
+    /// Build a kernel: its shader module (from the artifact or the run-time compiler, or `shared_shader` when given: the
+    /// filterable layout variant reuses the base's module, which does not depend on the layout variant), then the
+    /// layouts and the pipeline.
     fn compile_kernel(
         &self,
         kernel: &KernelDescriptor,
         resources: &[&ParameterDescriptor],
+        filterable_layout: bool,
+        shared_shader: Option<&wgpu::ShaderModule>,
     ) -> Result<CachedKernel, Error> {
         let pixel = match kernel.shape {
             Shape::Grid => false,
@@ -101,21 +157,24 @@ impl HeadlessDevice {
             .iter()
             .filter(|parameter| parameter.kind == ParameterKind::Texture)
         {
-            self.texture_binding_type(parameter)?;
+            self.texture_binding_type(parameter, filterable_layout)?;
         }
-        let mut from_artifact = false;
-        let compiled = match select_shader_source(kernel, cfg!(feature = "slang-runtime"))? {
-            // A verification failure is the answer: there is no fallback to the run-time compiler.
-            ShaderSource::Precompiled(artifact) => {
-                from_artifact = true;
-                gust::artifact::verify_artifact(kernel, artifact)
-                    .map_err(Error::Reflection)?
-                    .compiled
-            }
-            ShaderSource::RunTime => Self::compile_at_run_time(kernel)?,
+        let source = if shared_shader.is_some() {
+            None
+        } else {
+            let mut from_artifact = false;
+            let compiled = match select_shader_source(kernel, cfg!(feature = "slang-runtime"))? {
+                // A verification failure is the answer: there is no fallback to the run-time compiler.
+                ShaderSource::Precompiled(artifact) => {
+                    from_artifact = true;
+                    gust::artifact::verify_artifact(kernel, artifact)
+                        .map_err(Error::Reflection)?
+                        .compiled
+                }
+                ShaderSource::RunTime => Self::compile_at_run_time(kernel)?,
+            };
+            Some((compiled, from_artifact))
         };
-        let wgsl = std::str::from_utf8(&compiled.artifact)
-            .expect("WGSL validated by the native compiler bridge");
         let label = kernel.qualified_name().to_string();
         // A texture or sampler entry follows the device's layout variant (`texture.rs`); a buffer entry is as ever.
         let layout_entries = resources
@@ -123,7 +182,7 @@ impl HeadlessDevice {
             .map(|parameter| {
                 let ty = match parameter.kind {
                     ParameterKind::Texture | ParameterKind::Sampler => {
-                        self.texture_binding_type(parameter)?
+                        self.texture_binding_type(parameter, filterable_layout)?
                     }
                     _ => wgpu::BindingType::Buffer {
                         ty: if parameter.kind == ParameterKind::Uniform {
@@ -165,8 +224,15 @@ impl HeadlessDevice {
                 bind_group_layouts: &[Some(&bind_group_layout)],
                 immediate_size: 0,
             });
-        let shader =
-            self.shader_module(kernel, &label, wgsl, &layout_entries, pixel, from_artifact);
+        let shader = match (shared_shader, source) {
+            (Some(shader), _) => shader.clone(),
+            (None, Some((compiled, from_artifact))) => {
+                let wgsl = std::str::from_utf8(&compiled.artifact)
+                    .expect("WGSL validated by the native compiler bridge");
+                self.shader_module(kernel, &label, wgsl, &layout_entries, pixel, from_artifact)
+            }
+            (None, None) => unreachable!("a kernel without a shared module has its own source"),
+        };
         let pipeline = if pixel {
             let vertex = self.fullscreen_module();
             Pipeline::Render(render::build_pipeline(
@@ -190,10 +256,11 @@ impl HeadlessDevice {
             ))
         };
         Ok(CachedKernel {
-            _shader: shader,
+            shader,
             bind_group_layout,
             _pipeline_layout: pipeline_layout,
             pipeline,
+            filterable_variant: Default::default(),
         })
     }
 }

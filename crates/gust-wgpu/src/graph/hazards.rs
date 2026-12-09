@@ -169,7 +169,12 @@ impl HeadlessDevice {
             }
             crate::validate_dispatch_extent(
                 self.id,
-                self.float32_filterable(),
+                self.float32_filterable()
+                    || self.launch_takes_filterable_layout(
+                        dispatch.kernel,
+                        dispatch.bindings,
+                        dispatch.samplers(),
+                    ),
                 dispatch.kernel,
                 // Placeholder count: every binding must be independent anyway.
                 gust::Extent::linear(1),

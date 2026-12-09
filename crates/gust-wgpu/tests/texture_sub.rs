@@ -1790,10 +1790,9 @@ fn sample_mid(
     device.read_typed_buffer(&out)
 }
 
-/// A sampler with a linear mip filter is created on any device. Bound on the non-filtering layout (a device without
-/// `float32-filterable`) it is **GUST's own `Error::TextureFilter`**, named for the parameter and the mip filter, before
-/// wgpu's `create_bind_group` could refuse it in its words; on a device that has the feature the same sampler binds.
-/// A nearest mip filter binds everywhere. And a raw pass samples a three-level `Rgba16Float` chain (levels hold 1, 5
+/// A sampler with a linear mip filter is created on any device and, over a 16-bit float texture, binds on every device
+/// (the launch takes the filterable layout variant, m15.texfilter). Over a 32-bit float texture on a device without
+/// `float32-filterable` it is `Error::TextureFilter` (`texture_filter.rs`). And a raw pass samples a three-level `Rgba16Float` chain (levels hold 1, 5
 /// and 9) trilinearly at level of detail 1.5: between level 1 and level 2, the middle, 7, within the bound of a
 /// hardware filter (8 fractional bits of the range, plus two units in the last place of the largest value).
 #[test]
@@ -1812,19 +1811,9 @@ fn a_linear_mip_filter_is_refused_on_the_non_filtering_layout_and_a_trilinear_pa
         SamplerOptions::new(Filter::Nearest, Address::ClampToEdge).with_mip_filter(Filter::Linear);
     let trilinear = device.create_sampler(mip_linear).unwrap();
     assert_eq!(trilinear.options().mip_filter, Filter::Linear);
-    match sample_mid(&device, &subs[0], &trilinear) {
-        Err(Error::TextureFilter {
-            parameter,
-            filter,
-            feature,
-        }) => {
-            assert_eq!(parameter, "filter");
-            assert_eq!(filter, Filter::Linear);
-            assert_eq!(feature, "float32-filterable");
-        }
-        other => panic!("expected TextureFilter, got {other:?}"),
-    }
-    assert_cold(&device, "the mip filter refusal");
+    // A 16-bit float texture filters on every device, so this launch takes the filterable layout variant (m15.texfilter)
+    // and binds; the 32-bit float refusal is `texture_filter.rs`'s.
+    assert_eq!(sample_mid(&device, &subs[0], &trilinear).unwrap(), [1.0]);
     let nearest = device.create_sampler(SamplerOptions::default()).unwrap();
     assert_eq!(sample_mid(&device, &subs[1], &nearest).unwrap(), [5.0]);
 
@@ -1843,18 +1832,11 @@ fn a_linear_mip_filter_is_refused_on_the_non_filtering_layout_and_a_trilinear_pa
         "mip filter, kernel sample: float32-filterable is {}",
         featured.float32_filterable()
     );
-    if featured.float32_filterable() {
-        assert_eq!(
-            result.unwrap(),
-            [9.0],
-            "a kernel's sample reads the bound level"
-        );
-    } else {
-        assert!(
-            matches!(result, Err(Error::TextureFilter { .. })),
-            "{result:?}"
-        );
-    }
+    assert_eq!(
+        result.unwrap(),
+        [9.0],
+        "a kernel's sample reads the bound level"
+    );
 
     // The raw trilinear pass, over the whole chain, on the default device (Rgba16Float filters everywhere).
     let raster = Raster::new(&device);

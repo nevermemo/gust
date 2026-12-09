@@ -427,9 +427,13 @@ pub enum Error {
         /// The format of the texture.
         actual: gust::texture::Format,
     },
-    /// A sampler that filters linearly is bound on a device without the `float32-filterable` feature, which a linear
-    /// filter of a 32-bit float texture needs. `feature` names what is missing. Remedy: open the device with
-    /// `FeaturesPolicy::Adapter` on an adapter that offers it, or bind a `Filter::Nearest` sampler.
+    /// A sampler that filters linearly (or with a linear mip filter) is bound in a launch that binds a 32-bit float
+    /// texture, on a device without the `float32-filterable` feature, which a linear filter of a 32-bit float texture
+    /// needs. `feature` names what is missing. A launch whose sampled float textures are all 16-bit (`R16Float`,
+    /// `Rg16Float`, `Rgba16Float`) filters on every device and is not refused. The layout is one variant for the whole
+    /// kernel, so a 32-bit texture bound to any sampled parameter keeps the refusal for every linear sampler of the
+    /// launch. Remedy: open the device with `FeaturesPolicy::Adapter` on an adapter that offers it, bind a
+    /// `Filter::Nearest` sampler, or bind 16-bit float textures.
     TextureFilter {
         /// The parameter's name.
         parameter: String,

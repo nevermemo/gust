@@ -188,10 +188,15 @@ alive until you submit your encoder. A raw pass that samples the whole chain aft
 encoder is fine; that is the usual way to use a chain the kernels filled.
 
 *`R32Float` filtering.* Without the device feature `float32-filterable`, an `R32Float` chain cannot be sampled by a
-filtering sampler, and a sampler with a **linear mip filter** is refused on the non-filtering layout in GUST's own words
-(`Error::TextureFilter`, before wgpu's `create_bind_group` would refuse it). `SamplerOptions::mip_filter` is read only by
-a pass of yours that samples the whole chain through `GpuSampler::as_wgpu_sampler`; a kernel's `sample` has no level of
-detail. Use an `Rgba16Float` chain where you want a trilinear read on every device.
+filtering sampler, and a sampler with a **linear mip filter** is refused in GUST's own words (`Error::TextureFilter`,
+before wgpu's `create_bind_group` would refuse it). The layout is chosen per launch from the bound formats: a launch
+whose sampled float textures are all 16-bit (`R16Float`, `Rg16Float`, `Rgba16Float`) filters linearly on every device,
+default policy included (the kernel's second layout variant is built on the first such launch and kept). A launch that
+binds a 32-bit float texture beside them keeps the refusal for a linear sampler, even one meant for the 16-bit texture;
+sample the two in separate kernels, or open the device with `FeaturesPolicy::Adapter`. `capture` still refuses a linear sampler on such a device whatever is bound.
+`SamplerOptions::mip_filter` is read only by a pass of yours that samples the whole chain through
+`GpuSampler::as_wgpu_sampler`; a kernel's `sample` has no level of detail. Use an `Rgba16Float` chain where you want a
+trilinear read on every device.
 
 *The twin.* `CpuDevice::texture_2d_set` makes a `CpuTexture2dSet`, one plain `CpuTexture2d` per (level, layer) with its
 own size; `level`, `layer` and `sub` give the cell to pass to a kernel (an `Option`: `None` is the GPU's

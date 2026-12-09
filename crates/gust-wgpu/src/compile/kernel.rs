@@ -6,6 +6,8 @@ use gust::{Access, KernelDescriptor, ParameterDescriptor, ParameterKind, Shape};
 use std::sync::Arc;
 
 impl HeadlessDevice {
+    /// The cached kernel of `kernel` under the device's own layout variant (buffer-only one-shots and precompilation).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn cached_kernel(
         &self,
         kernel: &KernelDescriptor,
@@ -13,6 +15,42 @@ impl HeadlessDevice {
     ) -> Result<Arc<CachedKernel>, Error> {
         self.cached_kernel_outcome(kernel, resources)
             .map(|(cached, _)| cached)
+    }
+
+    /// The cached kernel of `kernel` for one launch: the device's own layout variant, or, when `filterable_layout` (the
+    /// launch binds only filterable float textures on a device without `float32-filterable`:
+    /// [`HeadlessDevice::launch_takes_filterable_layout`]), the second variant. The second variant is built on first
+    /// need, kept in the base entry and counted once as a cache miss; every later launch, with either variant, reuses
+    /// both.
+    pub(crate) fn cached_kernel_for_launch(
+        &self,
+        kernel: &KernelDescriptor,
+        resources: &[&ParameterDescriptor],
+        filterable_layout: bool,
+    ) -> Result<Arc<CachedKernel>, Error> {
+        let (base, _) = self.cached_kernel_outcome(kernel, resources)?;
+        if !filterable_layout || self.float32_filterable() {
+            return Ok(base);
+        }
+        if let Some(variant) = base.lock_filterable_variant().clone() {
+            return Ok(variant);
+        }
+        let built = Arc::new(self.compile_kernel(kernel, resources, true)?);
+        let (variant, made) = {
+            let mut slot = base.lock_filterable_variant();
+            match slot.clone() {
+                // A build that lost a race to another thread is dropped, as a lost compile race is.
+                Some(variant) => (variant, false),
+                None => {
+                    *slot = Some(Arc::clone(&built));
+                    (built, true)
+                }
+            }
+        };
+        if made {
+            self.lock_pipeline_cache().misses += 1;
+        }
+        Ok(variant)
     }
 
     /// [`Self::cached_kernel`], and which branch it took: what the cache counted for this lookup. The address of the
@@ -43,7 +81,7 @@ impl HeadlessDevice {
             }
         }
 
-        let compiled = Arc::new(self.compile_kernel(kernel, resources)?);
+        let compiled = Arc::new(self.compile_kernel(kernel, resources, false)?);
         let mut cache = self.lock_pipeline_cache();
         if let Some(cached) = cache.contents.get(&content).cloned() {
             cache.hits += 1;
@@ -84,6 +122,7 @@ impl HeadlessDevice {
         &self,
         kernel: &KernelDescriptor,
         resources: &[&ParameterDescriptor],
+        filterable_layout: bool,
     ) -> Result<CachedKernel, Error> {
         let pixel = match kernel.shape {
             Shape::Grid => false,
@@ -101,7 +140,7 @@ impl HeadlessDevice {
             .iter()
             .filter(|parameter| parameter.kind == ParameterKind::Texture)
         {
-            self.texture_binding_type(parameter)?;
+            self.texture_binding_type(parameter, filterable_layout)?;
         }
         let mut from_artifact = false;
         let compiled = match select_shader_source(kernel, cfg!(feature = "slang-runtime"))? {
@@ -123,7 +162,7 @@ impl HeadlessDevice {
             .map(|parameter| {
                 let ty = match parameter.kind {
                     ParameterKind::Texture | ParameterKind::Sampler => {
-                        self.texture_binding_type(parameter)?
+                        self.texture_binding_type(parameter, filterable_layout)?
                     }
                     _ => wgpu::BindingType::Buffer {
                         ty: if parameter.kind == ParameterKind::Uniform {
@@ -194,6 +233,7 @@ impl HeadlessDevice {
             bind_group_layout,
             _pipeline_layout: pipeline_layout,
             pipeline,
+            filterable_variant: Default::default(),
         })
     }
 }

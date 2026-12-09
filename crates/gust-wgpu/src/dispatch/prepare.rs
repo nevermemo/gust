@@ -100,9 +100,17 @@ impl HeadlessDevice {
         let validated = dispatches
             .iter()
             .map(|dispatch| {
+                // The layout variant of this launch (m15.texfilter): a device without `float32-filterable` takes the
+                // filterable one when every bound float texture is filterable, so a linear sampler over 16-bit float
+                // textures binds. A launch that keeps the device's variant is checked against it, as before.
+                let filterable_layout = self.launch_takes_filterable_layout(
+                    dispatch.kernel,
+                    dispatch.bindings,
+                    dispatch.samplers.len(),
+                );
                 let resources = validate_dispatch_extent(
                     self.id,
-                    self.float32_filterable(),
+                    self.float32_filterable() || filterable_layout,
                     dispatch.kernel,
                     dispatch.extent(),
                     dispatch.bindings,
@@ -142,13 +150,13 @@ impl HeadlessDevice {
                         dispatch.bindings,
                     )?;
                 }
-                Ok((resources, plan))
+                Ok((resources, plan, filterable_layout))
             })
             .collect::<Result<Vec<_>, Error>>()?;
 
         let mut prepared = Vec::with_capacity(dispatches.len());
         let mut last: Option<LastGroup<'_>> = None;
-        for (dispatch, (resources, plan)) in dispatches.iter().zip(validated) {
+        for (dispatch, (resources, plan, filterable_layout)) in dispatches.iter().zip(validated) {
             if dispatch.extent().is_empty() {
                 continue;
             }
@@ -157,11 +165,12 @@ impl HeadlessDevice {
                 LaunchPlan::Split(split) => {
                     // Split pieces keep their own groups, and break the run of consecutive whole launches.
                     last = None;
-                    prepared.push(self.prepare_split(dispatch, split)?);
+                    prepared.push(self.prepare_split(dispatch, split, filterable_layout)?);
                     continue;
                 }
             };
-            let cached_kernel = self.cached_kernel(dispatch.kernel, &resources)?;
+            let cached_kernel =
+                self.cached_kernel_for_launch(dispatch.kernel, &resources, filterable_layout)?;
             let launch = if dispatch.kernel.shape == Shape::Pixel {
                 Launch::Pixel {
                     elements: dispatch.extent().x,
@@ -330,13 +339,15 @@ impl HeadlessDevice {
         &self,
         dispatch: &BufferDispatch<'_>,
         split: SplitLaunch,
+        filterable_layout: bool,
     ) -> Result<PreparedDispatch, Error> {
         let SplitLaunch {
             variant,
             resources,
             pieces,
         } = split;
-        let cached_kernel = self.cached_kernel(variant, &resources)?;
+        let cached_kernel =
+            self.cached_kernel_for_launch(variant, &resources, filterable_layout)?;
         let label = dispatch.kernel.qualified_name().to_string();
         let stride =
             // The device's own alignment: a lowered `with_limits` value only emulates a weaker target, and wgpu

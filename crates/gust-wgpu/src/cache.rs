@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     hash::{Hash, Hasher},
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use gust::{
@@ -244,6 +244,19 @@ pub(crate) struct CachedKernel {
     pub(crate) bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) _pipeline_layout: wgpu::PipelineLayout,
     pub(crate) pipeline: Pipeline,
+    /// The kernel built again with the filterable layout variant (every sampled float entry `filterable: true`, every
+    /// sampler `Filtering`), made on the first launch that needs it on a device without `float32-filterable` and kept for
+    /// every later one (m15.texfilter). Always empty in the variant itself and on a device with the feature.
+    pub(crate) filterable_variant: Mutex<Option<Arc<CachedKernel>>>,
+}
+
+impl CachedKernel {
+    /// The variant slot; a poisoned lock still holds a whole value (a built `Arc` or nothing).
+    pub(crate) fn lock_filterable_variant(&self) -> MutexGuard<'_, Option<Arc<CachedKernel>>> {
+        self.filterable_variant
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 #[derive(Default)]

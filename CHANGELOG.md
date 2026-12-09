@@ -7,6 +7,17 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed (m15.texfilter, M15 item 2 slice S6; provisional, D344: a refusal narrows, nothing is added): on a device
+  without `float32-filterable` (the default policy, and the default browser device), a linear sampler, or a linear mip
+  filter, over `R16Float`, `Rg16Float` or `Rgba16Float` textures now binds and filters, where it was
+  `Error::TextureFilter`. A launch takes its layout variant from the bound formats: when every sampled float texture it
+  binds is of a 16-bit format, the kernel runs a second layout variant (every sampled float entry filterable, every
+  sampler filtering), built on the first such launch and cached beside the first (the cache counts it as one miss;
+  `PipelineCacheStats::entries` is unchanged). `Error::TextureFilter` stays for a linear sampler in a launch that binds a
+  32-bit float texture on such a device, whichever parameter the sampler is used with. No public item changes, and no
+  golden, export or precompiled artifact. Open: the generated host's `new` still takes the caller's
+  `float32_filterable`, and `capture` still judges a linear sampler by the device's own variant. Evidence is on the RTX
+  5090 (Vulkan) only; the 890M and the browser are owed.
 - Added (m15.texcap, M15 item 2 slice T7, D393; provisional, D344): `capture` of texture and sampler kernels. The generated
   `capture` of a kernel with `Texture2D`, `StorageTexture2D`, `WriteTexture2D` or `Sampler` parameters used to return
   `Error::Unsupported`; it now copies each bound texture whole (the mip level and array layer the call binds) and

@@ -91,7 +91,7 @@ impl HeadlessDevice {
     /// [`with_limits`](Self::with_limits) still lowers them). Optional features the device lacks are not errors, and
     /// each has a reporting accessor: [`supports_gpu_timestamps`](Self::supports_gpu_timestamps),
     /// [`supports_coherent_storage`](Self::supports_coherent_storage) and
-    /// [`float32_filterable`](Self::float32_filterable) are false, a linear sampler is [`Error::TextureFilter`], and
+    /// [`float32_filterable`](Self::float32_filterable) are false, a linear sampler over a 32-bit float texture is [`Error::TextureFilter`], and
     /// the SPIR-V route falls back to WGSL. Extra features and higher limits on the device are accepted and ignored.
     /// The backend is not checked either; adoption has evidence on Vulkan only (the browser path is not claimed yet).
     ///

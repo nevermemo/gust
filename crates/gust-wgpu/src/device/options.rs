@@ -89,7 +89,8 @@ impl LimitsPolicy {
 ///
 /// The only feature GUST asks for is `float32-filterable`, which a linear filter of a 32-bit float texture needs
 /// (decision D64). A device that did not enable it still runs every texture kernel, with `Nearest` samplers and
-/// `load`; binding a `Linear` sampler there is `Error::TextureFilter`. [`HeadlessDevice::float32_filterable`] reports
+/// `load`; binding a `Linear` sampler over a 32-bit float texture there is `Error::TextureFilter` (a 16-bit float
+/// texture filters on every device). [`HeadlessDevice::float32_filterable`] reports
 /// what the opened device actually has.
 ///
 /// Like [`LimitsPolicy`] (decision D90), the policy is a field of [`DeviceOptions`]:

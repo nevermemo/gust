@@ -284,6 +284,73 @@ fn swapping_the_samplers_swaps_the_filters() {
     assert_eq!(texels, [[12.5, 0.0, 3.0, 3.0], [35.5, 16.0, 7.0, -3.0]]);
 }
 
+/// The twin of `gust-wgpu`'s `tests/texture_filter.rs` (m15.texfilter): the same hand values as
+/// `swapping_the_samplers_swaps_the_filters`, with the two float textures in their 16-bit formats (`R16Float`,
+/// `Rg16Float`). Every texel is exact in `f16`, so the linear mix is the exact `12.5` and `27.5 + 8` of that test, and
+/// the nearest read of `pair` is the texel itself.
+#[test]
+fn a_linear_sample_of_sixteen_bit_float_textures_is_the_hand_value() {
+    use gust::texture::{R16Float, Rg16Float};
+
+    let device = CpuDevice::new();
+    let sampled = TextureUse::SAMPLED;
+    let scalar = device.texture_2d::<R16Float>(3, 1, sampled).unwrap();
+    scalar.write(&[10.0, 20.0, 30.0]).unwrap();
+    let pair = device.texture_2d::<Rg16Float>(3, 1, sampled).unwrap();
+    pair.write(&[
+        Vec2::new(0.0, 0.0),
+        Vec2::new(4.0, 8.0),
+        Vec2::new(8.0, 16.0),
+    ])
+    .unwrap();
+    let counts = device.texture_2d::<Rgba32Uint>(2, 1, sampled).unwrap();
+    counts
+        .write(&[UVec4::new(1, 0, 0, 2), UVec4::new(3, 0, 0, 4)])
+        .unwrap();
+    let offsets = device.texture_2d::<Rg32Sint>(2, 1, sampled).unwrap();
+    offsets
+        .write(&[IVec2::new(5, 2), IVec2::new(1, 4)])
+        .unwrap();
+    let nearest = device.sampler(SamplerOptions::new(Filter::Nearest, Address::ClampToEdge));
+    let bilinear = device.sampler(SamplerOptions::new(Filter::Linear, Address::ClampToEdge));
+    for (first, second, expected) in [
+        // `scalar` nearest, `pair` linear.
+        (
+            &nearest,
+            &bilinear,
+            [[11.0, 2.0, 3.0, 3.0], [37.0, 14.0, 7.0, -3.0]],
+        ),
+        // The samplers swapped: `scalar` linear, `pair` nearest.
+        (
+            &bilinear,
+            &nearest,
+            [[12.5, 0.0, 3.0, 3.0], [35.5, 16.0, 7.0, -3.0]],
+        ),
+    ] {
+        let gathered = device
+            .texture_2d::<Rgba32Float>(2, 1, TextureUse::STORAGE)
+            .unwrap();
+        textures::gather::dispatch_extent(
+            &device,
+            Extent::new(4, 2, 1),
+            &scalar,
+            &pair,
+            &counts,
+            &offsets,
+            first,
+            second,
+            &gathered,
+        )
+        .expect("the twin of `gather` refused the call");
+        let texels: Vec<[f32; 4]> = gathered
+            .read()
+            .iter()
+            .map(|t| [t.x, t.y, t.z, t.w])
+            .collect();
+        assert_eq!(texels, expected);
+    }
+}
+
 // ---- mip levels and array layers (slice m15.texsub, M15 item 2, row T4) ----
 //
 // The twin of `gust-wgpu`'s `tests/texture_sub.rs`: a `CpuTexture2dSet` is one plain `CpuTexture2d` per (level, layer),

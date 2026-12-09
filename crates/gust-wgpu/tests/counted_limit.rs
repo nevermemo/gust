@@ -6,10 +6,10 @@
 //!
 //! - A stage whose rows need more than 65535 groups (so y > 1) writes every row below the count once, with the value
 //!   the host computes, and no row from the count on, whichever launch the device takes.
-//! - A device lowered with `with_limits` only emulates a weaker target: its real limit is untouched, so the indirect
-//!   launch (whose grid the GPU writes, and the host never sees) is unaffected, and the bounded launch is cut by the
-//!   host into pieces that keep the row of every invocation, or refused as `DeviceLimit` when the pieces are too
-//!   many. Never a launch that quietly does less.
+//! - A device whose per-dimension limit is below 65535 (a device lowered with `with_limits`, which predicts the launch of
+//!   a real device with that limit, or a caller's device that asked for fewer groups and GUST adopted) takes the bounded
+//!   launch even when the indirect one is wanted: the host cuts it into pieces that keep the row of every invocation, or
+//!   refuses it as `DeviceLimit` when the pieces are too many. Never a launch that quietly does less.
 //! - What the device does with an indirect dispatch whose x is above its limit (the user's `run_indirect` arguments are
 //!   the user's responsibility): measured here and written down in `docs/EXECUTION_GRAPH.md`.
 
@@ -146,16 +146,27 @@ fn a_counted_stage_over_more_than_65535_groups_writes_every_row_bounded() {
 
 // ---- a device lowered with `with_limits` ----
 
-/// The limit is four groups per dimension and the stage needs 20: the indirect grid is the GPU's and the real limit is
-/// untouched, the bounded one is cut into pieces. Both give the reference.
+/// The limit is four groups per dimension and the stage needs 20: whichever launch is wanted, the device takes the
+/// bounded one (no args buffer, no indirect launch), cut into pieces. Both give the reference.
 fn lowered_limit_runs_whole(launch: CountedLaunch) {
     let device = lowered(device_logged("counted_limit lowered"), 4);
     let _launch = Launch::set(launch);
+    HeadlessDevice::counted_probe(true);
     let capacity = 20 * WG;
     for n in [0, 1, WG + 1, capacity - 7, capacity] {
         let got = run(&device, capacity, n).unwrap();
         assert_rows(&got, capacity, n, &format!("{launch:?}, n = {n}"));
     }
+    assert!(
+        HeadlessDevice::counted_probe_args().is_empty(),
+        "{launch:?}: a device lowered to four groups has no args buffer"
+    );
+    assert_eq!(
+        HeadlessDevice::counted_probe_launches(),
+        0,
+        "{launch:?}: a device lowered to four groups makes no indirect launch"
+    );
+    HeadlessDevice::counted_probe(false);
 }
 
 #[test]
@@ -168,23 +179,34 @@ fn a_counted_stage_on_a_device_lowered_to_four_groups_equals_the_reference_bound
     lowered_limit_runs_whole(CountedLaunch::Bounded);
 }
 
+/// The refusal of a stage that needs too many pieces: `DeviceLimit`, by name, before anything runs.
+#[track_caller]
+fn assert_refused_for_pieces(device: &Arc<HeadlessDevice>, capacity: u32, what: &str) {
+    let error = run(device, capacity, capacity).expect_err("too many pieces");
+    let text = error.to_string();
+    println!("{what}: {text}");
+    assert!(
+        matches!(error, Error::StageDevice { .. }),
+        "{what}: wrong error kind: {text}"
+    );
+    assert!(text.contains("split dispatches"), "{what}: {text}");
+}
+
 /// 65537 groups at four per dimension: the bounded launch would be 16384 pieces along x and 1 along y of the second row,
-/// past the most pieces a launch may be cut into. It is refused as `DeviceLimit`, by name, before anything runs; the
-/// indirect launch has no host count and runs whole.
+/// past the most pieces a launch may be cut into. It is refused as `DeviceLimit`, by name, before anything runs, and the
+/// indirect launch wanted is refused the same way, since a device lowered to four groups takes the bounded launch.
 #[test]
 fn the_bounded_launch_that_needs_too_many_pieces_is_refused_never_cut_short() {
     let device = lowered(device_logged("counted_limit pieces"), 4);
     let capacity = 65_537 * WG;
-    {
-        let _launch = Launch::set(CountedLaunch::Bounded);
-        let error = run(&device, capacity, capacity).expect_err("too many pieces");
-        let text = error.to_string();
-        println!("bounded, 65537 groups at 4 per dimension: {text}");
-        assert!(text.contains("split dispatches"), "{text}");
+    for launch in [CountedLaunch::Bounded, CountedLaunch::Indirect] {
+        let _launch = Launch::set(launch);
+        assert_refused_for_pieces(
+            &device,
+            capacity,
+            &format!("{launch:?}, 65537 groups at 4 per dimension"),
+        );
     }
-    let _launch = Launch::set(CountedLaunch::Indirect);
-    let got = run(&device, capacity, capacity - 3).unwrap();
-    assert_rows(&got, capacity, capacity - 3, "indirect");
 }
 
 // ---- an indirect dispatch above the limit (the user's arguments) ----
@@ -252,8 +274,15 @@ fn an_indirect_x_above_the_limit_on_a_device_gust_opened_runs_no_threads() {
     assert_eq!(above, 0, "an indirect x above the limit runs no thread");
 }
 
-/// A device the caller opened on an instance without `VALIDATION_INDIRECT_CALL` and GUST adopted.
+/// A device the caller opened (on an instance without `VALIDATION_INDIRECT_CALL` when `flags_without_validation`) and
+/// GUST adopted.
 fn adopted(flags_without_validation: bool) -> HeadlessDevice {
+    adopted_with_limit(flags_without_validation, None)
+}
+
+/// [`adopted`], where the caller asked for `groups` workgroups per dimension (`None`: what GUST's request holds). The
+/// device's real limit is then that number: wgpu keeps the requested limits.
+fn adopted_with_limit(flags_without_validation: bool, groups: Option<u32>) -> HeadlessDevice {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Backends::VULKAN;
     if flags_without_validation {
@@ -269,9 +298,12 @@ fn adopted(flags_without_validation: bool) -> HeadlessDevice {
     ))
     .expect("a Vulkan adapter is required; this test must not silently skip");
     let options = gust_wgpu::DeviceOptions::default().with_backends(wgpu::Backends::VULKAN);
-    let request = options
+    let mut request = options
         .device_request(&adapter)
         .expect("the adapter offers the requested capabilities");
+    if let Some(groups) = groups {
+        request.limits.max_compute_workgroups_per_dimension = groups;
+    }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("caller device"),
         required_features: request.features,
@@ -283,6 +315,7 @@ fn adopted(flags_without_validation: bool) -> HeadlessDevice {
     HeadlessDevice::adopt(&adapter, device, queue, options.capabilities).expect("adopts")
 }
 
+/// The count without the flag is undefined in wgpu; it is printed, not asserted.
 #[test]
 fn an_indirect_x_above_the_limit_on_an_adopted_device_depends_on_the_instance_flags() {
     let validated = adopted(false);
@@ -294,8 +327,31 @@ fn an_indirect_x_above_the_limit_on_an_adopted_device_depends_on_the_instance_fl
          without it {without_flag}"
     );
     assert_eq!(with_flag, 0, "the default instance flags zero the dispatch");
-    assert_eq!(
-        without_flag, 65_536,
-        "without the flag the dispatch runs in full"
+}
+
+/// An adopted device whose caller asked for four groups per dimension has a real limit of four. A counted stage of 20
+/// groups with the indirect launch wanted takes the bounded launch (before the fix: the indirect grid was dropped by
+/// wgpu, every row stayed 0, no error), and the stage that needs too many pieces is refused by name.
+#[test]
+fn a_counted_stage_on_an_adopted_device_whose_real_limit_is_four_takes_the_bounded_launch() {
+    let device = Arc::new(adopted_with_limit(false, Some(4)));
+    assert_eq!(real_limit(&device), 4, "wgpu keeps the requested limit");
+    let _launch = Launch::set(CountedLaunch::Indirect);
+    HeadlessDevice::counted_probe(true);
+    let capacity = 20 * WG;
+    for n in [0, 1, WG + 1, capacity - 7, capacity] {
+        let got = run(&device, capacity, n).unwrap();
+        assert_rows(&got, capacity, n, &format!("adopted at 4, n = {n}"));
+    }
+    assert!(
+        HeadlessDevice::counted_probe_args().is_empty(),
+        "no args buffer on a device whose real limit is four"
     );
+    assert_eq!(
+        HeadlessDevice::counted_probe_launches(),
+        0,
+        "no indirect launch on a device whose real limit is four"
+    );
+    assert_refused_for_pieces(&device, 65_537 * WG, "adopted at 4, 65537 groups");
+    HeadlessDevice::counted_probe(false);
 }

@@ -7,14 +7,16 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Fixed (m15.cntlimit): a counted stage on a device whose real `max_compute_workgroups_per_dimension` is below 65535
-  now takes the bounded launch. Before, its indirect grid (up to 65535 groups along x, written by the GPU) could be
-  zeroed or dropped by wgpu with no error. The bounded launch is checked and cut by the host like any direct dispatch, or
-  refused as `DeviceLimit` when it needs too many pieces. A limit lowered with `with_limits` never applied to an
-  indirect launch and still does not; a counted stage on such a device ran whole before and runs whole now (both
-  launches are tested on the RTX 5090 at a limit of four groups, and with 65537 groups, so y = 2, against a host
-  reference). `docs/EXECUTION_GRAPH.md` now says, from a measurement on the RTX 5090, what an indirect x above the
-  limit does on a device GUST opened and on an adopted one. No public item changes; the 890M half is owed.
+- Fixed (m15.cntlimit): a counted stage on a device whose `max_compute_workgroups_per_dimension` is below 65535 (an
+  adopted device whose caller asked for fewer groups per dimension, or an adapter that grants fewer) now takes the
+  bounded launch. Before, its indirect grid (up to 65535 groups along x, written by the GPU) was dropped by wgpu with no
+  error and every row stayed 0. The bounded launch is checked and cut by the host like any direct dispatch, or refused
+  as `DeviceLimit` when it needs too many pieces. The rule reads the device's own limits, so a device lowered with
+  `with_limits` takes the launch a real device with that limit takes (before, it kept the indirect launch). Tested on
+  the RTX 5090: an adopted device whose caller asked for four groups, a device lowered to four groups, and 65537 groups
+  (y = 2), each against a host reference. `docs/EXECUTION_GRAPH.md` now says, from a measurement on the RTX 5090, what an
+  indirect x above the limit does on a device GUST opened and on an adopted one. No public item changes; the 890M half
+  is owed.
 - Added (m15.dbg1d, step 1d of the debugging finish, first half, D390; provisional, D344; owner D240): a `gpu_assert!` or a
   `gpu_log!` may stand as a statement in the body of a `par_for!`. With `GUST_DEBUG=1` it records a site like one in a
   written kernel; with the switch unset the kernel is the one it was. `debug = "off";` removes only the automatic

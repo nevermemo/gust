@@ -98,7 +98,7 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   on `CpuDevice` with the switch unset). That file is `test = false` and builds without the switch only under clippy;
   the same test ran once by hand without `GUST_DEBUG` (builder-reported) and passed, and the macro tests (the Slang and
   the module name equal those of the body without the macro) are the standing evidence.
-- The 890M half of m15.dbg1s (D row: none yet (the coordinator adds it); step 1d stage half; builder-reported GPU runs
+- The 890M half of m15.dbg1s (D395; step 1d stage half; builder-reported GPU runs
   were on the RTX 5090 only): the three new tests of `crates/gust-wgpu/tests/debug_generated.rs`
   (`a_gpu_task_assert_and_log_report_at_the_planted_elements_and_an_opted_out_stage_keeps_them`,
   `a_gpu_batch_stage_assert_and_log_report_in_the_frame_and_the_values_are_unchanged`,
@@ -132,7 +132,7 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   clippy under the switch once (builder-reported; the workspace call fails only on the refusals that the switch gives
   main too, GUST-E0762 and GUST-E0765, and on the errors that follow from them: E0433 in `shape-bench` module `px` and
   E0432 in `cargo-gust` `export_vector_tests.rs`). Fix round 1 repeated the `DEBUG_ASSERT_CLIPPY` call under the switch.
-- The 890M half of m15.texpaths (slice T5a, `encode_dispatch_indirect` with texture kernels; native only: the call has no
+- The 890M half of m15.texpaths (D396; slice T5a, `encode_dispatch_indirect` with texture kernels; native only: the call has no
   browser form; builder-reported GPU runs were on the RTX 5090 only; D341 owes the 890M): the tests of
   `crates/gust-wgpu/tests/texture_indirect.rs` (a grid written by a kernel launching a storage-texture kernel, a sampled
   texture and a sampler into a buffer, a mip level and an array layer, the aliasing refusal, the buffer independence

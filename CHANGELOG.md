@@ -7,6 +7,17 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed (m15.texpaths, M15 item 2 slice T5a; provisional, D344): `HeadlessDevice::encode_dispatch_indirect` takes a kernel
+  with texture and sampler parameters. Before, such a kernel was refused with `Error::UnsupportedParameter`; now it is
+  checked as every other launch is (a texture's format, device, access and use, aliasing by the identity of texture, mip
+  level and array layer, a sampler's device and filter), and the independence rule (`independent_length`, else
+  `Error::IndirectBindingLength`) applies to the buffer bindings only, because a texture has no length. The returned
+  `EncodedJob` holds the pool lease of every pooled texture the dispatch binds, as `encode_batch`'s does, and the
+  samplers of the dispatch reach the bind group. A kernel that was accepted before behaves as before, with one
+  exception: samplers given to a kernel that has no sampler parameter were ignored by the plain form and are now
+  `Error::BindingCount`, as on `encode_batch` and the debug form (a defect fix). The staged graph
+  still refuses a kernel with a texture or sampler parameter. No signature changes. Evidence is on the RTX 5090
+  (Vulkan) only; the 890M is owed (D341). Native only, as the call itself.
 - Added (m15.dbg1s, step 1d of the debugging finish, stage half; provisional, D344; owner D240): a `gpu_assert!` or a
   `gpu_log!` may stand as a statement in the closure of a `gpu_task!` and in a stage of a `gpu_batch!` (a free stage,
   either closure of a fused pair, a counted stage, an in-place stage, the writer of a deferred target). A handle or

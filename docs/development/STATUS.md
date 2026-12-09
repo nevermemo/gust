@@ -132,6 +132,17 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   clippy under the switch once (builder-reported; the workspace call fails only on the refusals that the switch gives
   main too, GUST-E0762 and GUST-E0765, and on the errors that follow from them: E0433 in `shape-bench` module `px` and
   E0432 in `cargo-gust` `export_vector_tests.rs`). Fix round 1 repeated the `DEBUG_ASSERT_CLIPPY` call under the switch.
+- The 890M half of m15.texpaths (slice T5a, `encode_dispatch_indirect` with texture kernels; native only: the call has no
+  browser form; builder-reported GPU runs were on the RTX 5090 only; D341 owes the 890M): the tests of
+  `crates/gust-wgpu/tests/texture_indirect.rs` (a grid written by a kernel launching a storage-texture kernel, a sampled
+  texture and a sampler into a buffer, a mip level and an array layer, the aliasing refusal, the buffer independence
+  rule, the pool lease held by the encoded job, stray samplers on a kernel with no sampler parameter as `BindingCount`)
+  and the indirect part of `texture_sub.rs` test K. The graph half of T5 (graph nodes that carry textures, the external
+  node) is out of M15 and waits for a named consumer: the staged graph still refuses a texture or sampler parameter. Not
+  tested: a texture kernel under `GUST_DEBUG=1` through the indirect path (none exists today; `debug_assert.rs` is
+  `test = false` and its tests are named in `DEBUG_GPU_TESTS`, so a test there needs its own debug-switch gate). So the
+  debug form's texture lease and sampler path (`encode_debug_indirect`) are unexercised; the plain form's lease and
+  samplers are tested.
 - The 890M and browser halves of m15.texpool (slice T2, D387; builder-reported GPU runs were on the RTX 5090 only): the tests
   of `crates/gust-wgpu/tests/texture_pool.rs` (the pool's hand-outs, keys, cap and eviction, the resize call, the lease
   across a prepared batch, an encoded job and a raw render pass, zeroed hand-outs discarded, four threads) and the unit test of `pool/texture.rs`. The pool's

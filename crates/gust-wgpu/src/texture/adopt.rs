@@ -67,7 +67,7 @@ impl HeadlessDevice {
     /// # Your duties
     ///
     /// - Do not `destroy` the texture, or present a surface texture, while GUST can still use it: a job from
-    ///   `encode_batch` or `encode_prepared` not yet submitted, or a `PreparedBatch` that binds it. That use is a wgpu
+    ///   `encode_batch`, `encode_prepared` or `encode_dispatch_indirect` not yet submitted, or a `PreparedBatch` that binds it. That use is a wgpu
     ///   validation error, not an [`Error`] of GUST's.
     /// - A `PreparedBatch` binds the texture for the batch's whole life. A surface texture is new each frame: adopt it
     ///   each frame and bind it with `encode_batch`, not with a prepared batch kept across frames.

@@ -69,9 +69,9 @@ pub struct WgpuJob<'device> {
     /// then `None`). Always `None` for the job of `submit_batch`, which reads its own.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) debug: Mutex<Option<PendingDebug<'device>>>,
-    /// The pool leases of the pooled textures an `encode_batch` or `encode_prepared` batch binds: held until the job
-    /// drops, so the textures are not handed out again while the submission may still be unfinished. Empty for every
-    /// other job.
+    /// The pool leases of the pooled textures an `encode_batch` or `encode_prepared` batch, or an
+    /// `encode_dispatch_indirect` dispatch, binds: held until the job drops, so the textures are not handed out again
+    /// while the submission may still be unfinished. Empty for every other job.
     #[allow(
         dead_code,
         reason = "held only for their drop, which returns the textures to the pool"

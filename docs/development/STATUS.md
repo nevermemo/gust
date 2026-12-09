@@ -7,6 +7,22 @@ that mention those lines are history. The `semver` CI job is retired until the f
 
 Work lands on `main` from 2026-12-04 (D348); `dev` is kept on GitHub as it was at the merge.
 
+Slang pin (2026-12-08, m15.pin2231; D392): the pinned Slang moves from 2026.22.1 to
+2026.23.1 (SLANG_PIN, the three archive hashes and sizes, CI comment, README, guide, skill and VALIDATION text, the
+pin tests). Spike first: every committed `.slang` file (239 entries) compiled to WGSL and SPIR-V with both compilers
+and the flags of `check-artifacts`: 478 of 478 outputs byte-identical, slangc's own reflection JSON identical, no new
+error or diagnostic. Every artifact set built from a `#[gpu_module]` crate was regenerated with `cargo gust build` on
+2026.23.1; the others (the copies and the testdata sets, which no `.slang` file or crate builds) were retagged by a
+script checked against those regenerations, and xtask's web tests hold the web-vector-add copy equal to the kernels
+set. No `.wgsl`, `.slang`, `.spv` or golden file changed; the reflection records and manifests carry the new compiler
+tag and the hashes that follow from it. Gates on the RTX 5090 (no TDR event after any step): check-artifacts,
+check-precompiled, check-difftest and the Gpu suite (89 test result lines pinned 89, 885 passed pinned 885). The D46
+licence audit of `LICENSES-SLANG.md` was done for all three 2026.23.1 archives (digests, listings, notice texts against
+2026.22.1, the GPL string scan of `bin/` and `lib/`, the `mi_malloc` counts): no licence or notice change. Not run in
+this slice: the Radeon 890M half, check-examples, check-gallery, check-web and check-full. Only the Windows archive
+of 2026.23.1 was executed; the Linux archive is first run by CI's `slang` job, and the macOS archive has no job and
+stays unexecuted (both are digest and size entries compared with GitHub's published values, and audited as above).
+
 CI fix (2026-12-07, m15.lpflake): the scheduled `gpu-software` run (the nightly list, which adds `check-examples`
 on lavapipe) had failed every night since the dev merge (2026-12-05 to 12-07) while every push run passed. Two
 causes came with the merge. The batch-basics test `gpu_frame_n_is_pending_when_n_plus_1_is_submitted` never saw
@@ -103,13 +119,17 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   clippy under the switch once (builder-reported; the workspace call fails only on the refusals that the switch gives
   main too, GUST-E0762 and GUST-E0765, and on the errors that follow from them: E0433 in `shape-bench` module `px` and
   E0432 in `cargo-gust` `export_vector_tests.rs`). Fix round 1 repeated the `DEBUG_ASSERT_CLIPPY` call under the switch.
-- The 890M and browser halves of m15.texpaths (slice T5a, `encode_dispatch_indirect` with texture kernels; builder-reported GPU
-  runs were on the RTX 5090 only; D341 owes the 890M): the tests of `crates/gust-wgpu/tests/texture_indirect.rs` (a grid
-  written by a kernel launching a storage-texture kernel, a sampled texture and a sampler into a buffer, a mip level
-  and an array layer, the aliasing refusal, the buffer independence rule, the pool lease held by the encoded job) and the
-  indirect part of `texture_sub.rs` test K. The graph half of T5 (graph nodes that carry textures, the external node)
-  is out of M15 and waits for a named consumer: the staged graph still refuses a texture or sampler parameter. A
-  texture kernel under `GUST_DEBUG=1` through the indirect path was not run (none exists today).
+- The 890M half of m15.texpaths (slice T5a, `encode_dispatch_indirect` with texture kernels; native only: the call has no
+  browser form; builder-reported GPU runs were on the RTX 5090 only; D341 owes the 890M): the tests of
+  `crates/gust-wgpu/tests/texture_indirect.rs` (a grid written by a kernel launching a storage-texture kernel, a sampled
+  texture and a sampler into a buffer, a mip level and an array layer, the aliasing refusal, the buffer independence
+  rule, the pool lease held by the encoded job, stray samplers on a kernel with no sampler parameter as `BindingCount`)
+  and the indirect part of `texture_sub.rs` test K. The graph half of T5 (graph nodes that carry textures, the external
+  node) is out of M15 and waits for a named consumer: the staged graph still refuses a texture or sampler parameter. Not
+  tested: a texture kernel under `GUST_DEBUG=1` through the indirect path (none exists today; `debug_assert.rs` is
+  `test = false` and its tests are named in `DEBUG_GPU_TESTS`, so a test there needs its own debug-switch gate). So the
+  debug form's texture lease and sampler path (`encode_debug_indirect`) are unexercised; the plain form's lease and
+  samplers are tested.
 - The 890M and browser halves of m15.texpool (slice T2, D387; builder-reported GPU runs were on the RTX 5090 only): the tests
   of `crates/gust-wgpu/tests/texture_pool.rs` (the pool's hand-outs, keys, cap and eviction, the resize call, the lease
   across a prepared batch, an encoded job and a raw render pass, zeroed hand-outs discarded, four threads) and the unit test of `pool/texture.rs`. The pool's
@@ -141,6 +161,8 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   other-device observation (a texture of a second device of one adapter panics in wgpu's default handler at
   `create_bind_group`) was made on the RTX 5090 with wgpu 30.0.2; other backends may word or place it differently. The
   browser half needs a page that opens its own device and a canvas texture.
+- The 890M half of m15.pin2231 (the Slang pin move to 2026.23.1): check-artifacts, check-precompiled, check-difftest and the
+  Gpu suite on the Radeon 890M with the new slangc and helper, and the gallery and examples GPU parts.
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
   `check-web` on the RTX 5090 (the M13 and M14 closes ran `check-full --skip-web`, D249, D358).

@@ -94,8 +94,9 @@ impl Touches {
 impl HeadlessDevice {
     /// The checks of an indirect dispatch that follow the arguments buffer's own: every binding of `dispatch` is
     /// independent and non-empty (the host has no element count), none is a read-write binding of `args`, and the
-    /// kernel and binding sizes fit the device. The count itself is never checked (D16). Shared by the staged graph
-    /// and `encode_dispatch_indirect`.
+    /// kernel and binding sizes fit the device. The count itself is never checked (D16). The staged graph's form: a
+    /// texture or sampler parameter is refused. `encode_dispatch_indirect` uses
+    /// [`check_indirect_bindings_textured`](Self::check_indirect_bindings_textured).
     ///
     /// Order: the kernel checks, the texture and sampler refusal and the binding count come first; then a binding
     /// that is not independent is `IndirectBindingLength`, whatever its length, before the binding's kind, layout,
@@ -126,8 +127,10 @@ impl HeadlessDevice {
         textures: bool,
     ) -> Result<(), Error> {
         // A binding that is not independent is the mistake whatever its length, so it is refused before the length
-        // check below (which runs against a placeholder count). A kernel with a texture or sampler parameter and a
-        // binding count that does not match the kernel keep their own errors from `validate_persistent_dispatch`.
+        // check below (which runs against a placeholder count). In the refusing form, a kernel with a texture or
+        // sampler parameter and a binding count that does not match keep their own errors from
+        // `validate_persistent_dispatch`; in the textured form the loop below checks the buffer bindings, and the
+        // count errors come from `validate_dispatch_extent`.
         let parameters = crate::validate_kernel(dispatch.kernel)?;
         let buffers_only = parameters.iter().all(|parameter| {
             !matches!(

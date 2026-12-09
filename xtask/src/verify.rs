@@ -1869,16 +1869,17 @@ pub(crate) struct GpuSuitePin {
 /// The Gpu suite on the merged tree on the RTX 5090 is what sets the number (see the slice's hand-back for the printed
 /// pin line).
 ///
-/// Slice m15.texpaths (slice T5a): 901 over 90 becomes 907 over 91, the six GPU tests and the one `test result:` line of
-/// the new `tests/texture_indirect.rs` (a plain Gpu-suite file); no library unit test or doc test is added, and the
-/// indirect part of the one `tests/texture_sub.rs` test changed without a count change. The Gpu suite on the RTX 5090
-/// is what sets the number (see the slice's hand-back for the printed pin line).
+/// Slice m15.texpaths (slice T5a): 901 over 90 becomes 908 over 91, the seven GPU tests and the one `test result:` line of
+/// the new `tests/texture_indirect.rs` (a plain Gpu-suite file; the seventh, the sampler `BindingCount` case, came in
+/// fix round 1); no library unit test or doc test is added, and the indirect part of the one `tests/texture_sub.rs`
+/// test changed without a count change. The Gpu suite on the RTX 5090 is what sets the number (see the slice's
+/// hand-back for the printed pin line).
 ///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 907,
+    passed: 908,
     result_lines: 91,
 };
 
@@ -1993,10 +1994,10 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// [`GPU_SUITE_PIN`] for the decomposition) take it from 898 over 90 to 914 over 91, counted; the next `GpuRoute` run
 /// checks it.
 ///
-/// Slice m15.texpaths (slice T5a): the same six tests and the one result line of `tests/texture_indirect.rs` (see
-/// [`GPU_SUITE_PIN`]) take it from 914 over 91 to 920 over 92, counted; the next `GpuRoute` run checks it.
+/// Slice m15.texpaths (slice T5a): the same seven tests and the one result line of `tests/texture_indirect.rs` (see
+/// [`GPU_SUITE_PIN`]) take it from 914 over 91 to 921 over 92, counted; the next `GpuRoute` run checks it.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 920,
+    passed: 921,
     result_lines: 92,
 };
 

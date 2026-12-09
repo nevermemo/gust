@@ -29,7 +29,7 @@
 //! Anything else is an error that names `cargo gust slang install` and the manual download URL. A `slangc` on `PATH`
 //! of another version is accepted only with `--allow-slang-mismatch`, and then it is printed every time. A directory
 //! in step 1 or 2 whose `slangc` reports another version is never substituted: it is a hard error. The pin is the
-//! exact version or a listed validated build ([`VALIDATED_BUILDS`], empty for 2026.22.1); `build` and `locate` print a
+//! exact version or a listed validated build ([`VALIDATED_BUILDS`], empty for 2026.23.1); `build` and `locate` print a
 //! note when the located version is not exactly the pin.
 //!
 //! # Known limitations
@@ -90,25 +90,25 @@ pub(crate) const ASSETS: &[Asset] = &[
         version: SLANG_VERSION,
         os: "windows",
         arch: "x86_64",
-        file: "slang-2026.22.1-windows-x86_64.zip",
-        sha256: "e72344f7b0323cec8b039c534caaf4680e7ba629489fc796ea4c7f7adb7deb68",
-        size: 64_183_397,
+        file: "slang-2026.23.1-windows-x86_64.zip",
+        sha256: "88957ecbd51e0c45f6eab1c884138dc8a8f77a7f6b8963c9f01931a12e2eca43",
+        size: 64_401_345,
     },
     Asset {
         version: SLANG_VERSION,
         os: "linux",
         arch: "x86_64",
-        file: "slang-2026.22.1-linux-x86_64.tar.gz",
-        sha256: "37156099ebaabf62cd92522eba55eb93b8663e65ea3be618ce015d9a8edda6bc",
-        size: 83_751_339,
+        file: "slang-2026.23.1-linux-x86_64.tar.gz",
+        sha256: "2f62c0dec237609f810f9a0cdec8c1ee70e84c272a98d51f351773ff0657fdea",
+        size: 83_767_338,
     },
     Asset {
         version: SLANG_VERSION,
         os: "macos",
         arch: "aarch64",
-        file: "slang-2026.22.1-macos-aarch64.tar.gz",
-        sha256: "1d5370a07be409b94685ea4bd84b7bd191313a6b1fae8795f451009bc0dc3fd7",
-        size: 63_139_181,
+        file: "slang-2026.23.1-macos-aarch64.tar.gz",
+        sha256: "34b09a55e2c3b1417e11846a259638f178b725c74613b04e863c095016fb21c6",
+        size: 63_315_742,
     },
 ];
 
@@ -308,7 +308,7 @@ pub(crate) fn locate_with(
     })
 }
 
-/// The directories of a release that hold licence texts: 2026.22.1 ships `LICENSES/` (the SPDX texts of its own and its
+/// The directories of a release that hold licence texts: 2026.23.1 ships `LICENSES/` (the SPDX texts of its own and its
 /// components' licences) and `third-party-notices/` (one notice file per bundled component) beside `LICENSE`.
 const NOTICE_DIRECTORIES: &[&str] = &["licenses", "third-party-notices"];
 

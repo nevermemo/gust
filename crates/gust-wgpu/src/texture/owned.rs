@@ -41,7 +41,8 @@ use crate::{BufferBinding, DeviceHandle, Error, HeadlessDevice};
 /// [`PreparedBatch`](crate::PreparedBatch) that binds the texture (a prepared batch holds the lease of each pooled
 /// texture it names, so a batch that can still run it keeps it out of the pool), and every
 /// [`EncodedJob`](crate::EncodedJob) of a batch that binds it ([`encode_batch`](HeadlessDevice::encode_batch),
-/// [`encode_prepared`](HeadlessDevice::encode_prepared) and `PairedBatch::encode`), which passes the lease to the job
+/// [`encode_prepared`](HeadlessDevice::encode_prepared),
+/// [`encode_dispatch_indirect`](HeadlessDevice::encode_dispatch_indirect) and `PairedBatch::encode`), which passes the lease to the job
 /// that [`submitted`](crate::EncodedJob::submitted) returns, until that job drops. So GUST's own encode paths hold the
 /// lease: keep the `EncodedJob`, then its job, until your submission has run. A command you record into an encoder of
 /// your own, through [`as_wgpu_view`](Self::as_wgpu_view), is **not** such a holder: nothing says when it runs, and

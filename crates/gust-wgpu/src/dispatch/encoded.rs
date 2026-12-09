@@ -195,7 +195,7 @@ impl HeadlessDevice {
     /// `dispatch.element_count` and the extent are ignored; every buffer binding must be bound with
     /// [`independent_length`](BufferBinding::independent_length) and be non-empty. A buffer binding without it is
     /// [`Error::IndirectBindingLength`] whatever its length, as in a staged graph. It is reported after the
-    /// kernel checks and the binding count ([`Error::BindingCount`]), and before every other binding check (kind, layout, device, access, aliasing between
+    /// kernel checks and the resource binding count ([`Error::BindingCount`]), and before every other binding check (kind, layout, device, access, aliasing between
     /// bindings); an empty independent binding is
     /// [`Error::IndependentLengthEmpty`]. A `pixel` kernel has no indirect form, no binding may be a
     /// read-write binding of `args` ([`Error::AliasedBinding`]: wgpu refuses a usage scope that writes the buffer
@@ -210,8 +210,9 @@ impl HeadlessDevice {
     /// access and use, and aliasing by the identity of (texture, mip level, array layer), so a texture bound twice with
     /// a write is [`Error::AliasedBinding`] and two levels or layers of one texture are not the same resource. Samplers
     /// are passed with [`BufferDispatch::with_samplers`] as for [`encode_batch`](Self::encode_batch). The returned
-    /// [`EncodedJob`] holds the pool lease of every pooled texture the dispatch binds, as `encode_batch`'s does. Before
-    /// this slice such a kernel was [`Error::UnsupportedParameter`]; a staged graph still refuses it.
+    /// [`EncodedJob`] holds the pool lease of every pooled texture the dispatch binds, as `encode_batch`'s does. Samplers
+    /// given to a kernel with no sampler parameter are [`Error::BindingCount`], as on `encode_batch`. Before
+    /// m15.texpaths such a kernel was [`Error::UnsupportedParameter`]; a staged graph still refuses it.
     ///
     /// # Kernels built with `GUST_DEBUG=1`
     ///

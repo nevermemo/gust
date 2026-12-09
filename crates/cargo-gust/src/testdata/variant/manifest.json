@@ -7,7 +7,7 @@
         {
           "file": "08adc71357b5966e.wgsl",
           "format": "wgsl",
-          "reflection_sha256": "01ed5bbeef3e8722e1b04bd65758dc4354e88f5bb52917ce8fbaa1474ee25de9",
+          "reflection_sha256": "86517be74057e9f227828e7be0f20d344867c2d9dc0613ded4f54e57c6697b72",
           "sha256": "6e4551fd10c6c1c6d764eb7e32124350f18e05b62212f8391b155ec6b3dead42"
         }
       ],
@@ -22,7 +22,7 @@
         {
           "file": "0de18f77cf4dfd53.wgsl",
           "format": "wgsl",
-          "reflection_sha256": "0726c290c96af127c69872061f914ab68ff86c0d18785dd23817e29537d504bb",
+          "reflection_sha256": "dad884d34863bc532a5828e821c4d7637919607ba00a397aa1318120a1971c58",
           "sha256": "82a15120b6f613e6b3ff9fcf93eaff9573454b5c2c7986d563ba14aaf6a1d70a"
         }
       ],
@@ -51,7 +51,7 @@
         {
           "file": "4714627abe9c3d3b.wgsl",
           "format": "wgsl",
-          "reflection_sha256": "c5c6a86519b5a25f50382bcf573687619b956193ea48c593d3ddf049bdd8093d",
+          "reflection_sha256": "95c05d8c5767f39d5b3c7283fced2304769d8b510a99aededca5f7eb8cd409df",
           "sha256": "da508f2517b8fa4a01ffeb7f0a61efbe08cabce1ec7bce50f6ecaf8b18c16f4e"
         }
       ],
@@ -66,7 +66,7 @@
         {
           "file": "83b6f7fcc126e530.wgsl",
           "format": "wgsl",
-          "reflection_sha256": "793e34048ce867bca6ba36b03a7a8561646c00715d636c9907d2c7c80ea0dd22",
+          "reflection_sha256": "87eaa1bde8c27c76a2e52237a6aba016a813571bcc3dfd1a6d8745f59d7823b8",
           "sha256": "a09e71ddc07e7ae9d37c39cfd3d95b4d8c0bdd277258ed337995cea1a908f838"
         }
       ],
@@ -90,5 +90,5 @@
     }
   ],
   "schema": 3,
-  "slang": "2026.22.1"
+  "slang": "2026.23.1"
 }

@@ -2,9 +2,10 @@
 //!
 //! This file runs in the plain Gpu suite and needs no compile-time switch; every test opens its own device handle. Its
 //! tests count in the Gpu suite pin. The kernels are `#[gpu_module]` kernels over `R32Uint` and `R32Float`, and every
-//! expectation is a constant or a host loop, never a shader shadow body. Each GPU case has its twin in
-//! `crates/gust/tests/textures_twin.rs` (the same kernel over the same grid as an extent): kernel-level twin evidence;
-//! the indirect launch itself is GPU-only.
+//! expectation is a constant or a host loop, never a shader shadow body. Cases A, B and C have a kernel-level twin in
+//! `crates/gust/tests/textures_twin.rs` (the same grids as an extent; B's twin samples into a texture, not a buffer,
+//! and A's twin has no zero grid). D, E, F and G are host-side rules of the indirect path and have no twin. The
+//! indirect launch itself is GPU-only.
 //!
 //! - A: a kernel writes the workgroup counts and the indirect dispatch that follows in the same encoder stores to a
 //!   storage texture: only the texels of the launched workgroups change, for five grids (a zero among them).
@@ -13,6 +14,8 @@
 //! - D: aliasing is still refused (a texture bound twice with a write), and two layers of one texture are accepted.
 //! - E: the independence rule is still the buffer bindings' own (`IndirectBindingLength`).
 //! - F: a pooled texture stays out of the pool while the encoded job lives, though its owner is dropped.
+//! - G: samplers given to a kernel with no sampler parameter are `BindingCount` on the plain form, as `encode_batch`
+//!   refuses them (a defect fix under D344, ruled).
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(clippy::disallowed_methods))]
 
@@ -358,7 +361,7 @@ fn aliasing_is_still_refused_and_two_layers_of_one_texture_are_two_resources() {
 }
 
 /// E: in a kernel with a texture the independence rule is the buffer bindings' own: a buffer without
-/// `independent_length` is `IndirectBindingLength` naming it, and the texture binding is never asked for a length.
+/// `independent_length` is `IndirectBindingLength` naming it, in a kernel that also has a texture and a sampler.
 #[test]
 fn a_buffer_binding_of_a_texture_kernel_must_still_be_independent() {
     let handle = device_handle();
@@ -424,4 +427,45 @@ fn an_encoded_indirect_job_holds_the_lease_of_a_pooled_texture() {
         (0, 1),
         "the job's wait gives it back"
     );
+}
+
+/// G: samplers handed to a kernel with no sampler parameter are `BindingCount { expected: 0, actual: 1 }` on the plain
+/// indirect form, as `encode_batch` refuses them. The plain form used to ignore them (a defect fix under D344).
+#[test]
+fn samplers_given_to_a_kernel_with_no_sampler_parameter_are_a_binding_count_error() {
+    let handle = device_handle();
+    let device: &HeadlessDevice = &handle;
+    let sampler = device.create_sampler(SamplerOptions::default()).unwrap();
+    let samplers = [GpuSamplerBinding::new(&sampler)];
+    let counts = device.create_typed_buffer("counts", &[1u32, 1], GpuBufferAccess::ReadWrite);
+    let args = grid_args(&handle);
+    // The kernel writes a buffer of its own, not `args` (a read-write binding of `args` is `AliasedBinding`).
+    let target: GpuBuffer<u32> =
+        device.create_typed_buffer("target", &[0u32; 3], GpuBufferAccess::ReadWrite);
+    let bindings = [
+        BufferBinding::read_only(&counts).independent_length(),
+        BufferBinding::read_write(&target).independent_length(),
+    ];
+    let dispatch =
+        BufferDispatch::new(&ti::write_grid::DESCRIPTOR, 1, &bindings).with_samplers(&samplers);
+    let mut recording = encoder(&handle);
+    match device.encode_dispatch_indirect(&mut recording, &dispatch, args.as_buffer(), 0) {
+        Err(Error::BindingCount { expected, actual }) => assert_eq!((expected, actual), (0, 1)),
+        other => panic!("expected BindingCount, got {:?}", other.err()),
+    }
+    // The batch path refuses the same call with the same error.
+    match device.encode_batch(&mut recording, &[dispatch]) {
+        Err(Error::BindingCount { expected, actual }) => assert_eq!((expected, actual), (0, 1)),
+        other => panic!(
+            "expected BindingCount from encode_batch, got {:?}",
+            other.err()
+        ),
+    }
+    // Without the samplers the same call is accepted.
+    let plain = BufferDispatch::new(&ti::write_grid::DESCRIPTOR, 1, &bindings);
+    let job = device
+        .encode_dispatch_indirect(&mut recording, &plain, args.as_buffer(), 0)
+        .unwrap();
+    submit_and_wait(device, recording, vec![job]);
+    assert_eq!(device.read_typed_buffer(&target).unwrap(), [1, 1, 1]);
 }

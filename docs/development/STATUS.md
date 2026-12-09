@@ -7,7 +7,7 @@ that mention those lines are history. The `semver` CI job is retired until the f
 
 Work lands on `main` from 2026-12-04 (D348); `dev` is kept on GitHub as it was at the merge.
 
-Slang pin (2026-12-08, m15.pin2231; D row: none yet (the coordinator adds it)): the pinned Slang moves from 2026.22.1 to
+Slang pin (2026-12-08, m15.pin2231; D392): the pinned Slang moves from 2026.22.1 to
 2026.23.1 (SLANG_PIN, the three archive hashes and sizes, CI comment, README, guide, skill and VALIDATION text, the
 pin tests). Spike first: every committed `.slang` file (239 entries) compiled to WGSL and SPIR-V with both compilers
 and the flags of `check-artifacts`: 478 of 478 outputs byte-identical, slangc's own reflection JSON identical, no new

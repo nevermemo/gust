@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- The pinned Slang is now 2026.23.1 (`cargo gust slang install` fetches it; run `cargo gust build` again for a committed
+- The pinned Slang is now 2026.23.1 (D392; `cargo gust slang install` fetches it; run `cargo gust build` again for a committed
   artifact set, whose reflection records and manifest name the compiler). Measured on the committed Slang sources
   (every fixture and golden entry, compiled to WGSL and SPIR-V with the flags of `check-artifacts`): no output byte
   differs from 2026.22.1 and slangc's own reflection output is identical, so the regenerated sets change only their

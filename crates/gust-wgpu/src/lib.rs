@@ -147,7 +147,10 @@ pub use generated_host::render_wgpu_source;
 #[cfg(not(target_arch = "wasm32"))]
 pub use graph::{GraphOutput, GraphReport, NodeId, StagedGraph, TransferDirection, TransferRecord};
 pub use headless::*;
-pub use pool::{BufferPool, GpuPool, GrowthRecord, PoolStats, TexturePool, TexturePoolStats};
+pub use pool::{
+    BufferPool, EncodedTextureRead, GpuPool, GrowthRecord, PendingTextureRead, PoolStats,
+    TexturePool, TexturePoolStats,
+};
 pub(crate) use readback::*;
 pub use render_use::RenderUse;
 pub use texture::{

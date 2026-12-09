@@ -22,9 +22,10 @@ pub(crate) struct TypedReadback<T> {
 
 impl<T: GpuPod> TypedReadback<T> {
     /// Block until the device has finished the submitted work. This does not mean this mapping's callback has run:
-    /// another thread's poll may have collected it and not fired it yet. The native blocking wrappers call it before
-    /// they wait for the completion in `finish` (`block_on_mapping`), so that the wait is short; the completion is
-    /// what they rely on.
+    /// another thread's poll may have collected it and not fired it yet. The native blocking wrappers of the job
+    /// paths call it before they wait for the completion in `finish` (`block_on_mapping`), so that the wait is short;
+    /// the completion is what they rely on. The debug frame path does not call it (m15.dbg2bcost): its submission has
+    /// finished already.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn wait(&self, device: &wgpu::Device) -> Result<(), Error> {
         if self.mapping.is_some() {

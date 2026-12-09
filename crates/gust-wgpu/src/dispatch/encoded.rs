@@ -237,6 +237,17 @@ impl HeadlessDevice {
     /// adapter without `INDIRECT_EXECUTION` is not checked for either (as in a staged graph); every native adapter
     /// GUST runs on has it. A count of zero records the pass and runs no workgroup.
     ///
+    /// **The debug check (m15.indcheck, provisional, D344).** A kernel with a debug descriptor
+    /// (`KernelDescriptor::debug`, so only under `GUST_DEBUG=1`) is checked: one extra compute pass of one thread, recorded
+    /// in `encoder` directly before the kernel's own, reads the three count words and reports one `GUST-R0006` in the
+    /// kernel's report (`DebugReport::launch_faults`) when any is above `limits().max_compute_workgroups_per_dimension` of
+    /// this device, the emulated limit of `with_limits` included. The check only records: the launch runs as in release.
+    /// A kernel with no debug descriptor is not checked, and the caller keeps the duty to bound the count. That is every
+    /// kernel of a build without `GUST_DEBUG=1`, a kernel with `debug = "off"` and no `gpu_assert!` or `gpu_log!`, and a
+    /// kernel in which the debug build found no check site at all. A `debug = "off"` kernel that keeps a `gpu_assert!` or
+    /// a `gpu_log!` has a descriptor and is checked. The pass is made once per call, takes no timestamp, and adds one to
+    /// [`batch_passes_recorded`](crate::batch_passes_recorded); the call still submits nothing.
+    ///
     /// # Errors leave the encoder alone
     ///
     /// Every check and the preparation (pipeline, bind group) run before the pass is recorded, so an `Err` leaves
@@ -283,15 +294,26 @@ impl HeadlessDevice {
         args_offset: u64,
     ) -> Result<EncodedJob<'device>, Error> {
         let set = self.lease_debug_set(std::slice::from_ref(dispatch), false)?;
-        let prepared = {
+        // The check of the count (m15.indcheck) is prepared with the rest, before anything is recorded: once per launch,
+        // and only when the launch records a user pass.
+        let (prepared, check) = {
             let extended = set.extended_bindings(std::slice::from_ref(dispatch));
             let bindings = extended[0].as_deref().expect("a debug kernel has a lease");
             let full = BufferDispatch::new(dispatch.kernel, 1, bindings)
                 .with_samplers(dispatch.samplers());
             self.check_indirect_bindings_textured(&full, args)?;
-            self.prepare_indirect(&full, &BindGroupSlot::default())?
+            let prepared = self.prepare_indirect(&full, &BindGroupSlot::default())?;
+            let report = bindings
+                .last()
+                .expect("the debug buffer is the last binding");
+            let check = (!prepared.is_empty())
+                .then(|| self.prepare_indirect_check(args, args_offset, report));
+            (prepared, check)
         };
         let mut pending = self.debug_frame(Arc::new(set));
+        if let Some(check) = &check {
+            self.record_indirect_check(encoder, check);
+        }
         for one in &prepared {
             encode_indirect_pass(encoder, one, args, args_offset, INDIRECT_PASS_LABEL, None);
         }

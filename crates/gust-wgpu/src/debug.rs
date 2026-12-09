@@ -31,6 +31,8 @@ use crate::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use std::marker::PhantomData;
+#[cfg(not(target_arch = "wasm32"))]
+use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 /// The report of one dispatch of a `GUST_DEBUG=1` batch, with its place in the device's history.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +98,9 @@ pub(crate) struct DebugInner {
     /// The one stderr line about a dropped report that held a fault or log lines was printed.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     warned: AtomicBool,
+    /// The pipeline of the indirect count check pass, made on the first debug indirect launch (m15.indcheck).
+    #[cfg(not(target_arch = "wasm32"))]
+    check_pipeline: std::sync::OnceLock<IndirectCheckPipeline>,
 }
 
 impl DebugInner {
@@ -998,6 +1003,180 @@ impl HeadlessDevice {
     }
 }
 
+/// The check pass of an indirect launch of a debug kernel (m15.indcheck, provisional, D344): the WGSL of
+/// `shapes/indirect_check.wgsl`, made once per device on the first debug indirect launch.
+#[cfg(not(target_arch = "wasm32"))]
+const INDIRECT_CHECK_WGSL: &str = include_str!("shapes/indirect_check.wgsl");
+
+/// The label of the check pass.
+#[cfg(not(target_arch = "wasm32"))]
+const INDIRECT_CHECK_LABEL: &str = "GUST indirect count check pass";
+
+/// The bytes of the check's uniform, a `vec4<u32>`'s worth: the index of the first count word in the bound window and the
+/// limit (the other two words are padding).
+#[cfg(not(target_arch = "wasm32"))]
+const INDIRECT_CHECK_UNIFORM_BYTES: usize = 16;
+
+/// The pipeline of the check pass and the layout of its one bind group.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct IndirectCheckPipeline {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+}
+
+/// One launch's check, ready to record: the pipeline of the device and a bind group over the window of the arguments
+/// buffer, the report buffer and the uniform. Everything that can fail was done to make it, so recording it cannot.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct IndirectCheck<'device> {
+    pipeline: &'device wgpu::ComputePipeline,
+    bind_group: wgpu::BindGroup,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl HeadlessDevice {
+    /// The device's check pipeline, built on first use. A timed graph calls it in its pre-pass, so the first compile never
+    /// happens under the profiler lock.
+    pub(crate) fn indirect_check_pipeline(&self) -> &IndirectCheckPipeline {
+        self.debug.check_pipeline.get_or_init(|| {
+            let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            };
+            let layout = self
+                .device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("GUST indirect count check bind group layout"),
+                    entries: &[
+                        storage(0, true),
+                        storage(1, false),
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 2,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Uniform,
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
+                        },
+                    ],
+                });
+            let pipeline_layout =
+                self.device
+                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("GUST indirect count check pipeline layout"),
+                        bind_group_layouts: &[Some(&layout)],
+                        immediate_size: 0,
+                    });
+            let module = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("GUST indirect count check"),
+                    source: wgpu::ShaderSource::Wgsl(INDIRECT_CHECK_WGSL.into()),
+                });
+            let pipeline = self
+                .device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("GUST indirect count check pipeline"),
+                    layout: Some(&pipeline_layout),
+                    module: &module,
+                    entry_point: Some("gust_indirect_check"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+            IndirectCheckPipeline { layout, pipeline }
+        })
+    }
+
+    /// Prepares the check of one indirect launch of a debug kernel: `args_offset` is the byte offset of the three count
+    /// words in `args`, `report` the debug buffer of the launch (the hidden last binding of its extended dispatch). The
+    /// limit is this device's, as `with_limits` may have lowered it.
+    ///
+    /// The args buffer is bound as a window, because a storage binding offset must be a multiple of the device's
+    /// `min_storage_buffer_offset_alignment` and `args_offset` is only a multiple of 4: the window starts at
+    /// `args_offset` rounded down to that alignment and holds `args_offset - start + 12` bytes, so it never grows with
+    /// the buffer (a large pooled vector cannot exceed the binding size limit). The words inside it are found by index.
+    /// `check_indirect_args` has already shown that the 12 bytes lie inside the buffer.
+    pub(crate) fn prepare_indirect_check(
+        &self,
+        args: &BufferBinding<'_>,
+        args_offset: u64,
+        report: &BufferBinding<'_>,
+    ) -> IndirectCheck<'_> {
+        let pipeline = self.indirect_check_pipeline();
+        let alignment = u64::from(self.device.limits().min_storage_buffer_offset_alignment).max(4);
+        let start = args_offset - args_offset % alignment;
+        let first = u32::try_from((args_offset - start) / 4)
+            .expect("a window is at most one alignment unit");
+        let uniform_words = [
+            first,
+            self.limits.max_compute_workgroups_per_dimension,
+            0,
+            0,
+        ];
+        let mut contents = Vec::with_capacity(INDIRECT_CHECK_UNIFORM_BYTES);
+        for word in uniform_words {
+            contents.extend_from_slice(&word.to_le_bytes());
+        }
+        let uniform = self.device.create_buffer_init(&BufferInitDescriptor {
+            label: Some("GUST indirect count check uniform"),
+            contents: &contents,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("GUST indirect count check bind group"),
+            layout: &pipeline.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: args.buffer(),
+                        offset: start,
+                        size: std::num::NonZeroU64::new(args_offset - start + 12),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: report.buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: uniform.as_entire_binding(),
+                },
+            ],
+        });
+        IndirectCheck {
+            pipeline: &pipeline.pipeline,
+            bind_group,
+        }
+    }
+
+    /// Records the check pass: one compute pass of one thread, directly before the launch's own pass, so it reads the
+    /// words that pass will read. It takes no timestamp, and counts as one pass in
+    /// [`batch_passes_recorded`](crate::batch_passes_recorded).
+    pub(crate) fn record_indirect_check(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        check: &IndirectCheck<'_>,
+    ) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(INDIRECT_CHECK_LABEL),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(check.pipeline);
+        pass.set_bind_group(0, &check.bind_group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+        drop(pass);
+        crate::count_passes(1);
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 impl HeadlessDevice {
     /// A debug kernel needs the blocking wait of a native build: a stage with one is [`Error::DebugUnsupported`].
@@ -1072,6 +1251,29 @@ mod tests {
     use std::sync::mpsc;
     use std::task::{Context, Poll, Wake, Waker};
     use std::time::Duration;
+
+    #[test]
+    fn the_check_shader_holds_the_layout_numbers_of_the_report_buffer() {
+        // The hand-written WGSL repeats the layout of `gust::debug`; the numbers cannot drift unseen.
+        for (name, value) in [
+            ("LAUNCH_FAULT_SITE", gust::debug::LAUNCH_FAULT_SITE),
+            ("KIND_INDIRECT_COUNT", gust::debug::KIND_INDIRECT_COUNT),
+            ("HEADER_WORDS", gust::debug::HEADER_WORDS as u32),
+            ("FAULT_WORDS", gust::debug::FAULT_WORDS as u32),
+            ("COUNTER_LIMIT", gust::debug::COUNTER_LIMIT),
+        ] {
+            let line = format!("const {name}: u32 = {value}u;");
+            assert!(
+                INDIRECT_CHECK_WGSL.contains(&line),
+                "the check shader lacks `{line}`"
+            );
+        }
+        // The report words the shader touches are the header words the host writes: capacity at 1, cursor at 3.
+        assert!(INDIRECT_CHECK_WGSL.contains("atomicLoad(&report[1])"));
+        assert!(INDIRECT_CHECK_WGSL.contains("atomicAdd(&report[3], 1u)"));
+        assert_eq!(gust::debug::header()[1], gust::debug::FAULT_CAPACITY);
+        assert_eq!(INDIRECT_CHECK_UNIFORM_BYTES, 16);
+    }
 
     fn frame_with_nothing() -> Arc<FrameDebug> {
         Arc::new(FrameDebug::new(DetachedDebug {

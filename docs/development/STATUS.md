@@ -64,6 +64,14 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   four groups per dimension, and the indirect x above the limit on a device GUST opened and on an adopted one with and
   without `VALIDATION_INDIRECT_CALL`). The GUST-opened and the validated adopted cases assert 0 threads; the unvalidated
   adopted one prints, since wgpu documents it as undefined.
+- The 890M half of m15.indcheck (GUST-R0006, the debug check of an indirect count above the device limit; D row: none yet
+  (the coordinator adds it); builder-reported GPU runs were on the RTX 5090 only): the twelve tests of
+  `crates/gust-wgpu/tests/debug_indirect.rs` under `GUST_DEBUG=1` (the count read at each offset class of the args
+  window, x, y and z above the limit on the encoded path and on both graph nodes, a count at the limit and zero, an
+  adopted device asked for four groups and one without `VALIDATION_INDIRECT_CALL`, a kernel with no descriptor records
+  no pass, a `debug = "off"` kernel with an assert, and a device lowered with `with_limits`). The 890M has its own
+  `min_storage_buffer_offset_alignment`, so the window cases (start 0 and start above 0) need their own run. Native
+  only: the three launches and the check have no browser form.
 - The 890M half of m15.dbg2a (step 2a; builder-reported GPU runs were on the RTX 5090 only): the nine new
   `debug_assert` tests (debug kernels on `submit_batch_read`, `encode_batch_read`, `encode_dispatch_indirect` and
   `dispatch_batch_timed`, the 4096 report bound) under `GUST_DEBUG=1`. Native only: `encode_dispatch_indirect` has no
@@ -215,6 +223,7 @@ changed.
 
 | Item | Kind | Decision row | Date | Note |
 | --- | --- | --- | --- | --- |
+| `gust::debug::LaunchFault` (`non_exhaustive`, `IndirectCount { words, limit }`), `gust::debug::{LAUNCH_FAULT_SITE, KIND_INDIRECT_COUNT}`, `DebugReport::launch_faults`, run-time text GUST-R0006 | type, constants, field, diagnostic | none yet (the coordinator adds it) | 2026-12-09 | m15.indcheck: a debug indirect launch records one extra one-thread check pass and reports a count above the device limit; a kernel with no debug descriptor is not checked |
 | `gust_wgpu::HeadlessDevice::encode_batch` | method | D251 | 2026-11-23 | raw tier: encode a batch into a caller's `wgpu::CommandEncoder` |
 | `gust_wgpu::EncodedJob` (`::submitted` -> `WgpuJob`) | type, method | D251 | 2026-11-23 | job that becomes a `WgpuJob` once the caller reports its submission |
 | `gust::batch::FrameRun::encode`, `gust::batch::Encoded` (`::submitted`) | method, type | D251 | 2026-11-23 | sealed frame's caller-encoder form (slice s2a2e) |

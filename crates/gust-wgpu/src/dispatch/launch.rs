@@ -190,8 +190,9 @@ std::thread_local! {
 
 /// The passes the batch recorder has put into encoders on this thread so far: a run of `grid` dispatches is one pass
 /// (a batch, or the neighbouring stages of a frame, an indirect counted stage's two dispatches among them), a `pixel`
-/// dispatch one, and every dispatch one under [`force_pass_per_dispatch`] (an indirect counted stage two). Test
-/// support, outside the pre-1.0 promise (D111).
+/// dispatch one, and every dispatch one under [`force_pass_per_dispatch`] (an indirect counted stage two). The user
+/// pass of an encoded or graph indirect launch is not counted; the one-thread check pass of a debug indirect launch
+/// (m15.indcheck) is, once per launch. Test support, outside the pre-1.0 promise (D111).
 #[doc(hidden)]
 #[must_use]
 pub fn batch_passes_recorded() -> u64 {

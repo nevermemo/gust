@@ -635,11 +635,12 @@ const DIFFTEST_GPU: Step = Step::CheckDifftest(&[]);
 /// `gpu_log!` tests (`debug_log`, `DEBUG_LOG_TESTS`), the generated-kernel tests (`debug_generated`, twenty-five of
 /// `DEBUG_GPU_TESTS`, the ones before the capture and graph names), the capture tests (`debug_capture`, eleven of it)
 /// and the staged-graph tests (`debug_graph`, five of it) and the step-through trace tests (`debug_trace`, nine
-/// of it) and the texture-capture tests (`debug_capture_textures`, eight of it) of `gust-compute-wgpu`, and the
+/// of it) and the texture-capture tests (`debug_capture_textures`, eight of it) and the indirect-count check tests
+/// (`debug_indirect`, twelve of it, m15.indcheck) of `gust-compute-wgpu`, and the
 /// frame test of `gust-algo` (`debug_frame`, the last name; the one test of that crate that this call builds), one
 /// thread (the default-device tests of `debug_generated` need it), with the output of passing tests shown (the report
 /// text is in it).
-pub(crate) const DEBUG_GPU_ARGS: [&str; 25] = [
+pub(crate) const DEBUG_GPU_ARGS: [&str; 27] = [
     "test",
     "--locked",
     "-p",
@@ -661,6 +662,8 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 25] = [
     "--test",
     "debug_capture_textures",
     "--test",
+    "debug_indirect",
+    "--test",
     "debug_frame",
     "--",
     "--test-threads=1",
@@ -669,9 +672,10 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 25] = [
 /// The tests of `tests/debug_assert.rs` (eleven of them for the frame stages of a batch, m15.dbg2b), then the
 /// twenty-five of `tests/debug_generated.rs` (m15.dbg1a, m15.dbg1b, m15.dbg1c, m15.dbg1d, m15.dbg1s), then the eleven of `tests/debug_capture.rs`
 /// (m15.capdbg), then the five of `tests/debug_graph.rs` (m15.dbg2c), then the nine of `tests/debug_trace.rs`
-/// (m15.t1), then the eight of `tests/debug_capture_textures.rs` (m15.texcap), then the one of gust-algo's
+/// (m15.t1), then the eight of `tests/debug_capture_textures.rs` (m15.texcap), then the twelve of
+/// `tests/debug_indirect.rs` (m15.indcheck), then the one of gust-algo's
 /// `tests/debug_frame.rs` (m15.dbg1c), each of which must pass under `GUST_DEBUG=1`.
-pub(crate) const DEBUG_GPU_TESTS: [&str; 123] = [
+pub(crate) const DEBUG_GPU_TESTS: [&str; 135] = [
     "a_failing_assert_reports_its_site_and_element",
     "a_passing_assert_reports_nothing",
     "the_cpu_twin_panics_on_a_failing_element_like_assert",
@@ -804,6 +808,19 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 123] = [
     "a_let_of_a_nearest_sample_traces_the_host_texel",
     "a_storage_texture_traced_twice_starts_from_the_captured_texels_both_times",
     "a_load_past_the_texture_gives_a_trace_with_the_panic_and_the_events_before_it",
+    // m15.indcheck: the check of an indirect count above the device limit, in `tests/debug_indirect.rs`.
+    "an_encoded_indirect_count_is_read_at_every_offset_class",
+    "an_encoded_indirect_x_above_the_limit_reports_one_r0006_and_runs_no_thread",
+    "an_encoded_indirect_count_at_the_limit_or_zero_is_clean_and_runs",
+    "an_encoded_indirect_y_or_z_above_the_limit_reports_r0006",
+    "a_run_indirect_node_above_the_limit_reports_r0006",
+    "a_dispatch_indirect_node_above_the_limit_reports_r0006",
+    "a_graph_count_at_the_limit_or_zero_is_clean_through_both_nodes",
+    "an_adopted_device_asked_for_four_groups_names_limit_four",
+    "an_adopted_device_without_the_validation_flag_still_reports_r0006",
+    "a_kernel_with_no_debug_descriptor_records_the_same_passes",
+    "a_debug_off_kernel_with_a_gpu_assert_is_checked_and_reports_r0006",
+    "a_lowered_limit_reports_against_the_emulated_limit_and_shares_one_report_with_a_kernel_fault",
     // m15.dbg1c: gust-algo's `tests/debug_frame.rs`, in the same call.
     "the_frames_of_a_batch_of_gust_algo_ops_have_their_reports_read_when_they_are_waited_for",
 ];

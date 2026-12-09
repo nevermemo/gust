@@ -37,10 +37,8 @@ use syn::{
 use crate::{
     diagnostics::{self, Code},
     expand::{ElementReject, Environment, Profile, element_types},
-    par_for::{
-        Kind, Options, Plan, Raw, RawBinding, StructElement, first_gpu_assert_in_closure,
-        gpu_assert_refused, parse_options,
-    },
+    par_for::{Kind, Options, Plan, Raw, RawBinding, StructElement, parse_options},
+    slang::debug::{check_calls, visit_call_arguments, visit_call_arguments_mut},
 };
 
 mod emit;
@@ -311,12 +309,11 @@ impl Input {
                 ));
             }
         };
-        // The stage's statements become a generated kernel's body, which the validator would accept an assertion in
-        // (m14.g3a1): refuse it here, as `par_for!` does, with the switch on or off. Both stages of a fused pair and
-        // every stage of a `gpu_batch!` come through this function.
-        if let Some(assertion) = first_gpu_assert_in_closure(&closure.body) {
-            return Err(gpu_assert_refused(assertion));
-        }
+        // The stage's statements become a generated kernel's body, which holds an assert or a log as a statement
+        // (m15.dbg1s). Every pass that reads the body reads their arguments through one helper, so a call it cannot
+        // parse stops here, before any pass can read it as "no reads". Both stages of a fused pair and every stage of
+        // a `gpu_batch!` come through this function.
+        check_calls(&closure.body)?;
         let _ = input.parse::<Option<Token![,]>>()?;
         Ok(Self {
             second: None,
@@ -411,6 +408,14 @@ struct DeferredStores<'a> {
 }
 
 impl VisitMut for DeferredStores<'_> {
+    /// A store inside the arguments of a `gpu_assert!` or a `gpu_log!` is rewritten as any other (m15.dbg1s). The path
+    /// check refuses such a store first, so this keeps the pass blind to nothing rather than accepting one.
+    fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+        if !visit_call_arguments_mut(self, mac) {
+            syn::visit_mut::visit_macro_mut(self, mac);
+        }
+    }
+
     fn visit_expr_mut(&mut self, expression: &mut syn::Expr) {
         syn::visit_mut::visit_expr_mut(self, expression);
         let syn::Expr::Assign(assign) = expression else {
@@ -497,6 +502,14 @@ struct ChainReads<'a> {
 }
 
 impl VisitMut for ChainReads<'_> {
+    /// A read of the producer inside the arguments of a `gpu_assert!` or a `gpu_log!` is a read like any other: it becomes
+    /// the local, and a binding there is a rebinding (m15.dbg1s).
+    fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+        if !visit_call_arguments_mut(self, mac) {
+            syn::visit_mut::visit_macro_mut(self, mac);
+        }
+    }
+
     fn visit_expr_mut(&mut self, expression: &mut syn::Expr) {
         if let syn::Expr::Index(index) = &*expression
             && crate::fusion::plain_name(&index.expr).is_some_and(|name| name == self.producer)
@@ -735,6 +748,13 @@ impl<'ast> Visit<'ast> for Bound {
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
         self.0.insert(item.sig.ident.unraw().to_string());
         syn::visit::visit_item_fn(self, item);
+    }
+
+    /// The arguments of a `gpu_assert!` or a `gpu_log!` are code of the body (a block there can bind a name).
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if !visit_call_arguments(self, mac) {
+            syn::visit::visit_macro(self, mac);
+        }
     }
 }
 
@@ -1046,6 +1066,14 @@ impl<'ast> Visit<'ast> for Rules<'_> {
         syn::visit::visit_local(self, local);
     }
 
+    /// The arguments of a `gpu_assert!` or a `gpu_log!` are read as any expression of the body (m15.dbg1s): the same
+    /// rules, with the switch on or off, since the CPU twin runs them either way.
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if !visit_call_arguments(self, mac) {
+            syn::visit::visit_macro(self, mac);
+        }
+    }
+
     fn visit_expr(&mut self, expression: &'ast syn::Expr) {
         match expression {
             syn::Expr::Match(matched) => self.aliased(&matched.expr),
@@ -1198,6 +1226,13 @@ fn first_store(targets: &[syn::Ident], expression: &syn::Expr) -> Option<syn::Ex
         found: Option<syn::Expr>,
     }
     impl<'ast> Visit<'ast> for Stores<'_> {
+        /// A store inside the arguments of a `gpu_assert!` or a `gpu_log!` is a store (m15.dbg1s).
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            if !visit_call_arguments(self, mac) {
+                syn::visit::visit_macro(self, mac);
+            }
+        }
+
         fn visit_expr(&mut self, expression: &'ast syn::Expr) {
             if self.found.is_some() {
                 return;
@@ -1295,7 +1330,17 @@ impl ScatterPaths<'_> {
                 }
                 Ok(self.none())
             }
-            syn::Stmt::Item(_) | syn::Stmt::Macro(_) => Ok(self.none()),
+            // A `gpu_assert!` or a `gpu_log!` is a statement of its own whose arguments are code of the body: a store in
+            // them is not a statement of the path (m15.dbg1s). Any other macro is the validator's.
+            syn::Stmt::Macro(item) => {
+                let call = syn::Expr::Macro(syn::ExprMacro {
+                    attrs: item.attrs.clone(),
+                    mac: item.mac.clone(),
+                });
+                self.nested(&call, "a `gpu_assert!` or a `gpu_log!`")?;
+                Ok(self.none())
+            }
+            syn::Stmt::Item(_) => Ok(self.none()),
             syn::Stmt::Expr(expression, _) => self.expression(expression),
         }
     }

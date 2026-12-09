@@ -1009,19 +1009,291 @@ fn a_shape_that_calls_a_function_named_fused_is_not_the_clause() {
     assert_eq!(scratch.files(".kernel.json").len(), 1);
 }
 
-#[test]
-fn a_gpu_assert_in_a_gpu_task_closure_is_refused_with_the_switch_on_or_off() {
-    // The kernel of a `gpu_task!` is generated, so its closure has no place for a debug assertion (m14.g3a1).
+// ---- `gpu_assert!` and `gpu_log!` in a stage body (m15.dbg1s, ruling Q19) ----
+
+/// The text of a `gpu_task!` expansion with no export directory: a debug kernel cannot be exported (GUST-E0763), so the
+/// tests that run with the switch on read the expansion itself.
+pub(crate) fn expand_open(input: &str) -> String {
+    let tokens: TokenStream = input.parse().unwrap();
+    let environment = Environment {
+        manifest_dir: None,
+        export_dir: None,
+        package: Some("demo".to_owned()),
+        reported_file: Some("src/demo.rs".to_owned()),
+    };
+    gpu_task_in(tokens, &environment, Profile::Other, 1).to_string()
+}
+
+/// The one wrapper of the visibility table (ruling Q19, Q4 item 1): the same `bool` expression `value` as a plain
+/// statement, as the condition of a `gpu_assert!` and inside the argument of a `gpu_log!`.
+pub(crate) fn wrapped(value: &str) -> [(&'static str, String); 3] {
+    [
+        ("a statement", format!("let _t = {value};")),
+        ("a gpu_assert!", format!("gpu_assert!({value});")),
+        (
+            "a gpu_log!",
+            format!("gpu_log!(\"{{u}}\", ({value}) as u32);"),
+        ),
+    ]
+}
+
+/// The text with every space taken out, so that a lowered form is found whatever the token printer spaces.
+fn squeezed(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+/// One row of the visibility table: the stage `template` (its `@@` is replaced by the statement) built three ways by
+/// [`wrapped`], with the switch off and on. `expected` is the error all three must give, or `None` when all three are
+/// accepted, and then every `needles` text (a lowered form, a capture) is in all three expansions.
+pub(crate) fn table(template: &str, value: &str, expected: Option<Code>, needles: &[&str]) {
     for switch in [false, true] {
         let _forced = crate::slang::debug::force_switch(switch);
-        for input in [
-            "n, [a: &[f32]], |i| -> f32 { gpu_assert!(a[i] < 10.0); a[i] }",
-            // nested in a block of the body, and in an in-place stage
-            "n, [a: &[f32]], |i| -> f32 { if a[i] > 0.0 { gpu_assert!(a[i] < 10.0); } a[i] }",
-            "&mut data, [data: &mut [f32]], |i| { gpu_assert!(data[i] < 10.0); data[i] = 1.0; }",
-        ] {
-            rejected(input, Code::GpuAssertPlace);
+        for (form, statement) in wrapped(value) {
+            let input = template.replace("@@", &statement);
+            let text = expand_open(&input);
+            let what = format!("switch {switch}, {form}, `{value}` in\n{input}\n{text}");
+            match expected {
+                Some(code) => {
+                    assert!(failed(&text), "{what}");
+                    assert_rendered_code(&text, code);
+                    assert_eq!(text.matches("compile_error").count(), 1, "{what}");
+                }
+                None => {
+                    assert!(!failed(&text), "{what}");
+                    for needle in needles {
+                        assert!(
+                            squeezed(&text).contains(&squeezed(needle)),
+                            "{needle}: {what}"
+                        );
+                    }
+                }
+            }
         }
+    }
+}
+
+const TASK_FREE: &str = "n, [a: &[f32], b: &[f32]], |i| -> f32 { @@ a[i] }";
+const TASK_IN_PLACE: &str =
+    "&mut data, [data: &mut [f32], other: &[f32]], |i| { @@ data[i] = 1.0; }";
+
+#[test]
+fn a_gpu_assert_and_a_gpu_log_in_a_gpu_task_closure_are_accepted_with_the_switch_on_or_off() {
+    // m15.dbg1s (ruling Q19): the stage body is a generated kernel's body, and an assert or a log there is a statement
+    // of the kernel as it is in a written one: a free stage, an in-place stage, a statement in a block of the body.
+    let inputs = [
+        "n, [a: &[f32]], |i| -> f32 { gpu_assert!(a[i] < 10.0); a[i] }",
+        "n, [a: &[f32]], |i| -> f32 { if a[i] > 0.0 { gpu_assert!(a[i] < 10.0); } a[i] }",
+        "&mut data, [data: &mut [f32]], |i| { gpu_assert!(data[i] < 10.0); data[i] = 1.0; }",
+        "n, [a: &[f32]], |i| -> f32 { gpu_log!(\"{f}\", a[i]); a[i] }",
+        "&mut data, [data: &mut [f32]], |i| { gpu_log!(\"{f}\", data[i]); data[i] = 1.0; }",
+        "debug = \"off\"; n, [a: &[f32]], |i| -> f32 { gpu_assert!(a[i] < 10.0); a[i] }",
+    ];
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        for input in inputs {
+            let text = expand_open(input);
+            assert!(!failed(&text), "switch {switch}: {input}\n{text}");
+            // With the switch on every one is a debug kernel with the site of its macro (`debug = "off";` leaves the
+            // automatic checks out, never the assert or the log); with it off the assert and the log emit nothing.
+            assert_eq!(text.contains("__gust_debug"), switch, "{input}\n{text}");
+        }
+    }
+}
+
+#[test]
+fn with_the_switch_unset_a_stage_with_an_assert_has_the_slang_and_the_key_of_the_stage_without_it()
+{
+    // m15.dbg1s: nothing of the assert or the log reaches the Slang, so the module's name (the hash of the lowered Slang)
+    // is the same. A handle named only in the assert is the one case that adds a binding (the next test).
+    let _off = crate::slang::debug::force_switch(false);
+    for (without, with) in [
+        (
+            "n, [a: &[f32]], |i| -> f32 { a[i] }",
+            "n, [a: &[f32]], |i| -> f32 { gpu_assert!(a[i] < 10.0); a[i] }",
+        ),
+        (
+            "n, [a: &[f32]], |i| -> f32 { a[i] }",
+            "n, [a: &[f32]], |i| -> f32 { gpu_log!(\"{f}\", a[i]); a[i] }",
+        ),
+        (
+            "&mut data, [data: &mut [f32]], |i| { data[i] = 1.0; }",
+            "&mut data, [data: &mut [f32]], |i| { gpu_assert!(data[i] < 10.0); data[i] = 1.0; }",
+        ),
+    ] {
+        let (plain, asserting) = (Scratch::new("key plain"), Scratch::new("key assert"));
+        let (plain_text, assert_text) = (
+            expand(without, &plain, 1, Profile::Other),
+            expand(with, &asserting, 1, Profile::Other),
+        );
+        assert!(!failed(&plain_text) && !failed(&assert_text), "{with}");
+        assert_eq!(
+            module_name(&plain_text),
+            module_name(&assert_text),
+            "{with}"
+        );
+        let (left, right) = (plain.files(".slang"), asserting.files(".slang"));
+        assert_eq!(plain.read(&left[0]), asserting.read(&right[0]), "{with}");
+        assert!(
+            !asserting.read(&right[0]).contains("__gust_debug"),
+            "{with}"
+        );
+    }
+}
+
+#[test]
+fn a_gpu_assert_and_a_gpu_log_that_stay_refused_in_a_stage_keep_their_codes_in_both_switch_states()
+{
+    // Nested in a closure: E0761 and E0776 (the validator's, with the user's span). In expression position: E0313.
+    // Malformed: E0760 and E0775, first, wherever the call is. A store or a block with a `let` in the argument: E0811.
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        for (input, code) in [
+            (
+                "n, [a: &[f32]], |i| -> f32 { let f = |x: f32| -> f32 { gpu_assert!(x < 10.0); x }; f(a[i]) }",
+                Code::GpuAssertPlace,
+            ),
+            (
+                "n, [a: &[f32]], |i| -> f32 { let f = |x: f32| -> f32 { gpu_log!(\"{f}\", x); x }; f(a[i]) }",
+                Code::GpuLogPlace,
+            ),
+            (
+                "n, [a: &[f32]], |i| -> f32 { let _x = gpu_assert!(a[i] < 10.0); a[i] }",
+                Code::MacroInModule,
+            ),
+            (
+                "n, [a: &[f32]], |i| -> f32 { let _x = gpu_log!(\"{f}\", a[i]); a[i] }",
+                Code::MacroInModule,
+            ),
+            (
+                "n, [a: &[f32]], |i| -> f32 { gpu_assert!(a[i] < 10.0, 1); a[i] }",
+                Code::GpuAssertForm,
+            ),
+            (
+                "n, [a: &[f32]], |i| -> f32 { if a[i] > 0.0 { gpu_assert!(); } a[i] }",
+                Code::GpuAssertForm,
+            ),
+            (
+                "n, [a: &[f32]], |i| -> f32 { let f = |x: f32| -> f32 { gpu_assert!(x, x); x }; f(a[i]) }",
+                Code::GpuAssertForm,
+            ),
+            (
+                "n, [a: &[f32]], |i| -> f32 { gpu_log!(\"{u}\"); a[i] }",
+                Code::GpuLogForm,
+            ),
+            (
+                "n, [a: &[f32]], |i| -> f32 { gpu_log!(a[i]); a[i] }",
+                Code::GpuLogForm,
+            ),
+            (
+                "n, [a: &[f32]], |i| -> f32 { gpu_assert!({ let k = 1.0; a[i] < k }); a[i] }",
+                Code::UnsupportedExpression,
+            ),
+            (
+                "n, [a: &[f32]], |i| -> f32 { gpu_assert!(gpu_assert!(a[i] < 1.0, 2)); a[i] }",
+                Code::GpuAssertForm,
+            ),
+        ] {
+            rejected(input, code);
+        }
+    }
+}
+
+#[test]
+fn any_other_macro_in_a_stage_body_is_a_compile_error_in_statement_and_expression_position() {
+    // Ruling Q19, Q4 item 3: the passes that read a stage body do not enter the tokens of a macro, so a macro that the
+    // validator accepted would be a hole in every rule of the table. None is accepted.
+    let calls = [
+        "println!(\"{}\", data[i + 1u32])",
+        "format!(\"{}\", data[i + 1u32])",
+        "assert!(data[i + 1u32] > 0.0)",
+        "debug_assert!(data[i + 1u32] > 0.0)",
+        "assert_eq!(data[i + 1u32], 0.0)",
+        "matches!(data[i + 1u32], 0.0)",
+        "dbg!(data[i + 1u32])",
+        "vec![data[i + 1u32]]",
+        "panic!(\"{}\", data[i + 1u32])",
+        "unreachable!()",
+        "todo!()",
+        "stringify!(data)",
+        "concat!(\"a\", \"b\")",
+        "line!()",
+        "include!(\"x.rs\")",
+        "env!(\"HOME\")",
+        "cfg!(test)",
+        "my_macro!(data[i + 1u32])",
+        "gust::gpu_assert_eq!(data[i], 0.0)",
+    ];
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        for call in calls {
+            for input in [
+                format!("&mut data, [data: &mut [f32]], |i| {{ {call}; data[i] = 1.0; }}"),
+                format!("&mut data, [data: &mut [f32]], |i| {{ let _x = {call}; data[i] = 1.0; }}"),
+                format!("n, [a: &[f32]], |i| -> f32 {{ let _x = {call}; a[i] }}"),
+            ] {
+                let text = expand_open(&input);
+                assert!(failed(&text), "switch {switch}: {input}\n{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_visibility_table_for_a_stage_body_of_a_gpu_task() {
+    // Ruling Q19, Q4 item 1: one expression, three ways (a statement, an assert, a log), the same outcome in each, with
+    // the switch on and off. Standalone stages first; the stages of a batch are in `tests/batch.rs`.
+    // A free stage reads any index of a capture.
+    table(TASK_FREE, "a[i] > 0.0", None, &[]);
+    table(TASK_FREE, "b[i + 1u32] > 0.0", None, &[]);
+    // An in-place stage reads its target at its own index only, and binds its own index once.
+    table(TASK_IN_PLACE, "data[i] > 0.0", None, &[]);
+    table(TASK_IN_PLACE, "other[i + 1u32] > 0.0", None, &[]);
+    table(
+        TASK_IN_PLACE,
+        "data[i + 1u32] > 0.0",
+        Some(Code::TaskInPlaceRead),
+        &[],
+    );
+    table(
+        TASK_IN_PLACE,
+        "{ let i = 0u32; data[i] > 0.0 }",
+        Some(Code::TaskInPlaceRead),
+        &[],
+    );
+    // A name the list does not have, a write to a capture, a pair index on a flat host slice.
+    table(TASK_FREE, "missing[i] > 0.0", Some(Code::TaskCapture), &[]);
+    table(
+        TASK_FREE,
+        "{ b[i] = 1.0; true }",
+        Some(Code::TaskWrite),
+        &[],
+    );
+    table(TASK_FREE, "a[(i, i)] > 0.0", Some(Code::TaskIndexRank), &[]);
+}
+
+#[test]
+fn a_store_in_the_argument_of_an_assert_or_a_log_is_judged_by_the_stage_rules_first() {
+    // Ruling Q19, Q4 item 2: the validator refuses a store (and a `let`) in the condition of an assert in a written
+    // kernel (E0811) and in a stage, so nothing is invisible; before it does, the stage rules judge the store as they
+    // would outside the assert, so a store at another index of the target is the in-place rule's refusal.
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        rejected(
+            "&mut data, [data: &mut [f32]], |i| { gpu_assert!({ data[i + 1u32] = 1.0; true }); data[i] = 1.0; }",
+            Code::TaskInPlaceRead,
+        );
+        rejected(
+            "&mut data, [data: &mut [f32]], |i| { gpu_log!(\"{u}\", { data[i + 1u32] = 1.0; 1u32 }); data[i] = 1.0; }",
+            Code::TaskInPlaceRead,
+        );
+        rejected(
+            "&mut data, [data: &mut [f32]], |i| { gpu_assert!({ data[i] = 1.0; true }); data[i] = 1.0; }",
+            Code::UnsupportedExpression,
+        );
+        rejected(
+            "n, [a: &[f32]], |i| -> f32 { gpu_assert!({ a[i] = 1.0; true }); a[i] }",
+            Code::TaskWrite,
+        );
     }
 }
 
@@ -1341,16 +1613,22 @@ fn export_mode_refuses_a_gpu_task_debug_kernel_with_e0763_naming_its_own_clause(
 }
 
 #[test]
-fn a_gpu_log_in_a_gpu_task_closure_is_refused_with_the_switch_on_or_off() {
-    // The kernel of a `gpu_task!` is generated, so its closure has no place for a debug log (m14.g4log).
-    for switch in [false, true] {
-        let _forced = crate::slang::debug::force_switch(switch);
-        for input in [
-            "n, [a: &[f32]], |i| -> f32 { gpu_log!(\"{f}\", a[i]); a[i] }",
-            "&mut data, [data: &mut [f32]], |i| { gpu_log!(\"{f}\", data[i]); data[i] = 1.0; }",
-        ] {
-            rejected(input, Code::GpuLogPlace);
-        }
+fn export_mode_refuses_a_gpu_task_with_an_assert_and_says_to_remove_it_not_to_opt_out() {
+    // m15.dbg1s, plan question 6: a stage that holds an assert or a log stays a debug kernel under `debug = "off";`, so
+    // the E0763 text offers removing the macro and never the clause (D240: no silent skip).
+    let _on = crate::slang::debug::force_switch(true);
+    let scratch = Scratch::new("export refused assert");
+    let shape = "n, [a: &[f32]], |i| -> f32 { gpu_assert!(a[i] < 10.0); a[i] }";
+    for input in [shape.to_owned(), format!("debug = \"off\"; {shape}")] {
+        let text = expand(&input, &scratch, 1, Profile::Other);
+        assert!(failed(&text), "{input}\n{text}");
+        assert_rendered_code(&text, Code::DebugWithExport);
+        assert!(
+            text.contains("remove the `gpu_assert!` or `gpu_log!`"),
+            "{text}"
+        );
+        assert!(!text.contains("in front of this `gpu_task!`"), "{text}");
+        assert!(scratch.files("").is_empty(), "{:?}", scratch.files(""));
     }
 }
 

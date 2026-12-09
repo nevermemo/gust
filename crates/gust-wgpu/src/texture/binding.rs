@@ -132,10 +132,12 @@ impl HeadlessDevice {
     }
 
     /// Whether a launch takes the filterable layout variant on a device that did not enable `float32-filterable`: a
-    /// sampler is bound, and every sampled float texture bound to the kernel is of a format wgpu filters without the
-    /// feature (the 16-bit float formats). A bound 32-bit float texture, or a binding that does not pair with its
-    /// parameter, keeps the device's own variant, where a linear sampler is [`Error::TextureFilter`]. A device with the
-    /// feature always answers `false`: its own variant is already the filterable one.
+    /// bound sampler filters (a linear filter or a linear mip filter), and every sampled float texture bound to the
+    /// kernel is of a format wgpu filters without the feature (the 16-bit float formats; a kernel with no sampled float
+    /// parameter has none to refuse). A launch of nearest samplers only keeps the device's own variant, and so does a
+    /// bound 32-bit float texture, or a binding that does not pair with its parameter, where a linear sampler is
+    /// [`Error::TextureFilter`]. A device with the feature always answers `false`: its own variant is already the
+    /// filterable one.
     ///
     /// `bindings` are the resource bindings (buffers and textures, no samplers) in declaration order, as the call checks
     /// pair them.
@@ -143,9 +145,15 @@ impl HeadlessDevice {
         &self,
         kernel: &gust::KernelDescriptor,
         bindings: &[BufferBinding<'_>],
-        samplers: usize,
+        samplers: &[GpuSamplerBinding<'_>],
     ) -> bool {
-        if self.float32_filterable() || samplers == 0 {
+        // Only a sampler that filters needs the variant: a launch of nearest samplers keeps the device's own layout
+        // (and its cache entry), which binds them as it always did.
+        let filters = samplers.iter().any(|sampler| {
+            let options = sampler.options();
+            options.filter != Filter::Nearest || options.mip_filter != Filter::Nearest
+        });
+        if self.float32_filterable() || !filters {
             return false;
         }
         let Ok(resources) = crate::validate_kernel(kernel) else {

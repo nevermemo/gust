@@ -297,7 +297,7 @@ impl fmt::Display for Error {
                 feature,
             } => write!(
                 formatter,
-                "`{parameter}` filters with {filter:?}, which needs the `{feature}` device feature; open the device with `FeaturesPolicy::Adapter` on an adapter that offers it, or bind a Nearest sampler",
+                "`{parameter}` filters with {filter:?}, which a launch that binds a 32-bit float texture (to this or another parameter) needs the `{feature}` device feature for; open the device with `FeaturesPolicy::Adapter` on an adapter that offers it, bind a Nearest sampler, or bind only 16-bit float textures (they filter without it)",
             ),
             Self::TextureSize {
                 width,

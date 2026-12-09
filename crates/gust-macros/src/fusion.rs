@@ -95,6 +95,8 @@ use std::{collections::HashSet, fmt::Write as _};
 
 use syn::{ext::IdentExt as _, visit::Visit};
 
+use crate::slang::debug::visit_call_arguments;
+
 /// The most distinct storage buffers one fused kernel binds (the scout's fixed cap; a device may open with more, the
 /// macro cannot know).
 pub(crate) const MAX_BUFFERS: usize = 8;
@@ -303,6 +305,14 @@ impl Scan<'_> {
 }
 
 impl<'ast> Visit<'ast> for Scan<'_> {
+    /// The arguments of a `gpu_assert!` or a `gpu_log!` read and write what they name, as any expression of the body
+    /// (m15.dbg1s): the CPU twin runs them with the switch on or off, so a hidden read would be a real one.
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if !visit_call_arguments(self, mac) {
+            syn::visit::visit_macro(self, mac);
+        }
+    }
+
     fn visit_expr(&mut self, expression: &'ast syn::Expr) {
         match expression {
             syn::Expr::Assign(assign) => {
@@ -352,6 +362,14 @@ impl<'ast> Visit<'ast> for Bound {
     fn visit_pat_ident(&mut self, pattern: &'ast syn::PatIdent) {
         self.0.insert(pattern.ident.unraw().to_string());
         syn::visit::visit_pat_ident(self, pattern);
+    }
+
+    /// A block in the arguments of a `gpu_assert!` or a `gpu_log!` can bind a name (m15.dbg1s). The validator refuses
+    /// such a `let` first (GUST-E0811), so this keeps the pass blind to nothing rather than accepting one.
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if !visit_call_arguments(self, mac) {
+            syn::visit::visit_macro(self, mac);
+        }
     }
 }
 

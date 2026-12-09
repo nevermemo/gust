@@ -2928,7 +2928,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     );
     assert!(!GPU_SUITE_CALL.contains(&"debug_graph"));
     assert!(!ALGO_GPU_CALL.contains(&"debug_graph"));
-    // The generated-kernel tests (m15.dbg1a, m15.dbg1b, m15.dbg1c, m15.dbg1d) are the twenty-two names before the capture ones, in the file of their own, declared
+    // The generated-kernel tests (m15.dbg1a, m15.dbg1b, m15.dbg1c, m15.dbg1d, m15.dbg1s) are the twenty-five names before the capture ones, in the file of their own, declared
     // `test = false` the same way.
     assert!(
         manifest.contains(
@@ -2948,7 +2948,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
             + algo.matches("#[test]").count(),
         super::DEBUG_GPU_TESTS.len()
     );
-    // The texture-capture tests (m15.texcap) are the five names before gust-algo's, in a file of their own, declared
+    // The texture-capture tests (m15.texcap) are the eight names before gust-algo's, in a file of their own, declared
     // `test = false` the same way.
     assert!(
         manifest.contains(

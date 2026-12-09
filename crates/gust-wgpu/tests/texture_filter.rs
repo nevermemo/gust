@@ -17,6 +17,9 @@
 //! - A level view of a mip chain, and an adopted texture.
 //! - Launches that alternate the two variants keep both: the cache counts the variant once.
 //! - A device with the feature behaves as before and builds no second variant.
+//! - A prepared launch (`prepare_batch` and `encode_prepared`) filters a 16-bit texture linearly, and so does an
+//!   indirect one (`encode_dispatch_indirect`).
+//! - A nearest-only launch builds no variant; `precompile` builds the variant of a kernel with a sampler.
 #![cfg_attr(not(target_arch = "wasm32"), allow(clippy::disallowed_methods))]
 
 mod common;
@@ -34,8 +37,8 @@ use gust::{
 };
 use gust_wgpu::{
     AdapterChoice, BufferBinding, BufferDispatch, DeviceOptions, Error, FeaturesPolicy, GpuBuffer,
-    GpuBufferAccess, GpuSampler, GpuSamplerBinding, GpuTexture2d, HeadlessDevice, LimitsPolicy,
-    OwnedTexture2d,
+    GpuBufferAccess, GpuSampler, GpuSamplerBinding, GpuTexture2d, GpuVec, HeadlessDevice,
+    LimitsPolicy, OwnedTexture2d, RenderUse, wgpu,
 };
 
 const W: u32 = 7;
@@ -413,7 +416,7 @@ fn a_linear_sample_of_a_sixteen_bit_float_texture_binds_without_float32_filterab
         [twin[n].x, twin[n].y, twin[n].z, twin[n].w][c as usize]
     });
 
-    // A nearest sampler over the same textures still binds (it takes the same variant), and reads a texel.
+    // A nearest sampler over the same textures still binds (it keeps the device's own layout), and reads a texel.
     let nearest = sampler(&device, nearest_options());
     let read = run_one(&device, &one, &nearest).expect("R16Float nearest");
     assert!(read.iter().all(|value| ones(W, H).contains(value)));
@@ -608,8 +611,18 @@ fn alternating_launches_keep_both_layout_variants_cached() {
 fn a_device_with_the_feature_behaves_as_before_and_builds_no_second_variant() {
     let device = featured();
     if !device.float32_filterable() {
+        // Nothing is skipped silently: an adapter without the feature gives a plain device, which refuses a linear
+        // sampler over a 32-bit texture and filters a 16-bit one.
+        let half = texture::<Rgba16Float>(&device, W, H, &fours(W, H));
+        let full = texture::<Rgba32Float>(&device, W, H, &fours(W, H));
+        let linear = sampler(&device, linear_options());
+        assert!(matches!(
+            run_four(&device, &full, &linear),
+            Err(Error::TextureFilter { .. })
+        ));
+        assert!(run_four(&device, &half, &linear).is_ok());
         eprintln!(
-            "adapter {:?} lacks float32-filterable: the device with the feature is not measurable here",
+            "adapter {:?} lacks float32-filterable: asserted the plain-device behaviour instead",
             device.adapter_info().name
         );
         return;
@@ -631,4 +644,129 @@ fn a_device_with_the_feature_behaves_as_before_and_builds_no_second_variant() {
     }
     let (entries, misses, _) = cache(&device);
     assert_eq!((entries, misses), (1, 1), "one compile, no second variant");
+}
+
+/// The linear `lin_four` bindings of a 16-bit texture, for a prepared or an indirect launch: the texture and the
+/// coordinates, independent in length (the extent of such a launch is not the buffers' length).
+fn four_bindings<'a>(
+    texture: &'a GpuTexture2d<Rgba16Float>,
+    us: &'a GpuBuffer<f32>,
+    vs: &'a GpuBuffer<f32>,
+    out: &'a GpuBuffer<Vec4>,
+) -> [BufferBinding<'a>; 4] {
+    [
+        texture.bind(Access::ReadOnly, LengthRule::Independent),
+        BufferBinding::read_only(us).independent_length(),
+        BufferBinding::read_only(vs).independent_length(),
+        BufferBinding::read_write(out).independent_length(),
+    ]
+}
+
+fn assert_four_linear(label: &str, read: &[Vec4]) {
+    let blended = assert_linear(label, (W, H), 4, &|n, c| {
+        [read[n].x, read[n].y, read[n].z, read[n].w][c as usize]
+    });
+    assert!(
+        blended > 10,
+        "{label}: the filter blended only {blended} samples"
+    );
+}
+
+/// A linear 16-bit sample through `prepare_batch` and `encode_prepared` (the caller's encoder), on a device without
+/// the feature: the prepared batch carries the filterable variant's pipeline and bind group.
+#[test]
+fn a_prepared_launch_filters_a_sixteen_bit_texture_linearly() {
+    let device = plain();
+    let half = texture::<Rgba16Float>(&device, W, H, &fours(W, H));
+    let linear = sampler(&device, linear_options());
+    let (us, vs) = coordinates();
+    let (us, vs) = (input(&device, "us", &us), input(&device, "vs", &vs));
+    let out = output::<Vec4>(&device);
+    let bindings = four_bindings(&half, &us, &vs, &out);
+    let samplers = [GpuSamplerBinding::new(&linear)];
+    let batch = device
+        .prepare_batch(&[
+            BufferDispatch::new(&filt::lin_four::DESCRIPTOR, 64, &bindings)
+                .with_samplers(&samplers),
+        ])
+        .expect("a prepared linear launch over a 16-bit texture");
+    for frame in 0..2 {
+        let mut encoder = device
+            .wgpu_device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let job = device.encode_prepared(&mut encoder, &batch).unwrap();
+        let index = device.wgpu_queue().submit([encoder.finish()]);
+        job.submitted(&index).wait().unwrap();
+        let read = device.read_typed_buffer(&out).unwrap();
+        assert_four_linear(&format!("prepared, frame {frame}"), &read);
+    }
+}
+
+/// A linear 16-bit sample through `encode_dispatch_indirect` (T5a), on a device without the feature.
+#[test]
+fn an_indirect_launch_filters_a_sixteen_bit_texture_linearly() {
+    let handle = device_handle();
+    let device: &HeadlessDevice = &handle;
+    assert!(!device.float32_filterable());
+    let half = texture::<Rgba16Float>(device, W, H, &fours(W, H));
+    let linear = sampler(device, linear_options());
+    let (us, vs) = coordinates();
+    let (us, vs) = (input(device, "us", &us), input(device, "vs", &vs));
+    let out = output::<Vec4>(device);
+    let args = GpuVec::from_slice_with_use_on(&handle, &[1u32, 1, 1], RenderUse::INDIRECT).unwrap();
+    let bindings = four_bindings(&half, &us, &vs, &out);
+    let samplers = [GpuSamplerBinding::new(&linear)];
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let job = device
+        .encode_dispatch_indirect(
+            &mut encoder,
+            &BufferDispatch::new(&filt::lin_four::DESCRIPTOR, 1, &bindings)
+                .with_samplers(&samplers),
+            args.as_buffer(),
+            0,
+        )
+        .expect("an indirect linear launch over a 16-bit texture");
+    let index = device.wgpu_queue().submit([encoder.finish()]);
+    job.submitted(&index).wait().unwrap();
+    let read = device.read_typed_buffer(&out).unwrap();
+    assert_four_linear("indirect", &read);
+}
+
+/// A launch of nearest samplers keeps the device's own layout, so it neither builds the variant nor, after
+/// `precompile`, builds anything; `precompile` of a kernel with a sampler builds the variant on a device without the
+/// feature, and the first linear launch over a 16-bit texture then creates nothing.
+#[test]
+fn precompile_builds_the_variant_and_a_nearest_launch_builds_none() {
+    // A nearest-only launch over 16-bit textures: one compile, no variant.
+    let device = plain();
+    let half = texture::<Rgba16Float>(&device, W, H, &fours(W, H));
+    let nearest = sampler(&device, nearest_options());
+    run_four(&device, &half, &nearest).unwrap();
+    run_four(&device, &half, &nearest).unwrap();
+    assert_eq!(
+        cache(&device),
+        (1, 1, 1),
+        "a nearest launch builds no variant"
+    );
+
+    // `precompile`: the base and the variant are both built (two misses, one entry), a repeat is hits only.
+    let device = plain();
+    let half = texture::<Rgba16Float>(&device, W, H, &fours(W, H));
+    let linear = sampler(&device, linear_options());
+    let nearest = sampler(&device, nearest_options());
+    device
+        .precompile(&[&filt::lin_four::DESCRIPTOR])
+        .expect("precompile of a kernel with a sampler");
+    assert_eq!(cache(&device), (1, 2, 0), "base and variant are built");
+    run_four(&device, &half, &linear).unwrap();
+    run_four(&device, &half, &nearest).unwrap();
+    assert_eq!(
+        cache(&device),
+        (1, 2, 2),
+        "the launches after precompile are hits and build nothing"
+    );
+    device.precompile(&[&filt::lin_four::DESCRIPTOR]).unwrap();
+    assert_eq!(cache(&device), (1, 2, 3), "a repeat is a hit");
 }

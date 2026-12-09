@@ -380,10 +380,12 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   `Rg16Float`, `Rgba16Float`) is linearly filterable on every device: on a device without the feature a launch takes the
   layout variant by its bound formats (m15.texfilter). When every sampled float texture it binds is of a 16-bit format
   the kernel runs a second, filterable layout variant (every sampled float entry filterable, every sampler filtering),
-  built on first need and cached. If the launch binds any 32-bit float texture, it keeps the device's own variant, and
+  built on first need (a launch whose samplers are all nearest keeps the first layout) or by `precompile`, and cached.
+  If the launch binds any 32-bit float texture, it keeps the device's own variant, and
   a linear sampler (or a linear mip filter) in it is `Error::TextureFilter` whichever parameter the sampler is used
-  with, because a layout per parameter would be a variant per combination. `capture` still judges a linear sampler by
-  the device's own variant (open). Binding one texture to two parameters of a call is
+  with, because a layout per parameter would be a variant per combination. `capture` judges a call the same way
+  (`check_sampled_call`); `encode_dispatch_indirect` takes the variant as a launch does.
+  Binding one texture to two parameters of a call is
   refused before anything runs (`cpu::Error::Aliased` on the twin, `Error::AliasedBinding` on the GPU). What the GPU
   does where the specification leaves it open is the ledger rows KM-12 (a texel address outside the texture), KM-13
   (the weights of a linear read) and KM-14 (a nearest read next to a texel edge). `examples/texture-threshold` and the
@@ -397,8 +399,9 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   (`Error::AliasedBinding` on the GPU, `cpu::Error::Aliased` on the twin), two levels or two layers of one texture are
   not aliases. A whole chain or array is not a resource: bound, written or read whole it is `Error::TextureSubresource`
   on the GPU (the twin's set is simply not a resource, and its out-of-range accessors return `None`). The twin holds at
-  most 256 layers (a GPU device may hold more; D39). A linear mip filter in `SamplerOptions` binds only on a device with
-  `float32-filterable`, and no kernel reads it (a raw pass of the caller's may); the twin ignores it. The `f16` store
+  most 256 layers (a GPU device may hold more; D39). A linear mip filter in `SamplerOptions` binds on a device with
+  `float32-filterable` and, like a linear filter, over 16-bit float textures on any device (never in a launch that binds
+  a 32-bit float texture without it), and no kernel reads it (a raw pass of the caller's may); the twin ignores it. The `f16` store
   of an `Rgba16Float` level is rounded to nearest even on the twin; on the RTX 5090 the GPU's store matched round
   toward zero on every measured channel (64 of 64, 16 of 16 and 4 of 4 on levels 1 to 3, where nearest even matched 28,
   10 and 4; `crates/gust-wgpu/tests/texture_sub.rs`) and is a D39 limitation, never a gate; other adapters are not
@@ -1333,8 +1336,19 @@ numbers of this page are kept, so this section carries the number 5a.
   (`examples/batch-basics/tests/atomic.rs`) runs a histogram over 65535 * 256 + 1000 rows and compares the whole counts
   buffer with the host's, on the Radeon 890M and the RTX 5090. This is a test of that one stage over two adapters, not
   the claim that the pieces see each other's writes: atomics on one cell commute, so the order of the pieces is not
-  needed. A counted stage runs under the indirect launch, which is neither split nor refused for its workgroup count
-  (5a): a counted atomic stage above the limit is not tested.
+  needed. On a device whose real limit is at least 65535, a counted stage runs under the indirect launch, which is
+  neither split nor refused for its workgroup count (5a): a counted atomic stage above the limit is not tested. A
+  counted stage's grid is two-dimensional, x at most 65535 and the rest along y, written by the GPU, so a device whose
+  per-dimension limit is below 65535 takes the bounded launch for every counted stage, so that the indirect grid is
+  never one the device would drop (`m15.cntlimit`). The limit read is the device's own, which `with_limits` may lower
+  (never above the real one), so a lowered device predicts the launch a real device with that limit takes. The bounded
+  launch is cut into pieces like any direct dispatch, or refused as `DeviceLimit` (`split dispatches`) when the pieces
+  are too many. Tested on the RTX 5090 (`crates/gust-wgpu/tests/counted_limit.rs`): 65537 groups (x = 65535, y = 2) with
+  every row against the host reference on both launches, a device lowered to four groups with either launch wanted
+  (bounded, no args buffer), and the refusal for too many pieces. The real-limit rule is also tested on a device whose
+  caller asked for four groups per dimension and GUST adopted: the counted stage takes the bounded launch, gives the
+  host reference, and the stage that needs too many pieces is refused (`split dispatches`); a unit test covers the rule
+  itself.
 - **The old value of `atomic_add` (`m11.fetch`).** `let old = atomic_add(&mut c[i], 1u32);` (also `i32`, and with a
   type annotation) binds the value the cell held before this invocation's add; the call must be the whole initializer
   of the `let`. It lowers to the same Slang call as the statement form, `c[i].add(..)` (Slang's `Atomic<T>.add` returns
@@ -2606,8 +2620,8 @@ captured as a buffer kernel is, and the replay runs the twin's body over the cop
   `StorageTexture2D<R32Uint>` (read-write) and `WriteTexture2D<Rgba32Float>` and `WriteTexture2D<Rgba16Float>`.
 - *Samplers* are recorded as their `SamplerOptions` (`Captured::sampler`) and rebound to a twin sampler of the same
   options. A call the device would refuse is refused by `capture` with the dispatch's error, including a linear sampler
-  on a device without `float32-filterable` (`Error::TextureFilter`; `capture` judges it by the device's own layout
-  variant, so it is refused there even over 16-bit float textures, which a launch binds: open, m15.texfilter).
+  on a device without `float32-filterable` (`Error::TextureFilter`; a call that binds only 16-bit float textures is not refused,
+  as its launch is not, m15.texfilter).
 - *What the replay is.* A `load` is exact. A nearest `sample` is exact away from a texel edge; the twin's linear formula
   lies outside the exact contract (D92), so a replay of a linear `sample` can differ from the GPU's within the error
   domain of section 3.5. The twin checks every texel address: a `load` or `store` out of range panics ("index out of
@@ -2615,8 +2629,9 @@ captured as a buffer kernel is, and the replay runs the twin's body over the cop
   documented limitation). A signaling-NaN `f16` texel becomes quiet in the twin's copy.
 - *Refusals.* A texture without `COPY_SRC` (only an adopted texture can lack it) is `capture::Error::Read` carrying
   `Error::TextureCopyUsage { operation: "capture", missing: "COPY_SRC" }` and a hint, raised before that texture's
-  copy is encoded (a parameter declared before it may already have been copied), never skipped and never replaced by zeros. A texel type that does not match the format of the bound texture
-  is `capture::Error::Twin` carrying `cpu::Error::ElementType`, never a zero texture.
+  copy is encoded (a parameter declared before it may already have been copied), never skipped and never replaced by
+  zeros. A texel type that does not match the format of the bound texture is `capture::Error::Twin` carrying
+  `cpu::Error::ElementType`, never a zero texture.
 - *The bound that tightens.* The generated `capture` of a texture kernel now needs `CaptureTextures` (and
   `CaptureSamplers` when it has a sampler) of the device, where it needed `CaptureDevice` and returned an error before.
   This is the one signature change; a buffer-only kernel keeps the `CaptureDevice` bound and its expansion is unchanged.
@@ -2637,8 +2652,19 @@ stays a debug kernel with the assert's own site only (the clause removes the aut
 user wrote). Such a kernel keeps every limit of a debug kernel listed here (GUST-E0762, export mode GUST-E0763, the
 release-profile and strict-profile refusals); the way out is to remove the assert or log or to build without
 `GUST_DEBUG`. In a closure inside that body it is GUST-E0761 as in a written kernel, and in an expression position
-GUST-E0313. The closure of a `gpu_task!` or a stage of a `gpu_batch!` has no place for one yet (GUST-E0761, with the
-switch on or off). A pixel kernel with an assert is
+GUST-E0313. The closure of a `gpu_task!` and a stage of a `gpu_batch!` are kernel bodies too (m15.dbg1s, provisional,
+D344): an assert or a log there is a statement of the generated kernel, in a free stage, in either closure of a fused
+pair, in a counted stage, in an in-place stage and in the writer of a deferred target, with the verdicts of the
+validator the same with the switch on or off. Every pass that reads a stage body (the captures, the lowering of the
+index forms, the in-place and scatter rules, the fusion scan and the chain rewrite) reads the arguments of the call
+through one helper, so a handle that only an assert names is a capture of the stage (with the switch unset too: the
+stage then binds a buffer its Slang never reads, so its Slang and content key differ from those of the stage without
+the call) and a read of it at another index can stop a fusion, with the switch on or off (the CPU twin runs the call
+either way). A call the helper cannot parse stops with GUST-E0760 or GUST-E0775, never with "no reads". A stage
+with `debug = "off";` and an assert stays a debug kernel with the assert and log sites only. The kernel the sync of a
+deferred target runs is the macro's own and holds no user body. The condition text a fault reports is the lowered form
+of the stage (a pair index `px[(x, y)]` reads as its flat index, a chain read as its local): a known limit of the
+report, as the text is printed from the tokens the kernel was generated from. A pixel kernel with an assert is
 refused by the shape classifier as GUST-E0723 in both builds; the emitter keeps its own refusal (GUST-E0761) as a
 defence, which no source reaches through `#[gpu_module]`. In an instance of a generic kernel (section 19) each of these
 errors names the instance, its generic kernel and its type map. Known limit (m15.dbg1c, D column: none yet, the
@@ -2960,9 +2986,9 @@ the CPU twin" that D238 asks for, in text and JSON as D240 asks. It exists only 
   never leaves a silent gap: `if let`, `while let`, `let` with `else`, a `let` or `for` pattern that is not a name or a
   tuple of names, an assignment to another place than a local, a field of a local or `buffer[index]` (a dereference, a
   destructuring assignment, `a[i].x`), any macro but `gpu_assert!` and `gpu_log!`, a `gpu_log!` with a format that is not
-  a string literal, a statement that is an expression only (a call, a method call; a texture `store` is one, so bind its value to a `let`
-  first to see it, m15.texcap), and the body of a `match` arm that is
-  an expression only (it keeps its value). Nothing inside an expression is walked: a `let` initialiser, a closure, a
+  a string literal, a statement that is an expression only (a call, a method call; a texture `store` is one, so bind
+  its value to a `let` first to see it, m15.texcap), and the body of a `match` arm that is an expression only (it keeps
+  its value). Nothing inside an expression is walked: a `let` initialiser, a closure, a
   helper's or method's body, a `match` or `if` that gives a value. A helper's result shows as the value of the `let` that
   holds it. Each form has a macro test.
 - **No traced copy.** A kernel that a generator writes (`par_for!`, `gpu_task!`, `gpu_batch!`, `#[gpu_fn]`) has its

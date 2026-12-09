@@ -12,6 +12,7 @@ use super::{
 use crate::{
     diagnostics::{self, Code},
     par_for::{RawBinding, StructElement},
+    slang::debug::visit_call_arguments_mut,
 };
 
 /// A stage of a batch lowered to what the kernel sees: its list in kernel terms, and what its captures are.
@@ -605,6 +606,15 @@ impl Lowering {
 }
 
 impl VisitMut for Lowering {
+    /// The arguments of a `gpu_assert!` or a `gpu_log!` mean what they mean anywhere else in the body (m15.dbg1s): a pair
+    /// index is the flat index, an enum load is decoded, `.get()` is the scalar, and the rank of a view is recorded. The
+    /// condition then prints in this lowered form in a report (SEMANTICS 20).
+    fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+        if !visit_call_arguments_mut(self, mac) {
+            syn::visit_mut::visit_macro_mut(self, mac);
+        }
+    }
+
     fn visit_expr_mut(&mut self, expression: &mut syn::Expr) {
         // Only the node that is the place of an assignment is a store; what is inside it is read.
         let store = core::mem::take(&mut self.lvalue);

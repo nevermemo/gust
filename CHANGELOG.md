@@ -12,19 +12,49 @@ breaks existing code bumps the minor version, and the promise is described in th
   filter, over `R16Float`, `Rg16Float` or `Rgba16Float` textures now binds and filters, where it was
   `Error::TextureFilter`. A launch takes its layout variant from the bound formats: when every sampled float texture it
   binds is of a 16-bit format, the kernel runs a second layout variant (every sampled float entry filterable, every
-  sampler filtering), built on the first such launch and cached beside the first (the cache counts it as one miss;
+  sampler filtering), built from the first one's shader module on the first launch that needs it (a launch of nearest samplers keeps the
+  first layout) or by `precompile` for a kernel with a sampler, and cached beside the first (the cache counts it as one miss;
   `PipelineCacheStats::entries` is unchanged). `Error::TextureFilter` stays for a linear sampler in a launch that binds a
   32-bit float texture on such a device, whichever parameter the sampler is used with. No public item changes, and no
-  golden, export or precompiled artifact. Open: the generated host's `new` still takes the caller's
-  `float32_filterable`, and `capture` still judges a linear sampler by the device's own variant. Evidence is on the RTX
+  golden, export or precompiled artifact. The prepared, the indirect (`encode_dispatch_indirect`) and the capture paths take the variant too. Open: the generated
+  host's `new` still takes the caller's `float32_filterable`. Evidence is on the RTX
   5090 (Vulkan) only; the 890M and the browser are owed.
+- Changed (m15.texpaths, M15 item 2 slice T5a, D396; provisional, D344): `HeadlessDevice::encode_dispatch_indirect` takes a kernel
+  with texture and sampler parameters. Before, such a kernel was refused with `Error::UnsupportedParameter`; now it is
+  checked as every other launch is (a texture's format, device, access and use, aliasing by the identity of texture, mip
+  level and array layer, a sampler's device and filter), and the independence rule (`independent_length`, else
+  `Error::IndirectBindingLength`) applies to the buffer bindings only, because a texture has no length. The returned
+  `EncodedJob` holds the pool lease of every pooled texture the dispatch binds, as `encode_batch`'s does, and the
+  samplers of the dispatch reach the bind group. A kernel that was accepted before behaves as before, with one
+  exception: samplers given to a kernel that has no sampler parameter were ignored by the plain form and are now
+  `Error::BindingCount`, as on `encode_batch` and the debug form (a defect fix). The staged graph
+  still refuses a kernel with a texture or sampler parameter. No signature changes. Evidence is on the RTX 5090
+  (Vulkan) only; the 890M is owed (D341). Native only, as the call itself.
+- Added (m15.dbg1s, step 1d of the debugging finish, stage half, D395; provisional, D344; owner D240): a `gpu_assert!` or a
+  `gpu_log!` may stand as a statement in the closure of a `gpu_task!` and in a stage of a `gpu_batch!` (a free stage,
+  either closure of a fused pair, a counted stage, an in-place stage, the writer of a deferred target). A handle or
+  parameter that only the call names is a capture of the stage, and a read there counts for the in-place, scatter and
+  fusion rules like a read in a plain statement. A call that cannot be parsed is `GUST-E0760` or `GUST-E0775`. A
+  closure written inside the body still gets `GUST-E0761` or `GUST-E0776`. With the switch unset the call emits nothing, but a handle, a parameter or a view width that only the call
+  names is still bound by the stage, so its Slang and content key differ from the stage without the call; `debug = "off";` keeps the assert and log sites only. The kernel that syncs a deferred target stays plain and
+  holds no user body. Changed: a `gpu_task!` or `gpu_batch!` stage with an assert or a log is no longer refused as
+  `GUST-E0761` or `GUST-E0776`, so code that expected that error now builds.
+- Fixed (m15.cntlimit, D394): a counted stage on a device whose `max_compute_workgroups_per_dimension` is below 65535 (an
+  adopted device whose caller asked for fewer groups per dimension, or an adapter that grants fewer) now takes the
+  bounded launch. Before, its indirect grid (up to 65535 groups along x, written by the GPU) was dropped by wgpu with no
+  error and every row stayed 0. The bounded launch is checked and cut by the host like any direct dispatch, or refused
+  as `DeviceLimit` when it needs too many pieces. The rule reads the device's own limits, so a device lowered with
+  `with_limits` takes the launch a real device with that limit takes (before, it kept the indirect launch). Tested on
+  the RTX 5090: an adopted device whose caller asked for four groups, a device lowered to four groups, and 65537 groups
+  (y = 2), each against a host reference. `docs/EXECUTION_GRAPH.md` now says, from a measurement on the RTX 5090, what an
+  indirect x above the limit does on a device GUST opened and on an adopted one. No public item changes; the 890M half
+  is owed.
 - Added (m15.texcap, M15 item 2 slice T7, D393; provisional, D344): `capture` of texture and sampler kernels. The generated
   `capture` of a kernel with `Texture2D`, `StorageTexture2D`, `WriteTexture2D` or `Sampler` parameters used to return
   `Error::Unsupported`; it now copies each bound texture whole (the mip level and array layer the call binds) and
-  records each sampler, and
-  `run_element`, `run_until` and `run_all` replay the twin over them. New items in `gust::capture`: the device traits
-  `CaptureTextures` and `CaptureSamplers`, the stored-bytes struct `TextureBytes`, and `Captured::texture::<F>(name)` and
-  `Captured::sampler(name)`; `HeadlessDevice` implements both traits. A sampled texture is held on the twin in the
+  records each sampler, and `run_element`, `run_until` and `run_all` replay the twin over them. New items in
+  `gust::capture`: the device traits `CaptureTextures` and `CaptureSamplers`, the stored-bytes struct `TextureBytes`, and
+  `Captured::texture::<F>(name)` and `Captured::sampler(name)`; `HeadlessDevice` implements both traits. A sampled texture is held on the twin in the
   32-bit format of its texel type (`Rgba32Float` for `Vec4`, so a sampled `Rgba16Float` texture is read as
   `texture::<Rgba32Float>`); a storage or write-only texture is held in its own format and restored before every run.
   A texture without `COPY_SRC` (an adopted one) is `capture::Error::Read` with `Error::TextureCopyUsage { operation:
@@ -34,7 +64,9 @@ breaks existing code bumps the minor version, and the promise is described in th
   `CaptureTextures` (and `CaptureSamplers` with a sampler) of the device, where it needed `CaptureDevice`; a
   buffer-only kernel keeps `CaptureDevice` and its expansion does not change. The doc sentence in the generated
   `capture` changed, so four expansion hashes moved (the `Other` profile of the four twinned kernels). Evidence is on
-  the RTX 5090 (Vulkan) only; the 890M is owed.
+  the RTX 5090 (Vulkan) only; the 890M is owed. Fixed (m15.texcap2, D397): a direct `CaptureTextures::capture_texture` call
+  on a texture with more than one mip level or layer is `Error::TextureSubresource` in every build profile (it was a
+  debug assertion, and a release build copied level 0).
 - The pinned Slang is now 2026.23.1 (D392; `cargo gust slang install` fetches it; run `cargo gust build` again for a committed
   artifact set, whose reflection records and manifest name the compiler). Measured on the committed Slang sources
   (every fixture and golden entry, compiled to WGSL and SPIR-V with the flags of `check-artifacts`): no output byte

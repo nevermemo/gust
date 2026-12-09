@@ -1841,6 +1841,8 @@ pub(crate) struct GpuSuitePin {
 /// Step 1d of m15.dbgfin (slice m15.dbg1d, 2026-12-08): the slice moves no pin. It adds tests to `tests/debug_generated.rs`
 /// (`test = false`, in no plain run), which `DEBUG_GPU_TESTS` names (the `par_for!` half: five with the twin test, 112
 /// names in all).
+/// Step 1d, stage half (slice m15.dbg1s): the slice adds three tests to `tests/debug_generated.rs` (`test = false`, in
+/// no plain run), so `DEBUG_GPU_TESTS` names 115 and the Gpu pins stay as measured at the base.
 ///
 /// Slice m15.texpool (2026-12-08): 843 over 86 becomes 864 over 87 (fix round 1 added two tests to the first count of
 /// 862): the fifteen GPU tests and the one `test result:`
@@ -1877,18 +1879,39 @@ pub(crate) struct GpuSuitePin {
 /// `test = false` and counts in no plain run (`DEBUG_GPU_TESTS` names its eight, 120 names in all). 901 + 21 is 922
 /// over 91, counted; the Gpu suite on the merged tree measured 922 over 91 (the pin matched).
 ///
-/// Slice m15.texfilter (2026-12-09): on top of 922 over 91, the seven GPU tests and the one `test result:` line of the
-/// new `tests/texture_filter.rs` (a plain Gpu-suite file); no unit test or doc test of `gust-compute-wgpu` is added, and
-/// the one changed test of `tests/texture_sub.rs` keeps its count. 922 + 7 is 929 over 92, counted; the Gpu suite on the
-/// RTX 5090 measures it (see the slice's hand-back for the printed pin line). The twin test added to the `gust` crate's
-/// `tests/textures_twin.rs` is not in this suite.
+/// Slice m15.cntlimit (2026-12-09): on the base it was built on, 885 over 89 became 894 over 90 (measured on the RTX
+/// 5090): the eight GPU tests and the one `test result:` line of the new `tests/counted_limit.rs`, and one library unit
+/// test (`batch/counted.rs`, the limit rule). On top of main's 922 over 91 (m15.texcap) that is 931 over 92, counted;
+/// the merge gate's Gpu suite measures it.
+///
+/// Slice m15.texpaths (slice T5a): 901 over 90 becomes 908 over 91, the seven GPU tests and the one `test result:` line of
+/// the new `tests/texture_indirect.rs` (a plain Gpu-suite file; the seventh, the sampler `BindingCount` case, came in
+/// fix round 1); no library unit test or doc test is added, and the indirect part of the one `tests/texture_sub.rs`
+/// test changed without a count change. The Gpu suite on the RTX 5090 is what sets the number (see the slice's
+/// hand-back for the printed pin line). On top of main's 931 over 92 (m15.cntlimit; m15.dbg1s adds no plain test) that
+/// is 938 over 93, counted; the merge gate's Gpu suite measured 938 over 93 (the pin matched).
+///
+/// Slice m15.texcap2 (2026-12-09): one more GPU test in `tests/capture_textures.rs` (a direct `capture_texture` of a
+/// whole chain or array is refused), no new result line; on its base 922 + 1 is 923 over 91, and the Gpu suite on
+/// the RTX 5090 measured 923 over 91 (the pin matched). On top of main's 938 over 93 that is 939 over 93, counted;
+/// the merge gate's Gpu suite measures it.
+///
+/// Slice m15.texfilter (2026-12-09): the seven GPU tests and the one `test result:` line of the new
+/// `tests/texture_filter.rs` (a plain Gpu-suite file), plus, in fix round 1, three more GPU tests in the same file (the
+/// prepared and the indirect launch of a linear 16-bit sample, and the `precompile` and nearest-launch cache test); no
+/// unit test or doc test of `gust-compute-wgpu` is added,
+/// and the one changed test of `tests/texture_sub.rs` keeps its count. The fix round also adds one GPU test to
+/// `tests/capture_textures.rs` (a linear 16-bit sample is captured on a plain device), no new result line. On top of
+/// main's 939 over 93 (m15.texcap2) that is 939 + 7 + 3 + 1 = 950 over 94, counted; the Gpu suite measures it (see the
+/// slice's hand-back for the printed pin line). The twin test added to the `gust` crate's `tests/textures_twin.rs` is
+/// not in this suite.
 ///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 929,
-    result_lines: 92,
+    passed: 950,
+    result_lines: 94,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -2006,11 +2029,21 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// `tests/capture_textures.rs` (see [`GPU_SUITE_PIN`]) take it from 914 over 91 to 935 over 92, counted; the
 /// next `GpuRoute` run checks it.
 ///
-/// Slice m15.texfilter (2026-12-09): the seven tests and the one result line of the new `tests/texture_filter.rs` (see
-/// [`GPU_SUITE_PIN`]) take it from 935 over 92 to 942 over 93, counted; the next `GpuRoute` run checks it.
+/// Slice m15.cntlimit (2026-12-09): the nine tests and the one result line of the slice (see [`GPU_SUITE_PIN`]) take it
+/// from 935 over 92 to 944 over 93, counted; the next `GpuRoute` run checks it.
+///
+/// Slice m15.texpaths (slice T5a): the same seven tests and the one result line of `tests/texture_indirect.rs` (see
+/// [`GPU_SUITE_PIN`]) take it from 944 over 93 to 951 over 94, counted; the next `GpuRoute` run checks it.
+///
+/// Slice m15.texcap2 (2026-12-09): the one added test of the Gpu pin (see [`GPU_SUITE_PIN`]) takes it from 951 over 94 to
+/// 952 over 94, counted; the next `GpuRoute` run checks it.
+///
+/// Slice m15.texfilter (2026-12-09): the ten tests of `tests/texture_filter.rs` (seven, then three in fix round 1), the
+/// one of `tests/capture_textures.rs` and the one result line of the new file (see [`GPU_SUITE_PIN`]) take it from 952
+/// over 94 to 963 over 95, counted; the next `GpuRoute` run checks it.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 942,
-    result_lines: 93,
+    passed: 963,
+    result_lines: 95,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

@@ -1635,8 +1635,9 @@ fn a_chain_is_a_pool_key_of_its_own_and_a_recycled_one_keeps_its_views_and_lease
 
 /// One small kernel through every accepting path with a level (layer 1 of level 1) bound: the typed call,
 /// `dispatch_batch`, `submit_batch_read`, `encode_batch`, `prepare_batch` with `encode_prepared` (twice, the same
-/// views) and `submit_prepared`, and a `PairedBatch` over two chains. Every path gives the host loop's values. The
-/// refusals that a whole texture gets, a staged graph node and an indirect dispatch, are the same for a level.
+/// views) and `submit_prepared`, `encode_dispatch_indirect` (m15.texpaths), and a `PairedBatch` over two chains. Every
+/// path gives the host loop's values. The refusal that a whole texture gets from a staged graph node is the same for a
+/// level.
 #[test]
 fn every_accepting_launch_path_takes_a_level_and_the_refusals_are_those_of_a_whole_texture() {
     let device = device_handle();
@@ -1744,22 +1745,39 @@ fn every_accepting_launch_path_takes_a_level_and_the_refusals_are_those_of_a_who
     };
     assert_eq!(graph_error(&bindings), graph_error(&on_plain));
     assert_eq!(graph_error(&bindings).1, ParameterKind::Texture);
-    let args: GpuBuffer<u32> =
-        device.create_typed_buffer("args", &[1u32, 1, 1], GpuBufferAccess::ReadWrite);
-    let indirect = |bindings: &[BufferBinding<'_>]| {
+    // The indirect dispatch (m15.texpaths, T5a) takes a texture kernel: a level gives what a whole texture gives, and
+    // both equal the host's seed (the output buffer is independent, the texture has no length).
+    device.write_texture(&plain, &seed).unwrap();
+    let args = gust_wgpu::GpuVec::<u32>::from_slice_with_use_on(
+        &device,
+        &[1, 1, 1],
+        gust_wgpu::RenderUse::INDIRECT,
+    )
+    .unwrap();
+    let indirect = |texture: BufferBinding<'_>| {
+        clear();
+        let bindings = [
+            texture,
+            BufferBinding::read_write(&out).independent_length(),
+        ];
         let mut recording = encoder(&device);
-        let result = device.encode_dispatch_indirect(
-            &mut recording,
-            &BufferDispatch::new_extent(&ts::copy_out::DESCRIPTOR, grid, bindings),
-            &args,
-            0,
-        );
-        match result {
-            Err(error) => format!("{error:?}"),
-            Ok(_) => panic!("the indirect dispatch was accepted"),
-        }
+        let job = device
+            .encode_dispatch_indirect(
+                &mut recording,
+                &BufferDispatch::new_extent(&ts::copy_out::DESCRIPTOR, grid, &bindings),
+                args.as_buffer(),
+                0,
+            )
+            .unwrap();
+        submit_and_wait(&device, recording, job);
+        device.read_typed_buffer(&out).unwrap()
     };
-    assert_eq!(indirect(&bindings), indirect(&on_plain));
+    assert_eq!(indirect(read_only(&sub)), seed, "indirect, a level");
+    assert_eq!(
+        indirect(read_only(&plain)),
+        seed,
+        "indirect, a whole texture"
+    );
 }
 
 // ---- L: the sampler's mip filter ----
@@ -1792,12 +1810,12 @@ fn sample_mid(
 
 /// A sampler with a linear mip filter is created on any device and, over a 16-bit float texture, binds on every device
 /// (the launch takes the filterable layout variant, m15.texfilter). Over a 32-bit float texture on a device without
-/// `float32-filterable` it is `Error::TextureFilter` (`texture_filter.rs`). And a raw pass samples a three-level `Rgba16Float` chain (levels hold 1, 5
-/// and 9) trilinearly at level of detail 1.5: between level 1 and level 2, the middle, 7, within the bound of a
-/// hardware filter (8 fractional bits of the range, plus two units in the last place of the largest value).
+/// `float32-filterable` it is `Error::TextureFilter` (`texture_filter.rs`). A kernel's `sample` reads level 0 of the bound
+/// view, so the kernel call proves the binding, not the filtering. And a raw pass samples a three-level `Rgba16Float`
+/// chain (levels hold 1, 5 and 9) trilinearly at level of detail 1.5: between level 1 and level 2, the middle, 7, within
+/// the bound of a hardware filter (8 fractional bits of the range, plus two units in the last place of the largest value).
 #[test]
-fn a_linear_mip_filter_is_refused_on_the_non_filtering_layout_and_a_trilinear_pass_reads_between_levels()
- {
+fn a_linear_mip_filter_binds_over_a_sixteen_bit_chain_and_a_trilinear_pass_reads_between_levels() {
     let device = device_handle();
     let texture = chain::<Rgba16Float>(&device, 8, 8, TextureUse::SAMPLED, 3, 1);
     let subs = levels_of(&texture, 0);

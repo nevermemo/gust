@@ -106,7 +106,7 @@ impl HeadlessDevice {
                 let filterable_layout = self.launch_takes_filterable_layout(
                     dispatch.kernel,
                     dispatch.bindings,
-                    dispatch.samplers.len(),
+                    dispatch.samplers,
                 );
                 let resources = validate_dispatch_extent(
                     self.id,

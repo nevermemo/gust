@@ -209,48 +209,6 @@ impl Parse for Raw {
     }
 }
 
-/// The first `gpu_assert!` or `gpu_log!` anywhere in a syntax tree, if there is one. Since m15.dbg1d a `par_for!` body
-/// holds both, so only the closure of a `gpu_task!` stage still asks (until the stage half of that step lands).
-struct SeekAssert(Option<syn::Macro>);
-
-impl<'ast> syn::visit::Visit<'ast> for SeekAssert {
-    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        if self.0.is_none()
-            && (crate::slang::debug::is_assert(mac) || crate::slang::debug::is_log(mac))
-        {
-            self.0 = Some(mac.clone());
-        }
-    }
-}
-
-/// The first `gpu_assert!` anywhere in the closure body of a `gpu_task!` stage (and so of a `gpu_batch!` stage).
-pub(crate) fn first_gpu_assert_in_closure(body: &syn::Expr) -> Option<syn::Macro> {
-    let mut seek = SeekAssert(None);
-    syn::visit::Visit::visit_expr(&mut seek, body);
-    seek.0
-}
-
-/// GUST-E0761 (or GUST-E0776) for a `gpu_assert!` or `gpu_log!` found in the closure of a `gpu_task!` or a
-/// `gpu_batch!` stage: the same error with the switch on or off (the body of a `par_for!` holds both since m15.dbg1d).
-pub(crate) fn gpu_assert_refused(assertion: syn::Macro) -> syn::Error {
-    if crate::slang::debug::is_log(&assertion) {
-        return diagnostics::error(
-            Code::GpuLogPlace,
-            assertion,
-            "`gpu_log!` stands in the body of a `#[kernel]` function or of a `par_for!`, not yet in the closure of a \
-             `gpu_task!` or a stage of a `gpu_batch!`: write the loop as a `par_for!` or the kernel as a \
-             `#[gpu_module]` function to log in it",
-        );
-    }
-    diagnostics::error(
-        Code::GpuAssertPlace,
-        assertion,
-        "`gpu_assert!` stands in the body of a `#[kernel]` function or of a `par_for!`, not yet in the closure of a \
-         `gpu_task!` or a stage of a `gpu_batch!`: write the loop as a `par_for!` or the kernel as a `#[gpu_module]` \
-         function to assert in it",
-    )
-}
-
 /// The keyword clauses in front of the loop.
 pub(crate) fn parse_options(input: ParseStream) -> syn::Result<Options> {
     {

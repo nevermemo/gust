@@ -2,8 +2,9 @@
 
 `load` and `store` are exact; `sample` is not, and its bound is in SEMANTICS. A linear sample of an `f32` texture needs
 the device feature `float32-filterable`. `DeviceOptions::default()` (and so `default_device()`) requests it on native
-when the adapter has it; `HeadlessDevice::new()` and a browser device do not, and a linear sampler on such a device is
-`Error::TextureFilter` at submit.
+when the adapter has it; `HeadlessDevice::new()` and a browser device do not, and a linear sampler over an `f32` texture
+on such a device is `Error::TextureFilter` at submit. A 16-bit float texture (`R16Float`, `Rg16Float`, `Rgba16Float`)
+filters on every device.
 
 ## `par_for!`
 

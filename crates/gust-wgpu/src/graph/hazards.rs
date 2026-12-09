@@ -94,8 +94,9 @@ impl Touches {
 impl HeadlessDevice {
     /// The checks of an indirect dispatch that follow the arguments buffer's own: every binding of `dispatch` is
     /// independent and non-empty (the host has no element count), none is a read-write binding of `args`, and the
-    /// kernel and binding sizes fit the device. The count itself is never checked (D16). Shared by the staged graph
-    /// and `encode_dispatch_indirect`.
+    /// kernel and binding sizes fit the device. The count itself is never checked (D16). The staged graph's form: a
+    /// texture or sampler parameter is refused. `encode_dispatch_indirect` uses
+    /// [`check_indirect_bindings_textured`](Self::check_indirect_bindings_textured).
     ///
     /// Order: the kernel checks, the texture and sampler refusal and the binding count come first; then a binding
     /// that is not independent is `IndirectBindingLength`, whatever its length, before the binding's kind, layout,
@@ -105,9 +106,31 @@ impl HeadlessDevice {
         dispatch: &BufferDispatch<'_>,
         args: &BufferBinding<'_>,
     ) -> Result<(), Error> {
+        self.check_indirect_bindings_with(dispatch, args, false)
+    }
+
+    /// [`check_indirect_bindings`](Self::check_indirect_bindings) for `encode_dispatch_indirect`, which takes texture
+    /// and sampler parameters (m15.texpaths): a texture has no length, so the independence rule applies to the buffer
+    /// bindings only, and the texture and sampler checks are those of every other launch (`validate_dispatch_extent`).
+    pub(crate) fn check_indirect_bindings_textured(
+        &self,
+        dispatch: &BufferDispatch<'_>,
+        args: &BufferBinding<'_>,
+    ) -> Result<(), Error> {
+        self.check_indirect_bindings_with(dispatch, args, true)
+    }
+
+    fn check_indirect_bindings_with(
+        &self,
+        dispatch: &BufferDispatch<'_>,
+        args: &BufferBinding<'_>,
+        textures: bool,
+    ) -> Result<(), Error> {
         // A binding that is not independent is the mistake whatever its length, so it is refused before the length
-        // check below (which runs against a placeholder count). A kernel with a texture or sampler parameter and a
-        // binding count that does not match the kernel keep their own errors from `validate_persistent_dispatch`.
+        // check below (which runs against a placeholder count). In the refusing form, a kernel with a texture or
+        // sampler parameter and a binding count that does not match keep their own errors from
+        // `validate_persistent_dispatch`; in the textured form the loop below checks the buffer bindings, and the
+        // count errors come from `validate_dispatch_extent`.
         let parameters = crate::validate_kernel(dispatch.kernel)?;
         let buffers_only = parameters.iter().all(|parameter| {
             !matches!(
@@ -126,17 +149,55 @@ impl HeadlessDevice {
                 parameter: parameter.name.to_owned(),
             });
         }
-        let resources = crate::validate_persistent_dispatch(
-            self.id,
-            dispatch.kernel,
-            // Placeholder count: every binding must be independent anyway.
-            1,
-            dispatch.bindings,
-        )?;
+        let resources = if textures {
+            // The resource parameters (everything but samplers) pair with the bindings; a texture has no length.
+            let resource_parameters = parameters
+                .iter()
+                .filter(|parameter| parameter.kind != ParameterKind::Sampler);
+            if !buffers_only
+                && resource_parameters.clone().count() == dispatch.bindings.len()
+                && let Some((parameter, _)) =
+                    resource_parameters
+                        .zip(dispatch.bindings)
+                        .find(|(parameter, binding)| {
+                            parameter.kind != ParameterKind::Texture && !binding.independent_length
+                        })
+            {
+                return Err(Error::IndirectBindingLength {
+                    parameter: parameter.name.to_owned(),
+                });
+            }
+            crate::validate_dispatch_extent(
+                self.id,
+                self.float32_filterable()
+                    || self.launch_takes_filterable_layout(
+                        dispatch.kernel,
+                        dispatch.bindings,
+                        dispatch.samplers(),
+                    ),
+                dispatch.kernel,
+                // Placeholder count: every binding must be independent anyway.
+                gust::Extent::linear(1),
+                dispatch.bindings,
+                dispatch.samplers(),
+            )?
+        } else {
+            crate::validate_persistent_dispatch(
+                self.id,
+                dispatch.kernel,
+                // Placeholder count: every binding must be independent anyway.
+                1,
+                dispatch.bindings,
+            )?
+        };
         // The GPU reads `args` as indirect arguments while the dispatch runs; wgpu rejects a
         // usage scope that also writes it (an uncaptured-error panic, measured in m2.e).
         // Read-only storage use of the same buffer is compatible and stays accepted.
-        for (parameter, binding) in resources.iter().zip(dispatch.bindings) {
+        for (parameter, binding) in resources
+            .iter()
+            .filter(|parameter| parameter.kind != ParameterKind::Sampler)
+            .zip(dispatch.bindings)
+        {
             if binding.access == Access::ReadWrite && binding.raw == args.raw {
                 return Err(Error::AliasedBinding {
                     kernel: dispatch.kernel.qualified_name().to_string(),

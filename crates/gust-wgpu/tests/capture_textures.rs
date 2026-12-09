@@ -32,14 +32,14 @@ mod common;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use common::{device, device_handle};
-use gust::capture::{Error as CaptureError, ReplayError};
+use gust::capture::{CaptureTextures, Error as CaptureError, ReplayError};
 use gust::cpu::texture::linear_error_bound;
 use gust::math::{IVec2, Vec2, Vec4};
 use gust::texture::{
     Address, Filter, R16Float, R16Uint, R32Float, R32Uint, Rg16Float, Rg32Float, Rg32Sint,
     Rgba16Float, Rgba32Float, SamplerOptions, TextureFormat, TextureOptions, TextureUse,
 };
-use gust::{Extent, pod_slice_as_bytes};
+use gust::{Access, Extent, LengthRule, Resource, pod_slice_as_bytes};
 use gust_wgpu::{
     DeviceOptions, Error, FeaturesPolicy, GpuBufferAccess, HeadlessDevice, OwnedTexture2d,
 };
@@ -732,6 +732,8 @@ fn a_linear_sample_replays_within_the_linear_error_bound() {
     assert_eq!(gpu.len(), us.len());
     for (i, x) in columns.iter().enumerate() {
         let (a, b) = (float_at(*x, 1), float_at(*x + 1, 1));
+        // The sample is at `v = 0.5` of a 3-row image, a row centre: the vertical weight is exactly 0, so the four
+        // corners reduce to the two texels of row 1.
         let corners = [a, b, a, b];
         let bound = linear_error_bound(corners);
         let reference = a + (b - a) * 0.25;
@@ -745,6 +747,70 @@ fn a_linear_sample_replays_within_the_linear_error_bound() {
             (gpu[i] - reference).abs() <= bound,
             "column {x}: GPU {} against the host reference {reference} (bound {bound})",
             gpu[i]
+        );
+    }
+}
+
+/// A linear sample of a 16-bit float texture binds on a device without `float32-filterable` (m15.texfilter), so the
+/// capture of the call is allowed, as the dispatch is: the replay is within `linear_error_bound` of the GPU.
+#[test]
+fn a_linear_sample_of_a_sixteen_bit_texture_is_captured_on_a_device_without_filtering() {
+    // A device that copies read-only buffers and does not ask for `float32-filterable` (`FeaturesPolicy::Default`).
+    let device = HeadlessDevice::with_options(
+        DeviceOptions::default()
+            .with_capture(true)
+            .with_features(FeaturesPolicy::Default),
+    )
+    .expect("Vulkan adapter required; this test must not silently skip");
+    assert!(
+        !device.float32_filterable(),
+        "this test needs a device without float32-filterable"
+    );
+    let src = texture::<R16Float>(&device, TextureUse::SAMPLED, &floats());
+    let sampler = device
+        .create_sampler(SamplerOptions::new(Filter::Linear, Address::ClampToEdge))
+        .unwrap();
+    // A quarter of a texel to the right of each texel centre of row 1.
+    let columns: Vec<u32> = (0..W - 1).collect();
+    let us: Vec<f32> = columns
+        .iter()
+        .map(|x| (*x as f32 + 0.75) / W as f32)
+        .collect();
+    let us_buffer = device.create_typed_buffer("us", &us, GpuBufferAccess::ReadOnly);
+    let params = device
+        .create_uniform(
+            "params",
+            &cap::Params {
+                gain: 1.0,
+                pad0: 0.0,
+                pad1: 0.0,
+                pad2: 0.0,
+            },
+        )
+        .unwrap();
+    let n = us.len() as u32;
+    let out = out_buffer::<f32>(&device, n);
+    let call = cap::sample_at::call(n, &params, &us_buffer, &src, &sampler, &out);
+    let captured = cap::sample_at::capture(&device, &call)
+        .expect("a linear sample of a 16-bit texture is captured, as it dispatches");
+    cap::sample_at::dispatch(&device, n, &params, &us_buffer, &src, &sampler, &out).unwrap();
+    let gpu = device.read_typed_buffer::<f32>(&out).unwrap();
+    captured.run_all().unwrap();
+    let twin = captured.buffer::<f32>("out").unwrap().read();
+    for (i, x) in columns.iter().enumerate() {
+        let (a, b) = (float_at(*x, 1), float_at(*x + 1, 1));
+        let bound = linear_error_bound([a, b, a, b]);
+        let reference = a + (b - a) * 0.25;
+        assert!(
+            (gpu[i] - reference).abs() <= bound,
+            "column {x}: GPU {} against the host reference {reference} (bound {bound})",
+            gpu[i]
+        );
+        assert!(
+            (gpu[i] - twin[i]).abs() <= bound,
+            "column {x}: GPU {} against twin {} (bound {bound})",
+            gpu[i],
+            twin[i]
         );
     }
 }
@@ -1260,15 +1326,51 @@ fn a_whole_chain_bound_to_a_kernel_is_refused_by_capture_as_by_a_dispatch() {
     );
 }
 
+/// A direct `capture_texture` call has no call check in front of it. A whole chain or array is refused there too, in
+/// every build profile (a `debug_assert` would copy level 0 in release).
 #[test]
-fn a_missing_use_and_a_missing_copy_src_are_refused_and_copy_nothing() {
+fn a_direct_capture_texture_of_a_whole_chain_or_array_is_refused() {
+    let device = device();
+    let chain = device
+        .create_texture_2d_with::<R32Float>(16, 8, mip_options(2, 1))
+        .unwrap();
+    let array = device
+        .create_texture_2d_with::<R32Float>(8, 4, mip_options(1, 2))
+        .unwrap();
+    let counted = device.gust_submissions();
+    for (name, binding) in [
+        (
+            "two levels",
+            chain.bind(Access::ReadOnly, LengthRule::Independent),
+        ),
+        (
+            "two layers",
+            array.bind(Access::ReadOnly, LengthRule::Independent),
+        ),
+    ] {
+        match device.capture_texture(&binding) {
+            Err(Error::TextureSubresource { operation, reason }) => {
+                assert_eq!(operation, "capture", "{name}");
+                assert!(reason.contains("bind `level(k)`"), "{name}: {reason}");
+            }
+            other => panic!(
+                "{name}: expected TextureSubresource, got {:?}",
+                other.map(|_| ())
+            ),
+        }
+    }
+    assert_eq!(device.gust_submissions(), counted, "nothing was copied");
+}
+
+#[test]
+fn a_wrong_format_a_missing_use_and_a_missing_copy_src_are_refused_and_copy_nothing() {
     let device = device();
     let extent = Extent::new(W, H, 1);
-    let counted = device.gust_submissions();
 
     // A sampled parameter bound to a texture without the `SAMPLED` use.
     let storage_only = texture::<R32Float>(&device, TextureUse::STORAGE, &floats());
     let out = out_buffer::<f32>(&device, W * H);
+    let counted = device.gust_submissions();
     match cap::copy_f::capture(
         &device,
         &cap::copy_f::call_extent(extent, &storage_only, &out),
@@ -1283,6 +1385,31 @@ fn a_missing_use_and_a_missing_copy_src_are_refused_and_copy_nothing() {
         counted,
         "the refusals fall before any copy"
     );
+
+    // A storage parameter bound to a texture of another format with the same texel type: `R16Float` reads as `f32`
+    // like `R32Float`, so the typed call accepts it and the call check refuses it (the format is checked before the use).
+    let half = texture::<R16Float>(&device, TextureUse::SAMPLED, &floats());
+    let counted = device.gust_submissions();
+    let from_capture = match cap::bump_f::capture(&device, &cap::bump_f::call_extent(extent, &half))
+    {
+        Err(CaptureError::Call(error @ Error::TextureFormat { .. })) => {
+            let Error::TextureFormat {
+                parameter, actual, ..
+            } = &error
+            else {
+                unreachable!()
+            };
+            assert_eq!(parameter, "field");
+            assert_eq!(*actual, gust::texture::Format::R16Float);
+            error.to_string()
+        }
+        other => panic!("expected Call(TextureFormat), got {:?}", other.map(|_| ())),
+    };
+    match cap::bump_f::dispatch_extent(&device, extent, &half) {
+        Err(error @ Error::TextureFormat { .. }) => assert_eq!(error.to_string(), from_capture),
+        other => panic!("expected TextureFormat, got {other:?}"),
+    }
+    assert_eq!(device.gust_submissions(), counted, "nothing was copied");
 
     // A write-only parameter bound to an adopted texture with `STORAGE_BINDING` and no `COPY_SRC`: the capture reads
     // every texel, so it refuses it like a sampled one, and nothing is copied.

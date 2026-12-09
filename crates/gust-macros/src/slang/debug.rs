@@ -308,6 +308,106 @@ pub(crate) fn parse_assert(mac: &syn::Macro) -> syn::Result<syn::Expr> {
     })
 }
 
+/// The expressions a `gpu_assert!` or a `gpu_log!` evaluates, parsed by [`parse_assert`] or [`parse_log`]: the one
+/// condition, or the arguments after the format. `None` for any other macro, and for a call that does not parse
+/// (GUST-E0760, GUST-E0775: [`check_calls`] refuses those up front, at every entry of a stage body, so a pass over a
+/// stage body never meets one).
+///
+/// This is the one definition of "what is inside a debug macro" that the passes over a generated stage body share (m15.dbg1s,
+/// ruling Q19): a macro holds tokens, a syntax tree walk does not enter them, so every pass that reads a stage body reaches
+/// the expressions through [`visit_call_arguments`] or [`visit_call_arguments_mut`], and none parses the tokens itself.
+pub(crate) fn call_arguments(mac: &syn::Macro) -> Option<Vec<syn::Expr>> {
+    if is_assert(mac) {
+        parse_assert(mac).ok().map(|condition| vec![condition])
+    } else if is_log(mac) {
+        parse_log(mac).ok().map(|call| call.arguments)
+    } else {
+        None
+    }
+}
+
+/// Runs `visitor` over the expressions of a `gpu_assert!` or a `gpu_log!` ([`call_arguments`]); `true` when `mac` is one
+/// (the visitor then has read everything the call reads), `false` for any other macro or an unparsed call, which the caller
+/// treats as it treated a macro before.
+pub(crate) fn visit_call_arguments<V>(visitor: &mut V, mac: &syn::Macro) -> bool
+where
+    V: for<'ast> Visit<'ast>,
+{
+    let Some(arguments) = call_arguments(mac) else {
+        return false;
+    };
+    for argument in &arguments {
+        Visit::visit_expr(visitor, argument);
+    }
+    true
+}
+
+/// Runs `visitor` over the expressions of a `gpu_assert!` or a `gpu_log!` and writes them back into the call's tokens (the
+/// format of a log is kept as it is); `true` when `mac` is one. The tokens are replaced only when a pass changed them.
+pub(crate) fn visit_call_arguments_mut<V>(visitor: &mut V, mac: &mut syn::Macro) -> bool
+where
+    V: syn::visit_mut::VisitMut,
+{
+    let (mut arguments, format) = if is_assert(mac) {
+        match parse_assert(mac) {
+            Ok(condition) => (vec![condition], None),
+            Err(_) => return false,
+        }
+    } else if is_log(mac) {
+        match parse_log(mac) {
+            Ok(call) => (call.arguments, Some(call.format)),
+            Err(_) => return false,
+        }
+    } else {
+        return false;
+    };
+    for argument in &mut arguments {
+        syn::visit_mut::VisitMut::visit_expr_mut(visitor, argument);
+    }
+    let tokens = match format {
+        Some(format) => quote::quote!(#format #(, #arguments)*),
+        None => quote::quote!(#(#arguments)*),
+    };
+    if tokens.to_string() != mac.tokens.to_string() {
+        mac.tokens = tokens;
+    }
+    true
+}
+
+/// GUST-E0760 or GUST-E0775 for the first `gpu_assert!` or `gpu_log!` of a stage body (at any depth, nested calls and
+/// closures included) that [`parse_assert`] or [`parse_log`] refuses. A stage body is read by many passes (capture inference,
+/// the lowering, the in-place, scatter and atomic rules, the fusion scan, the chain rewrite); none of them has a place to
+/// report a malformed call and none may read it as "no reads", so the stage stops here, first, with the call's own error.
+pub(crate) fn check_calls(body: &syn::Expr) -> syn::Result<()> {
+    struct Check(Option<syn::Error>);
+    impl<'ast> Visit<'ast> for Check {
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            if self.0.is_some() {
+                return;
+            }
+            let parsed = if is_assert(mac) {
+                parse_assert(mac).map(|condition| vec![condition])
+            } else if is_log(mac) {
+                parse_log(mac).map(|call| call.arguments)
+            } else {
+                syn::visit::visit_macro(self, mac);
+                return;
+            };
+            match parsed {
+                Err(error) => self.0 = Some(error),
+                Ok(arguments) => {
+                    for argument in &arguments {
+                        self.visit_expr(argument);
+                    }
+                }
+            }
+        }
+    }
+    let mut check = Check(None);
+    check.visit_expr(body);
+    check.0.map_or(Ok(()), Err)
+}
+
 /// The first `return`, `break` or `continue` of `condition` that leaves it (m14.g3a2): a `return` anywhere, a `break` or
 /// `continue` outside every loop of the condition, or with a label the condition does not declare. A loop or a labelled
 /// block of its own is fine, but the iterable of a `for` and the test of a `while` belong to the code around the loop.

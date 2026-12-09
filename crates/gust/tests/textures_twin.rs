@@ -1034,3 +1034,157 @@ fn a_twin_pixel_kernel_reads_a_level_of_a_chain() {
         .expect("the twin of `pixel_copy` refused the call");
     assert_eq!(out.read(), texels);
 }
+
+// ---- texture kernels through `encode_dispatch_indirect` (slice m15.texpaths, M15 item 2, row T5a) ----
+//
+// The twin of `gust-wgpu`'s `tests/texture_indirect.rs`, at kernel level: the indirect launch is GPU-only, so the twin
+// runs each kernel over the grid the GPU file's workgroup counts make, as an extent of `8 * count` invocations per axis,
+// with the same host loop. Kernel-level twin evidence; never evidence of the indirect launch.
+
+#[gust::gpu_module]
+mod indk {
+    /// `dst(x, y) = y * 1000 + x + 1` for the texels of the launched workgroups.
+    #[kernel(workgroup_size(8, 8, 1))]
+    pub fn fill(id: SV_DispatchThreadID, mut dst: WriteTexture2D<R32Uint>) {
+        if id.x < dst.width() && id.y < dst.height() {
+            dst.store(id.x, id.y, id.y * 1000u32 + id.x + 1u32);
+        }
+    }
+
+    /// A nearest `sample` of every texel centre into a texture of the same size.
+    #[kernel(workgroup_size(8, 8, 1))]
+    pub fn sample_to(
+        id: SV_DispatchThreadID,
+        src: Texture2D<f32>,
+        filter: Sampler,
+        mut dst: WriteTexture2D<R32Float>,
+    ) {
+        let w = src.width();
+        let h = src.height();
+        if id.x < w && id.y < h {
+            dst.store(
+                id.x,
+                id.y,
+                src.sample(
+                    filter,
+                    (id.x as f32 + 0.5f32) / w as f32,
+                    (id.y as f32 + 0.5f32) / h as f32,
+                ),
+            );
+        }
+    }
+}
+
+/// The texels `fill` leaves after `gx` by `gy` workgroups over a `width` by `height` texture.
+fn indirect_filled(width: u32, height: u32, gx: u32, gy: u32, before: &[u32]) -> Vec<u32> {
+    let mut texels = before.to_vec();
+    for y in 0..height.min(gy * 8) {
+        for x in 0..width.min(gx * 8) {
+            texels[(y * width + x) as usize] = y * 1000 + x + 1;
+        }
+    }
+    texels
+}
+
+/// Twin of test A: `fill` over three grids of a 32 by 32 texture, only the launched rectangle changes.
+#[test]
+fn a_twin_fill_over_a_grid_changes_only_the_launched_rectangle() {
+    let device = CpuDevice::new();
+    let sentinel = vec![7777u32; 32 * 32];
+    for (gx, gy) in [(1u32, 1u32), (2, 3), (4, 4)] {
+        let texture = device
+            .texture_2d::<R32Uint>(32, 32, TextureUse::STORAGE)
+            .unwrap();
+        texture.write(&sentinel).unwrap();
+        indk::fill::dispatch_extent(&device, Extent::new(gx * 8, gy * 8, 1), &texture).unwrap();
+        assert_eq!(
+            texture.read(),
+            indirect_filled(32, 32, gx, gy, &sentinel),
+            "grid {gx}x{gy}"
+        );
+    }
+}
+
+/// Twin of test B: a nearest `sample` of a 16 by 16 texture over three grids, into a texture of sentinels.
+#[test]
+fn a_twin_sample_over_a_grid_reads_the_launched_rectangle() {
+    let device = CpuDevice::new();
+    let values: Vec<f32> = (0..16 * 16).map(|i| (i * 3 + 1) as f32).collect();
+    let nearest = device.sampler(SamplerOptions::new(Filter::Nearest, Address::ClampToEdge));
+    for (gx, gy) in [(2u32, 2u32), (1, 2), (2, 1)] {
+        let src = device
+            .texture_2d::<R32Float>(16, 16, TextureUse::SAMPLED)
+            .unwrap();
+        src.write(&values).unwrap();
+        let dst = device
+            .texture_2d::<R32Float>(16, 16, TextureUse::STORAGE)
+            .unwrap();
+        dst.write(&[-1.0f32; 16 * 16]).unwrap();
+        indk::sample_to::dispatch_extent(
+            &device,
+            Extent::new(gx * 8, gy * 8, 1),
+            &src,
+            &nearest,
+            &dst,
+        )
+        .unwrap();
+        let want: Vec<f32> = (0..16u32)
+            .flat_map(|y| {
+                let values = &values;
+                (0..16u32).map(move |x| {
+                    if x < gx * 8 && y < gy * 8 {
+                        values[(y * 16 + x) as usize]
+                    } else {
+                        -1.0
+                    }
+                })
+            })
+            .collect();
+        assert_eq!(dst.read(), want, "grid {gx}x{gy}");
+    }
+}
+
+/// Twin of test C: `fill` on one cell of a 16 by 16 set with three levels and two layers, only that cell changes.
+#[test]
+fn a_twin_fill_over_a_grid_writes_one_cell_of_a_set_and_nothing_else() {
+    let device = CpuDevice::new();
+    let seed = |level: u32, layer: u32, texels: u32| -> Vec<u32> {
+        (0..texels)
+            .map(|i| 50_000 + level * 1000 + layer * 100 + i)
+            .collect()
+    };
+    let size = |level: u32| (16u32 >> level).max(1);
+    for (level, layer, gx, gy) in [(0u32, 1u32, 2u32, 1u32), (1, 1, 1, 1), (2, 0, 1, 1)] {
+        let set = set_of::<R32Uint>(&device, 16, 16, 3, 2);
+        for l in 0..3 {
+            for y in 0..2 {
+                set.sub(l, y)
+                    .unwrap()
+                    .write(&seed(l, y, size(l) * size(l)))
+                    .unwrap();
+            }
+        }
+        indk::fill::dispatch_extent(
+            &device,
+            Extent::new(gx * 8, gy * 8, 1),
+            set.sub(level, layer).unwrap(),
+        )
+        .unwrap();
+        for l in 0..3 {
+            for y in 0..2 {
+                let side = size(l);
+                let before = seed(l, y, side * side);
+                let want = if (l, y) == (level, layer) {
+                    indirect_filled(side, side, gx, gy, &before)
+                } else {
+                    before
+                };
+                assert_eq!(
+                    set.sub(l, y).unwrap().read(),
+                    want,
+                    "bound cell ({level}, {layer}) grid {gx}x{gy}: cell ({l}, {y})"
+                );
+            }
+        }
+    }
+}

@@ -44,7 +44,11 @@ impl HeadlessDevice {
     /// order given, gets the device-level checks of a launch (the workgroup size and the buffer counts against the
     /// limits, the kernel's `requires`, the binding indices, a `pixel` kernel's fragment storage), then its shader
     /// module, bind group layout, pipeline layout and pipeline. A later dispatch of the same descriptor (a batch, a
-    /// staged graph) is a cache hit and creates none of these. Exactly the named descriptors are created: the split
+    /// staged graph) is a cache hit and creates none of these. On a device without `float32-filterable`, a kernel with a
+    /// sampler parameter also gets its second layout variant here (every sampled float entry filterable, every sampler
+    /// filtering: the layout a launch of linear samplers over 16-bit float textures takes), made from the same shader
+    /// module with a bind group layout, a pipeline layout and a pipeline of its own; it is one more cache miss, and a
+    /// launch that takes it creates nothing. Exactly the named descriptors are created: the split
     /// variant (the form a launch past a workgroup limit runs) is a descriptor of its own, `KernelDescriptor::split`,
     /// and is named like any other. In a build without the run-time compiler a split variant without its own artifact
     /// is refused here with `Error::NoArtifact`; name it only when the build embeds its artifact or has
@@ -130,7 +134,13 @@ impl HeadlessDevice {
             kernel,
         )?;
         check_binding_indices(&self.limits, kernel, &resources)?;
-        let (_, outcome) = self.cached_kernel_outcome(kernel, &resources)?;
+        let (base, outcome) = self.cached_kernel_outcome(kernel, &resources)?;
+        // The launch that samples 16-bit float textures linearly takes the second layout variant on a device without
+        // `float32-filterable`; made here, such a launch creates nothing. Which textures a launch binds is not known
+        // here, so every kernel with a sampler parameter gets it.
+        if !self.float32_filterable() && count(ParameterKind::Sampler) > 0 {
+            self.filterable_variant_of(&base, kernel, &resources)?;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let elapsed = Some(started.elapsed());
         #[cfg(target_arch = "wasm32")]

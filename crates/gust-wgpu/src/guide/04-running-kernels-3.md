@@ -46,7 +46,9 @@ A kernel can also be launched with a workgroup count that another kernel wrote, 
 `device.encode_dispatch_indirect(&mut encoder, &dispatch, args.as_buffer(), offset)` records one indirect compute pass and
 returns the same `EncodedJob`. `args` is a `GpuVec<u32>` created with `RenderUse::INDIRECT` (or a buffer from
 `create_indirect_buffer`), `offset` is in bytes, a multiple of 4, with three words inside the buffer; the dispatch's
-element count is ignored and every binding must be `independent_length()`, so the kernel guards its own accesses. GUST does
+element count is ignored and every buffer binding must be `independent_length()`, so the kernel guards its own accesses
+(a texture binding has no length and takes no such rule; a kernel with texture and sampler parameters is accepted, with the
+checks of `encode_batch`). GUST does
 not see or bound the count: the kernel that writes the arguments clamps it. An error leaves the encoder as it was.
 
 ## Prepared batches and a pair of buffers that swap
@@ -108,7 +110,7 @@ reports before they hand back the values; they then wait on the device the task 
 stage says `debug = "off";` in front of its extent to opt out (`gpu_task!(debug = "off"; n, |i| -> T { .. })` inside
 the block), and its reports are read when its frame's submission is waited for (see the frame stages below). Under the
 switch a debug `par_for!`, `gpu_task!`, `gpu_batch!` stage or `#[gpu_fn]` kernel has these loud downsides, each with a
-text that names the way out (or, for a loop with a `gpu_assert!` or `gpu_log!` in its body, removing it, which
+text that names the way out (or, for a loop, a `gpu_task!` closure or a batch stage with a `gpu_assert!` or `gpu_log!` in its body, removing it, which
 `debug = "off";` does not do): a release-profile build fails to compile (it needs debug assertions); a `par_for!`,
 `gpu_task!` or batch stage with eight or more storage buffers is GUST-E0762 (two stages that the grouping would join and
 that need a ninth binding together are simply not joined, and neither are two stages whose debug settings differ); export mode is

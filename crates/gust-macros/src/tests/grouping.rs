@@ -107,6 +107,48 @@ fn two_siblings_over_the_same_inputs_become_one_fused_stage_of_the_hidden_clause
 }
 
 #[test]
+fn a_read_inside_a_gpu_assert_or_a_gpu_log_counts_for_the_fusion_like_a_read_in_a_statement() {
+    // m15.dbg1s (ruling Q19, Q4 item 3): the fusion scan reads the arguments of an assert or a log. An own-index read
+    // there leaves the pair fused; a shifted read of the shared input there stops the fusion with the same reason as a
+    // shifted read in a plain statement, in all three wraps and with the switch on or off.
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        for (form, own, shifted) in [
+            (
+                "a statement",
+                "let _t = src[i];",
+                "let _t = src[(i + 1u32) % 4u32];",
+            ),
+            (
+                "a gpu_assert!",
+                "gpu_assert!(src[i] < 100u32);",
+                "gpu_assert!(src[(i + 1u32) % 4u32] < 100u32);",
+            ),
+            (
+                "a gpu_log!",
+                "gpu_log!(\"{u}\", src[i]);",
+                "gpu_log!(\"{u}\", src[(i + 1u32) % 4u32]);",
+            ),
+        ] {
+            let second = |statement: &str| {
+                format!("let c = gpu_task!(N, |i| -> u32 {{ {statement} src[i] + 1u32 }});")
+            };
+            let fused = read(&format!("{SRC} {} {}", stage("a"), second(own)));
+            assert_eq!(lets(&fused), ["a+c"], "switch {switch}, {form}");
+            assert_eq!(lines(&fused), ["  fused: a+c"], "switch {switch}, {form}");
+            let line = refused(
+                &format!("{SRC} {} {}", stage("a"), second(shifted)),
+                Vec::new(),
+            );
+            assert_eq!(
+                line, "  not fused: a shared input is read at another index (a+c)",
+                "switch {switch}, {form}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_run_is_grouped_left_to_right_in_pairs_that_do_not_overlap() {
     let four = read(&format!(
         "{SRC} {} {} {} {}",

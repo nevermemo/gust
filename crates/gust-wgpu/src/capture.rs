@@ -100,8 +100,8 @@ impl CaptureTextures for HeadlessDevice {
             );
         };
         // Every field is named, so the next field a slice adds stops this from compiling until capture reads it.
-        // `width` and `height` are the bound level's own size; `levels` and `layers` are 1 here, because the call check
-        // refuses a whole chain or array (`Error::TextureSubresource`) before any copy.
+        // `width` and `height` are the bound level's own size. The generated `capture` never gets here with more than
+        // one level or layer (the call check refuses it first); a direct call does, and is refused the same way.
         let TextureBinding {
             view: _,
             format,
@@ -112,11 +112,14 @@ impl CaptureTextures for HeadlessDevice {
             uses,
             lease: _,
         } = texture;
-        debug_assert_eq!(
-            (levels, layers),
-            (1, 1),
-            "check_call refuses a whole chain or array"
-        );
+        if (levels, layers) != (1, 1) {
+            return Err(Error::TextureSubresource {
+                operation: "capture".to_owned(),
+                reason: format!(
+                    "the texture has {levels} mip levels and {layers} layers and binds one at a time: bind `level(k)`, `layer(i)` or `sub(level, layer)`"
+                ),
+            });
+        }
         if !raw.usage().contains(wgpu::TextureUsages::COPY_SRC) {
             return Err(Error::TextureCopyUsage {
                 operation: "capture",
@@ -143,7 +146,9 @@ impl CaptureTextures for HeadlessDevice {
 
 impl CaptureSamplers for HeadlessDevice {
     /// [`check_call`](CaptureDevice::check_call) with the call's samplers: a linear sampler on a device opened without
-    /// `float32-filterable` is [`Error::TextureFilter`], as at a dispatch.
+    /// `float32-filterable` is [`Error::TextureFilter`], as at a dispatch: a linear sampler over 16-bit float textures
+    /// passes on every device (the launch would take the filterable layout variant), one in a call that binds a 32-bit
+    /// float texture does not.
     fn check_sampled_call(
         &self,
         kernel: &KernelDescriptor,
@@ -153,7 +158,8 @@ impl CaptureSamplers for HeadlessDevice {
     ) -> Result<(), Error> {
         crate::validate_capture_extent(
             self.id,
-            self.float32_filterable(),
+            self.float32_filterable()
+                || self.launch_takes_filterable_layout(kernel, bindings, samplers),
             kernel,
             extent,
             bindings,

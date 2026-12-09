@@ -96,6 +96,16 @@ to indirect counts, because wgpu enforces the limits of the device it opened. An
 arguments buffer that the same dispatch also binds read-write is rejected
 (`AliasedBinding`); binding it read-only is accepted.
 
+Measured on an RTX 5090 (Vulkan, real limit 65535, a kernel of one-thread workgroups that marks its own row; test file
+`crates/gust-wgpu/tests/counted_limit.rs`): on a device GUST opened, an indirect x of 65535 runs 65535 threads and an
+x of 65536 runs none, and `execute_graph` returns no error. On a device GUST adopted from an instance with the default flags the
+result is the same, none. On a device GUST adopted from an instance created without
+`InstanceFlags::VALIDATION_INDIRECT_CALL`, an x of 65536 ran all 65536 threads once; wgpu documents a count above the
+limit without that flag as undefined behaviour, so an adopted device's result depends on the instance it came from and
+on the driver, and the test prints that count and does not assert it. Only this one adapter was measured. Counted
+stages of a batch are not exposed to it: they write at most 65535 groups along x, and a device whose limit (as opened,
+as adopted, or lowered with `with_limits`) is lower takes the bounded launch.
+
 Async/await/spawn/join should ultimately mean dependencies and continuations.
 Existing `WgpuJob` is an asynchronous submission handle, not shader async support.
 Waiting must happen at a host boundary or a later dispatch, never as a resident

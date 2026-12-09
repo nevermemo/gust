@@ -192,16 +192,26 @@ impl HeadlessDevice {
     ///
     /// # The dispatch
     ///
-    /// `dispatch.element_count` and the extent are ignored; every binding must be bound with
-    /// [`independent_length`](BufferBinding::independent_length) and be non-empty. A binding without it is
+    /// `dispatch.element_count` and the extent are ignored; every buffer binding must be bound with
+    /// [`independent_length`](BufferBinding::independent_length) and be non-empty. A buffer binding without it is
     /// [`Error::IndirectBindingLength`] whatever its length, as in a staged graph. It is reported after the
-    /// kernel checks, the texture and sampler refusal and the binding count ([`Error::BindingCount`]), and before every other binding check (kind, layout, device, access, aliasing between
+    /// kernel checks and the binding count ([`Error::BindingCount`]), and before every other binding check (kind, layout, device, access, aliasing between
     /// bindings); an empty independent binding is
     /// [`Error::IndependentLengthEmpty`]. A `pixel` kernel has no indirect form, no binding may be a
     /// read-write binding of `args` ([`Error::AliasedBinding`]: wgpu refuses a usage scope that writes the buffer
     /// the GPU reads as arguments; read-only use is fine) and `args` must be this device's
     /// ([`Error::ForeignPersistentBuffer`]). The kernel and binding limits are checked as for a call, except the
-    /// workgroup count. A kernel with a texture or sampler parameter is not supported, as in a staged graph.
+    /// workgroup count.
+    ///
+    /// # Textures and samplers (m15.texpaths, provisional, D344)
+    ///
+    /// A kernel with a texture or sampler parameter is accepted. A texture has no length, so the independence rule above
+    /// is for buffer bindings only, and a texture binding takes the checks of every other launch: its format, device,
+    /// access and use, and aliasing by the identity of (texture, mip level, array layer), so a texture bound twice with
+    /// a write is [`Error::AliasedBinding`] and two levels or layers of one texture are not the same resource. Samplers
+    /// are passed with [`BufferDispatch::with_samplers`] as for [`encode_batch`](Self::encode_batch). The returned
+    /// [`EncodedJob`] holds the pool lease of every pooled texture the dispatch binds, as `encode_batch`'s does. Before
+    /// this slice such a kernel was [`Error::UnsupportedParameter`]; a staged graph still refuses it.
     ///
     /// # Kernels built with `GUST_DEBUG=1`
     ///
@@ -245,14 +255,17 @@ impl HeadlessDevice {
         if dispatch.kernel.debug.is_some() {
             return self.encode_debug_indirect(encoder, dispatch, &args, args_offset);
         }
-        self.check_indirect_bindings(dispatch, &args)?;
+        self.check_indirect_bindings_textured(dispatch, &args)?;
         // The count is irrelevant to the pipeline and the bind group: a nonzero placeholder, as in a staged graph.
-        let placeholder = BufferDispatch::new(dispatch.kernel, 1, dispatch.bindings);
+        let placeholder = BufferDispatch::new(dispatch.kernel, 1, dispatch.bindings)
+            .with_samplers(dispatch.samplers());
         let prepared = self.prepare_indirect(&placeholder, &BindGroupSlot::default())?;
         for one in &prepared {
             encode_indirect_pass(encoder, one, &args, args_offset, INDIRECT_PASS_LABEL, None);
         }
-        Ok(self.encoded_job(!prepared.is_empty()))
+        Ok(self
+            .encoded_job(!prepared.is_empty())
+            .with_textures(texture_leases(std::slice::from_ref(dispatch))))
     }
 
     /// [`encode_dispatch_indirect`](Self::encode_dispatch_indirect) for a kernel built with `GUST_DEBUG=1`: the debug
@@ -274,7 +287,7 @@ impl HeadlessDevice {
             let bindings = extended[0].as_deref().expect("a debug kernel has a lease");
             let full = BufferDispatch::new(dispatch.kernel, 1, bindings)
                 .with_samplers(dispatch.samplers());
-            self.check_indirect_bindings(&full, args)?;
+            self.check_indirect_bindings_textured(&full, args)?;
             self.prepare_indirect(&full, &BindGroupSlot::default())?
         };
         let mut pending = self.debug_frame(Arc::new(set));
@@ -283,7 +296,10 @@ impl HeadlessDevice {
         }
         // The caller submits this encoder (`EncodedJob`), so the copy recorded after the pass runs with it.
         pending.record_copies(encoder);
-        Ok(self.encoded_job(!prepared.is_empty()).with_debug(pending))
+        Ok(self
+            .encoded_job(!prepared.is_empty())
+            .with_debug(pending)
+            .with_textures(texture_leases(std::slice::from_ref(dispatch))))
     }
 
     /// The arguments buffer's own checks of `encode_dispatch_indirect`: this device's, the `INDIRECT` usage and a

@@ -40,8 +40,8 @@ nothing across calls and reorders nothing. The caller's encoder order is the dep
 stage, your render pass using the texture, GUST stage" is recorded into one encoder, with the two GUST stages through
 `encode_batch` (or `encode_prepared`), and submitted once, with no wait. The second stage sees what the pass rendered, and
 the pass sees what the first stage wrote, because wgpu orders the uses of a texture inside one encoder in the order you
-record them. A kernel with a texture parameter is refused by `encode_dispatch_indirect` today
-(`Error::UnsupportedParameter`), so a texture frame uses `encode_batch` or `encode_prepared`. GUST makes no submission of its own in such a frame (`gust_submissions` does not change). There is nothing to
+record them. A kernel with a texture parameter is accepted by `encode_dispatch_indirect` too (a texture has no length, so the
+indirect grid is independent of it; a staged graph still refuses such a kernel). GUST makes no submission of its own in such a frame (`gust_submissions` does not change). There is nothing to
 tell GUST about the pass. Inside one pass a texture can hold one role only (wgpu's usage rule): do not sample the texture
 in the pass that renders into it.
 

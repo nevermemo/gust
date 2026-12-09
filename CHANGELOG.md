@@ -7,6 +7,15 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed (m15.texpaths, M15 item 2 slice T5a; provisional, D344): `HeadlessDevice::encode_dispatch_indirect` takes a kernel
+  with texture and sampler parameters. Before, such a kernel was refused with `Error::UnsupportedParameter`; now it is
+  checked as every other launch is (a texture's format, device, access and use, aliasing by the identity of texture, mip
+  level and array layer, a sampler's device and filter), and the independence rule (`independent_length`, else
+  `Error::IndirectBindingLength`) applies to the buffer bindings only, because a texture has no length. The returned
+  `EncodedJob` holds the pool lease of every pooled texture the dispatch binds, as `encode_batch`'s does, and the
+  samplers of the dispatch reach the bind group. A kernel that was accepted before behaves as before. The staged graph
+  still refuses a kernel with a texture or sampler parameter. No signature changes. Evidence is on the RTX 5090
+  (Vulkan) only; the 890M and the browser are owed.
 - Added (m15.texsub, M15 item 2 slice T4, D391; provisional, D344): mip levels and array layers as bindable sub-resources.
   `GpuSubTexture2d<'a, F>` (a borrowed one-level one-layer view of a texture, a `Resource` of kind texture with the level's own
   size), made by `level(k)`, `layer(i)` and `sub(level, layer)` on `GpuTexture2d` and `OwnedTexture2d`; the texture's

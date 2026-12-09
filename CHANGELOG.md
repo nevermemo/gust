@@ -7,6 +7,14 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.indcheck, M15 item 1, D398; provisional, D344; owner D240): under `GUST_DEBUG=1`, an indirect launch
+  of a kernel with a debug descriptor (`HeadlessDevice::encode_dispatch_indirect`, a staged graph's
+  `run_indirect` and `dispatch_indirect`) checks the three workgroup counts it reads against the device's
+  `max_compute_workgroups_per_dimension` and reports one above it as `GUST-R0006` in the new
+  `DebugReport::launch_faults` (`LaunchFault::IndirectCount`; constants `LAUNCH_FAULT_SITE`,
+  `KIND_INDIRECT_COUNT`). The check is one extra one-thread pass in the same encoder; the launch then runs as in
+  release. A kernel with no debug descriptor is not checked and records nothing new. Evidence is on the RTX 5090
+  (Vulkan) only; the 890M is owed (D341). Native only, as the calls.
 - Changed (m15.texpaths, M15 item 2 slice T5a, D396; provisional, D344): `HeadlessDevice::encode_dispatch_indirect` takes a kernel
   with texture and sampler parameters. Before, such a kernel was refused with `Error::UnsupportedParameter`; now it is
   checked as every other launch is (a texture's format, device, access and use, aliasing by the identity of texture, mip

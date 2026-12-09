@@ -7,7 +7,7 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
-- Fixed (m15.cntlimit): a counted stage on a device whose `max_compute_workgroups_per_dimension` is below 65535 (an
+- Fixed (m15.cntlimit, D394): a counted stage on a device whose `max_compute_workgroups_per_dimension` is below 65535 (an
   adopted device whose caller asked for fewer groups per dimension, or an adapter that grants fewer) now takes the
   bounded launch. Before, its indirect grid (up to 65535 groups along x, written by the GPU) was dropped by wgpu with no
   error and every row stayed 0. The bounded launch is checked and cut by the host like any direct dispatch, or refused

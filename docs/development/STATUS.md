@@ -58,7 +58,7 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   eight storage buffers, so it is a debug kernel through its own body and already hit E0762 on main. Its helper chain
   (`draw2`, `hash`, `mix`) has no divisor. The error shows twice in the lane log because the example instantiates
   `life_program!` twice; main's short-format log folded the two into one.
-- The 890M half of m15.cntlimit (builder-reported GPU runs were on the RTX 5090 only): the eight tests of
+- The 890M half of m15.cntlimit (D394; builder-reported GPU runs were on the RTX 5090 only): the eight tests of
   `crates/gust-wgpu/tests/counted_limit.rs` (a counted stage over 65537 groups on both launches, a device lowered to four
   groups on both launches, the refusal for too many pieces, a counted stage on an adopted device whose caller asked for
   four groups per dimension, and the indirect x above the limit on a device GUST opened and on an adopted one with and

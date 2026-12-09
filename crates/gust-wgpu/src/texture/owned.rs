@@ -241,7 +241,7 @@ impl<F: TextureFormat> OwnedTexture2d<F> {
     /// Copy the texels to the host, row-major. Blocks the calling thread (native only); the errors are those of
     /// [`HeadlessDevice::read_texture`] (a texture with more than one level or layer is `Error::TextureSubresource`:
     /// read it one sub-resource at a time with `read_subtexture`). The read is one submission of GUST's own, like every
-    /// readback.
+    /// readback. For a rectangle of one level or layer, use `sub(..)` with `HeadlessDevice::read_texture_region`.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read(&self) -> Result<Vec<F::Texel>, Error> {
         self.device.read_texture(&self.texture)
@@ -254,7 +254,8 @@ impl<F: TextureFormat> OwnedTexture2d<F> {
 
     /// Replace the whole contents with `texels`, row-major ([`HeadlessDevice::write_texture`]): [`Error::TextureSize`]
     /// unless there are exactly `width * height` of them; a texture with more than one level or layer is
-    /// `Error::TextureSubresource` (use `write_subtexture`). It makes no submission.
+    /// `Error::TextureSubresource` (use `write_subtexture`). It makes no submission.  For a rectangle of one level or
+    /// layer, use `sub(..)` with `HeadlessDevice::write_texture_region`.
     pub fn write(&self, texels: &[F::Texel]) -> Result<(), Error> {
         self.device.write_texture(&self.texture, texels)
     }

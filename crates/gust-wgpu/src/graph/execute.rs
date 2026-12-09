@@ -213,7 +213,12 @@ impl HeadlessDevice {
                         );
                         let placeholder =
                             BufferDispatch::new(dispatch.kernel, 1, dispatch.bindings);
-                        self.prepare_indirect(&placeholder, slot)?
+                        let prepared = self.prepare_indirect(&placeholder, slot)?;
+                        // The check's pipeline is built here too (m15.indcheck), never under the profiler lock.
+                        if dispatch.kernel.debug.is_some() && !prepared.is_empty() {
+                            let _ = self.indirect_check_pipeline();
+                        }
+                        prepared
                     }
                     _ => Vec::new(),
                 };
@@ -303,6 +308,19 @@ impl HeadlessDevice {
                         Some(all) => std::mem::take(&mut all[index]),
                         None => self.prepare_indirect(&placeholder, slot)?,
                     };
+                    // A debug node (its `dispatch` is the extended one, the debug buffer its last binding) gets one check
+                    // of the count before its pass (m15.indcheck); `run_indirect` and `dispatch_indirect` both come here.
+                    // The check takes no timestamp and adds nothing to the report's counts.
+                    let check = (dispatch.kernel.debug.is_some() && !list.is_empty()).then(|| {
+                        let report = dispatch
+                            .bindings
+                            .last()
+                            .expect("the debug buffer is the last binding");
+                        self.prepare_indirect_check(args, 0, report)
+                    });
+                    if let Some(check) = &check {
+                        self.record_indirect_check(&mut encoder, check);
+                    }
                     for prepared in list {
                         encode_indirect_pass(
                             &mut encoder,

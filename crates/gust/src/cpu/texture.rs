@@ -295,6 +295,110 @@ impl<F: TextureFormat> CpuTexture2d<F> {
         Ok(())
     }
 
+    /// Replace the `size.0` by `size.1` (width by height) texels whose top left corner is `origin`, from `texels`
+    /// (row-major over the region: texel `(x, y)` of the region is `texels[y * size.0 + x]`). The twin of
+    /// `HeadlessDevice::write_texture_region` of `gust-compute-wgpu`; the other texels are untouched. A 16-bit float
+    /// format keeps the `f16` rounding of each texel, as [`write`](Self::write) does. Provisional (D344).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::TextureSize`] for a region with a zero side.
+    /// - [`Error::TextureCoordinate`] (naming the region's last texel) when the region is not inside the texture.
+    /// - [`Error::TextureLength`] when `texels` is not exactly `size.0 * size.1` long.
+    /// - [`Error::Borrowed`] (naming `texels`) when the texture is borrowed elsewhere.
+    ///
+    /// Nothing is written on an error.
+    ///
+    /// ```
+    /// use gust::TextureUse;
+    /// use gust::cpu::CpuDevice;
+    /// use gust::texture::R32Float;
+    ///
+    /// let device = CpuDevice::new();
+    /// let texture = device.texture_2d::<R32Float>(4, 3, TextureUse::SAMPLED)?;
+    /// // A 2 by 2 block at (1, 1).
+    /// texture.write_region((1, 1), (2, 2), &[1.0, 2.0, 3.0, 4.0])?;
+    /// assert_eq!(texture.load(2, 1)?, 2.0);
+    /// assert_eq!(texture.read_region((1, 2), (2, 1))?, [3.0, 4.0]);
+    /// assert_eq!(texture.load(0, 0)?, 0.0);
+    /// // A region that leaves the texture is refused.
+    /// assert!(texture.write_region((3, 0), (2, 1), &[0.0, 0.0]).is_err());
+    /// # Ok::<(), gust::cpu::Error>(())
+    /// ```
+    pub fn write_region(
+        &self,
+        origin: (u32, u32),
+        size: (u32, u32),
+        texels: &[F::Texel],
+    ) -> Result<(), Error> {
+        self.check_region(origin, size)?;
+        let expected = size.0 as usize * size.1 as usize;
+        if texels.len() != expected {
+            return Err(Error::TextureLength {
+                expected,
+                actual: texels.len(),
+            });
+        }
+        let mut cells = self
+            .cell
+            .texels
+            .try_borrow_mut()
+            .map_err(|_| Error::Borrowed {
+                parameter: "texels",
+            })?;
+        let width = self.cell.width as usize;
+        for (row, source) in texels.chunks_exact(size.0 as usize).enumerate() {
+            let start = (origin.1 as usize + row) * width + origin.0 as usize;
+            for (cell, &texel) in cells[start..start + source.len()].iter_mut().zip(source) {
+                *cell = F::quantize(texel);
+            }
+        }
+        Ok(())
+    }
+
+    /// A copy of the `size.0` by `size.1` (width by height) texels whose top left corner is `origin`, row-major over
+    /// the region. The twin of `HeadlessDevice::read_texture_region` of `gust-compute-wgpu`. The errors are those of
+    /// [`write_region`](Self::write_region) except the length one. Provisional (D344).
+    pub fn read_region(
+        &self,
+        origin: (u32, u32),
+        size: (u32, u32),
+    ) -> Result<Vec<F::Texel>, Error> {
+        self.check_region(origin, size)?;
+        let cells = self.cell.texels.try_borrow().map_err(|_| Error::Borrowed {
+            parameter: "texels",
+        })?;
+        let width = self.cell.width as usize;
+        let mut out = Vec::with_capacity(size.0 as usize * size.1 as usize);
+        for row in 0..size.1 as usize {
+            let start = (origin.1 as usize + row) * width + origin.0 as usize;
+            out.extend_from_slice(&cells[start..start + size.0 as usize]);
+        }
+        Ok(out)
+    }
+
+    /// [`Error::TextureSize`] for a region with a zero side, [`Error::TextureCoordinate`] (its last texel) when it is
+    /// not inside the texture.
+    fn check_region(&self, origin: (u32, u32), size: (u32, u32)) -> Result<(), Error> {
+        if size.0 == 0 || size.1 == 0 {
+            return Err(Error::TextureSize {
+                width: size.0,
+                height: size.1,
+            });
+        }
+        let end_x = u64::from(origin.0) + u64::from(size.0);
+        let end_y = u64::from(origin.1) + u64::from(size.1);
+        if end_x > u64::from(self.cell.width) || end_y > u64::from(self.cell.height) {
+            return Err(Error::TextureCoordinate {
+                x: u32::try_from(end_x - 1).unwrap_or(u32::MAX),
+                y: u32::try_from(end_y - 1).unwrap_or(u32::MAX),
+                width: self.cell.width,
+                height: self.cell.height,
+            });
+        }
+        Ok(())
+    }
+
     fn index(&self, x: u32, y: u32) -> Result<usize, Error> {
         if x < self.cell.width && y < self.cell.height {
             Ok(y as usize * self.cell.width as usize + x as usize)

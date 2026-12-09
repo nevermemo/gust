@@ -114,3 +114,11 @@ test = false
 name = "debug_capture_textures"
 path = "tests/debug_capture_textures.rs"
 test = false
+
+# The debug check of an indirect workgroup count above the device limit (m15.indcheck, provisional, D344): GUST-R0006 for
+# an encoded, `run_indirect` and `dispatch_indirect` launch of a kernel with a debug descriptor. The same rules, in the
+# same step (`--test debug_indirect`) and the same clippy call.
+[[test]]
+name = "debug_indirect"
+path = "tests/debug_indirect.rs"
+test = false

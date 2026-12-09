@@ -365,7 +365,10 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
   `Texture2D<T>` (sampled), `StorageTexture2D<R32*>`, `WriteTexture2D<F>` and `Sampler` parameters, and the typed
   `dispatch` and `dispatch_extent` take `gust_wgpu::GpuTexture2d<F>` and `GpuSampler` for them. `load` and `store` are
   exact: on all nine 32-bit formats the GPU and the twin agree bit for bit and with an independent host expectation, and
-  `read_texture` returns what `write_texture` stored (`crates/gust-wgpu/tests/textures.rs`). `sample` is outside the
+  `read_texture` returns what `write_texture` stored (`crates/gust-wgpu/tests/textures.rs`); so do the region calls
+  (`write_texture_region`, `read_texture_region`, `encode_read_texture`; provisional, D344): a rectangle of a level is
+  written and read back bit for bit against a host model, the 256-byte padding of a readback row is removed, and the
+  twin's `write_region` and `read_region` are the same host model (`crates/gust-wgpu/tests/texture_io.rs`). `sample` is outside the
   exact contract (D92; section 4 has the formula and the bound): the twin implements the WebGPU formula in `f32`, so a
   `sample` has a twin, and a GPU result is accepted inside the stated bound
   `|gpu - twin| <= 2^-8 * (max - min of the four texels) + 2 * ulp(max |texel|)` for a linear read
@@ -2827,6 +2830,43 @@ the switch unset nothing changes: no Slang, no binding, every golden and record 
 - A kernel with checks is a debug kernel, so every launch path that refuses a debug kernel refuses it
   (`Error::DebugPath` text names the paths and `debug = "off"`), and export mode refuses it (GUST-E0763). A kernel with a
   `gpu_assert!` stays a debug kernel with `debug = "off"`: the option removes only the automatic checks.
+
+**An indirect count above the device limit (m15.indcheck, provisional, D344).** The host never sees the three
+workgroup-count words of an indirect launch, so in a release build nothing checks them. With `GUST_DEBUG=1`, a launch of
+a kernel that has a debug descriptor (`KernelDescriptor::debug`) gets one extra compute pass of one thread, recorded in
+the same encoder directly before the kernel's own pass: it reads the three words the launch will read (the same bytes,
+from the same offset) and, when any is above the device's per-dimension workgroup limit, records one launch fault in the
+kernel's report, `GUST-R0006`. It covers `encode_dispatch_indirect`, a staged graph's `run_indirect` and its
+`dispatch_indirect`; all three go through the one check. The check records and does nothing else: no clamp, no refusal.
+The launch runs as in release, so where wgpu validates indirect calls (`InstanceFlags::VALIDATION_INDIRECT_CALL`, the
+default) it zeroes the dispatch and the report says why, and where it does not the behaviour is wgpu's undefined one
+and the report still shows the fault.
+
+- **The limit** is the device's own `limits().max_compute_workgroups_per_dimension`, as the device reports it. A device
+  lowered with `with_limits` reports against the lowered number (the launch itself is never bound by it), and a device
+  GUST adopted reports against the limits its caller asked for.
+- **The record.** A record of the shared fault buffer (the 16 records and the cursor of word 3 are the kernel's own, so
+  the capacity, the dropped count `GUST-R0005` and the `COUNTER_LIMIT` rule are shared with asserts and automatic checks)
+  with the site word `0xFFFFFFFF` (`gust::debug::LAUNCH_FAULT_SITE`, no site), the three words read in words 1 to 3, the
+  kind 3 (`gust::debug::KIND_INDIRECT_COUNT`) in word 4 and the limit in word 5. The layout `VERSION` stays 1: a kernel
+  never writes kind 3, and a host that does not know it already rejects the record. The WGSL of the check is
+  hand-written (`shapes/indirect_check.wgsl`), made once per device on the first debug indirect launch, and a unit test
+  holds its constants to those of `gust::debug`.
+- **What the host gets.** `DebugReport::launch_faults` (`LaunchFault::IndirectCount { words, limit }`, no site and no
+  element). The fault counts in `attempts`, `is_clean()` is false, the headline says `fault(s)`, and the text has one
+  line before the site faults: `GUST-R0006 indirect workgroup count above the device limit: read (x, y, z), limit L, at
+  the launch`. The CPU twin never has one; a report has a text form only (no JSON form of a `DebugReport` exists).
+- **Which kernels are checked.** A kernel is checked when it has a debug descriptor. Without `GUST_DEBUG=1` none is.
+  Under the switch a kernel has none when it has `debug = "off"` and no `gpu_assert!` or `gpu_log!` of its own, and when
+  the debug build found no check site in it at all (no index into a storage buffer, no division by a value that is not a
+  literal, no assert, no log). A `debug = "off"` kernel that keeps a `gpu_assert!` or a `gpu_log!` has a report buffer
+  and is checked. A kernel with no descriptor records exactly what it recorded before: no pass, no buffer, no pipeline.
+- **The cost and the counts.** One pass, one bind group and a 16-byte uniform per debug indirect launch, on first use one
+  pipeline per device. The pass takes no timestamp of its own and is not part of a graph's `dispatches`,
+  `indirect_dispatches` or `workgroups`; in a timed graph a check that sits between two stamped passes lies inside the
+  span, so the span of a debug graph can include it. `batch_passes_recorded` counts it as one pass. It never submits.
+- **Not covered.** The indirect launch of a counted stage of a `gpu_batch!` (GUST writes and bounds that count itself,
+  m15.cntlimit). Native only, as the three launches are.
 
 **A condition with a side effect.** The condition is meant to be a pure test. If it has an effect (an atomic call), the
 twin runs it always (`assert!` evaluates its condition), the GPU build with the switch off never runs it, and the GPU

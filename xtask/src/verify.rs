@@ -1023,14 +1023,15 @@ pub(crate) const RELEASE_LEDGER_TESTS: [&str; 6] = [
 ];
 
 /// The clippy call for `crates/gust-wgpu/tests/debug_assert.rs`, `debug_log.rs`, `debug_generated.rs`,
-/// `debug_capture.rs`, `debug_graph.rs`, `debug_trace.rs` and `debug_capture_textures.rs` (m15.texcap). Each file is
+/// `debug_capture.rs`, `debug_graph.rs`, `debug_trace.rs`, `debug_capture_textures.rs` (m15.texcap) and
+/// `debug_indirect.rs` (m15.indcheck). Each file is
 /// declared `test = false` in the crate's manifest (so the plain Gpu step never builds it with the switch off, m14.g3a1),
 /// and `--all-targets` selects only targets with `test = true`; this call names them, so the workspace clippy call
 /// before it does not leave them unlinted.
 ///
 /// This call runs with the switch unset, like every clippy call of a gate and of CI: no gate lints the traced copy of
 /// a kernel body (`GUST_DEBUG=1`, m15.t1). Land ran it by hand under the switch over the targets that build.
-pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 21] = [
+pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 23] = [
     "clippy",
     "--locked",
     "-p",
@@ -1049,6 +1050,8 @@ pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 21] = [
     "debug_trace",
     "--test",
     "debug_capture_textures",
+    "--test",
+    "debug_indirect",
     "--",
     "-D",
     "warnings",
@@ -1896,22 +1899,31 @@ pub(crate) struct GpuSuitePin {
 /// the RTX 5090 measured 923 over 91 (the pin matched). On top of main's 938 over 93 that is 939 over 93, counted;
 /// the merge gate's Gpu suite measures it.
 ///
-/// Slice m15.texfilter (2026-12-09): the seven GPU tests and the one `test result:` line of the new
-/// `tests/texture_filter.rs` (a plain Gpu-suite file), plus, in fix round 1, three more GPU tests in the same file (the
-/// prepared and the indirect launch of a linear 16-bit sample, and the `precompile` and nearest-launch cache test); no
-/// unit test or doc test of `gust-compute-wgpu` is added,
-/// and the one changed test of `tests/texture_sub.rs` keeps its count. The fix round also adds one GPU test to
-/// `tests/capture_textures.rs` (a linear 16-bit sample is captured on a plain device), no new result line. On top of
-/// main's 939 over 93 (m15.texcap2) that is 939 + 7 + 3 + 1 = 950 over 94, counted; the Gpu suite measures it (see the
-/// slice's hand-back for the printed pin line). The twin test added to the `gust` crate's `tests/textures_twin.rs` is
-/// not in this suite.
+/// Slice m15.indcheck (2026-12-09): on top of main's 939 over 93 (m15.texcap2) it is 940 over 93, counted: the one library
+/// unit test of `debug.rs` (the check shader holds the layout numbers of the report buffer). On its own base the lane's
+/// Gpu suite measured 939 over 93 (938 plus this test). The twelve GPU tests of the new
+/// `tests/debug_indirect.rs` are in no plain run (`test = false`; `DEBUG_GPU_TESTS` names them, 135 names in all), and
+/// its four unit tests are in `gust`'s own suite, which this pin does not count. The Gpu suite on the RTX 5090 is what
+/// sets the number (see the slice's hand-back for the printed pin line).
+/// Slice m15.texio (slice T3, 2026-12-09; fix round 1): the thirteen GPU tests and the one `test result:` line of
+/// the new `tests/texture_io.rs`, and one doc test (the guide's region and in-frame read example). On its own base
+/// the lane's Gpu suite measured 953 over 94 (939 over 93 plus these); on top of main's 940 over 93 (m15.indcheck) it
+/// is 954 over 94, counted; the merge gate's Gpu suite measures it.
+/// Slice m15.texfilter (slice S6, 2026-12-09; fix round 1): the ten GPU tests and the one `test result:` line of
+/// the new `tests/texture_filter.rs` (seven, then three in fix round 1: the prepared and the indirect launch of a
+/// linear 16-bit sample, and the `precompile` and nearest-launch cache test), and one GPU test added to
+/// `tests/capture_textures.rs` (a linear 16-bit sample is captured on a plain device), no new result line there; the
+/// one changed test of `tests/texture_sub.rs` keeps its count. On its own base the lane's Gpu suite measured 949 over
+/// 94 before the indirect test went back in (939 over 93 plus ten); on top of main's 954 over 94 (m15.texio) it is
+/// 965 over 95, counted; the merge gate's Gpu suite measures it. The twin test added to the `gust` crate's
+/// `tests/textures_twin.rs` is not in this suite.
 ///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 950,
-    result_lines: 94,
+    passed: 965,
+    result_lines: 95,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -2038,12 +2050,17 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// Slice m15.texcap2 (2026-12-09): the one added test of the Gpu pin (see [`GPU_SUITE_PIN`]) takes it from 951 over 94 to
 /// 952 over 94, counted; the next `GpuRoute` run checks it.
 ///
-/// Slice m15.texfilter (2026-12-09): the ten tests of `tests/texture_filter.rs` (seven, then three in fix round 1), the
-/// one of `tests/capture_textures.rs` and the one result line of the new file (see [`GPU_SUITE_PIN`]) take it from 952
-/// over 94 to 963 over 95, counted; the next `GpuRoute` run checks it.
+/// Slice m15.indcheck (2026-12-09): the one library unit test of `debug.rs` (see [`GPU_SUITE_PIN`]) takes it, on top of
+/// main's 952 over 94 (m15.texcap2), to 953 over 94, counted; the next `GpuRoute` run checks it.
+/// Slice m15.texio (slice T3, 2026-12-09; fix round 1): the same thirteen tests, one doc test and one result line
+/// of the Gpu pin (see [`GPU_SUITE_PIN`]) take it, on top of main's 953 over 94 (m15.indcheck), to 967 over 95,
+/// counted; the next `GpuRoute` run checks it.
+/// Slice m15.texfilter (slice S6, 2026-12-09; fix round 1): the same eleven tests and one result line of the Gpu
+/// pin (see [`GPU_SUITE_PIN`]) take it, on top of main's 967 over 95 (m15.texio), to 978 over 96, counted; the next
+/// `GpuRoute` run checks it.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 963,
-    result_lines: 95,
+    passed: 978,
+    result_lines: 96,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

@@ -9,8 +9,9 @@ use std::{
 };
 
 use gust::GpuPod;
+use gust::texture::TextureFormat;
 
-use super::Lease;
+use super::{Lease, STAGING_POOL_CEILING_BYTES, TextureLease};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::completion::blocking::block_on_mapping;
 use crate::{
@@ -70,6 +71,26 @@ impl HeadlessDevice {
             bytes,
             marker: PhantomData,
         })
+    }
+
+    /// A pooled staging buffer of at least `bytes` bytes for one texture readback (`COPY_DST | MAP_READ`, the usage
+    /// of a buffer readback's staging buffer, so the two share the pool's free list). A recycled one holds its
+    /// previous contents. The `max_buffer_size` pre-check applies ([`Error::DeviceLimit`]); the lease puts the buffer
+    /// back when it drops, unless it was marked mapped or retired. Above [`STAGING_POOL_CEILING_BYTES`] the buffer is
+    /// a fresh one of `bytes` bytes (rounded up to 4) that the pool never sees, as for a staged graph's staging.
+    pub(crate) fn lease_texture_staging(&self, bytes: u64) -> Result<Lease, Error> {
+        let label = "GUST pooled texture readback";
+        let class = self.pooled_class(label, bytes)?;
+        let usage = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ;
+        if class > STAGING_POOL_CEILING_BYTES {
+            let raw = self.allocate(label, bytes.next_multiple_of(4), usage)?;
+            return Ok(self.pool.unpooled_lease(raw));
+        }
+        let raw = match self.pool.take(usage, class) {
+            Some(raw) => raw,
+            None => self.allocate(label, class, usage)?,
+        };
+        Ok(self.pool.lease(raw, usage, class))
     }
 
     /// Read `buffer` back through a pooled staging buffer, blocking until the copy completes. Native only.
@@ -315,5 +336,283 @@ impl<T> Drop for PooledReadback<T> {
         if let Some((lease, ok)) = leftover {
             lease.recycle(ok);
         }
+    }
+}
+
+/// The rows of a texture region in its staging buffer.
+#[derive(Clone, Copy)]
+pub(crate) struct RowLayout {
+    /// Rows in the region.
+    height: usize,
+    /// The bytes of one row of texels.
+    row_bytes: usize,
+    /// The bytes of one row in the staging buffer: `row_bytes` rounded up to 256 (`COPY_BYTES_PER_ROW_ALIGNMENT`).
+    padded_row: usize,
+}
+
+impl RowLayout {
+    /// The layout of a region `width` by `height` texels of `bytes_per_texel` bytes each.
+    pub(crate) fn new(width: u32, height: u32, bytes_per_texel: u32) -> Self {
+        let row_bytes = u64::from(width) * u64::from(bytes_per_texel);
+        let padded_row = row_bytes.next_multiple_of(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
+        Self {
+            height: height as usize,
+            row_bytes: row_bytes as usize,
+            padded_row: padded_row as usize,
+        }
+    }
+
+    /// The bytes of one padded row, as `copy_texture_to_buffer` takes them. A region of a `u32` width has at most
+    /// `u32::MAX * 16` bytes per row, which the `max_buffer_size` check refuses before this is used.
+    pub(crate) fn padded_row(self) -> u32 {
+        self.padded_row as u32
+    }
+
+    /// The bytes the staging buffer must hold: every row padded.
+    pub(crate) fn staging_bytes(self) -> u64 {
+        self.padded_row as u64 * self.height as u64
+    }
+}
+
+/// A texture copy recorded into an encoder whose staging buffer is not mapped yet: dropping it retires the buffer (a
+/// command nobody accounts for still copies into it) instead of returning it to the pool.
+struct Unsubmitted(Option<Lease>);
+
+impl Drop for Unsubmitted {
+    fn drop(&mut self) {
+        if let Some(lease) = self.0.take() {
+            lease.retire();
+        }
+    }
+}
+
+/// A staging buffer whose mapping was requested: it goes back to the pool when the mapping's callback has fired, as
+/// for a [`PooledReadback`].
+struct MappedStaging {
+    slot: Arc<Mutex<Slot>>,
+    mapped: Option<Completion<Result<(), String>>>,
+}
+
+impl Drop for MappedStaging {
+    fn drop(&mut self) {
+        let leftover = {
+            let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+            if slot.lease.is_none() {
+                return;
+            }
+            if slot.done {
+                let ok = slot.ok;
+                slot.lease.take().map(|lease| (lease, ok))
+            } else {
+                slot.abandoned = true;
+                None
+            }
+        };
+        if let Some((lease, ok)) = leftover {
+            lease.recycle(ok);
+        }
+    }
+}
+
+/// A read of a region of a texture recorded into your own encoder by [`HeadlessDevice::encode_read_texture`], not yet
+/// submitted (provisional, D344). It has one method: after your `queue.submit`, call [`submitted`](Self::submitted) with
+/// its index, which requests the mapping and returns the [`PendingTextureRead`] to await. This is the shape of
+/// [`EncodedRead`](crate::EncodedRead) and [`PendingRead`](crate::PendingRead).
+///
+/// The copy is in your encoder and nothing is mapped. The staging buffer belongs to the device's buffer pool.
+/// Dropping an `EncodedTextureRead` without `submitted` retires the buffer
+/// ([`PoolStats::retired`](crate::PoolStats::retired)) rather than returning it, because your encoder still copies into
+/// it; the commands you submit still run. The read also holds the lease of a pooled texture it reads, so the texture
+/// cannot be handed out again before the read has finished or been dropped, even if you drop the
+/// [`OwnedTexture2d`](crate::OwnedTexture2d).
+///
+/// Call `submitted` after the submission, not before (a buffer with a mapping pending cannot be used by a submission),
+/// and never for an encoder that is not submitted (the read would show stale bytes of an earlier read). Neither is
+/// detected.
+#[must_use = "dropping an `EncodedTextureRead` discards the texels; call `submitted` after your `queue.submit`"]
+pub struct EncodedTextureRead<F: TextureFormat> {
+    staging: Unsubmitted,
+    layout: RowLayout,
+    device_id: u64,
+    texture: Option<Arc<TextureLease>>,
+    format: PhantomData<fn() -> F>,
+}
+
+impl<F: TextureFormat> EncodedTextureRead<F> {
+    /// A read whose copy into `lease` is recorded. `texture` is the lease of the pooled texture it reads, if any.
+    pub(crate) fn recorded(
+        lease: Lease,
+        layout: RowLayout,
+        device_id: u64,
+        texture: Option<Arc<TextureLease>>,
+    ) -> Self {
+        Self {
+            staging: Unsubmitted(Some(lease)),
+            layout,
+            device_id,
+            texture,
+            format: PhantomData,
+        }
+    }
+
+    /// Request the mapping, after `index` of the `queue.submit` that carried the encoder. The index is not checked (see
+    /// the type's documentation for the two mistakes that follow, neither detected); it only steers
+    /// [`PendingTextureRead::wait`].
+    // The slot is shared with the mapping callback; on wasm32 that stays on one thread (wgpu is not `Send` there).
+    #[allow(clippy::arc_with_non_send_sync)]
+    pub fn submitted(mut self, index: &wgpu::SubmissionIndex) -> PendingTextureRead<F> {
+        let mut lease = self
+            .staging
+            .0
+            .take()
+            .expect("an unsubmitted read holds its staging buffer");
+        let bytes = self.layout.staging_bytes();
+        let raw = lease.buffer().clone();
+        lease.mark_mapped();
+        let slot = Arc::new(Mutex::new(Slot {
+            lease: Some(lease),
+            ..Slot::default()
+        }));
+        let completion = Completion::new();
+        let callback_slot = Arc::clone(&slot);
+        let callback_completion = completion.clone();
+        raw.map_async(wgpu::MapMode::Read, 0..bytes, move |result| {
+            let ok = result.is_ok();
+            let leftover = {
+                let mut slot = callback_slot.lock().unwrap_or_else(PoisonError::into_inner);
+                slot.done = true;
+                slot.ok = ok;
+                // Dropped before the mapping finished: nobody reads the buffer, so the callback gives it back.
+                if slot.abandoned {
+                    slot.lease.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(lease) = leftover {
+                lease.recycle(ok);
+            }
+            let _ = callback_completion.complete(result.map_err(|error| error.to_string()));
+        });
+        PendingTextureRead {
+            staging: MappedStaging {
+                slot,
+                mapped: Some(completion),
+            },
+            submission: Some(index.clone()),
+            layout: self.layout,
+            device_id: self.device_id,
+            texture: self.texture.take(),
+            format: PhantomData,
+        }
+    }
+}
+
+impl<F: TextureFormat> std::fmt::Debug for EncodedTextureRead<F> {
+    /// The format and region shape; never the raw wgpu handles.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EncodedTextureRead")
+            .field("format", &F::FORMAT)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A texture read whose copy was submitted and whose mapping was requested (provisional, D344): made by
+/// [`EncodedTextureRead::submitted`] or by the host read calls. Await [`finish`](Self::finish) or, on native, call
+/// [`wait`](Self::wait). The texels come back row-major over the region (the 256-byte padding of the staging rows is
+/// removed), in the format's texel type.
+///
+/// The staging buffer belongs to the device's buffer pool. It goes back to it when the read has finished or when the
+/// read is dropped (the mapping's callback returns it). A pooled texture it reads stays out of the texture pool until
+/// then. `finish` and `wait` take the device that made the read and refuse another
+/// ([`Error::ForeignPersistentBuffer`]).
+#[must_use = "dropping a `PendingTextureRead` discards the texels; call `finish` or `wait`"]
+pub struct PendingTextureRead<F: TextureFormat> {
+    staging: MappedStaging,
+    /// What `wait` waits for; `wait` is native only.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    submission: Option<wgpu::SubmissionIndex>,
+    layout: RowLayout,
+    device_id: u64,
+    /// The lease of the pooled texture the copy reads, until the read finishes or drops.
+    texture: Option<Arc<TextureLease>>,
+    format: PhantomData<fn() -> F>,
+}
+
+impl<F: TextureFormat> PendingTextureRead<F> {
+    fn check_device(&self, device: &HeadlessDevice) -> Result<(), Error> {
+        if self.device_id == device.id {
+            Ok(())
+        } else {
+            Err(Error::ForeignPersistentBuffer)
+        }
+    }
+
+    /// Await the texels: each poll of the future polls the device once, so a caller that cannot block drives it from
+    /// its own loop, and on `wasm32` the browser's event loop drives it.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::ForeignPersistentBuffer`] when `device` is not the device that made this read.
+    /// - [`Error::Map`] when the mapping failed.
+    pub async fn finish(self, device: &HeadlessDevice) -> Result<Vec<F::Texel>, Error> {
+        self.check_device(device)?;
+        let Self {
+            mut staging,
+            layout,
+            texture: _texture,
+            ..
+        } = self;
+        let mapped = staging
+            .mapped
+            .take()
+            .expect("a pending read holds its completion until it is finished");
+        // On an error the buffer stays in the slot and the drop of `staging` recycles it.
+        MappingReady {
+            device: &device.device,
+            mapped,
+        }
+        .await?;
+        let lease = staging
+            .slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .lease
+            .take()
+            .expect("a finished mapping leaves its staging buffer in the slot");
+        let packed = {
+            let view = lease
+                .buffer()
+                .get_mapped_range(0..layout.staging_bytes())
+                .map_err(|error| Error::Map(error.to_string()))?;
+            let mut packed = Vec::with_capacity(layout.row_bytes * layout.height);
+            for row in 0..layout.height {
+                let start = row * layout.padded_row;
+                packed.extend_from_slice(&view[start..start + layout.row_bytes]);
+            }
+            packed
+        };
+        lease.recycle(true);
+        Ok(F::decode(&packed))
+    }
+
+    /// Block until the texels are ready. Native only. It waits for the submission that carries the copy, not for later
+    /// work of yours on the queue, then for the mapping. The errors are those of [`finish`](Self::finish).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn wait(self, device: &HeadlessDevice) -> Result<Vec<F::Texel>, Error> {
+        self.check_device(device)?;
+        if let Some(submission) = self.submission.clone() {
+            device.wait_for_submission(submission)?;
+        }
+        block_on_mapping(self.finish(device))
+    }
+}
+
+impl<F: TextureFormat> std::fmt::Debug for PendingTextureRead<F> {
+    /// The format; never the raw wgpu handles.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingTextureRead")
+            .field("format", &F::FORMAT)
+            .finish_non_exhaustive()
     }
 }

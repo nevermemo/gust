@@ -18,9 +18,12 @@
 //! | after the faults | `L` log records of 8 words: site, x, y, z, four argument words ([`LOG_WORDS`]) |
 //!
 //! The kind is 0 for an assert, 1 for an index out of bounds (arguments: the index and the length) and 2 for a zero
-//! divisor. The semantics are in `docs/SEMANTICS.md`; the report texts are the diagnostics `GUST-R0001`, `GUST-R0002` and
-//! `GUST-R0003`, plus `GUST-R0005` (faults dropped past the fault capacity) and `GUST-R0004` (log lines dropped past
-//! [`LOG_CAPACITY`]).
+//! divisor. A fourth kind, [`KIND_INDIRECT_COUNT`], is written by the host's own check pass, never by a kernel (m15.indcheck,
+//! provisional, D344): its record has the site word [`LAUNCH_FAULT_SITE`] (no site), the three workgroup-count words read
+//! from the indirect arguments buffer in the element words, and the device limit in argument word 5; it is decoded into
+//! [`DebugReport::launch_faults`]. The semantics are in `docs/SEMANTICS.md`; the report texts are the diagnostics
+//! `GUST-R0001`, `GUST-R0002` and `GUST-R0003`, plus `GUST-R0005` (faults dropped past the fault capacity), `GUST-R0004`
+//! (log lines dropped past [`LOG_CAPACITY`]) and `GUST-R0006` (an indirect workgroup count above the device limit).
 //!
 //! A kernel with a `gpu_log!` uses [`header_with_logs`] in place of [`header`], and [`decode_with_logs`], which takes the
 //! kernel's log sites, in place of [`decode`].
@@ -44,6 +47,12 @@ pub const FAULT_CAPACITY: u32 = 16;
 pub const BUFFER_WORDS: usize = HEADER_WORDS + FAULT_CAPACITY as usize * FAULT_WORDS;
 /// The counters stop counting past this value, so a counter never wraps.
 pub const COUNTER_LIMIT: u32 = 1 << 31;
+/// The site word of a launch fault record: the fault belongs to the launch, not to a site of the kernel (m15.indcheck,
+/// provisional, D344). No kernel has a site with this id.
+pub const LAUNCH_FAULT_SITE: u32 = u32::MAX;
+/// The kind word (word 4) of the record the host's indirect check pass writes (m15.indcheck, provisional, D344). A kernel
+/// never writes this kind; [`FaultKind`] does not list it.
+pub const KIND_INDIRECT_COUNT: u32 = 3;
 /// The number of words of one log record: the site, the element (x, y, z) and four argument words (provisional, D344).
 pub const LOG_WORDS: usize = 8;
 /// The log capacity a host writes into word 2 for a kernel with a `gpu_log!`: the first this many lines (by arrival on the
@@ -149,6 +158,35 @@ impl fmt::Display for DebugFault {
     }
 }
 
+/// A fault of the launch itself, not of a site or an element of the kernel (m15.indcheck, provisional, D344). It has no
+/// site and no element, so it is kept apart from [`DebugFault`]: see [`DebugReport::launch_faults`]. Only a device
+/// produces one; the CPU twin's list is always empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LaunchFault {
+    /// An indirect launch whose arguments buffer held a workgroup count above the device's per-dimension limit
+    /// (GUST-R0006). The launch is recorded and run as in release: the check only reports.
+    IndirectCount {
+        /// The three words (x, y, z) read from the arguments buffer when the launch was reached.
+        words: [u32; 3],
+        /// The limit they were checked against: the device's `max_compute_workgroups_per_dimension` as the device
+        /// reports it, so a limit lowered with `with_limits` shows here.
+        limit: u32,
+    },
+}
+
+impl fmt::Display for LaunchFault {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::IndirectCount { words, limit } => write!(
+                out,
+                "GUST-R0006 indirect workgroup count above the device limit: read ({}, {}, {}), limit {limit}, at the launch",
+                words[0], words[1], words[2]
+            ),
+        }
+    }
+}
+
 /// One recorded `gpu_log!` line: its site, the element that logged it and the argument words (provisional, D344).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -231,10 +269,16 @@ impl fmt::Display for DebugLogLine {
 pub struct DebugReport {
     /// The kernel's `module::name`.
     pub kernel: String,
-    /// The number of failed checks (asserts, index and divisor checks), including those past the buffer's capacity.
+    /// The number of failed checks (asserts, index and divisor checks, and launch faults), including those past the
+    /// buffer's capacity.
     pub attempts: u32,
     /// The recorded failures, ordered by site and element (the GPU records them in no fixed order).
     pub faults: Vec<DebugFault>,
+    /// The recorded faults of the launch itself, which have no site and no element (m15.indcheck, provisional, D344):
+    /// an indirect workgroup count above the device limit. Ordered by their words. They count in
+    /// [`attempts`](Self::attempts) and share the fault capacity with [`faults`](Self::faults). The CPU twin never
+    /// has one: this fault exists on a device only.
+    pub launch_faults: Vec<LaunchFault>,
     /// The number of `gpu_log!` lines the kernel tried to record, including those past [`LOG_CAPACITY`]; 0 for a kernel
     /// without a log. The cursor stops counting at [`COUNTER_LIMIT`] (provisional, D344).
     pub log_attempts: u32,
@@ -245,9 +289,10 @@ pub struct DebugReport {
 }
 
 impl DebugReport {
-    /// True when no check failed: no assert, index or divisor. Log lines do not count: see [`has_logs`](Self::has_logs).
+    /// True when no check failed: no assert, index or divisor, and no launch fault
+    /// ([`launch_faults`](Self::launch_faults)). Log lines do not count: see [`has_logs`](Self::has_logs).
     pub fn is_clean(&self) -> bool {
-        self.attempts == 0 && self.faults.is_empty()
+        self.attempts == 0 && self.faults.is_empty() && self.launch_faults.is_empty()
     }
 
     /// True when the dispatch logged at least one line, recorded or dropped (provisional, D344).
@@ -266,6 +311,7 @@ impl fmt::Display for DebugReport {
             // equals the records kept) and every record is an assert. A dropped fault may be an index or divisor fault,
             // and a dropped record's kind is unknown, so a report with drops says "fault(s)" (D365).
             let word = if self.attempts as usize == self.faults.len()
+                && self.launch_faults.is_empty()
                 && self
                     .faults
                     .iter()
@@ -281,10 +327,15 @@ impl fmt::Display for DebugReport {
             } else {
                 write!(out, "{} {word}", self.attempts)?;
             }
+            for fault in &self.launch_faults {
+                write!(out, "\n  {fault}")?;
+            }
             for fault in &self.faults {
                 write!(out, "\n  {fault}")?;
             }
-            if let Some(dropped) = dropped(self.attempts, self.faults.len()) {
+            if let Some(dropped) =
+                dropped(self.attempts, self.faults.len() + self.launch_faults.len())
+            {
                 write!(
                     out,
                     "\n  GUST-R0005 faults dropped: {dropped} (capacity {FAULT_CAPACITY})"
@@ -383,9 +434,24 @@ pub fn decode_with_logs(
     let attempts = words[3];
     let recorded = (attempts as usize).min(capacity);
     let mut faults = Vec::with_capacity(recorded);
+    let mut launch_faults = Vec::new();
     for slot in 0..recorded {
         let at = HEADER_WORDS + slot * FAULT_WORDS;
         let id = words[at];
+        // A record of the launch itself (the host's check pass): the marker site with its own kind, and only that pair.
+        if id == LAUNCH_FAULT_SITE {
+            if words[at + 4] != KIND_INDIRECT_COUNT {
+                return Err(format!(
+                    "the debug buffer of {kernel} has a launch record of kind {}, which this build does not know",
+                    words[at + 4]
+                ));
+            }
+            launch_faults.push(LaunchFault::IndirectCount {
+                words: [words[at + 1], words[at + 2], words[at + 3]],
+                limit: words[at + 5],
+            });
+            continue;
+        }
         let site = info
             .sites
             .iter()
@@ -408,6 +474,9 @@ pub fn decode_with_logs(
         });
     }
     faults.sort_by_key(|fault| (fault.site.id, fault.element));
+    launch_faults.sort_by_key(|fault| match fault {
+        LaunchFault::IndirectCount { words, limit } => (*words, *limit),
+    });
     // The log region follows the fault records; word 2 says how many records it holds (0: none).
     let log_capacity = words[2] as usize;
     let log_attempts = words[4];
@@ -466,6 +535,7 @@ pub fn decode_with_logs(
         kernel: kernel.to_owned(),
         attempts,
         faults,
+        launch_faults,
         log_attempts,
         logs,
     })
@@ -860,6 +930,7 @@ impl Drop for TwinLogScope {
                 kernel: frame.kernel,
                 attempts: 0,
                 faults: Vec::new(),
+                launch_faults: Vec::new(),
                 log_attempts: frame.attempts,
                 logs,
             },
@@ -1083,6 +1154,84 @@ mod tests {
             )),
             "{text}"
         );
+    }
+
+    /// A record the host's check pass writes (m15.indcheck): the marker site, the three words, kind 3 and the limit.
+    fn launch_record(words: &mut [u32], slot: usize, count: [u32; 3], limit: u32) {
+        let at = HEADER_WORDS + slot * FAULT_WORDS;
+        words[at..at + 7].copy_from_slice(&[
+            LAUNCH_FAULT_SITE,
+            count[0],
+            count[1],
+            count[2],
+            KIND_INDIRECT_COUNT,
+            limit,
+            0,
+        ]);
+    }
+
+    #[test]
+    fn a_launch_record_decodes_into_launch_faults_with_its_words_and_limit() {
+        let mut words = initial_words();
+        words[3] = 1;
+        launch_record(&mut words, 0, [65536, 1, 7], 65535);
+        let report = decode("m::k", &INFO, &words).unwrap();
+        assert_eq!(report.attempts, 1);
+        assert!(report.faults.is_empty() && !report.is_clean());
+        assert_eq!(
+            report.launch_faults,
+            [LaunchFault::IndirectCount {
+                words: [65536, 1, 7],
+                limit: 65535
+            }]
+        );
+    }
+
+    #[test]
+    fn a_launch_fault_prints_its_line_and_the_headline_says_faults() {
+        let mut words = initial_words();
+        words[3] = 2;
+        launch_record(&mut words, 0, [9, 2, 3], 4);
+        words[HEADER_WORDS + FAULT_WORDS..HEADER_WORDS + FAULT_WORDS + 4]
+            .copy_from_slice(&[1, 5, 6, 7]);
+        let text = decode("m::k", &INFO, &words).unwrap().to_string();
+        assert_eq!(
+            text,
+            "m::k: 2 fault(s)\n  GUST-R0006 indirect workgroup count above the device limit: read (9, 2, 3), limit 4, at the launch\n  GUST-R0003 assertion failed: `y > 0` at src/k.rs:8:9, element (5, 6, 7)"
+        );
+    }
+
+    #[test]
+    fn launch_faults_share_the_capacity_and_the_dropped_count() {
+        let mut words = initial_words();
+        // Sixteen records kept (one of them a launch fault) and four attempts past the capacity.
+        words[3] = 20;
+        launch_record(&mut words, 0, [70000, 1, 1], 65535);
+        let report = decode("m::k", &INFO, &words).unwrap();
+        assert_eq!(report.faults.len() + report.launch_faults.len(), 16);
+        assert_eq!(report.launch_faults.len(), 1);
+        assert!(
+            report
+                .to_string()
+                .contains("GUST-R0005 faults dropped: 4 (capacity 16)"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn a_launch_record_needs_its_marker_and_its_kind_together() {
+        // Kind 3 at a real site is not a kernel's record: an error, as any kind this build does not know.
+        let mut words = initial_words();
+        words[3] = 1;
+        words[8..13].copy_from_slice(&[1, 5, 6, 7, KIND_INDIRECT_COUNT]);
+        assert!(decode("m::k", &INFO, &words).is_err());
+        // The marker with another kind is an error too.
+        let mut words = initial_words();
+        words[3] = 1;
+        launch_record(&mut words, 0, [1, 1, 1], 1);
+        words[12] = 0;
+        let error = decode("m::k", &INFO, &words).unwrap_err();
+        assert!(error.contains("launch record of kind 0"), "{error}");
     }
 
     #[test]

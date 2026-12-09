@@ -318,6 +318,16 @@ impl<'a> StagedGraph<'a> {
     /// silently zeroes a dispatch that exceeds the device's per-dimension workgroup limit on Vulkan
     /// (wgpu-core also needs `INDIRECT_EXECUTION` and `COMPUTE_SHADERS` downlevel support, which
     /// Vulkan adapters have), and without them the count is unvalidated, so the kernel that writes `args` must clamp.
+    ///
+    /// **The debug check (m15.indcheck, provisional, D344).** A node whose kernel has a debug descriptor
+    /// (`KernelDescriptor::debug`, so only under `GUST_DEBUG=1`) is checked: one extra one-thread compute pass before the
+    /// node's own reads the three count words and reports one `GUST-R0006` in the node's report
+    /// (`DebugReport::launch_faults`) when any is above `limits().max_compute_workgroups_per_dimension` of the device,
+    /// the emulated limit of `with_limits` included. The check only records; the launch runs as in release. A kernel with
+    /// no debug descriptor (every build without `GUST_DEBUG=1`, a `debug = "off"` kernel with no `gpu_assert!` or
+    /// `gpu_log!`, a kernel with no check site) is not checked, and the caller keeps the duty. The check pass takes no
+    /// timestamp of its own and is not counted in the report's `dispatches`, `indirect_dispatches` or `workgroups`; in a
+    /// timed graph the span of the stamped passes can include it where it sits between two of them.
     pub fn dispatch_indirect<T: GpuPod>(
         &mut self,
         dispatch: BufferDispatch<'a>,
@@ -372,6 +382,10 @@ impl<'a> StagedGraph<'a> {
     /// is unvalidated, so the kernel that writes `args` must clamp. wgpu checks the limits of the
     /// real device, so a limit lowered with `HeadlessDevice::with_limits` never applies to indirect
     /// counts; every other limit GUST checks still does.
+    ///
+    /// The debug check of [`dispatch_indirect`](Self::dispatch_indirect) covers this node too (m15.indcheck,
+    /// provisional, D344): a kernel with a debug descriptor reports a count above the device's limit as `GUST-R0006`,
+    /// measured against the emulated limit of `with_limits`; a kernel with none is not checked.
     pub fn run_indirect<'r: 'a, K: GpuKernel, const N: usize, A: GpuPod>(
         &mut self,
         call: &'a Call<'r, HeadlessDevice, K, N>,

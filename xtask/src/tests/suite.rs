@@ -2872,7 +2872,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     assert_eq!(line, ci_call);
     assert_eq!(
         Step::DebugGpu.label(),
-        "GUST_DEBUG=1 cargo test --locked -p gust-compute-wgpu -p gust-algo --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph --test debug_trace --test debug_capture_textures --test debug_frame -- --test-threads=1 --show-output"
+        "GUST_DEBUG=1 cargo test --locked -p gust-compute-wgpu -p gust-algo --test debug_assert --test debug_log --test debug_generated --test debug_capture --test debug_graph --test debug_trace --test debug_capture_textures --test debug_indirect --test debug_frame -- --test-threads=1 --show-output"
     );
     assert!(Suite::Gpu.steps().contains(&Step::DebugGpu));
     assert!(!Suite::Unit.steps().contains(&Step::DebugGpu));
@@ -2884,6 +2884,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     let trace = include_str!("../../../crates/gust-wgpu/tests/debug_trace.rs");
     let capture_textures =
         include_str!("../../../crates/gust-wgpu/tests/debug_capture_textures.rs");
+    let indirect = include_str!("../../../crates/gust-wgpu/tests/debug_indirect.rs");
     // gust-algo's frame test (m15.dbg1c) is the one name of a file outside `gust-compute-wgpu`; the same call builds it.
     let algo = include_str!("../../../crates/gust-algo/tests/debug_frame.rs");
     for name in super::DEBUG_GPU_TESTS {
@@ -2895,6 +2896,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
                 || graph.contains(&needle)
                 || trace.contains(&needle)
                 || capture_textures.contains(&needle)
+                || indirect.contains(&needle)
                 || algo.contains(&needle),
             "{name}"
         );
@@ -2945,9 +2947,21 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
             + graph.matches("#[test]").count()
             + trace.matches("#[test]").count()
             + capture_textures.matches("#[test]").count()
+            + indirect.matches("#[test]").count()
             + algo.matches("#[test]").count(),
         super::DEBUG_GPU_TESTS.len()
     );
+    // The indirect-count check tests (m15.indcheck) are the twelve names before gust-algo's, in a file of their own,
+    // declared `test = false` the same way. The clippy call of `DEBUG_ASSERT_CLIPPY` does not name this file yet: its
+    // line in `.github/workflows/ci.yml` is outside the slice's allowed files (the hand-back says so).
+    assert!(
+        manifest.contains(
+            "[[test]]\nname = \"debug_indirect\"\npath = \"tests/debug_indirect.rs\"\ntest = false\n"
+        ),
+        "crates/gust-wgpu/Cargo.toml must declare debug_indirect with test = false"
+    );
+    assert!(!GPU_SUITE_CALL.contains(&"debug_indirect"));
+    assert!(!ALGO_GPU_CALL.contains(&"debug_indirect"));
     // The texture-capture tests (m15.texcap) are the five names before gust-algo's, in a file of their own, declared
     // `test = false` the same way.
     assert!(

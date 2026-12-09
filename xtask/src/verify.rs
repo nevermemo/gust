@@ -1891,11 +1891,17 @@ pub(crate) struct GpuSuitePin {
 /// hand-back for the printed pin line). On top of main's 931 over 92 (m15.cntlimit; m15.dbg1s adds no plain test) that
 /// is 938 over 93, counted; the merge gate's Gpu suite measures it.
 ///
+/// Slice m15.indcheck (2026-12-09): 938 over 93 becomes 939 over 93, counted: the one library unit test of
+/// `debug.rs` (the check shader holds the layout numbers of the report buffer). The twelve GPU tests of the new
+/// `tests/debug_indirect.rs` are in no plain run (`test = false`; `DEBUG_GPU_TESTS` names them, 135 names in all), and
+/// its four unit tests are in `gust`'s own suite, which this pin does not count. The Gpu suite on the RTX 5090 is what
+/// sets the number (see the slice's hand-back for the printed pin line).
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 938,
+    passed: 939,
     result_lines: 93,
 };
 
@@ -2019,8 +2025,11 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///
 /// Slice m15.texpaths (slice T5a): the same seven tests and the one result line of `tests/texture_indirect.rs` (see
 /// [`GPU_SUITE_PIN`]) take it from 944 over 93 to 951 over 94, counted; the next `GpuRoute` run checks it.
+///
+/// Slice m15.indcheck (2026-12-09): the one library unit test of `debug.rs` (see [`GPU_SUITE_PIN`]) takes it from 951 over
+/// 94 to 952 over 94, counted; the next `GpuRoute` run checks it.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 951,
+    passed: 952,
     result_lines: 94,
 };
 

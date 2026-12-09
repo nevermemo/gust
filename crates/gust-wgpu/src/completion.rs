@@ -111,8 +111,8 @@ pub(crate) mod blocking {
 
     use crate::Error;
 
-    /// How long a blocking readback waits for its callback after the device wait returned. The GPU work is done by
-    /// then, so a callback that does not arrive in this time is lost; the readback fails with `Error::Map`.
+    /// How long a blocking readback waits for its callback after the device wait or the submission wait returned. The
+    /// GPU work is done by then, so a callback that does not arrive in this time is lost; the readback fails with `Error::Map`.
     pub(crate) const MAPPING_WAIT: Duration = Duration::from_secs(30);
 
     /// How long the thread parks before it polls the device again, in case no callback is in flight at all.

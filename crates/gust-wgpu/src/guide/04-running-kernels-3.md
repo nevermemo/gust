@@ -171,9 +171,11 @@ passes, and copies the buffers out after them, one staging buffer and one mappin
 own faults, also when frames are in flight. The reports are read when the frame's submission is waited for
 (`Submitted::wait`, blocking) or completes (`Submitted::finished`, and the `begin` that waits for the oldest frame when
 the batch has `in_flight(n)` frames in flight), by the first waiter; a submission is `Clone`, and a second waiter returns
-after that read ends and gets `Ok` whatever the read gave. Drive a `finished()` future to its end or drop it: while one
-that began the read is held and not polled, a `wait` on the same submission blocks. A frame that nobody waits for loses its reports and prints
-the "dropped unread" line. In a report, `batch` is the frame's own number (one per frame that has a debug stage, taken
+after that read ends and gets `Ok` whatever the read gave. A blocking `wait` waits for its own frame's submission and
+then polls for its own mapping; it does not wait for the frames submitted after it (m15.dbg2bcost, provisional,
+D344). Drive a `finished()` future to its end or drop it: while one that began the read is held and not polled, a
+`wait` on the same submission blocks. A frame that nobody waits for loses its reports and prints the "dropped unread"
+line. In a report, `batch` is the frame's own number (one per frame that has a debug stage, taken
 when it is recorded) and `dispatch` is the index among the dispatches of the stages the frame recorded, in stage order.
 A timed frame reads the same way: its timestamps cover the instrumented passes, and the copies come after the last one.
 A frame recorded into your own encoder (`FrameRun::encode`) and dropped before `Encoded::submitted` retires the stages'

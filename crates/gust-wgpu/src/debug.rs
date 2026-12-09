@@ -538,12 +538,14 @@ impl DetachedDebug {
     }
 
     /// [`collect_blocking`](Self::collect_blocking) for a frame whose copies were recorded with it (m15.dbg2b), with
-    /// the handles of its device instead of a borrow of the device.
+    /// the handles of its device instead of a borrow of the device. Call it after the frame's own submission has
+    /// finished: it then polls for its own mapping only (`block_on_mapping`) and does not wait for the device's other
+    /// work, so a wait on one frame does not also wait for the frames submitted after it (m15.dbg2bcost).
+    /// [`collect_blocking`](Self::collect_blocking), the path of a debug job, keeps its device-wide wait.
     pub(crate) fn collect_recorded_blocking(mut self, handles: &DebugHandles) -> Result<(), Error> {
         let Some(readback) = self.map_recorded(&handles.lost) else {
             return Ok(());
         };
-        readback.wait(&handles.device)?;
         let all_words = block_on_mapping(readback.finish(&handles.device))?;
         self.keep(&handles.state, &all_words)
     }

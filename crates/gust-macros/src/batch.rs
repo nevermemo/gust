@@ -370,6 +370,14 @@ impl<'ast> Visit<'ast> for Used {
         }
         syn::visit::visit_expr_path(self, path);
     }
+
+    /// The arguments of a `gpu_assert!` or a `gpu_log!` name handles and parameters as any expression of the body does
+    /// (m15.dbg1s): a handle named only there is still a capture of the stage.
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if !crate::slang::debug::visit_call_arguments(self, mac) {
+            syn::visit::visit_macro(self, mac);
+        }
+    }
 }
 
 fn names_in(expression: &syn::Expr) -> Vec<syn::Ident> {
@@ -961,6 +969,13 @@ impl Rewriter {
                 return None;
             }
         };
+        // A malformed `gpu_assert!` or `gpu_log!` in the body stops the stage here, with its own error: the passes below
+        // (the captures, the facts of the fusion scan) read the arguments of a well-formed call, and none may read a
+        // malformed one as "no reads" (m15.dbg1s).
+        if let Err(error) = crate::slang::debug::check_calls(&parsed.closure.body) {
+            self.fail(error);
+            return None;
+        }
         let StageInput {
             options,
             krate,

@@ -1839,6 +1839,8 @@ pub(crate) struct GpuSuitePin {
 /// Step 1d of m15.dbgfin (slice m15.dbg1d, 2026-12-08): the slice moves no pin. It adds tests to `tests/debug_generated.rs`
 /// (`test = false`, in no plain run), which `DEBUG_GPU_TESTS` names (the `par_for!` half: five with the twin test, 112
 /// names in all).
+/// Step 1d, stage half (slice m15.dbg1s): the slice adds three tests to `tests/debug_generated.rs` (`test = false`, in
+/// no plain run), so `DEBUG_GPU_TESTS` names 115 and the Gpu pins stay as measured at the base.
 ///
 /// Slice m15.texpool (2026-12-08): 843 over 86 becomes 864 over 87 (fix round 1 added two tests to the first count of
 /// 862): the fifteen GPU tests and the one `test result:`

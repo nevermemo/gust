@@ -509,8 +509,8 @@ codes! {
     /// A `gpu_assert!` that is not one expression: no argument, a message or a format string, or a body that does
     /// not parse as an expression.
     GpuAssertForm = 760 => "GUST-E0760";
-    /// A `gpu_assert!` outside a kernel body: in a helper function, a method or a closure, or in the closure of a
-    /// `gpu_task!` or `gpu_batch!` stage (the body of a `par_for!` is a kernel body, since m15.dbg1d).
+    /// A `gpu_assert!` outside a kernel body: in a helper function, a method or a closure (the body of a `par_for!`, the
+    /// closure of a `gpu_task!` and a stage of a `gpu_batch!` are kernel bodies, since m15.dbg1d and m15.dbg1s).
     GpuAssertPlace = 761 => "GUST-E0761";
     /// A kernel whose storage buffers leave no binding for the hidden debug buffer of `GUST_DEBUG=1`.
     DebugBindingBudget = 762 => "GUST-E0762";
@@ -549,8 +549,8 @@ codes! {
     /// grammar, a different number of arguments than placeholders, more than four argument words, or an argument that
     /// calls a barrier or a subgroup operation or leaves itself with `return`, `break` or `continue`.
     GpuLogForm = 775 => "GUST-E0775";
-    /// A `gpu_log!` outside a kernel body: in a helper function, a method or a closure, or in the closure of a
-    /// `gpu_task!` or `gpu_batch!` stage (the body of a `par_for!` is a kernel body, since m15.dbg1d).
+    /// A `gpu_log!` outside a kernel body: in a helper function, a method or a closure (the body of a `par_for!`, the
+    /// closure of a `gpu_task!` and a stage of a `gpu_batch!` are kernel bodies, since m15.dbg1d and m15.dbg1s).
     GpuLogPlace = 776 => "GUST-E0776";
     // E0777: the reader of helpers of `GUST_DEBUG=1` (m14.helpers1, S2; provisional, D344).
     /// A function the call graph reaches from a kernel that the `GUST_DEBUG` reader of helpers does not: its divisor

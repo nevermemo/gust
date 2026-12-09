@@ -467,6 +467,62 @@ fn the_cpu_twin_of_a_par_for_with_an_assert_panics_and_with_a_log_records_the_li
     assert!(report.logs.iter().all(|entry| entry.site.line == line));
 }
 
+/// The CPU twin of a `gpu_task!` and of a `gpu_batch!` stage with a log (m15.dbg1s): a frame on `CpuDevice` runs the
+/// stage on the calling thread, so its log lines reach `CpuDevice::take_debug_reports` with the switch on, and with the
+/// switch unset the log is silent. The values are what the stage returns either way.
+#[test]
+fn the_cpu_twin_of_a_gpu_task_and_a_batch_stage_with_a_log_records_the_lines() {
+    let cpu = Arc::new(gust::cpu::CpuDevice::new());
+    let _ = cpu.take_debug_reports();
+    let values = PLANTED;
+    let echoed = gust::gpu_task!(on(&*cpu); 5u32, [values: &[u32]], |i| -> u32 {
+        gpu_log!("task {u} at {u}", values[i], i);
+        values[i]
+    })
+    .dispatch()
+    .unwrap();
+    assert_eq!(echoed, PLANTED);
+    let reports = cpu.take_debug_reports();
+    if debug_build() {
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        let texts: Vec<String> = reports[0].logs.iter().map(|line| line.text()).collect();
+        assert_eq!(texts[3], "task 60 at 3", "{texts:?}");
+        assert_eq!(reports[0].log_attempts, 5, "{:?}", reports[0]);
+    } else {
+        assert!(reports.is_empty(), "{reports:?}");
+    }
+    // The stage of a batch frame.
+    let (mut batch, h) = gpu_batch!("twin", on(&cpu); in_flight(1); |b| {
+        let src = b.input::<u32>(5u32);
+        let out = gpu_task!(5u32, |i| -> u32 {
+            gpu_log!("stage {u} at {u}", src[i], i);
+            src[i] + 1u32
+        });
+        (src, out)
+    })
+    .unwrap();
+    let (src, out) = h;
+    let mut run = common::drive(batch.begin()).unwrap();
+    run.write(&src, &PLANTED).unwrap();
+    let ticket = run.ticket(&out).unwrap();
+    run.submit().unwrap().wait().unwrap();
+    assert_eq!(common::drive(ticket).unwrap(), [2, 51, 4, 61, 6]);
+    let reports = cpu.take_debug_reports();
+    if debug_build() {
+        let lines: usize = reports.iter().map(|report| report.logs.len()).sum();
+        assert_eq!(lines, 5, "{reports:?}");
+        let (line, _) = position_of("gpu_log!(\"stage {u} at {u}\", src[i], i);");
+        assert!(
+            reports
+                .iter()
+                .flat_map(|report| report.logs.iter())
+                .all(|entry| entry.site.line == line)
+        );
+    } else {
+        assert!(reports.is_empty(), "{reports:?}");
+    }
+}
+
 // ---- #[gpu_fn] ----
 
 /// A function that divides by an argument that is zero for some elements.
@@ -709,6 +765,76 @@ fn a_gpu_task_with_debug_off_has_no_debug_buffer_and_no_report() {
     let reports = device.take_debug_reports();
     assert_eq!(reports.len(), usize::from(debug_build()), "{reports:?}");
     assert!(reports.iter().all(|report| report.faults.is_empty()));
+}
+
+/// A `gpu_task!` stage with an assert and a log (m15.dbg1s): the closure is the kernel's body, the assert fails at the two
+/// planted elements, and `limit` is read only inside the assert and the log, so it is a capture only because their
+/// arguments are read.
+#[test]
+fn a_gpu_task_assert_and_log_report_at_the_planted_elements_and_an_opted_out_stage_keeps_them() {
+    let device = handle();
+    drain(&device);
+    let values = PLANTED.to_vec();
+    let limit = [10u32; 5];
+    let n = values.len() as u32;
+    let doubled = gust::gpu_task!(on(&*device); n, [values: &[u32], limit: &[u32]], |i| -> u32 {
+        gpu_assert!(values[i] < limit[i]);
+        gpu_log!("closure value {u} at {u}", values[i], i);
+        values[i] * 2u32
+    })
+    .dispatch()
+    .unwrap();
+    // Record, then run unchanged.
+    assert_eq!(doubled, [2, 100, 6, 120, 10]);
+    let reports = device.take_debug_reports();
+    if !debug_build() {
+        assert!(reports.is_empty(), "{reports:?}");
+    } else {
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        let report = &reports[0];
+        let mut rows: Vec<_> = report
+            .faults
+            .iter()
+            .map(|fault| (fault.kind, fault.element, fault.site.line))
+            .collect();
+        rows.sort_by_key(|row| row.1);
+        let kind = gust::debug::FaultKind::Assert;
+        let (assert_line, _) = position_of("gpu_assert!(values[i] < limit[i]);");
+        assert_eq!(
+            rows,
+            vec![
+                (kind, [1, 0, 0], assert_line),
+                (kind, [3, 0, 0], assert_line)
+            ]
+        );
+        assert_eq!(report.log_attempts, 5, "{report:?}");
+        let texts: Vec<String> = report.logs.iter().map(|line| line.text()).collect();
+        assert_eq!(texts[1], "closure value 50 at 1", "{texts:?}");
+        let (log_line, _) = position_of("gpu_log!(\"closure value {u} at {u}\", values[i], i);");
+        assert!(report.logs.iter().all(|entry| entry.site.line == log_line));
+    }
+    // `debug = "off";` removes the automatic checks only: the stage keeps its assert and its log.
+    drain(&device);
+    let again = gust::gpu_task!(on(&*device); debug = "off"; n, [values: &[u32], limit: &[u32]], |i| -> u32 {
+        gpu_assert!(values[i] < limit[i]);
+        values[i] + 1u32
+    })
+    .dispatch()
+    .unwrap();
+    assert_eq!(again, [2, 51, 4, 61, 6]);
+    let reports = device.take_debug_reports();
+    if !debug_build() {
+        assert!(reports.is_empty(), "{reports:?}");
+        return;
+    }
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    let mut elements: Vec<_> = reports[0]
+        .faults
+        .iter()
+        .map(|fault| fault.element)
+        .collect();
+    elements.sort();
+    assert_eq!(elements, vec![[1, 0, 0], [3, 0, 0]]);
 }
 
 // ---- gpu_batch! stages (m15.dbg1c) ----
@@ -1178,4 +1304,66 @@ fn a_set_that_resizes_a_carried_writer_runs_the_spare_sync_and_the_frames_still_
         base,
         "every debug buffer is back in the pool: none was left unread"
     );
+}
+
+struct Asserted {
+    src: Stage<u32, D1>,
+    limit: Stage<u32, D1>,
+    out: Stage<u32, D1>,
+}
+
+/// A stage that asserts and logs (m15.dbg1s): `limit` is read only inside the assert, so the stage captures it only
+/// because the arguments of the assert are read; `out` is a plain second stage.
+fn build_asserted(
+    device: &Arc<HeadlessDevice>,
+) -> Result<(Batch<HeadlessDevice>, Asserted), BatchError> {
+    gpu_batch!("asserted", on(device); in_flight(2); |b| {
+        let src = b.input::<u32>(5u32);
+        let limit = b.input::<u32>(5u32);
+        let checked = gpu_task!(5u32, |i| -> u32 {
+            gpu_assert!(src[i] < limit[i]);
+            gpu_log!("src {u} at {u}", src[i], i);
+            src[i] * 2u32
+        });
+        let out = gpu_task!(5u32, |i| -> u32 { checked[i] + 1u32 });
+        Asserted { src, limit, out }
+    })
+}
+
+#[test]
+fn a_gpu_batch_stage_assert_and_log_report_in_the_frame_and_the_values_are_unchanged() {
+    let device = handle();
+    drain(&device);
+    let (mut batch, h) = build_asserted(&device).unwrap();
+    let mut run = common::drive(batch.begin()).unwrap();
+    run.write(&h.src, &PLANTED).unwrap();
+    run.write(&h.limit, &[10u32; 5]).unwrap();
+    let ticket = run.ticket(&h.out).unwrap();
+    run.submit().unwrap().wait().unwrap();
+    let out = common::drive(ticket).unwrap();
+    // Record, then run unchanged.
+    assert_eq!(out, [3, 101, 7, 121, 11]);
+    let launches = device.take_debug_launches();
+    if !debug_build() {
+        assert!(launches.is_empty(), "{launches:?}");
+        return;
+    }
+    assert_eq!(launches.len(), 2, "{launches:?}");
+    let first = &launches[0];
+    eprintln!("debug_generated asserted frame: {first}");
+    assert_eq!((first.batch, first.dispatch), (0, 0), "{first}");
+    let mut elements: Vec<_> = first
+        .report
+        .faults
+        .iter()
+        .map(|fault| {
+            assert_eq!(fault.kind, gust::debug::FaultKind::Assert, "{first}");
+            fault.element
+        })
+        .collect();
+    elements.sort();
+    assert_eq!(elements, vec![[1, 0, 0], [3, 0, 0]], "{first}");
+    assert_eq!(first.report.log_attempts, 5, "{first}");
+    assert!(launches[1].report.is_clean(), "{}", launches[1]);
+    assert_eq!(device.debug_reports_dropped(), 0);
 }

@@ -1985,20 +1985,293 @@ fn a_deferred_writer_is_one_dimensional_counted_or_not() {
     }
 }
 
+/// The stages of a `gpu_batch!` that hold an assert: a free stage, the second stage of a fused pair, a counted stage and
+/// an in-place stage.
+const ASSERTING: [&str; 4] = [
+    "batch(b, \"s\"); n, [h: Stage<f32>], |i| -> f32 { gpu_assert!(h[i] < 1.0); h[i] }",
+    "batch(b, \"a\"); fused(\"c\"); N, [src: Stage<u32>], |i| -> u32 { src[i] }, N, [src: Stage<u32>], |i| -> u32 { gpu_assert!(src[i] > 3u32); src[i] }",
+    "batch(b, \"s\"); count(n); 8u32, [n: Stage<u32>, src: Stage<f32>], |i| -> f32 { gpu_assert!(src[i] < 9.0); src[i] }",
+    "batch(b, \"s\"); &mut a, [a: &mut Stage<f32>], |i| { gpu_assert!(a[i] < 10.0); a[i] = 1.0; }",
+];
+
 #[test]
-fn a_gpu_assert_in_a_stage_of_a_batch_is_refused_with_the_switch_on_or_off() {
-    // A stage of a `gpu_batch!` is a `gpu_task!` with the hidden clause; its closure is a generated kernel's body
-    // (m14.g3a1), so the stage refuses the assertion (GUST-E0761) in a free stage and in the second stage of a fused pair.
+fn a_gpu_assert_in_a_stage_of_a_batch_is_accepted_and_stays_refused_in_a_closure() {
+    // m15.dbg1s (ruling Q19): a stage of a `gpu_batch!` is a `gpu_task!` with the hidden clause and its closure is a
+    // generated kernel's body, so an assert there is a statement of the kernel: accepted in a free stage, in the second
+    // stage of a fused pair, in a counted stage and in an in-place stage. With the switch on each is a debug kernel;
+    // with it off the expansion has no debug buffer. In a closure of the body it is the validator's E0761.
     for switch in [false, true] {
         let _forced = crate::slang::debug::force_switch(switch);
+        for input in ASSERTING {
+            let text = stage_without_export(input);
+            assert!(!failed(&text), "switch {switch}: {input}\n{text}");
+            assert_eq!(text.contains("__gust_debug"), switch, "{input}\n{text}");
+        }
         stage_rejected(
-            "batch(b, \"s\"); n, [h: Stage<f32>], |i| -> f32 { gpu_assert!(h[i] < 1.0); h[i] }",
+            "batch(b, \"s\"); n, [h: Stage<f32>], |i| -> f32 { let f = |x: f32| -> f32 { gpu_assert!(x < 1.0); x }; f(h[i]) }",
             Code::GpuAssertPlace,
         );
         stage_rejected(
-            "batch(b, \"a\"); fused(\"c\"); N, [src: Stage<u32>], |i| -> u32 { src[i] }, N, [src: Stage<u32>], |i| -> u32 { gpu_assert!(src[i] > 3u32); src[i] }",
-            Code::GpuAssertPlace,
+            "batch(b, \"s\"); n, [h: Stage<f32>], |i| -> f32 { gpu_assert!(h[i] < 1.0, 2); h[i] }",
+            Code::GpuAssertForm,
         );
+    }
+}
+
+#[test]
+fn a_counted_stage_holds_its_assert_in_run_and_not_in_run_args() {
+    // m15.dbg1s: `run_args` is generated and holds no statement of the author's (the plan's section 3).
+    let _on = crate::slang::debug::force_switch(true);
+    let text = stage_without_export(ASSERTING[2]);
+    assert!(!failed(&text), "{text}");
+    assert!(
+        text.contains("__GUST_DEBUG_run_args") && text.contains("__GUST_DEBUG_run "),
+        "{text}"
+    );
+    // One statement of the body (the shadow body of the one `run`), and one site that names the condition.
+    assert_eq!(text.matches("gpu_assert !").count(), 1, "{text}");
+    assert_eq!(text.matches("src [i] < 9.0").count(), 2, "{text}");
+}
+
+#[test]
+fn a_deferred_writer_with_an_assert_is_instrumented_and_its_sync_never_holds_the_assert() {
+    // m15.dbg1s, ruling Q4 item 6 (and the exemption of ruling Q18): the writer carries the caller's body, assert
+    // included, and is a debug kernel; the sync is the macro's own kernel and no stage body ever lands in it.
+    let writer = "batch(b, \"w\"); 8u32, deferred(&mut owner), [owner: &mut Stage<u32>, cell: Stage<u32>], |i| { gpu_assert!(cell[i] < 8u32); owner[cell[i]] = i; }";
+    let sync = "batch(b, \"\"); defer(\"sync\"); 8u32, deferred(&mut owner), [owner: &mut Stage<u32>, par_for_val: Stage<u32>], |par_for_k| {}";
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        let writer_text = stage_without_export(writer);
+        assert!(!failed(&writer_text), "{writer_text}");
+        assert_eq!(
+            writer_text.contains("__gust_debug"),
+            switch,
+            "{writer_text}"
+        );
+        assert!(
+            writer_text.contains("cell [i] < 8u32"),
+            "the shadow body holds the assert: {writer_text}"
+        );
+        let sync_text = stage_without_export(sync);
+        assert!(!failed(&sync_text), "{sync_text}");
+        for needle in ["__gust_debug", "DebugInfo", "gpu_assert", "cell"] {
+            assert!(!sync_text.contains(needle), "{needle}: {sync_text}");
+        }
+    }
+}
+
+#[test]
+fn a_generated_stage_kernel_never_gets_a_traced_copy_opted_out_or_not() {
+    // m15.dbg1s, plan question 3 (Gap B): an opted-out generated kernel has no marker, and `module.rs` leaves the traced
+    // copy (m15.t1) to written kernels only; the other condition that keeps a generated kernel out is `Identity::Site`.
+    // Read and pinned: no stage form (a free stage, a fused pair, a counted stage, the deferred writer and its sync, each
+    // opted out or not) has a `__gust_trace_` function, with the switch on.
+    let _on = crate::slang::debug::force_switch(true);
+    let off = "debug = \"off\";";
+    for input in [
+        format!("batch(b, \"s\"); {off} n, [h: Stage<f32>], |i| -> f32 {{ gpu_assert!(h[i] < 1.0); h[i] }}"),
+        format!("batch(b, \"s\"); {off} n, [h: Stage<f32>], |i| -> f32 {{ h[i] }}"),
+        format!("batch(b, \"a\"); fused(\"c\"); {off} N, [src: Stage<u32>], |i| -> u32 {{ src[i] }}, {off} N, [src: Stage<u32>], |i| -> u32 {{ src[i] }}"),
+        format!("batch(b, \"s\"); count(n); {off} 8u32, [n: Stage<u32>, src: Stage<f32>], |i| -> f32 {{ src[i] }}"),
+        "batch(b, \"w\"); 8u32, deferred(&mut owner), [owner: &mut Stage<u32>, cell: Stage<u32>], |i| { gpu_assert!(cell[i] < 8u32); owner[cell[i]] = i; }".to_owned(),
+        "batch(b, \"\"); defer(\"sync\"); 8u32, deferred(&mut owner), [owner: &mut Stage<u32>, par_for_val: Stage<u32>], |par_for_k| {}".to_owned(),
+        ASSERTING[0].to_owned(),
+    ] {
+        let text = stage_without_export(&input);
+        assert!(!failed(&text), "{input}\n{text}");
+        assert!(!text.contains("__gust_trace_"), "{input}\n{text}");
+    }
+}
+
+#[test]
+fn a_handle_named_only_in_an_assert_is_a_capture_whose_buffer_the_unset_switch_never_reads() {
+    // m15.dbg1s, ruling Q4 item 4: with the switch unset the assert emits nothing, so the handle that only the assert
+    // names is bound and not read. Pinned, as the ruling asks: the Slang and the content key are NOT those of the stage
+    // without the assert (the stage has one more buffer), so the plan's claim does not hold for this case.
+    let _off = crate::slang::debug::force_switch(false);
+    let (with, without) = (Scratch::new(), Scratch::new());
+    let with_text = stage(
+        "batch(b, \"s\"); n, [h: Stage<f32>, other: Stage<f32>], |i| -> f32 { gpu_assert!(other[i] > 0.0); h[i] }",
+        &with,
+    );
+    let without_text = stage(
+        "batch(b, \"s\"); n, [h: Stage<f32>], |i| -> f32 { h[i] }",
+        &without,
+    );
+    assert!(!failed(&with_text) && !failed(&without_text), "{with_text}");
+    let (with_slang, without_slang) = (with.slang(), without.slang());
+    assert!(
+        with_slang.contains("StructuredBuffer<float> other"),
+        "{with_slang}"
+    );
+    assert!(
+        !without_slang.contains("StructuredBuffer<float> other"),
+        "{without_slang}"
+    );
+    assert_ne!(with_slang, without_slang);
+    let name = |text: &str| {
+        let start = text.find("mod __gust_pf_").expect("a module");
+        text[start + 4..start + 4 + 29].to_owned()
+    };
+    assert_ne!(name(&with_text), name(&without_text));
+    // With the assert the stage is otherwise the stage without it: the kernel body (the lines after the declarations)
+    // is the same, and nothing of the assert is in it.
+    assert!(!with_slang.contains("other["), "{with_slang}");
+}
+
+const BATCH_FREE: &str =
+    "batch(b, \"s\"); n, [h: Stage<f32>, g: Stage<f32>], |i| -> f32 { @@ h[i] }";
+const BATCH_IN_PLACE: &str =
+    "batch(b, \"s\"); &mut a, [a: &mut Stage<f32>, o: Stage<f32>], |i| { @@ a[i] = 1.0; }";
+const BATCH_2D: &str = "batch(b, \"s\"); (w, h), [px: Stage<f32>], |x, y| -> f32 { @@ 1.0 }";
+const BATCH_PARAM: &str =
+    "batch(b, \"s\"); n, [h: Stage<f32>, gain: Param<f32>], |i| -> f32 { @@ h[i] }";
+const BATCH_SCATTER: &str = "batch(b, \"s\"); 8u32, scatter(&mut out), [dst: Stage<u32>, src: Stage<u32>, out: &mut Stage<u32>], |i| { @@ out[dst[i]] = src[i]; }";
+const BATCH_ATOMIC: &str = "batch(b, \"s\"); 8u32, atomic(&mut counts), [key: Stage<u32>, val: Stage<u32>, counts: &mut Stage<u32>], |i| { @@ atomic_add(&mut counts[key[i]], val[i]); }";
+const BATCH_DEFERRED: &str = "batch(b, \"w\"); 8u32, deferred(&mut owner), [owner: &mut Stage<u32>, cell: Stage<u32>], |i| { @@ owner[cell[i]] = i; }";
+const BATCH_CHAIN: &str = "batch(b, \"a\"); fused(\"c\", chain); n, [x: Stage<u32>], |i| -> u32 { x[i] + 1u32 }, n, [a: Stage<u32>], |j| -> u32 { @@ a[j] }";
+
+#[test]
+fn the_visibility_table_for_the_stage_of_a_batch() {
+    use crate::task_tests::table;
+    // Ruling Q19, Q4 item 1: each row is one expression as a plain statement, inside a `gpu_assert!` and inside a
+    // `gpu_log!` argument, with the switch off and on, and all three must be judged alike.
+    // The in-place rules: the own index only, bound once, no alias.
+    table(BATCH_IN_PLACE, "a[i] > 0.0", None, &[]);
+    table(BATCH_IN_PLACE, "o[i + 1u32] > 0.0", None, &[]);
+    table(
+        BATCH_IN_PLACE,
+        "a[i + 1u32] > 0.0",
+        Some(Code::TaskInPlaceRead),
+        &[],
+    );
+    table(
+        BATCH_IN_PLACE,
+        "{ let i = 0u32; a[i] > 0.0 }",
+        Some(Code::TaskInPlaceRead),
+        &[],
+    );
+    // A name the list does not have, and a write to a capture, as in any stage.
+    table(BATCH_FREE, "g[i + 1u32] > 0.0", None, &[]);
+    table(
+        BATCH_FREE,
+        "{ g[i] = 1.0; true }",
+        Some(Code::TaskWrite),
+        &[],
+    );
+    // A pair index that occurs only in the condition: the lowering turns it into the flat index, and the width of the
+    // view is bound in the kernel's record.
+    table(
+        BATCH_2D,
+        "px[(x, y)] > 0.0",
+        None,
+        &["px[((y) * par_for_w_px + (x))]", "par_for_w_px : u32"],
+    );
+    // `.get()` of a parameter is the scalar.
+    table(BATCH_PARAM, "gain.get() > 0.0", None, &["gain > 0.0"]);
+    // The scatter, atomic and deferred targets: never read, only stored or touched through the atomics.
+    table(BATCH_SCATTER, "src[i] > 0u32", None, &[]);
+    table(
+        BATCH_SCATTER,
+        "out[i] > 0u32",
+        Some(Code::TaskInPlaceRead),
+        &[],
+    );
+    table(
+        BATCH_SCATTER,
+        "{ out[dst[i]] = 1u32; true }",
+        Some(Code::BatchScatterStore),
+        &[],
+    );
+    table(BATCH_ATOMIC, "key[i] > 0u32", None, &[]);
+    table(
+        BATCH_ATOMIC,
+        "counts[i] > 0u32",
+        Some(Code::TaskInPlaceRead),
+        &[],
+    );
+    table(BATCH_DEFERRED, "cell[i] > 0u32", None, &[]);
+    table(
+        BATCH_DEFERRED,
+        "owner[i] > 0u32",
+        Some(Code::BatchDeferUse),
+        &[],
+    );
+    // A chain: a read of the first stage's result at the second stage's own index is the local, anywhere in the body; at
+    // another index it is the chain's refusal (the pair stays two stages), the same in all three.
+    table(
+        BATCH_CHAIN,
+        "a[j] > 0u32",
+        None,
+        &["par_for_chain_a > 0u32"],
+    );
+    table(
+        BATCH_CHAIN,
+        "a[j + 1u32] > 0u32",
+        Some(Code::BatchForm),
+        &[],
+    );
+}
+
+#[test]
+fn an_enum_view_load_in_an_assert_or_a_log_is_decoded_as_anywhere_else() {
+    use crate::task_tests::table;
+    // Ruling Q19: `x[i]` of an enum view is the decoder's call, in all three forms, with the switch on and off.
+    let template = format!(
+        "batch(b, \"s\"); enums {{ {MODE_DEFINITION} }} 8u32, [x: Stage<Mode>, y: Stage<u32>], |i| -> u32 {{ @@ y[i] }}"
+    );
+    table(
+        &template,
+        "x[i] == Mode::Square",
+        None,
+        &["par_for_enum_Mode(x[i])"],
+    );
+}
+
+#[test]
+fn a_malformed_assert_or_log_stops_a_stage_of_a_batch_with_its_own_error_in_a_block() {
+    // Ruling Q19: a call the helper cannot parse is E0760 or E0775 at that call, whichever pass would have read it first
+    // (the captures are read in the block's rewrite, before the stage's own expansion).
+    for switch in [false, true] {
+        let _forced = crate::slang::debug::force_switch(switch);
+        for (body, code) in [
+            ("gpu_assert!(h[i] > 0.0, 1);", Code::GpuAssertForm),
+            ("gpu_assert!();", Code::GpuAssertForm),
+            ("gpu_log!(\"{u}\");", Code::GpuLogForm),
+            ("gpu_log!(h[i]);", Code::GpuLogForm),
+        ] {
+            let block = format!(
+                "\"t\", on(&device); |b| {{ let h = b.input::<f32>(8u32); \
+                 let s = gust::gpu_task!(8u32, |i| -> f32 {{ {body} h[i] }}); s }}"
+            );
+            batch_rejected(&block, code);
+        }
+    }
+}
+
+#[test]
+fn a_handle_named_only_in_an_assert_or_a_log_is_captured_by_the_stage() {
+    // Ruling Q19: the block's rewrite writes into the stage's list every handle and parameter the body names, and the
+    // arguments of an assert or a log are part of the body. The same handle named only in a plain statement is the control.
+    for body in [
+        "let _t = other[i];",
+        "gpu_assert!(other[i] > 0.0);",
+        "gpu_log!(\"{f}\", other[i]);",
+        "gpu_assert!(gain.get() > 0.0);",
+    ] {
+        let block = format!(
+            "\"t\", on(&device); |b| {{ let h = b.input::<f32>(8u32); let other = b.input::<f32>(8u32); \
+             let gain = b.param::<f32>(1.0); \
+             let s = gust::gpu_task!(8u32, |i| -> f32 {{ {body} h[i] }}); s }}"
+        );
+        let text = batch(&block);
+        assert!(!failed(&text), "{body}\n{text}");
+        let wanted = if body.contains("gain") {
+            "gain : Param < f32 >"
+        } else {
+            "other : Stage < f32 >"
+        };
+        assert!(text.contains(wanted), "{body}: {wanted}\n{text}");
     }
 }
 
@@ -2171,18 +2444,26 @@ fn the_texts_of_e0762_and_e0763_name_the_gpu_batch_spelling_on_a_stage_kernel() 
 }
 
 #[test]
-fn a_gpu_log_in_a_stage_of_a_batch_is_refused_with_the_switch_on_or_off() {
-    // A stage of a `gpu_batch!` is a `gpu_task!` with the hidden clause (m14.g4log): a free stage and the second stage of
-    // a fused pair both refuse the log (GUST-E0776).
+fn a_gpu_log_in_a_stage_of_a_batch_is_accepted_and_stays_refused_in_a_closure() {
+    // m15.dbg1s: the second stage of a fused pair and a free stage hold a log as a statement of the kernel; the log in a
+    // closure of the body is the validator's refusal (GUST-E0776), with the switch on or off.
     for switch in [false, true] {
         let _forced = crate::slang::debug::force_switch(switch);
-        stage_rejected(
+        for input in [
             "batch(b, \"s\"); n, [h: Stage<f32>], |i| -> f32 { gpu_log!(\"{f}\", h[i]); h[i] }",
+            "batch(b, \"a\"); fused(\"c\"); N, [src: Stage<u32>], |i| -> u32 { src[i] }, N, [src: Stage<u32>], |i| -> u32 { gpu_log!(\"{u}\", src[i]); src[i] }",
+        ] {
+            let text = stage_without_export(input);
+            assert!(!failed(&text), "switch {switch}: {input}\n{text}");
+            assert_eq!(text.contains("__gust_debug"), switch, "{input}\n{text}");
+        }
+        stage_rejected(
+            "batch(b, \"s\"); n, [h: Stage<f32>], |i| -> f32 { let f = |x: f32| -> f32 { gpu_log!(\"{f}\", x); x }; f(h[i]) }",
             Code::GpuLogPlace,
         );
         stage_rejected(
-            "batch(b, \"a\"); fused(\"c\"); N, [src: Stage<u32>], |i| -> u32 { src[i] }, N, [src: Stage<u32>], |i| -> u32 { gpu_log!(\"{u}\", src[i]); src[i] }",
-            Code::GpuLogPlace,
+            "batch(b, \"s\"); n, [h: Stage<f32>], |i| -> f32 { gpu_log!(\"{u}\"); h[i] }",
+            Code::GpuLogForm,
         );
     }
 }

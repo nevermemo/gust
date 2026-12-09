@@ -2567,8 +2567,17 @@ stays a debug kernel with the assert's own site only (the clause removes the aut
 user wrote). Such a kernel keeps every limit of a debug kernel listed here (GUST-E0762, export mode GUST-E0763, the
 release-profile and strict-profile refusals); the way out is to remove the assert or log or to build without
 `GUST_DEBUG`. In a closure inside that body it is GUST-E0761 as in a written kernel, and in an expression position
-GUST-E0313. The closure of a `gpu_task!` or a stage of a `gpu_batch!` has no place for one yet (GUST-E0761, with the
-switch on or off). A pixel kernel with an assert is
+GUST-E0313. The closure of a `gpu_task!` and a stage of a `gpu_batch!` are kernel bodies too (m15.dbg1s, provisional,
+D344): an assert or a log there is a statement of the generated kernel, in a free stage, in either closure of a fused
+pair, in a counted stage, in an in-place stage and in the writer of a deferred target, with the verdicts of the
+validator the same with the switch on or off. Every pass that reads a stage body (the captures, the lowering of the
+index forms, the in-place and scatter rules, the fusion scan and the chain rewrite) reads the arguments of the call
+through one helper, so a handle that only an assert names is a capture of the stage and a read of it at another index
+can stop a fusion. A call the helper cannot parse stops with GUST-E0760 or GUST-E0775, never with "no reads". A stage
+with `debug = "off";` and an assert stays a debug kernel with the assert and log sites only. The kernel the sync of a
+deferred target runs is the macro's own and holds no user body. The condition text a fault reports is the lowered form
+of the stage (a pair index `px[(x, y)]` reads as its flat index, a chain read as its local): a known limit of the
+report, as the text is printed from the tokens the kernel was generated from. A pixel kernel with an assert is
 refused by the shape classifier as GUST-E0723 in both builds; the emitter keeps its own refusal (GUST-E0761) as a
 defence, which no source reaches through `#[gpu_module]`. In an instance of a generic kernel (section 19) each of these
 errors names the instance, its generic kernel and its type map. Known limit (m15.dbg1c, D column: none yet, the

@@ -7,6 +7,15 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.dbg1s, step 1d of the debugging finish, stage half; provisional, D344; owner D240): a `gpu_assert!` or a
+  `gpu_log!` may stand as a statement in the closure of a `gpu_task!` and in a stage of a `gpu_batch!` (a free stage,
+  either closure of a fused pair, a counted stage, an in-place stage, the writer of a deferred target). A handle or
+  parameter that only the call names is a capture of the stage, and a read there counts for the in-place, scatter and
+  fusion rules like a read in a plain statement. A call that cannot be parsed is `GUST-E0760` or `GUST-E0775`. A
+  closure written inside the body still gets `GUST-E0761` or `GUST-E0776`. With the switch unset the stage is what it
+  was; `debug = "off";` keeps the assert and log sites only. The kernel that syncs a deferred target stays plain and
+  holds no user body. Changed: a `gpu_task!` or `gpu_batch!` stage with an assert or a log is no longer refused as
+  `GUST-E0761` or `GUST-E0776`, so code that expected that error now builds.
 - Added (m15.dbg1d, step 1d of the debugging finish, first half, D390; provisional, D344; owner D240): a `gpu_assert!` or a
   `gpu_log!` may stand as a statement in the body of a `par_for!`. With `GUST_DEBUG=1` it records a site like one in a
   written kernel; with the switch unset the kernel is the one it was. `debug = "off";` removes only the automatic

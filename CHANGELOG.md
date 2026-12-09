@@ -7,6 +7,16 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Fixed (m15.cntlimit): a counted stage on a device whose `max_compute_workgroups_per_dimension` is below 65535 (an
+  adopted device whose caller asked for fewer groups per dimension, or an adapter that grants fewer) now takes the
+  bounded launch. Before, its indirect grid (up to 65535 groups along x, written by the GPU) was dropped by wgpu with no
+  error and every row stayed 0. The bounded launch is checked and cut by the host like any direct dispatch, or refused
+  as `DeviceLimit` when it needs too many pieces. The rule reads the device's own limits, so a device lowered with
+  `with_limits` takes the launch a real device with that limit takes (before, it kept the indirect launch). Tested on
+  the RTX 5090: an adopted device whose caller asked for four groups, a device lowered to four groups, and 65537 groups
+  (y = 2), each against a host reference. `docs/EXECUTION_GRAPH.md` now says, from a measurement on the RTX 5090, what an
+  indirect x above the limit does on a device GUST opened and on an adopted one. No public item changes; the 890M half
+  is owed.
 - Added (m15.texcap, M15 item 2 slice T7, D393; provisional, D344): `capture` of texture and sampler kernels. The generated
   `capture` of a kernel with `Texture2D`, `StorageTexture2D`, `WriteTexture2D` or `Sampler` parameters used to return
   `Error::Unsupported`; it now copies each bound texture whole (the mip level and array layer the call binds) and

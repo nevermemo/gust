@@ -1877,12 +1877,17 @@ pub(crate) struct GpuSuitePin {
 /// `test = false` and counts in no plain run (`DEBUG_GPU_TESTS` names its eight, 120 names in all). 901 + 21 is 922
 /// over 91, counted; the Gpu suite on the merged tree measured 922 over 91 (the pin matched).
 ///
+/// Slice m15.cntlimit (2026-12-09): on the base it was built on, 885 over 89 became 894 over 90 (measured on the RTX
+/// 5090): the eight GPU tests and the one `test result:` line of the new `tests/counted_limit.rs`, and one library unit
+/// test (`batch/counted.rs`, the limit rule). On top of main's 922 over 91 (m15.texcap) that is 931 over 92, counted;
+/// the merge gate's Gpu suite measures it.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 922,
-    result_lines: 91,
+    passed: 931,
+    result_lines: 92,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -1999,9 +2004,12 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// Slice m15.texcap (2026-12-08, merged with main 2026-12-09): the 21 tests and the one result line of the new
 /// `tests/capture_textures.rs` (see [`GPU_SUITE_PIN`]) take it from 914 over 91 to 935 over 92, counted; the
 /// next `GpuRoute` run checks it.
+///
+/// Slice m15.cntlimit (2026-12-09): the nine tests and the one result line of the slice (see [`GPU_SUITE_PIN`]) take it
+/// from 935 over 92 to 944 over 93, counted; the next `GpuRoute` run checks it.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 935,
-    result_lines: 92,
+    passed: 944,
+    result_lines: 93,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

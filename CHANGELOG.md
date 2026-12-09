@@ -15,7 +15,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   `KIND_INDIRECT_COUNT`). The check is one extra one-thread pass in the same encoder; the launch then runs as in
   release. A kernel with no debug descriptor is not checked and records nothing new. Evidence is on the RTX 5090
   (Vulkan) only; the 890M is owed (D341). Native only, as the calls.
-- Added (m15.texio, M15 item 2 slice T3; provisional, D344): region transfers and a texture read inside your own frame.
+- Added (m15.texio, M15 item 2 slice T3, D399; provisional, D344): region transfers and a texture read inside your own frame.
   `HeadlessDevice::write_texture_region`, `read_texture_region` (native) and `read_texture_region_async` take a
   `GpuSubTexture2d`, an origin and a size and move the texels of that rectangle, row-major over the region;
   `HeadlessDevice::encode_read_texture` records the read into a caller's encoder with no submission of GUST's own and

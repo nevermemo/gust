@@ -100,8 +100,8 @@ impl CaptureTextures for HeadlessDevice {
             );
         };
         // Every field is named, so the next field a slice adds stops this from compiling until capture reads it.
-        // `width` and `height` are the bound level's own size; `levels` and `layers` are 1 here, because the call check
-        // refuses a whole chain or array (`Error::TextureSubresource`) before any copy.
+        // `width` and `height` are the bound level's own size. The generated `capture` never gets here with more than
+        // one level or layer (the call check refuses it first); a direct call does, and is refused the same way.
         let TextureBinding {
             view: _,
             format,
@@ -112,11 +112,14 @@ impl CaptureTextures for HeadlessDevice {
             uses,
             lease: _,
         } = texture;
-        debug_assert_eq!(
-            (levels, layers),
-            (1, 1),
-            "check_call refuses a whole chain or array"
-        );
+        if (levels, layers) != (1, 1) {
+            return Err(Error::TextureSubresource {
+                operation: "capture".to_owned(),
+                reason: format!(
+                    "the texture has {levels} mip levels and {layers} layers and binds one at a time: bind `level(k)`, `layer(i)` or `sub(level, layer)`"
+                ),
+            });
+        }
         if !raw.usage().contains(wgpu::TextureUsages::COPY_SRC) {
             return Err(Error::TextureCopyUsage {
                 operation: "capture",

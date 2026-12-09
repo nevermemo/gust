@@ -32,14 +32,14 @@ mod common;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use common::{device, device_handle};
-use gust::capture::{Error as CaptureError, ReplayError};
+use gust::capture::{CaptureTextures, Error as CaptureError, ReplayError};
 use gust::cpu::texture::linear_error_bound;
 use gust::math::{IVec2, Vec2, Vec4};
 use gust::texture::{
     Address, Filter, R16Float, R16Uint, R32Float, R32Uint, Rg16Float, Rg32Float, Rg32Sint,
     Rgba16Float, Rgba32Float, SamplerOptions, TextureFormat, TextureOptions, TextureUse,
 };
-use gust::{Extent, pod_slice_as_bytes};
+use gust::{Access, Extent, LengthRule, Resource, pod_slice_as_bytes};
 use gust_wgpu::{
     DeviceOptions, Error, FeaturesPolicy, GpuBufferAccess, HeadlessDevice, OwnedTexture2d,
 };
@@ -732,6 +732,8 @@ fn a_linear_sample_replays_within_the_linear_error_bound() {
     assert_eq!(gpu.len(), us.len());
     for (i, x) in columns.iter().enumerate() {
         let (a, b) = (float_at(*x, 1), float_at(*x + 1, 1));
+        // The sample is at `v = 0.5` of a 3-row image, a row centre: the vertical weight is exactly 0, so the four
+        // corners reduce to the two texels of row 1.
         let corners = [a, b, a, b];
         let bound = linear_error_bound(corners);
         let reference = a + (b - a) * 0.25;
@@ -1260,15 +1262,51 @@ fn a_whole_chain_bound_to_a_kernel_is_refused_by_capture_as_by_a_dispatch() {
     );
 }
 
+/// A direct `capture_texture` call has no call check in front of it. A whole chain or array is refused there too, in
+/// every build profile (a `debug_assert` would copy level 0 in release).
 #[test]
-fn a_missing_use_and_a_missing_copy_src_are_refused_and_copy_nothing() {
+fn a_direct_capture_texture_of_a_whole_chain_or_array_is_refused() {
+    let device = device();
+    let chain = device
+        .create_texture_2d_with::<R32Float>(16, 8, mip_options(2, 1))
+        .unwrap();
+    let array = device
+        .create_texture_2d_with::<R32Float>(8, 4, mip_options(1, 2))
+        .unwrap();
+    let counted = device.gust_submissions();
+    for (name, binding) in [
+        (
+            "two levels",
+            chain.bind(Access::ReadOnly, LengthRule::Independent),
+        ),
+        (
+            "two layers",
+            array.bind(Access::ReadOnly, LengthRule::Independent),
+        ),
+    ] {
+        match device.capture_texture(&binding) {
+            Err(Error::TextureSubresource { operation, reason }) => {
+                assert_eq!(operation, "capture", "{name}");
+                assert!(reason.contains("bind `level(k)`"), "{name}: {reason}");
+            }
+            other => panic!(
+                "{name}: expected TextureSubresource, got {:?}",
+                other.map(|_| ())
+            ),
+        }
+    }
+    assert_eq!(device.gust_submissions(), counted, "nothing was copied");
+}
+
+#[test]
+fn a_wrong_format_a_missing_use_and_a_missing_copy_src_are_refused_and_copy_nothing() {
     let device = device();
     let extent = Extent::new(W, H, 1);
-    let counted = device.gust_submissions();
 
     // A sampled parameter bound to a texture without the `SAMPLED` use.
     let storage_only = texture::<R32Float>(&device, TextureUse::STORAGE, &floats());
     let out = out_buffer::<f32>(&device, W * H);
+    let counted = device.gust_submissions();
     match cap::copy_f::capture(
         &device,
         &cap::copy_f::call_extent(extent, &storage_only, &out),
@@ -1283,6 +1321,31 @@ fn a_missing_use_and_a_missing_copy_src_are_refused_and_copy_nothing() {
         counted,
         "the refusals fall before any copy"
     );
+
+    // A storage parameter bound to a texture of another format with the same texel type: `R16Float` reads as `f32`
+    // like `R32Float`, so the typed call accepts it and the call check refuses it (the format is checked before the use).
+    let half = texture::<R16Float>(&device, TextureUse::SAMPLED, &floats());
+    let counted = device.gust_submissions();
+    let from_capture = match cap::bump_f::capture(&device, &cap::bump_f::call_extent(extent, &half))
+    {
+        Err(CaptureError::Call(error @ Error::TextureFormat { .. })) => {
+            let Error::TextureFormat {
+                parameter, actual, ..
+            } = &error
+            else {
+                unreachable!()
+            };
+            assert_eq!(parameter, "field");
+            assert_eq!(*actual, gust::texture::Format::R16Float);
+            error.to_string()
+        }
+        other => panic!("expected Call(TextureFormat), got {:?}", other.map(|_| ())),
+    };
+    match cap::bump_f::dispatch_extent(&device, extent, &half) {
+        Err(error @ Error::TextureFormat { .. }) => assert_eq!(error.to_string(), from_capture),
+        other => panic!("expected TextureFormat, got {other:?}"),
+    }
+    assert_eq!(device.gust_submissions(), counted, "nothing was copied");
 
     // A write-only parameter bound to an adopted texture with `STORAGE_BINDING` and no `COPY_SRC`: the capture reads
     // every texel, so it refuses it like a sampled one, and nothing is copied.

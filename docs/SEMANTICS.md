@@ -2618,8 +2618,9 @@ captured as a buffer kernel is, and the replay runs the twin's body over the cop
   documented limitation). A signaling-NaN `f16` texel becomes quiet in the twin's copy.
 - *Refusals.* A texture without `COPY_SRC` (only an adopted texture can lack it) is `capture::Error::Read` carrying
   `Error::TextureCopyUsage { operation: "capture", missing: "COPY_SRC" }` and a hint, raised before that texture's
-  copy is encoded (a parameter declared before it may already have been copied), never skipped and never replaced by zeros. A texel type that does not match the format of the bound texture
-  is `capture::Error::Twin` carrying `cpu::Error::ElementType`, never a zero texture.
+  copy is encoded (a parameter declared before it may already have been copied), never skipped and never replaced by
+  zeros. A texel type that does not match the format of the bound texture is `capture::Error::Twin` carrying
+  `cpu::Error::ElementType`, never a zero texture.
 - *The bound that tightens.* The generated `capture` of a texture kernel now needs `CaptureTextures` (and
   `CaptureSamplers` when it has a sampler) of the device, where it needed `CaptureDevice` and returned an error before.
   This is the one signature change; a buffer-only kernel keeps the `CaptureDevice` bound and its expansion is unchanged.
@@ -2974,9 +2975,9 @@ the CPU twin" that D238 asks for, in text and JSON as D240 asks. It exists only 
   never leaves a silent gap: `if let`, `while let`, `let` with `else`, a `let` or `for` pattern that is not a name or a
   tuple of names, an assignment to another place than a local, a field of a local or `buffer[index]` (a dereference, a
   destructuring assignment, `a[i].x`), any macro but `gpu_assert!` and `gpu_log!`, a `gpu_log!` with a format that is not
-  a string literal, a statement that is an expression only (a call, a method call; a texture `store` is one, so bind its value to a `let`
-  first to see it, m15.texcap), and the body of a `match` arm that is
-  an expression only (it keeps its value). Nothing inside an expression is walked: a `let` initialiser, a closure, a
+  a string literal, a statement that is an expression only (a call, a method call; a texture `store` is one, so bind
+  its value to a `let` first to see it, m15.texcap), and the body of a `match` arm that is an expression only (it keeps
+  its value). Nothing inside an expression is walked: a `let` initialiser, a closure, a
   helper's or method's body, a `match` or `if` that gives a value. A helper's result shows as the value of the `let` that
   holds it. Each form has a macro test.
 - **No traced copy.** A kernel that a generator writes (`par_for!`, `gpu_task!`, `gpu_batch!`, `#[gpu_fn]`) has its

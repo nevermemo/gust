@@ -2948,7 +2948,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
             + algo.matches("#[test]").count(),
         super::DEBUG_GPU_TESTS.len()
     );
-    // The texture-capture tests (m15.texcap) are the five names before gust-algo's, in a file of their own, declared
+    // The texture-capture tests (m15.texcap) are the eight names before gust-algo's, in a file of their own, declared
     // `test = false` the same way.
     assert!(
         manifest.contains(

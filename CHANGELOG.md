@@ -52,7 +52,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   `CaptureTextures` (and `CaptureSamplers` with a sampler) of the device, where it needed `CaptureDevice`; a
   buffer-only kernel keeps `CaptureDevice` and its expansion does not change. The doc sentence in the generated
   `capture` changed, so four expansion hashes moved (the `Other` profile of the four twinned kernels). Evidence is on
-  the RTX 5090 (Vulkan) only; the 890M is owed. Fixed (m15.texcap2): a direct `CaptureTextures::capture_texture` call
+  the RTX 5090 (Vulkan) only; the 890M is owed. Fixed (m15.texcap2, D397): a direct `CaptureTextures::capture_texture` call
   on a texture with more than one mip level or layer is `Error::TextureSubresource` in every build profile (it was a
   debug assertion, and a release build copied level 0).
 - The pinned Slang is now 2026.23.1 (D392; `cargo gust slang install` fetches it; run `cargo gust build` again for a committed

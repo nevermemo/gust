@@ -76,6 +76,13 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   on `CpuDevice` with the switch unset). That file is `test = false` and builds without the switch only under clippy;
   the same test ran once by hand without `GUST_DEBUG` (builder-reported) and passed, and the macro tests (the Slang and
   the module name equal those of the body without the macro) are the standing evidence.
+- The 890M half of m15.dbg1s (D row: none yet (the coordinator adds it); step 1d stage half; builder-reported GPU runs
+  were on the RTX 5090 only): the three new tests of `crates/gust-wgpu/tests/debug_generated.rs`
+  (`a_gpu_task_assert_and_log_report_at_the_planted_elements_and_an_opted_out_stage_keeps_them`,
+  `a_gpu_batch_stage_assert_and_log_report_in_the_frame_and_the_values_are_unchanged`,
+  `the_cpu_twin_of_a_gpu_task_and_a_batch_stage_with_a_log_records_the_lines`), under `GUST_DEBUG=1`, and the
+  switch-unset run of the same file (builder-reported, step `m_unset`, all 25 passed on the RTX 5090), which is the
+  only GPU evidence that a stage binding a buffer only its assert names runs with the switch unset.
 - The 890M half of m15.capdbg (D379; builder-reported GPU runs were on the RTX 5090 only): the eleven tests of
   `crates/gust-wgpu/tests/debug_capture.rs` (`capture` and `run_element` of debug kernels under `GUST_DEBUG=1`; the
   switch-unset branches run only by hand, and the slice's builder ran them once).

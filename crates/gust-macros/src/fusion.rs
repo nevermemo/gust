@@ -364,7 +364,8 @@ impl<'ast> Visit<'ast> for Bound {
         syn::visit::visit_pat_ident(self, pattern);
     }
 
-    /// A block in the arguments of a `gpu_assert!` or a `gpu_log!` can bind a name (m15.dbg1s).
+    /// A block in the arguments of a `gpu_assert!` or a `gpu_log!` can bind a name (m15.dbg1s). The validator refuses
+    /// such a `let` first (GUST-E0811), so this keeps the pass blind to nothing rather than accepting one.
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         if !visit_call_arguments(self, mac) {
             syn::visit::visit_macro(self, mac);

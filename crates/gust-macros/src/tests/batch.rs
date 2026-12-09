@@ -2031,6 +2031,19 @@ fn a_counted_stage_holds_its_assert_in_run_and_not_in_run_args() {
     // One statement of the body (the shadow body of the one `run`), and one site that names the condition.
     assert_eq!(text.matches("gpu_assert !").count(), 1, "{text}");
     assert_eq!(text.matches("src [i] < 9.0").count(), 2, "{text}");
+    // The debug constant of `run_args` (its own item, up to the first `;`) names no site: the condition text is not in it.
+    let args_start = text
+        .find("const __GUST_DEBUG_run_args")
+        .unwrap_or_else(|| panic!("no debug constant for run_args: {text}"));
+    let args_end = args_start
+        + text[args_start..]
+            .find(" ; ")
+            .unwrap_or_else(|| panic!("the constant of run_args has no end: {text}"));
+    assert!(
+        !text[args_start..args_end].contains("src [i] < 9.0"),
+        "{}",
+        &text[args_start..args_end]
+    );
 }
 
 #[test]
@@ -2080,6 +2093,10 @@ fn a_generated_stage_kernel_never_gets_a_traced_copy_opted_out_or_not() {
         let text = stage_without_export(&input);
         assert!(!failed(&text), "{input}\n{text}");
         assert!(!text.contains("__gust_trace_"), "{input}\n{text}");
+        // An opted-out stage with an assert stays a debug kernel (D240: the assert is a request, never skipped).
+        if input.contains("gpu_assert!") {
+            assert!(text.contains("__gust_debug"), "{input}\n{text}");
+        }
     }
 }
 

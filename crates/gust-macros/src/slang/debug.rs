@@ -315,7 +315,7 @@ pub(crate) fn parse_assert(mac: &syn::Macro) -> syn::Result<syn::Expr> {
 ///
 /// This is the one definition of "what is inside a debug macro" that the passes over a generated stage body share (m15.dbg1s,
 /// ruling Q19): a macro holds tokens, a syntax tree walk does not enter them, so every pass that reads a stage body reaches
-/// the expressions through [`visit_call_arguments`] or [`rewrite_call_arguments`], and none parses the tokens itself.
+/// the expressions through [`visit_call_arguments`] or [`visit_call_arguments_mut`], and none parses the tokens itself.
 pub(crate) fn call_arguments(mac: &syn::Macro) -> Option<Vec<syn::Expr>> {
     if is_assert(mac) {
         parse_assert(mac).ok().map(|condition| vec![condition])

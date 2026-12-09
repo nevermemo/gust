@@ -1087,6 +1087,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpu-assert-batch-ok"
+version = "0.0.0"
+dependencies = [
+ "gust-compute",
+]
+
+[[package]]
 name = "gpu-assert-budget"
 version = "0.0.0"
 dependencies = [

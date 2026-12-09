@@ -469,10 +469,12 @@ fn the_cpu_twin_of_a_par_for_with_an_assert_panics_and_with_a_log_records_the_li
 
 /// The CPU twin of a `gpu_task!` and of a `gpu_batch!` stage with a log (m15.dbg1s): a frame on `CpuDevice` runs the
 /// stage on the calling thread, so its log lines reach `CpuDevice::take_debug_reports` with the switch on, and with the
-/// switch unset the log is silent. The values are what the stage returns either way.
+/// switch unset the log is silent. The values are what the stage returns either way. A failing assert of the same two
+/// stages panics with the host text (`twin_stage_asserts_panic_with_the_condition`, run first).
 #[test]
 fn the_cpu_twin_of_a_gpu_task_and_a_batch_stage_with_a_log_records_the_lines() {
     let cpu = Arc::new(gust::cpu::CpuDevice::new());
+    twin_stage_asserts_panic_with_the_condition();
     let _ = cpu.take_debug_reports();
     let values = PLANTED;
     let echoed = gust::gpu_task!(on(&*cpu); 5u32, [values: &[u32]], |i| -> u32 {
@@ -521,6 +523,64 @@ fn the_cpu_twin_of_a_gpu_task_and_a_batch_stage_with_a_log_records_the_lines() {
     } else {
         assert!(reports.is_empty(), "{reports:?}");
     }
+}
+
+/// The text of a panic payload.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+        })
+        .expect("a text payload")
+}
+
+/// The failing-assert half of the twin test below (m15.dbg1s, review S6): the twin of a generated stage module runs the
+/// host `assert!`, so a `gpu_task!` and a batch stage panic with the condition's text, with the switch on and with it
+/// unset (the unset case is the D39 difference: no record, the host panic only). The host `assert!` text names the
+/// condition and not the element, so the element is not asserted here.
+fn twin_stage_asserts_panic_with_the_condition() {
+    // A device of its own: a panic inside a frame must not leave anything half-run for the rest of the test.
+    let cpu = &Arc::new(gust::cpu::CpuDevice::new());
+    let values = PLANTED;
+    let failing = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = gust::gpu_task!(on(&**cpu); 5u32, [values: &[u32]], |i| -> u32 {
+            gpu_assert!(values[i] < 10u32);
+            values[i]
+        })
+        .dispatch();
+    }));
+    let message = panic_text(&*failing.expect_err("the twin of a failing task assert panics"));
+    assert!(
+        message.replace(' ', "").contains("values[i]<10u32"),
+        "{message}"
+    );
+    let failing = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (mut batch, h) = gpu_batch!("twin_assert", on(cpu); in_flight(1); |b| {
+            let src = b.input::<u32>(5u32);
+            let out = gpu_task!(5u32, |i| -> u32 {
+                gpu_assert!(src[i] < 10u32);
+                src[i] + 1u32
+            });
+            (src, out)
+        })
+        .unwrap();
+        let (src, out) = h;
+        let mut run = common::drive(batch.begin()).unwrap();
+        run.write(&src, &PLANTED).unwrap();
+        let ticket = run.ticket(&out).unwrap();
+        run.submit().unwrap().wait().unwrap();
+        let _ = common::drive(ticket);
+    }));
+    let message = panic_text(&*failing.expect_err("the twin of a failing stage assert panics"));
+    assert!(
+        message.replace(' ', "").contains("src[i]<10u32"),
+        "{message}"
+    );
+    let _ = cpu.take_debug_reports();
 }
 
 // ---- #[gpu_fn] ----

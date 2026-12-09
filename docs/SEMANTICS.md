@@ -2572,8 +2572,10 @@ D344): an assert or a log there is a statement of the generated kernel, in a fre
 pair, in a counted stage, in an in-place stage and in the writer of a deferred target, with the verdicts of the
 validator the same with the switch on or off. Every pass that reads a stage body (the captures, the lowering of the
 index forms, the in-place and scatter rules, the fusion scan and the chain rewrite) reads the arguments of the call
-through one helper, so a handle that only an assert names is a capture of the stage and a read of it at another index
-can stop a fusion. A call the helper cannot parse stops with GUST-E0760 or GUST-E0775, never with "no reads". A stage
+through one helper, so a handle that only an assert names is a capture of the stage (with the switch unset too: the
+stage then binds a buffer its Slang never reads, so its Slang and content key differ from those of the stage without
+the call) and a read of it at another index can stop a fusion, with the switch on or off (the CPU twin runs the call
+either way). A call the helper cannot parse stops with GUST-E0760 or GUST-E0775, never with "no reads". A stage
 with `debug = "off";` and an assert stays a debug kernel with the assert and log sites only. The kernel the sync of a
 deferred target runs is the macro's own and holds no user body. The condition text a fault reports is the lowered form
 of the stage (a pair index `px[(x, y)]` reads as its flat index, a chain read as its local): a known limit of the

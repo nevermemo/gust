@@ -155,7 +155,7 @@ pub(super) fn cpu_twin_items(
                 names.push(name.clone());
                 resources.push(TwinResource {
                     label: label.clone(),
-                    kind: TwinResourceKind::Texture,
+                    kind: TwinResourceKind::SampledTexture(capture::carrier_marker(&spec)),
                 });
                 acquisitions.push(quote! {
                     let #name = ::gust::cpu::texture::read::<#texel>(#name, #label)?;
@@ -180,7 +180,7 @@ pub(super) fn cpu_twin_items(
                 names.push(name.clone());
                 resources.push(TwinResource {
                     label: label.clone(),
-                    kind: TwinResourceKind::Texture,
+                    kind: TwinResourceKind::StorageTexture(marker.clone()),
                 });
                 acquisitions.push(quote! {
                     let mut #name = ::gust::cpu::texture::write::<#texel>(#name, #label)?;
@@ -281,6 +281,7 @@ pub(super) fn cpu_twin_items(
             arguments: &arguments,
             resources: &resources,
             sampler_labels: &sampler_labels,
+            sampler_names: &sampler_names,
         },
         profile,
         traced,
@@ -329,6 +330,8 @@ pub(super) struct TwinParts<'a> {
     pub(super) arguments: &'a [TokenStream],
     pub(super) resources: &'a [TwinResource],
     pub(super) sampler_labels: &'a [String],
+    /// The sampler parameters' names, which the replay binds from the call's sampler list as the twin does.
+    pub(super) sampler_names: &'a [syn::Ident],
 }
 
 /// One resource parameter of a twin, in declaration order.
@@ -342,5 +345,9 @@ pub(super) enum TwinResourceKind {
     Read(syn::Type),
     Write(syn::Type),
     Uniform(syn::Type),
-    Texture,
+    /// A sampled texture, with the marker of its capture carrier: the 32-bit format of its texel type (the kernel does
+    /// not name the format of a sampled texture).
+    SampledTexture(TokenStream),
+    /// A storage or write-only texture, with the marker of its own format.
+    StorageTexture(TokenStream),
 }

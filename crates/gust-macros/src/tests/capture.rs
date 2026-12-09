@@ -1,5 +1,6 @@
 //! The generated `capture` of a kernel (g2.cap): its signature, the parameters it copies and how it rebinds them for the
-//! replay, the cases that return an error (no twin, a texture) and the profile that has none.
+//! replay, the textures and samplers it copies (m15.texcap), the case that returns an error (no twin) and the profile
+//! that has none.
 
 use crate::expand::{Environment, Profile, expand_in};
 
@@ -230,18 +231,175 @@ fn a_kernel_with_no_portable_body_gets_the_no_twin_capture_too() {
     assert!(!item.contains("__gust_replay"), "{item}");
 }
 
-#[test]
-fn a_texture_kernel_gets_a_capture_that_says_it_is_not_supported_yet() {
-    let source = "mod m { #[kernel(workgroup_size(8, 8, 1))] pub fn run(id: SV_DispatchThreadID, \
-                  a: StructuredBuffer<float>, mut out: WriteTexture2D<Rgba32Float>) { \
+// Five texture shapes (m15.texcap): a sampled texture, a storage (read-write) texture, a write-only texture, a
+// sampler, and a kernel with all of them beside a uniform and a read-only buffer.
+const SAMPLED: &str = "mod m { #[kernel(workgroup_size(8, 8, 1))] pub fn run(id: SV_DispatchThreadID, \
+                  tex: Texture2D<Vec4>, mut out: RWStructuredBuffer<Vec4>) { \
+                  let i = id.x; if i < out.len() { out[i] = tex.load(i, 0u32); } } }";
+const STORAGE: &str = "mod m { #[kernel(workgroup_size(8, 8, 1))] pub fn run(id: SV_DispatchThreadID, \
+                  mut tex: StorageTexture2D<R32Uint>) { \
+                  let v = tex.load(id.x, id.y); tex.store(id.x, id.y, v + 1u32); } }";
+const WRITE_ONLY: &str = "mod m { #[kernel(workgroup_size(8, 8, 1))] pub fn run(id: SV_DispatchThreadID, \
+                  a: StructuredBuffer<float>, mut out: WriteTexture2D<Rgba16Float>) { \
                   let w = out.width(); if id.x < w { out.store(id.x, id.y, Vec4::splat(a[0])); } } }";
-    let text = expansion_text(source, Profile::Other);
-    let item = capture_item(&text, "run");
+const SAMPLING: &str = "mod m { #[kernel(workgroup_size(8, 1, 1))] pub fn run(id: SV_DispatchThreadID, \
+                  tex: Texture2D<f32>, smp: Sampler, mut out: RWStructuredBuffer<f32>) { \
+                  let i = id.x; if i < out.len() { out[i] = tex.sample(smp, 0.5f32, 0.5f32); } } }";
+const MIXED: &str = "mod m { pub struct Params { pub k: float, pub a: float, pub b: float, pub c: float } \
+                  #[kernel(workgroup_size(8, 1, 1))] pub fn run(id: SV_DispatchThreadID, p: Uniform<Params>, \
+                  weights: StructuredBuffer<float>, tex: Texture2D<f32>, smp: Sampler, \
+                  mut out: WriteTexture2D<Rg32Float>) { \
+                  let i = id.x; if i < weights.len() { \
+                  out.store(i, 0u32, Vec2::new(tex.sample(smp, 0.5f32, 0.5f32), weights[i] * p.k)); } } }";
+
+#[test]
+fn a_sampled_texture_is_copied_into_the_carrier_of_its_texel_type_and_not_restored() {
+    let item = capture_item(&expansion_text(SAMPLED, Profile::Other), "run");
     assert!(
-        item.contains(":: gust :: capture :: Error :: Unsupported { kernel : \"run\" , parameter : \"out\" , what : \"a texture\" , }"),
+        item.contains(":: gust :: capture :: capture_texture_sampled :: < __GustD , :: gust :: texture :: Rgba32Float > (__gust_device , & __gust_bindings [0usize] , \"tex\" , & __gust_cpu ,) ?"),
         "{item}"
     );
-    assert!(!item.contains("capture_storage"), "{item}");
+    assert!(
+        item.contains(":: gust :: capture :: bind_texture :: < :: gust :: texture :: Rgba32Float > (& __gust_slots [0usize] , :: gust :: Access :: ReadOnly ,) ?"),
+        "{item}"
+    );
+    // The bound asks the device for texture copies, and the buffer beside it is copied as before.
+    assert!(
+        item.contains("where __GustD : :: gust :: capture :: CaptureTextures , {"),
+        "{item}"
+    );
+    assert!(
+        item.contains("capture_storage :: < __GustD , Vec4 >"),
+        "{item}"
+    );
+    assert!(!item.contains("Unsupported"), "{item}");
+}
+
+#[test]
+fn a_storage_texture_and_a_write_only_texture_are_copied_in_their_own_format_and_restored() {
+    let item = capture_item(&expansion_text(STORAGE, Profile::Other), "run");
+    assert!(
+        item.contains(":: gust :: capture :: capture_texture_storage :: < __GustD , :: gust :: texture :: R32Uint > (__gust_device , & __gust_bindings [0usize] , \"tex\" , & __gust_cpu ,) ?"),
+        "{item}"
+    );
+    assert!(
+        item.contains(":: gust :: capture :: bind_texture :: < :: gust :: texture :: R32Uint > (& __gust_slots [0usize] , :: gust :: Access :: ReadWrite ,) ?"),
+        "{item}"
+    );
+    let item = capture_item(&expansion_text(WRITE_ONLY, Profile::Other), "run");
+    assert!(
+        item.contains(":: gust :: capture :: capture_texture_storage :: < __GustD , :: gust :: texture :: Rgba16Float > (__gust_device , & __gust_bindings [1usize] , \"out\" , & __gust_cpu ,) ?"),
+        "{item}"
+    );
+    assert!(
+        item.contains("where __GustD : :: gust :: capture :: CaptureTextures , {"),
+        "{item}"
+    );
+}
+
+#[test]
+fn a_sampler_is_recorded_after_the_resources_and_rebound_in_a_sampled_call() {
+    let item = capture_item(&expansion_text(SAMPLING, Profile::Other), "run");
+    // Resources first (the texture is slot 0, the buffer slot 1), then the sampler at count + k.
+    assert!(
+        item.contains(":: gust :: capture :: capture_sampler :: < __GustD > (& __gust_samplers [0usize] , \"smp\" , & __gust_cpu)"),
+        "{item}"
+    );
+    assert!(
+        item.contains(":: gust :: capture :: bind_sampler (& __gust_slots [2usize]) ?"),
+        "{item}"
+    );
+    assert!(
+        item.contains(":: gust :: SampledCall :: < :: gust :: cpu :: CpuDevice , run , 2usize , 1 > :: new_extent_with_samplers"),
+        "{item}"
+    );
+    assert!(
+        item.contains("let [smp] = * __gust_call . samplers () ;"),
+        "{item}"
+    );
+    assert!(item.contains(". check_sampled_call ("), "{item}");
+    assert!(
+        item.contains("__GustD : :: gust :: capture :: CaptureSamplers , {"),
+        "{item}"
+    );
+    assert!(
+        item.contains(":: gust :: SampledCall < 'r , __GustD , Self , 2 , 1 >"),
+        "{item}"
+    );
+}
+
+#[test]
+fn a_mixed_kernel_copies_every_parameter_in_declaration_order() {
+    let item = capture_item(&expansion_text(MIXED, Profile::Other), "run");
+    let copies = [
+        "capture_uniform :: < __GustD , Params > (__gust_device , & __gust_bindings [0usize]",
+        "capture_storage :: < __GustD , float > (__gust_device , & __gust_bindings [1usize]",
+        "capture_texture_sampled :: < __GustD , :: gust :: texture :: R32Float > (__gust_device , & __gust_bindings [2usize]",
+        "capture_texture_storage :: < __GustD , :: gust :: texture :: Rg32Float > (__gust_device , & __gust_bindings [3usize]",
+        "capture_sampler :: < __GustD > (& __gust_samplers [0usize]",
+    ];
+    let mut at = 0;
+    for copy in copies {
+        let found = item[at..]
+            .find(copy)
+            .unwrap_or_else(|| panic!("`{copy}` after {at} in {item}"));
+        at += found + copy.len();
+    }
+    assert!(
+        item.contains(":: gust :: capture :: bind_sampler (& __gust_slots [4usize]) ?"),
+        "{item}"
+    );
+}
+
+#[test]
+fn a_buffer_kernel_keeps_the_device_bound_and_has_no_texture_item() {
+    let item = capture_item(&expansion_text(PARTICLES, Profile::Other), "step");
+    assert!(
+        item.contains("where __GustD : :: gust :: capture :: CaptureDevice , {"),
+        "{item}"
+    );
+    for word in [
+        "CaptureTextures",
+        "CaptureSamplers",
+        "capture_texture",
+        "capture_sampler",
+        "SampledCall",
+        "check_sampled_call",
+    ] {
+        assert!(!item.contains(word), "{word} in {item}");
+    }
+}
+
+#[test]
+fn a_texture_kernel_without_a_twin_keeps_the_no_twin_capture_and_its_old_bound() {
+    let source = "mod m { #[kernel(workgroup_size(8, 8, 1), cpu = \"unsupported\")] \
+                  pub fn run(id: SV_DispatchThreadID, mut out: WriteTexture2D<Rgba32Float>, \
+                  a: StructuredBuffer<float>) { \
+                  let w = out.width(); if id.x < w { out.store(id.x, id.y, Vec4::splat(a[0])); } } }";
+    let item = capture_item(&expansion_text(source, Profile::Other), "run");
+    assert!(
+        item.contains(":: gust :: capture :: Error :: NoTwin { kernel : \"run\" , }"),
+        "{item}"
+    );
+    assert!(
+        item.contains("where __GustD : :: gust :: capture :: CaptureDevice , {"),
+        "{item}"
+    );
+}
+
+/// A `pixel` kernel with a texture and a sampler (ruling Q8, decided by reading): the twin's harness is the linear one
+/// for every shape, and a pixel kernel may take textures and samplers, so the replay is the twin's own walk and
+/// `capture` is generated like any other.
+#[test]
+fn a_pixel_kernel_with_a_texture_and_a_sampler_gets_the_same_capture() {
+    let source = "mod m { #[kernel(shape = pixel)] pub fn row(id: SV_DispatchThreadID, \
+                  image: Texture2D<Vec4>, bilinear: Sampler, mut colours: RWStructuredBuffer<Vec4>) { \
+                  let u = (id.x as f32 + 0.5f32) * 0.0625f32; \
+                  colours[id.x] = image.sample(bilinear, u, 0.5f32); } }";
+    let item = capture_item(&expansion_text(source, Profile::Other), "row");
+    assert!(item.contains("capture_texture_sampled"), "{item}");
+    assert!(item.contains("capture_sampler"), "{item}");
+    assert!(item.contains("CaptureSamplers"), "{item}");
 }
 
 #[test]

@@ -872,6 +872,12 @@ not rows of docs/DECISIONS.md.
   in earlier sections that M10 closed are marked in place (O8 under M2 follow-ups, the docs.rs metadata under M4,
   check-release R5 under MR); the M9 Tint item names m10.g9; the other M9 follow-ups are open.
 
+## M15 follow-ups
+
+- Store event for `tex.store` (filed by m15.texcap, ruling Q9). `Captured::trace_element` shows a texture `store` as an
+  `untraced` event, because the statement is a method call and the walker does not read those. Give it a real event
+  (the texel address and the value stored) the way a buffer store has one. Not planned for any milestone yet.
+
 ## Deferred language/runtime breadth
 
 Additional binding groups and

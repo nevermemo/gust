@@ -468,11 +468,13 @@ pub enum Error {
     },
     /// A host write or readback of a texture that lacks the copy usage it needs: `write_texture` and
     /// `write_subtexture` need `COPY_DST`; `read_texture`, `read_texture_async`, `read_subtexture` and
-    /// `read_subtexture_async` need `COPY_SRC`. A texture GUST created has both; a texture adopted with
-    /// `HeadlessDevice::adopt_texture_2d` has what its creator gave it (provisional, D344). Nothing was submitted.
+    /// `read_subtexture_async` need `COPY_SRC`, and so does the generated `capture` of a kernel with a texture
+    /// parameter (it copies every bound texture, written or only read). A texture GUST created has both; a texture
+    /// adopted with `HeadlessDevice::adopt_texture_2d` has what its creator gave it (provisional, D344). Nothing was
+    /// submitted.
     TextureCopyUsage {
         /// The call that needs the usage (`read_texture` for both whole-texture readbacks, `read_subtexture` for both
-        /// sub-resource readbacks).
+        /// sub-resource readbacks, `capture` for a capture).
         operation: &'static str,
         /// The wgpu usage the texture lacks.
         missing: &'static str,

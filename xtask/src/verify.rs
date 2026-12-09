@@ -1023,14 +1023,14 @@ pub(crate) const RELEASE_LEDGER_TESTS: [&str; 6] = [
 ];
 
 /// The clippy call for `crates/gust-wgpu/tests/debug_assert.rs`, `debug_log.rs`, `debug_generated.rs`,
-/// `debug_capture.rs`, `debug_graph.rs` and `debug_trace.rs`. Each file is
+/// `debug_capture.rs`, `debug_graph.rs`, `debug_trace.rs` and `debug_capture_textures.rs` (m15.texcap). Each file is
 /// declared `test = false` in the crate's manifest (so the plain Gpu step never builds it with the switch off, m14.g3a1),
 /// and `--all-targets` selects only targets with `test = true`; this call names them, so the workspace clippy call
 /// before it does not leave them unlinted.
 ///
 /// This call runs with the switch unset, like every clippy call of a gate and of CI: no gate lints the traced copy of
 /// a kernel body (`GUST_DEBUG=1`, m15.t1). Land ran it by hand under the switch over the targets that build.
-pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 19] = [
+pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 21] = [
     "clippy",
     "--locked",
     "-p",
@@ -1047,6 +1047,8 @@ pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 19] = [
     "debug_graph",
     "--test",
     "debug_trace",
+    "--test",
+    "debug_capture_textures",
     "--",
     "-D",
     "warnings",
@@ -1869,12 +1871,18 @@ pub(crate) struct GpuSuitePin {
 /// The Gpu suite on the merged tree on the RTX 5090 is what sets the number (see the slice's hand-back for the printed
 /// pin line).
 ///
+/// Slice m15.texcap (2026-12-08, merged with main 2026-12-09): on top of main's 901 over 90 (m15.texsub), counted from
+/// the new test file `tests/capture_textures.rs` (21 GPU tests, one `test result:` line); no unit test or doc test of
+/// `gust-compute-wgpu` is added (the `gust` library's are not in this suite), and `tests/debug_capture_textures.rs` is
+/// `test = false` and counts in no plain run (`DEBUG_GPU_TESTS` names its eight, 120 names in all). 901 + 21 is 922
+/// over 91, counted; the Gpu suite on the merged tree measured 922 over 91 (the pin matched).
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 901,
-    result_lines: 90,
+    passed: 922,
+    result_lines: 91,
 };
 
 /// The cargo call of the `GpuRoute` suite (m14.rsuite): [`GPU_SUITE_CALL`] with the `spirv-route` feature on, so that the
@@ -1987,9 +1995,13 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// Slice m15.texsub (2026-12-08): the same sixteen tests and the one result line the Gpu pin gained (see
 /// [`GPU_SUITE_PIN`] for the decomposition) take it from 898 over 90 to 914 over 91, counted; the next `GpuRoute` run
 /// checks it.
+///
+/// Slice m15.texcap (2026-12-08, merged with main 2026-12-09): the 21 tests and the one result line of the new
+/// `tests/capture_textures.rs` (see [`GPU_SUITE_PIN`]) take it from 914 over 91 to 935 over 92, counted; the
+/// next `GpuRoute` run checks it.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 914,
-    result_lines: 91,
+    passed: 935,
+    result_lines: 92,
 };
 
 /// How many tests the call of [`GPU_ROUTE_CALL`] reports ignored: the one DX12 test of `tests/spirv_route.rs`, which only

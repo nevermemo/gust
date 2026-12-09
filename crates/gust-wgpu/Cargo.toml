@@ -107,3 +107,10 @@ test = false
 name = "debug_capture"
 path = "tests/debug_capture.rs"
 test = false
+
+# The capture-of-a-texture-kernel tests under `GUST_DEBUG=1` (m15.texcap): the same rules, in the same step
+# (`--test debug_capture_textures`) and the same clippy call.
+[[test]]
+name = "debug_capture_textures"
+path = "tests/debug_capture_textures.rs"
+test = false

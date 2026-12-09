@@ -764,8 +764,9 @@ fn expand_kernels(
                 .map(|index| bodies.function(index).to_owned()),
         };
         // The traced copy of the twin body (m15.t1): only under `GUST_DEBUG=1`, only where `capture` replays a
-        // twin (not the `cpu` profile, not a kernel with a texture or a sampler), and only when the portable body is
-        // this function (a variant's body is not traced yet). With the switch off nothing below runs.
+        // twin (not the `cpu` profile), and only when the portable body is this function (a variant's body is not
+        // traced yet). A kernel with a texture or a sampler is traced too (m15.texcap, T7): `capture` copies its
+        // textures and records its samplers. With the switch off nothing below runs.
         let traced = (crate::slang::debug::switch_on()
             && !profile.is_cpu()
             && cpu != CpuTwin::Unsupported
@@ -776,12 +777,7 @@ fn expand_kernels(
             && function.sig.inputs.iter().all(|input| match input {
                 syn::FnArg::Typed(input) => !matches!(
                     parameter_flavor_in(stage, &input.ty),
-                    ParameterFlavor::SampledTexture
-                        | ParameterFlavor::StorageTexture
-                        | ParameterFlavor::WriteTexture
-                        | ParameterFlavor::Sampler
-                        | ParameterFlavor::Workgroup
-                        | ParameterFlavor::Value
+                    ParameterFlavor::Workgroup | ParameterFlavor::Value
                 ),
                 syn::FnArg::Receiver(_) => false,
             }))

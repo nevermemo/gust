@@ -134,7 +134,8 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   nearest even, round toward zero and round up. On the RTX 5090 (Vulkan): level 1, of 64 channels nearest even 28,
   toward zero 64, up 1; level 2, of 16, 10, 16 and 7; level 3, of 4, 4, 4 and 1. So the store matched round toward zero
   on every measured channel. The 890M, lavapipe and the browser are unmeasured. Not run: a texture
-  kernel under `GUST_DEBUG=1` (none exists today, with or without levels), and `capture` with a level bound.
+  kernel under `GUST_DEBUG=1` (none exists today, with or without levels); `capture` with a level bound ran in
+  m15.texcap (its three sub-resource tests).
 - Inherited by the next texture slices (written by m15.texsub). **T3** (region transfers and a readback recorded in the caller's encoder)
   takes a `GpuSubTexture2d` where it takes a texture: a level is the unit of every call, its size is the level's own, and
   a whole chain is `Error::TextureSubresource`. **T1** (adopting a caller's texture): adoption refuses a texture with
@@ -152,6 +153,11 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   browser half needs a page that opens its own device and a canvas texture.
 - The 890M half of m15.pin2231 (the Slang pin move to 2026.23.1): check-artifacts, check-precompiled, check-difftest and the
   Gpu suite on the Radeon 890M with the new slangc and helper, and the gallery and examples GPU parts.
+- The 890M half of m15.texcap (slice T7; builder-reported GPU runs were on the RTX 5090 only): the tests of
+  `crates/gust-wgpu/tests/capture_textures.rs` and, under `GUST_DEBUG=1`, of `tests/debug_capture_textures.rs`. The
+  nearest-`sample` replays at texel centres and the `Rgba16Float` carrier are the parts most likely to differ on another
+  adapter, and so is the rounding of an `f16` store (the RTX 5090 rounds toward zero, D391; the twin rounds to nearest
+  even, so the test holds the two to one `f16` ulp and prints how often the GPU rounded up).
 - The Gpu suite's `--gpu-jobs 5` setting, measured on the RTX 5090 only (890M gates keep the default).
 - `check-full` and `check-web` on the 890M for the M13 and M14 closes (waived for the close itself, D341), and
   `check-web` on the RTX 5090 (the M13 and M14 closes ran `check-full --skip-web`, D249, D358).
@@ -247,6 +253,7 @@ changed.
 | `gust::texture::Format::Rg16Float` and `Format::R16Uint` (variants), the sealed markers `gust::texture::Rg16Float` and `gust::texture::R16Uint` (also in the prelude), `Format::has_storage_use`; the `gust-compute-wgpu` mapping to `wgpu::TextureFormat::Rg16Float` and `R16Uint`; sampled and render target only, `WriteTexture2D` and `StorageTexture2D` of them (and of `R16Float`) are GUST-E0731 | enum variants, types, const method | D388 | 2026-12-08 | lane m15.fmt16b (slice F-c'), `crates/gust-wgpu/tests/textures_16b.rs` on the RTX 5090; the 890M and browser halves are owed (D341) |
 | `gust_wgpu::HeadlessDevice::adopt_texture_2d::<F>(wgpu::Texture) -> Result<GpuTexture2d<F>, Error>`; `Error::TextureAdoption { check, reason }` and `Error::TextureCopyUsage { operation, missing }` (`write_texture` and `read_texture` of a texture without `COPY_DST` or `COPY_SRC`); (no new item) an adopted texture has no pool lease and never returns to the pool, and has no twin | method, error variants, behaviour | D389 | 2026-12-08 | lane m15.texshare (slice T1), `tests/texture_adopt.rs` on the RTX 5090; the precondition "the texture comes from this device" is the caller's (a texture of a second device of one adapter panicked in wgpu at `create_bind_group`); the 890M and browser halves are owed (D341) |
 | (no new item) `gpu_assert!` and `gpu_log!` accepted as statements in the body of a `par_for!` (a debug kernel under `GUST_DEBUG=1`, and `debug = "off";` keeps the asserts and logs of the body); the `GUST-E0763` text for a kernel with an assert or a log says to remove it; the `GUST-E0761` and `GUST-E0776` texts for a `gpu_task!` closure or a `gpu_batch!` stage name the `par_for!` way out | behaviour under the switch, diagnostic texts | D390 | 2026-12-08 | lane m15.dbg1d (half 1, `par_for!` only; the closures of `gpu_task!` and the stages of `gpu_batch!` still refuse both macros); `debug_generated.rs` (four GPU tests and the CPU twin test) under `GUST_DEBUG=1` on the RTX 5090; not run by the lane: the 890M half (D341), the GpuRoute suite, and a standing switch-off twin test (none; the twin test ran once by hand without the switch, and the macro tests pin the switch-off Slang and module name) |
+| `gust::capture::{CaptureTextures, CaptureSamplers, TextureBytes}` (the device traits and the stored-bytes carrier a device's texture copy returns), `Captured::texture::<F>(name)` and `Captured::sampler(name)`; the generated `capture` of a kernel with texture or sampler parameters now works (it returned `Error::Unsupported` before) and needs `CaptureTextures` (and `CaptureSamplers` with a sampler) of the device where it needed `CaptureDevice`: the one tightened bound, texture kernels only; `HeadlessDevice` implements both; a texture without `COPY_SRC` is `capture::Error::Read` with `Error::TextureCopyUsage { operation: "capture", .. }`; a texture store is an `untraced` event in `trace_element` | traits, struct, methods, behaviour, one bound | none yet (the coordinator adds it) | 2026-12-08 | lane m15.texcap (slice T7), `tests/capture_textures.rs` and `tests/debug_capture_textures.rs` on the RTX 5090; the 890M half is owed (D341) |
 
 The roadmap agreed with the owner is in [ROADMAP.md](../ROADMAP.md). M0 closed on
 2026-10-23 after a two-reviewer sanity check (D28): every M0 item is done; M0.15

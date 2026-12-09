@@ -7,6 +7,14 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.indcheck, M15 item 1, D398; provisional, D344; owner D240): under `GUST_DEBUG=1`, an indirect launch
+  of a kernel with a debug descriptor (`HeadlessDevice::encode_dispatch_indirect`, a staged graph's
+  `run_indirect` and `dispatch_indirect`) checks the three workgroup counts it reads against the device's
+  `max_compute_workgroups_per_dimension` and reports one above it as `GUST-R0006` in the new
+  `DebugReport::launch_faults` (`LaunchFault::IndirectCount`; constants `LAUNCH_FAULT_SITE`,
+  `KIND_INDIRECT_COUNT`). The check is one extra one-thread pass in the same encoder; the launch then runs as in
+  release. A kernel with no debug descriptor is not checked and records nothing new. Evidence is on the RTX 5090
+  (Vulkan) only; the 890M is owed (D341). Native only, as the calls.
 - Added (m15.texio, M15 item 2 slice T3; provisional, D344): region transfers and a texture read inside your own frame.
   `HeadlessDevice::write_texture_region`, `read_texture_region` (native) and `read_texture_region_async` take a
   `GpuSubTexture2d`, an origin and a size and move the texels of that rectangle, row-major over the region;
@@ -67,7 +75,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   `CaptureTextures` (and `CaptureSamplers` with a sampler) of the device, where it needed `CaptureDevice`; a
   buffer-only kernel keeps `CaptureDevice` and its expansion does not change. The doc sentence in the generated
   `capture` changed, so four expansion hashes moved (the `Other` profile of the four twinned kernels). Evidence is on
-  the RTX 5090 (Vulkan) only; the 890M is owed. Fixed (m15.texcap2): a direct `CaptureTextures::capture_texture` call
+  the RTX 5090 (Vulkan) only; the 890M is owed. Fixed (m15.texcap2, D397): a direct `CaptureTextures::capture_texture` call
   on a texture with more than one mip level or layer is `Error::TextureSubresource` in every build profile (it was a
   debug assertion, and a release build copied level 0).
 - The pinned Slang is now 2026.23.1 (D392; `cargo gust slang install` fetches it; run `cargo gust build` again for a committed

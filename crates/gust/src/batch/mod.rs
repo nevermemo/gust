@@ -118,7 +118,7 @@ use stale::Stale;
 pub use state::Batch;
 use state::{
     BufEntry, BufMeta, Core, Guard, Member, ParamEntry, Remake, RunState, StageRec, WATCHED_FRAMES,
-    rows_of, typed,
+    typed,
 };
 use timing::TimingState;
 #[doc(hidden)]
@@ -526,6 +526,21 @@ pub trait BatchDevice: MapHost + Sized + 'static {
     /// after the [`begin_frame`](Self::begin_frame) of `Batch::begin`. The GPU device carries it into the `GUST_DEBUG=1` reports of the frame
     /// (`DebugLaunch::frame`). The default does nothing (m15.dbgnames; provisional, D344).
     fn frame_number(&self, _frame: &mut Self::Frame, _number: u64) {}
+
+    /// The batch is sealed: `stages` are the stages a frame at the built extents records, in order (the guard mask of
+    /// a `fuse(auto);` pair applied, the spare sync nobody requested and the stages over zero rows left out). Called
+    /// once by `build`, after every stage is prepared. The GPU device refuses here a batch whose `GUST_DEBUG=1`
+    /// read-back would not fit one buffer (`Error::DeviceLimit`), instead of at every frame. The default does nothing.
+    ///
+    /// The check is of the first frame at the built extents: a later `set` that resizes the batch or flips a guard is
+    /// judged per frame, as before. Added after the trait was published (D410, provisional, D344).
+    ///
+    /// # Errors
+    ///
+    /// The device's refusal; `build` returns it as [`Error::StageDevice`] naming the batch.
+    fn seal_stages(&self, _stages: &[&Self::Prepared]) -> Result<(), Self::Error> {
+        Ok(())
+    }
 
     /// The name a stage goes by in the `GUST_DEBUG=1` reports, called after [`prepare`](Self::prepare) (and again
     /// after each re-prepare of a resize): `fused(first+second)` for the kernel of a fused pair, whose own name is a
@@ -2312,7 +2327,7 @@ pub fn build<D: BatchDevice, H: DeviceRef<Device = D>, O>(
     let params = core::mem::take(&mut state.params);
     let values = params.iter().map(|entry| entry.value).collect();
     let mut stages = core::mem::take(&mut state.stages);
-    let carried = stages
+    let carried: Vec<Carried> = stages
         .iter()
         .enumerate()
         .filter_map(|(stage, rec)| {
@@ -2345,7 +2360,7 @@ pub fn build<D: BatchDevice, H: DeviceRef<Device = D>, O>(
             }
         }
     }
-    let prepared = stages
+    let prepared: Vec<Option<Arc<D::Prepared>>> = stages
         .iter_mut()
         .map(|stage| stage.prepared.take().map(Arc::new))
         .collect();
@@ -2369,6 +2384,20 @@ pub fn build<D: BatchDevice, H: DeviceRef<Device = D>, O>(
         });
         dims.push(entry.dims);
         live.push(entry.buffer);
+    }
+    // The device judges what a frame at the built extents records (the same mask as the frame's), once, here.
+    {
+        let mut masked: Vec<Option<Arc<D::Prepared>>> = prepared.clone();
+        state::mask_unrecorded(&stages, &carried, |_| false, &dims, &mut masked);
+        let recorded: Vec<&D::Prepared> = masked.iter().flatten().map(|stage| &**stage).collect();
+        if let Err(error) = state.device.seal_stages(&recorded) {
+            return Err(Error::StageDevice {
+                batch: state.name.clone(),
+                // Not the name of a stage: the check is of the batch's stages together.
+                stage: String::from("debug read-back"),
+                source: D::map_error(error),
+            });
+        }
     }
     let depth = usize::try_from(in_flight.max(1)).unwrap_or(1);
     // The one place a batch's timing objects are made (a level of `Off` makes none).

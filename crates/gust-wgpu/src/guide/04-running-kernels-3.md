@@ -258,7 +258,10 @@ bug could cause one) is not reported. The writer stage that holds your body is a
 report clean; `crates/gust-algo/tests/debug_frame.rs` waits for the frames of a sum, a scan and a compaction and finds
 their reports. The device that runs the batch
 needs the new `BatchDevice::frame_stages_begin` hook (the GPU device has it; a device that does not override it behaves
-as before).
+as before). The same device refuses at the seal, through `BatchDevice::seal_stages` (m15.sealrb, D410), a batch whose debug
+read-back, summed over the stages a frame at the built extents records, is above `max_buffer_size`: the error is
+`Error::StageDevice` naming the batch and holding the `DeviceLimit`. A later `set` that resizes the batch or flips the
+guard of a `fuse(auto);` pair is judged per frame, as before.
 
 The device keeps at most 4096 untaken reports. A report that would pass the limit drops the oldest report of an earlier
 batch, never one of the batch being read. `debug_reports_dropped()` counts the dropped ones, and the first dropped report

@@ -2549,9 +2549,12 @@ through one buffer, so a batch, a graph or a frame (over all its debug stages) w
 device's `max_buffer_size` is refused with `Error::DeviceLimit` (limit `max_buffer_size`, the text naming the number of
 debug dispatches, the bytes and the limit, and saying to split the batch) before any debug buffer is leased or copied
 (a frame's uploads and update hooks have run by then): a `gpu_log!` dispatch holds 131,616 bytes, so 2040 of them are over
-a 256 MiB limit, 4096 need 539,099,136 bytes. The stages of a `gpu_batch!` are checked one stage at a time when the batch
-is sealed and all together on each frame, so a batch whose debug stages fit alone but not together is accepted at the seal
-and refused on every frame; split its debug stages into several batches (m15.dbgbig, provisional, D344). The frame stages of a `gpu_batch!` take a
+a 256 MiB limit, 4096 need 539,099,136 bytes. The stages of a `gpu_batch!` are checked one stage at a time as each is prepared, and all together at the
+seal: the seal sums the debug read-back of the stages a frame at the built extents records (a `fuse(auto);` pair counts
+the side the frame records; an unrequested spare sync and a stage over zero rows count nothing) and refuses the batch
+with `Error::StageDevice`, naming the batch and holding the `DeviceLimit`, when that is above the limit. A later `set`
+that resizes the batch or flips a guard is judged per frame, as before, and refused on that frame; split the debug
+stages into several batches (m15.dbgbig, m15.sealrb, provisional, D344, D410). The frame stages of a `gpu_batch!` take a
 debug kernel too (m15.dbg2b, provisional, D344): a stage over a written kernel or a library op's dispatches
 (`HeadlessDevice::prepare_list`; a counted stage's two kernels through `CountedDevice::prepare_counted`) leases its
 debug buffers once, when the batch is sealed, and keeps them for its lifetime (one buffer per debug dispatch and one

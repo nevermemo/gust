@@ -168,6 +168,14 @@ impl BatchDevice for HeadlessDevice {
         Ok(())
     }
 
+    fn seal_stages(&self, stages: &[&GpuStage]) -> Result<(), Error> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.check_seal_stages(stages)?;
+        #[cfg(target_arch = "wasm32")]
+        let _ = stages;
+        Ok(())
+    }
+
     fn frame_stage(
         &self,
         encoder: &mut wgpu::CommandEncoder,

@@ -23,6 +23,19 @@ use crate::{
 /// The label of the passes `encode_stages` records for a frame.
 pub(super) const FRAME_PASS_LABEL: &str = "GUST batch frame pass";
 
+/// The debug buffers of `stages` and their read-back bytes: the one sum of a frame's `begin_stages` and of the seal's check
+/// (`check_seal_stages`, D410).
+#[cfg(not(target_arch = "wasm32"))]
+fn stages_readback(stages: &[&GpuStage]) -> (usize, u64) {
+    stages
+        .iter()
+        .flat_map(|stage| &stage.debug)
+        .fold((0, 0), |(count, bytes), part| {
+            let (set_count, set_bytes) = part.set.readback_totals();
+            (count + set_count, bytes + set_bytes)
+        })
+}
+
 /// A dispatch of a run: a plain compute dispatch, or the counted dispatch of an indirect counted stage with the args
 /// buffer it launches from (the stage's args dispatch, a plain compute dispatch, comes before it in the run).
 #[derive(Clone, Copy)]
@@ -314,6 +327,15 @@ impl HeadlessDevice {
         Ok(())
     }
 
+    /// The seal's check (D410, `BatchDevice::seal_stages`): the debug read-back of the stages a frame at the built extents
+    /// records, summed as [`begin_stages`](Self::begin_stages) sums it. `Error::DeviceLimit` when it is above the
+    /// device's `max_buffer_size`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn check_seal_stages(&self, stages: &[&GpuStage]) -> Result<(), Error> {
+        let (count, bytes) = stages_readback(stages);
+        crate::debug::check_readback_size(count, bytes, self.limits.max_buffer_size)
+    }
+
     /// The stages of a frame are about to be recorded, in this order (m15.dbg2b, `BatchDevice::frame_stages_begin`): a
     /// stage that holds `GUST_DEBUG=1` buffers joins the frame's debug set, and the copies that reset the headers of its
     /// buffers go into `encoder` now, before any pass. The frame takes a batch number of the device at its first debug
@@ -327,17 +349,18 @@ impl HeadlessDevice {
     ) -> Result<(), Error> {
         let number = frame.number;
         // The frame's one read-back buffer holds the leases of all its stages: refused before anything is recorded for
-        // them (m15.dbgbig).
-        let (mut count, mut bytes) = frame
+        // them (m15.dbgbig). The seal refuses a batch that can never fit first (`seal_stages`, D410); this stays as the
+        // defence for what the seal does not see (a resize or a guard flip, and the spare sync's own call).
+        let (count, bytes) = frame
             .debug
             .as_ref()
             .map_or((0, 0), DetachedDebug::readback_totals);
-        for part in stages.iter().flat_map(|stage| &stage.debug) {
-            let (set_count, set_bytes) = part.set.readback_totals();
-            count += set_count;
-            bytes += set_bytes;
-        }
-        crate::debug::check_readback_size(count, bytes, self.limits.max_buffer_size)?;
+        let (more_count, more_bytes) = stages_readback(stages);
+        crate::debug::check_readback_size(
+            count + more_count,
+            bytes + more_bytes,
+            self.limits.max_buffer_size,
+        )?;
         for stage in stages {
             for part in &stage.debug {
                 let debug = frame.debug.get_or_insert_with(|| {

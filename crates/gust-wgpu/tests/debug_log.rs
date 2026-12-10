@@ -1019,47 +1019,104 @@ impl Op<HeadlessDevice> for LogStage<'_> {
     }
 }
 
-/// The frames of a `gpu_batch!` whose two `gpu_log!` stages each fit the device's `max_buffer_size` but not together
-/// (m15.dbgbig): a frame reads the debug buffers of all its stages through one buffer, so the batch is sealed (each stage
-/// is judged alone) and every frame is refused with the named `DeviceLimit` error, before any debug buffer is copied. The
-/// batch and the device stay usable: the same error again on the next frame, no lease leaked, no report made.
+/// A `gpu_batch!` whose two `gpu_log!` stages each fit the device's `max_buffer_size` but not together (m15.dbgbig,
+/// m15.sealrb, D410): a frame reads the debug buffers of all its stages through one buffer, so the seal refuses the batch
+/// once, with the `DeviceLimit` error inside a `StageDevice` that names the batch, before any frame is begun. Nothing is
+/// leased for good and no report is made. With the switch off the same batch seals and runs.
 #[test]
-fn the_frames_of_a_gpu_batch_whose_debug_stages_fit_alone_but_not_together_are_refused() {
-    if !switch_on("frame read-back limit") {
-        return;
-    }
+fn a_gpu_batch_whose_debug_stages_fit_alone_but_not_together_is_refused_at_seal() {
     let device = Arc::new(lowered_device(200_000));
     eprintln!("debug_log adapter: {}", device.adapter_info().name);
     let lease = (gust::debug::LOG_BUFFER_WORDS * 4) as u64;
     assert!(lease <= 200_000 && 2 * lease > 200_000);
-    let (mut batch, x): (Batch<HeadlessDevice>, Stage<u32, D1>) =
-        gust::gpu_batch!("two log stages", on(&device); in_flight(2); |b| {
-            let x = b.input::<u32>(COUNT);
-            let y = b.op(&["y"], LogStage(&x));
-            let z = b.op(&["z"], LogStage(&y));
-            b.expose(&z);
-            x
-        })
-        .expect("each stage fits alone, so the batch is sealed");
-    let sealed = device.buffer_pool_stats();
-    let values: Vec<u32> = (0..COUNT).collect();
-    for attempt in 0..2 {
+    let before = device.buffer_pool_stats();
+    let built: Result<(Batch<HeadlessDevice>, Stage<u32, D1>), _> = gust::gpu_batch!("two log stages", on(&device); in_flight(2); |b| {
+        let x = b.input::<u32>(COUNT);
+        let y = b.op(&["y"], LogStage(&x));
+        let z = b.op(&["z"], LogStage(&y));
+        b.expose(&z);
+        x
+    });
+    if !switch_on("seal read-back limit") {
+        let (mut batch, x) =
+            built.expect("with the switch off nothing is leased, so the batch seals");
         let mut run = common::drive(batch.begin()).unwrap();
-        run.write(&x, &values).unwrap();
-        let refused = run.submit().map(|_submitted| ()).unwrap_err().to_string();
-        assert!(
-            refused.contains("GUST debug readback of 2 debug dispatches"),
-            "attempt {attempt}: {refused}"
-        );
-        assert!(
-            refused.contains(&format!("needs {} for `max_buffer_size`", 2 * lease)),
-            "{refused}"
-        );
-        assert!(refused.contains("the limit is 200000"), "{refused}");
-        assert!(refused.contains("gpu_batch!"), "{refused}");
-        let after = device.buffer_pool_stats();
-        assert_eq!(after.outstanding, sealed.outstanding, "{after:?}");
-        assert_eq!(after.misses, sealed.misses, "nothing was leased: {after:?}");
-        assert!(device.take_debug_launches().is_empty());
+        run.write(&x, &(0..COUNT).collect::<Vec<u32>>()).unwrap();
+        run.submit().unwrap().wait().unwrap();
+        return;
     }
+    let refused = built.err().expect("the seal refuses the batch").to_string();
+    assert!(
+        refused.contains("batch `two log stages`"),
+        "the error names the batch: {refused}"
+    );
+    assert!(
+        refused.contains("GUST debug readback of 2 debug dispatches"),
+        "{refused}"
+    );
+    assert!(
+        refused.contains(&format!("needs {} for `max_buffer_size`", 2 * lease)),
+        "{refused}"
+    );
+    assert!(refused.contains("the limit is 200000"), "{refused}");
+    let after = device.buffer_pool_stats();
+    assert_eq!(after.outstanding, before.outstanding, "{after:?}");
+    assert!(device.take_debug_launches().is_empty());
+}
+
+/// A batch over zero rows has no prepared stage at seal, so the seal's check has nothing to refuse (D410) even on a
+/// device whose limit the same stages over rows would exceed.
+/// A guard against a naive sum, not against the old behaviour (which sealed it too).
+#[test]
+fn a_zero_row_gpu_batch_with_log_stages_seals_on_a_lowered_limit() {
+    if !switch_on("zero-row seal") {
+        return;
+    }
+    let device = Arc::new(lowered_device(200_000));
+    eprintln!("debug_log adapter: {}", device.adapter_info().name);
+    let built: Result<(Batch<HeadlessDevice>, Stage<u32, D1>), _> = gust::gpu_batch!("zero rows", on(&device); in_flight(1); |b| {
+        let x = b.input::<u32>(0);
+        let y = b.op(&["y"], LogStage(&x));
+        let z = b.op(&["z"], LogStage(&y));
+        b.expose(&z);
+        x
+    });
+    assert!(built.is_ok(), "{:?}", built.err().map(|e| e.to_string()));
+}
+
+/// A `fuse(auto);` pair keeps the fused stage and both stages as written prepared, and a frame records one side of it
+/// (D410): with the bound at one row the frame records the fused stage, whose one debug buffer fits a `max_buffer_size`
+/// of one and a half leases, though the three prepared stages together do not. The seal judges the frame's stages, so the
+/// batch seals and runs, and reports the fused kernel once.
+/// Both tests guard against a naive sum over all prepared stages (which would refuse them), not against the old behaviour,
+/// which accepted every batch at seal.
+#[test]
+fn a_fuse_auto_pair_whose_prepared_stages_together_exceed_the_limit_seals_and_runs() {
+    if !switch_on("fuse(auto) seal") {
+        return;
+    }
+    let lease = (gust::debug::BUFFER_WORDS * 4) as u64;
+    let device = Arc::new(lowered_device(lease + lease / 2).with_fuse_bound(1));
+    eprintln!("debug_log adapter: {}", device.adapter_info().name);
+    let built: Result<(Batch<HeadlessDevice>, [Stage<u32, D1>; 4]), _> = gust::gpu_batch!("auto pair", on(&device); in_flight(1); fuse(auto); |b| {
+        let x = b.input::<u32>(COUNT);
+        let y = b.input::<u32>(COUNT);
+        let q = gust::gpu_task!(COUNT, |i| -> u32 { x[i] / y[i] });
+        let s = gust::gpu_task!(COUNT, |i| -> u32 { x[i] + y[i] });
+        [x, y, q, s]
+    });
+    let (mut batch, [x, y, q, s]) = built.expect("the frame's stage fits, so the batch seals");
+    let xs: Vec<u32> = (0..COUNT).map(|i| i + 10).collect();
+    let ys: Vec<u32> = (0..COUNT).map(|i| i % 5 + 1).collect();
+    let mut run = common::drive(batch.begin()).unwrap();
+    run.write(&x, &xs).unwrap();
+    run.write(&y, &ys).unwrap();
+    let (q, s) = (run.ticket(&q).unwrap(), run.ticket(&s).unwrap());
+    run.submit().unwrap().wait().unwrap();
+    let (q, s) = (common::drive(q).unwrap(), common::drive(s).unwrap());
+    for i in 0..COUNT as usize {
+        assert_eq!(q[i], xs[i] / ys[i], "q, element {i}");
+        assert_eq!(s[i], xs[i] + ys[i], "s, element {i}");
+    }
+    assert_eq!(device.take_debug_launches().len(), 1);
 }

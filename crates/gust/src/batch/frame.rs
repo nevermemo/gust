@@ -13,7 +13,7 @@ use super::FrameTime;
 use super::timing::{Recorded, TimeCell, TimePlan, TimedFrame};
 use super::{
     BatchDevice, BoxFuture, Core, Element, Empty, Error, FrameTiming, Layout, OpPlan, Operands,
-    PLANS_KEPT, Param, ParamType, RunState, Stage, StageRec, Value, Values, map, rows_of, typed,
+    PLANS_KEPT, Param, ParamType, RunState, Stage, StageRec, Value, Values, map, typed,
 };
 use crate::GpuPod;
 
@@ -1027,22 +1027,14 @@ impl<D: BatchDevice> FrameRun<D> {
                 prepared[kept.stage].clone_from(&kept.prepared);
             }
         }
-        // A spare sync runs only in a frame that asked for it.
-        for carried in &core.carried {
-            if !self.requested.contains(&carried.stage) {
-                prepared[carried.stage] = None;
-            }
-        }
-        // A pair `fuse(auto);` guards is the fused stage in a frame whose rows are at or above the device's bound and the
-        // two stages as written below it: the other records stay prepared and are not recorded (the same mask as the
-        // spare sync's, from this frame's own extents).
-        for (index, stage) in core.stages.iter().enumerate() {
-            if let Some(guard) = stage.guard
-                && !guard.runs(rows_of(sizes[stage.write]))
-            {
-                prepared[index] = None;
-            }
-        }
+        // The stages this frame does not record are masked, by the rule the seal's check shares.
+        super::state::mask_unrecorded(
+            &core.stages,
+            &core.carried,
+            |stage| self.requested.contains(&stage),
+            &sizes,
+            &mut prepared,
+        );
         let values = Values {
             params: self.values(),
             dims: sizes,

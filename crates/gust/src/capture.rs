@@ -280,7 +280,7 @@ impl fmt::Display for ReplayError {
             Self::Twin(error) => write!(formatter, "the twin refused the captured call: {error}"),
             Self::NotTraced => write!(
                 formatter,
-                "this capture has no traced body (it needs a GUST_DEBUG=1 build; a kernel whose twin body is a variant, or that uses workgroup memory or a by-value parameter, has none)"
+                "this capture has no traced body (it needs a GUST_DEBUG=1 build; a kernel whose twin body is a variant, or that uses workgroup memory or a by-value parameter, has none; to trace a `par_for!`, `gpu_task!` or `gpu_batch!` body, write it as a `#[kernel]` in a `#[gpu_module]` or as a `#[gpu_fn]`)"
             ),
         }
     }
@@ -648,8 +648,9 @@ impl<K: Kernel> Captured<K> {
     ///
     /// Without `GUST_DEBUG=1` at build time there is no traced copy: [`ReplayError::NotTraced`]. The same holds for a
     /// kernel whose twin body is a variant function, for a kernel with workgroup memory or a by-value parameter, and
-    /// for the kernels `par_for!`, `gpu_task!` and `gpu_batch!` generate (a `#[gpu_fn]` kernel is traced at kernel
-    /// level, not its function's body). An id outside the extent is
+    /// for the kernels `par_for!`, `gpu_task!` and `gpu_batch!` generate (a `#[gpu_fn]` kernel is traced, its function's
+    /// statements included; to trace one of those bodies, write it as a `#[kernel]` in a `#[gpu_module]` or as a
+    /// `#[gpu_fn]`). An id outside the extent is
     /// [`ReplayError::OutOfExtent`]. A panic in the body is caught: the call returns `Ok` with the events up to the
     /// panic and the message in [`ElementTrace::panicked`](crate::trace::ElementTrace::panicked); the default panic
     /// hook still prints its `panicked at` line to stderr. A `panic = "abort"` build cannot keep that trace. The traced

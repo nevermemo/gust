@@ -273,12 +273,13 @@ mod pools {
 }
 
 const SCALE_AT: u32 = line!();
-/// A `#[gpu_fn]` map kernel (m15.gentrace). Its kernel is generated, so its statements are the generator's scaffold
-/// (the grid-stride loop, the index and value reads, the call, the store), walked like any written kernel; the body of
-/// `scale` itself is a helper called inside the `let __gust_r = scale(..)` statement and is not walked.
+/// A `#[gpu_fn]` map kernel (m15.gentrace). Its kernel is generated, so its scaffold (the grid-stride loop, the index
+/// and value reads, the call, the store) is walked like any written kernel, at the attribute line; the traced kernel
+/// calls a traced copy of `scale` (m15.fnbody, D409), so its statements are events at their own lines.
 #[gust::gpu_fn]
 pub fn scale(a: f32, x: f32) -> f32 {
-    a * x
+    let p = a * x;
+    p
 }
 const MAPS_AT: u32 = line!();
 
@@ -295,7 +296,8 @@ mod maps {
 
     #[gpu_fn]
     pub fn mscale(a: f32, x: f32) -> f32 {
-        a * x
+        let p = a * x;
+        p
     }
 
     #[gpu_fn]
@@ -315,6 +317,16 @@ mod maps {
         moved.id = item.id + 1u32;
         moved
     }
+}
+
+const RATIO_AT: u32 = line!();
+/// A `#[gpu_fn]` whose body can fault (m15.fnbody; `gpu_assert!` is refused in a helper, GUST-E0761): the trace of a
+/// zero divisor ends at the function's own last statement before the fault, and `trace_until_failure` finds it.
+#[gust::gpu_fn]
+pub fn ratio(n: u32, d: u32) -> u32 {
+    let m = n + 1u32;
+    let q = m / d;
+    q
 }
 
 /// A `#[gpu_fn]` with a tuple result, `bool` parameters and results, outside a module (definition only, as above).
@@ -965,6 +977,24 @@ fn kinds(trace: &gust::trace::ElementTrace) -> Vec<String> {
     trace.events.iter().map(|e| e.kind.to_string()).collect()
 }
 
+/// The position of every event: the function's `let p` and its tail `return` at their own, the rest (the generator's
+/// scaffold) at `scaffold`.
+fn assert_positions(
+    got: &gust::trace::ElementTrace,
+    scaffold: (u32, u32),
+    let_p: (u32, u32),
+    tail: (u32, u32),
+) {
+    for event in &got.events {
+        let want = match event.kind.to_string() {
+            text if text.starts_with("let p = ") => let_p,
+            text if text.starts_with("return ") => tail,
+            _ => scaffold,
+        };
+        assert_eq!((event.line, event.column), want, "{event:?} in {got}");
+    }
+}
+
 /// The text of the trace of `scale::map_kernel` at element `e`, where `a[e] = 2.0` and `x[e] = e / 2`: the scaffold of
 /// the generated kernel, one pass of its loop (100 elements fit one round).
 fn scale_expected(e: u32) -> Vec<String> {
@@ -981,6 +1011,9 @@ fn scale_expected(e: u32) -> Vec<String> {
         "if x.len() == 1u32: false".to_owned(),
         "let __gust_v0 = 2.0".to_owned(),
         format!("let __gust_v1 = {x:?}"),
+        // The events of the function's own statements (m15.fnbody): `let p = a * x;` and the tail `p`.
+        format!("let p = {:?}", 2.0 * x),
+        format!("return {:?}", 2.0 * x),
         format!("let __gust_r = {:?}", 2.0 * x),
         format!("__gust_out[{e}] = {:?}", 2.0 * x),
     ]
@@ -988,7 +1021,8 @@ fn scale_expected(e: u32) -> Vec<String> {
 }
 
 #[test]
-fn a_gpu_fn_kernel_is_traced_at_kernel_level_and_its_function_body_is_not_walked() {
+fn a_gpu_fn_kernel_is_traced_with_its_scaffold_at_the_attribute_and_its_function_body_at_its_own_lines()
+ {
     let device = capture_device("trace gpu_fn");
     let a = vec![2.0f32; N];
     let x: Vec<f32> = (0..N).map(|i| i as f32 / 2.0).collect();
@@ -1014,18 +1048,17 @@ fn a_gpu_fn_kernel_is_traced_at_kernel_level_and_its_function_body_is_not_walked
         println!("{got}");
         assert_eq!(got.kernel, "scale::map_kernel");
         assert_eq!(kinds(&got), scale_expected(e), "element {e}");
-        // The generator's tokens carry no line of their own: every event is at the attribute (`SCALE_AT` plus its
-        // three doc lines), column 1.
-        assert!(
-            got.events
-                .iter()
-                .all(|event| (event.line, event.column) == (SCALE_AT + 4, 1)),
-            "{got}"
+        // The generator's tokens carry no line of their own: its events are at the attribute (`SCALE_AT` plus its
+        // three doc lines), column 1; the function's two statements are at their own lines (the `fn` is the next
+        // line, then `let p` and the tail `p`), column 5.
+        assert_positions(
+            &got,
+            (SCALE_AT + 4, 1),
+            (SCALE_AT + 6, 5),
+            (SCALE_AT + 7, 5),
         );
         assert_eq!(got.dropped, 0);
         assert!(got.panicked.is_none());
-        // Nothing of `a * x` inside the called function: the product is only the value of the call's `let`.
-        assert!(!got.to_string().contains("a * x"));
     }
     // A clean dispatch has no failing element.
     assert_eq!(captured.trace_until_failure().unwrap(), None);
@@ -1128,15 +1161,72 @@ fn an_in_module_gpu_fn_kernel_is_traced_like_a_free_one() {
         println!("{got}");
         assert_eq!(got.kernel, "maps::mscale_map_kernel");
         assert_eq!(kinds(&got), scale_expected(e), "element {e}");
-        // The generator's tokens have no line of their own, so every event sits at the `#[gust::gpu_module]` attribute
-        // of the module (`MAPS_AT` plus the doc lines and `#[allow]`), column 1.
-        assert!(
-            got.events
-                .iter()
-                .all(|event| (event.line, event.column) == (MAPS_AT + 6, 1)),
-            "{got}"
-        );
+        // The generator's tokens have no line of their own, so its events sit at the `#[gust::gpu_module]` attribute
+        // of the module (`MAPS_AT` plus the doc lines and `#[allow]`), column 1; the function's own statements are at
+        // their lines (the module has a struct of five lines before the `#[gpu_fn]`), column 9.
+        assert_positions(&got, (MAPS_AT + 6, 1), (MAPS_AT + 15, 9), (MAPS_AT + 16, 9));
         assert!(got.panicked.is_none());
     }
     assert_eq!(captured.trace_until_failure().unwrap(), None);
+}
+
+/// A fault inside the body of a `#[gpu_fn]` (m15.fnbody, D409): the trace ends at the function's last statement before
+/// the fault, and `trace_until_failure` finds the element (`d[40]` is zero; the others divide by one).
+#[test]
+fn a_fault_inside_a_gpu_fn_body_is_traced_at_its_lines_and_found_by_trace_until_failure() {
+    let device = capture_device("trace ratio gpu_fn");
+    let n = device.create_typed_buffer("n", &uint_inputs(), GpuBufferAccess::ReadOnly);
+    let mut divisors = vec![1u32; N];
+    divisors[40] = 0;
+    let d = device.create_typed_buffer("d", &divisors, GpuBufferAccess::ReadOnly);
+    let out = device.create_typed_buffer("out", &vec![0u32; N], GpuBufferAccess::ReadWrite);
+    let captured =
+        ratio::map_kernel::capture(&device, &ratio::map_kernel::call(N as u32, &n, &d, &out))
+            .unwrap();
+    if !traced_build() {
+        assert_eq!(
+            captured.trace_until_failure().unwrap_err(),
+            ReplayError::NotTraced
+        );
+        return;
+    }
+    // The scaffold up to the reads, at the attribute line (`RATIO_AT + 3`: two doc lines above it), column 1.
+    let scaffold = |e: u32| {
+        let mut want = format!("ratio::map_kernel, element ({e}, 0, 0)");
+        for text in [
+            "let __gust_n = 100".to_owned(),
+            "let __gust_rounds = 1".to_owned(),
+            "for __gust_round = 0".to_owned(),
+            format!("let __gust_j = {e}"),
+            "if __gust_j < __gust_n: true".to_owned(),
+            format!("let __gust_i0 = {e}"),
+            "if n.len() == 1u32: false".to_owned(),
+            format!("let __gust_i1 = {e}"),
+            "if d.len() == 1u32: false".to_owned(),
+            format!("let __gust_v0 = {}", e * 10 + 7),
+            format!("let __gust_v1 = {}", if e == 40 { 0 } else { 1 }),
+        ] {
+            want += &at(RATIO_AT, 3, 1, &text);
+        }
+        want
+    };
+    // Element 3 holds 37: `m` is 38, the quotient 38, and the tail is the `return`, at the function's own lines.
+    let mut want = scaffold(3);
+    want += &at(RATIO_AT, 5, 5, "let m = 38");
+    want += &at(RATIO_AT, 6, 5, "let q = 38");
+    want += &at(RATIO_AT, 7, 5, "return 38");
+    want += &at(RATIO_AT, 3, 1, "let __gust_r = 38");
+    want += &at(RATIO_AT, 3, 1, "__gust_out[3] = 38");
+    let got = captured.trace_element([3, 0, 0]).unwrap();
+    println!("{got}");
+    assert_eq!(got.to_string(), want);
+    // The first failing element: the trace ends after `let m`, the statement before the failing division.
+    let got = captured.trace_until_failure().unwrap().expect("a failure");
+    println!("{got}");
+    let mut want = scaffold(40);
+    want += &at(RATIO_AT, 5, 5, "let m = 408");
+    want += "\npanicked: attempt to divide by zero";
+    assert_eq!(got.to_string(), want);
+    assert_eq!(got.element, [40, 0, 0]);
+    assert_eq!(got, captured.trace_element([40, 0, 0]).unwrap());
 }

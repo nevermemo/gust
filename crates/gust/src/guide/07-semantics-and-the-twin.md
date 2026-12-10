@@ -315,7 +315,8 @@ event, once by the macro), so keep them free of effects.
   `gpu_assert!` and `gpu_log!`, a `gpu_log!` whose format is not a literal, a statement that is only an expression (a
   call, a method call), and the body of a
   `match` arm that is only an expression. Nothing inside an expression is traced either: a `let` initialiser, a
-  closure, a helper's body, a `match` that gives a value. A helper call shows as the value of the `let` that holds it.
+  closure, a helper's body, a `match` that gives a value. A helper call shows as the value of the `let` that holds it
+  (a `#[gpu_fn]` function is the exception, below).
 - **Not every kernel has a traced copy.** The kernels that `par_for!`, `gpu_task!` and `gpu_batch!`
   generate have none (their `capture` is in a module the user cannot name), and a kernel whose portable body is a
   variant function, and a kernel with workgroup memory or a
@@ -325,10 +326,13 @@ event, once by the macro), so keep them free of effects.
   A `#[gpu_fn]` kernel is traced at kernel level (provisional): call `<fn>::map_kernel::capture` (for a function inside
   a `#[gpu_module]` module, `<module>::<fn>_map_kernel::capture`) as for any kernel. The trace shows the generator's own
   statements: the grid-stride loop, the reads named `__gust_*`, the call as the value of `let __gust_r` (`let
-  (__gust_r0, ..)` for a tuple result) and the store. It does not show the body of your function, which is a helper and
-  is not walked. The generator's tokens have no line of their own, so every event of a free function's trace sits at the
-  line of its `#[gpu_fn]` attribute, column 1; an in-module `#[gpu_fn]` trace is at the line of the `#[gpu_module]`
-  attribute, column 1. Each instance of a generic
+  (__gust_r0, ..)` for a tuple result) and the store. The generator's tokens have no line of their own, so those
+  events of a free function's trace sit at the line of its `#[gpu_fn]` attribute, column 1; an in-module `#[gpu_fn]`
+  trace is at the line of the `#[gpu_module]` attribute, column 1. The statements of your function are traced too:
+  they appear as events at their own lines, between the reads and the call's `let`, and the value in tail position
+  reads as a `return` event (no marker, no nesting; what your function calls is not walked). To trace the body of a
+  kernel that `par_for!`, `gpu_task!` or `gpu_batch!` writes, write it as a `#[kernel]` in a `#[gpu_module]` or as a
+  `#[gpu_fn]`. Each instance of a generic
   kernel (`instances(..)`) is an ordinary kernel and is traced.
 - **A trace is bounded.** It keeps its first 65,536 events and counts the rest in `dropped` (a constant of the code,
   not a measurement).

@@ -706,12 +706,20 @@ fn the_full_mode_runs_the_debug_adapter_tests_once_after_the_bench_adapter_tests
 /// The Full mode lints the DebugGpu targets under the switch (m15.dbgbuild), once, after the debug adapter tests: the
 /// call is made from `DEBUG_GPU_ARGS`, so it names the same packages and test targets. Hermetic: no cargo, no GPU.
 #[test]
-fn the_full_mode_runs_clippy_under_the_switch_on_the_debug_gpu_targets_last() {
+fn the_full_mode_runs_clippy_under_the_switch_on_the_debug_gpu_targets_after_the_debug_adapter_tests()
+ {
     use crate::suite::{DEBUG_CLIPPY_CHECK, DEBUG_GPU_ARGS, debug_switch_clippy_args};
     assert!(DEBUG_CLIPPY_CHECK.contains("GUST_DEBUG=1"));
     let call = debug_switch_clippy_args();
     let split = DEBUG_GPU_ARGS.iter().position(|arg| *arg == "--").unwrap();
+    assert_eq!(DEBUG_GPU_ARGS[0], "test");
     assert_eq!(call[0], "clippy");
+    assert!(
+        DEBUG_GPU_ARGS[1..split]
+            .iter()
+            .all(|arg| ["--locked", "-p", "--test"].contains(arg) || !arg.starts_with('-')),
+        "a flag of DEBUG_GPU_ARGS before `--` that the clippy call may not accept"
+    );
     assert_eq!(call[1..split], owned(&DEBUG_GPU_ARGS[1..split])[..]);
     assert_eq!(call[split..], owned(&["--", "-D", "warnings"])[..]);
     for name in ["debug_log", "debug_trace", "debug_frame", "debug_assert"] {

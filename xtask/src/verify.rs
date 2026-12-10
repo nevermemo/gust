@@ -524,8 +524,8 @@ fn verify_inner(
         // would never run the debug build on the adapter. Nothing else builds that unit, so the variable flips nothing.
         let outcome = run_debug_adapter_tests(root).map_err(|error| vec![error]);
         report_check(checks, DEBUG_GPU_CHECK, outcome)?;
-        // Clippy under the switch on the same targets (m15.dbgbuild), last among the cargo steps: the switch flips the
-        // fingerprint of every crate that uses the macros, so nothing after it should share its build.
+        // Clippy under the switch on the same targets (m15.dbgbuild). The switch flips the fingerprint of every crate
+        // that uses the macros, so the cost falls on the next run's switch-off clippy calls, which rebuild them.
         let outcome = run_debug_switch_clippy(root).map_err(|error| vec![error]);
         report_check(checks, DEBUG_CLIPPY_CHECK, outcome)?;
     }
@@ -1033,8 +1033,9 @@ pub(crate) const RELEASE_LEDGER_TESTS: [&str; 6] = [
 /// and `--all-targets` selects only targets with `test = true`; this call names them, so the workspace clippy call
 /// before it does not leave them unlinted.
 ///
-/// This call runs with the switch unset, like every clippy call of a gate and of CI: no gate lints the traced copy of
-/// a kernel body (`GUST_DEBUG=1`, m15.t1). Land ran it by hand under the switch over the targets that build.
+/// This call runs with the switch unset, like every other clippy call of a gate and of CI. The traced copy of a kernel
+/// body (`GUST_DEBUG=1`, m15.t1) is linted by the Full mode's own step, [`DEBUG_CLIPPY_CHECK`] (m15.dbgbuild), over the
+/// targets of the debug GPU step.
 pub(crate) const DEBUG_ASSERT_CLIPPY: [&str; 23] = [
     "clippy",
     "--locked",

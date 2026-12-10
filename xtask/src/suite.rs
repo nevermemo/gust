@@ -10,8 +10,8 @@ use crate::{
     },
     lint::lint,
     process::{
-        require_command, run_cargo_test_captured_env, run_cargo_test_captured_under, run_counted,
-        run_counted_tool_free, run_direct, without_colors, workspace_command,
+        require_command, run_capture, run_cargo_test_captured_env, run_cargo_test_captured_under,
+        run_counted, run_counted_tool_free, run_direct, without_colors, workspace_command,
     },
     ui::check_ui,
     verify::{
@@ -619,17 +619,21 @@ pub(crate) fn run_debug_switch_clippy(root: &Path) -> Result<String, String> {
     let call = debug_switch_clippy_args();
     let mut command = workspace_command("cargo");
     command.env("GUST_DEBUG", "1").args(&call).current_dir(root);
-    let status = command
-        .status()
-        .map_err(|error| format!("could not launch cargo: {error}"))?;
-    if !status.success() {
+    let output = run_capture(&mut command, "cargo")?;
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    // Cargo prints clippy's findings and progress on stderr; show it, and keep it in the record.
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+    eprint!("{stderr}");
+    if !output.status.success() {
         return Err(format!(
-            "GUST_DEBUG=1 cargo {} failed (exit {})",
+            "GUST_DEBUG=1 cargo {} failed (exit {})\n{stderr}",
             call.join(" "),
-            status.code().unwrap_or(-1)
+            output.status.code().unwrap_or(-1)
         ));
     }
-    Ok("clippy passed under GUST_DEBUG=1 on the targets of the DebugGpu step\n".to_owned())
+    Ok(format!(
+        "{stderr}clippy passed under GUST_DEBUG=1 on the targets of the DebugGpu step\n"
+    ))
 }
 const BENCH_GPU_ARGV: [&str; BENCH_TEST_HEAD.len() + BENCH_ADAPTER_TESTS.len()] = bench_argv(false);
 /// Its nested `cargo check` runs without `--locked`, so it relies on [`BENCH_CLIPPY`] having run first on the same lock.

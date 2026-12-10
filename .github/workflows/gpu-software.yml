@@ -80,8 +80,9 @@ jobs:
   gpu-software:
     runs-on: ubuntu-24.04
     # The pull request list is budgeted at five minutes warm; the timeout is a guard against a hang, longer for the
-    # nightly list.
-    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.extended) && 40 || 20 }}
+    # nightly list, which measured 38-45 minutes on 2026-12-09/10 (snapshot install 6-9 minutes, difftest 15-23
+    # minutes), so the 60 is a hang guard with margin.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.extended) && 60 || 20 }}
     env:
       # 'true' for the nightly list; empty (a pull request or a push) or 'false' otherwise. The steps of the nightly
       # list test for 'true'.

@@ -27,8 +27,8 @@ use crate::{
     release::check_release_report,
     shader::{compile_golden_spirv, copy_logical_note},
     suite::{
-        BENCH_GPU_CHECK, DEBUG_GPU_CHECK, DIFFTEST_CARGO_CALLS, run_bench_adapter_tests,
-        run_debug_adapter_tests,
+        BENCH_GPU_CHECK, DEBUG_CLIPPY_CHECK, DEBUG_GPU_CHECK, DIFFTEST_CARGO_CALLS,
+        run_bench_adapter_tests, run_debug_adapter_tests, run_debug_switch_clippy,
     },
     time::now_utc,
     ui::check_ui,
@@ -524,6 +524,10 @@ fn verify_inner(
         // would never run the debug build on the adapter. Nothing else builds that unit, so the variable flips nothing.
         let outcome = run_debug_adapter_tests(root).map_err(|error| vec![error]);
         report_check(checks, DEBUG_GPU_CHECK, outcome)?;
+        // Clippy under the switch on the same targets (m15.dbgbuild), last among the cargo steps: the switch flips the
+        // fingerprint of every crate that uses the macros, so nothing after it should share its build.
+        let outcome = run_debug_switch_clippy(root).map_err(|error| vec![error]);
+        report_check(checks, DEBUG_CLIPPY_CHECK, outcome)?;
     }
     if runs_check_dual(mode) {
         // The dual build and the example runs with the CPU twin (D26): its cargo calls are its own, with their own

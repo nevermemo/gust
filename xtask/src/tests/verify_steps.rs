@@ -703,6 +703,41 @@ fn the_full_mode_runs_the_debug_adapter_tests_once_after_the_bench_adapter_tests
     }
 }
 
+/// The Full mode lints the DebugGpu targets under the switch (m15.dbgbuild), once, after the debug adapter tests: the
+/// call is made from `DEBUG_GPU_ARGS`, so it names the same packages and test targets. Hermetic: no cargo, no GPU.
+#[test]
+fn the_full_mode_runs_clippy_under_the_switch_on_the_debug_gpu_targets_last() {
+    use crate::suite::{DEBUG_CLIPPY_CHECK, DEBUG_GPU_ARGS, debug_switch_clippy_args};
+    assert!(DEBUG_CLIPPY_CHECK.contains("GUST_DEBUG=1"));
+    let call = debug_switch_clippy_args();
+    let split = DEBUG_GPU_ARGS.iter().position(|arg| *arg == "--").unwrap();
+    assert_eq!(call[0], "clippy");
+    assert_eq!(call[1..split], owned(&DEBUG_GPU_ARGS[1..split])[..]);
+    assert_eq!(call[split..], owned(&["--", "-D", "warnings"])[..]);
+    for name in ["debug_log", "debug_trace", "debug_frame", "debug_assert"] {
+        assert!(call.iter().any(|arg| arg == name), "{name}");
+    }
+    // Not part of any mode's plain cargo calls (it needs the switch): only the in-process step runs it.
+    for mode in ALL_MODES {
+        assert!(!cargo_calls(mode).contains(&call), "{mode:?}");
+    }
+    let source = include_str!("../verify.rs").replace("\r\n", "\n");
+    let body = &source[source.find("fn verify_inner(").expect("verify_inner")..];
+    let body = &body[..body.find("\n}\n").expect("its end")];
+    let debug_record = body
+        .find("report_check(checks, DEBUG_GPU_CHECK, outcome)?;")
+        .unwrap();
+    let clippy = body
+        .find("run_debug_switch_clippy(root)")
+        .expect("the step");
+    let record = body
+        .find("report_check(checks, DEBUG_CLIPPY_CHECK, outcome)?;")
+        .expect("recorded under its name");
+    let dual = body.find("if runs_check_dual(mode) {").unwrap();
+    assert!(debug_record < clippy && clippy < record && record < dual);
+    assert_eq!(source.matches("run_debug_switch_clippy(root)").count(), 1);
+}
+
 #[test]
 fn the_width_of_the_example_mains_defaults_to_three_and_takes_a_whole_number() {
     use crate::gpu_jobs::example_jobs;

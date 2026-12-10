@@ -634,7 +634,7 @@ const DIFFTEST_GPU: Step = Step::CheckDifftest(&[]);
 /// The `cargo test` call of [`Step::DebugGpu`]: the `gpu_assert!` tests (`debug_assert`, `DEBUG_GPU_TESTS`), the
 /// `gpu_log!` tests (`debug_log`, `DEBUG_LOG_TESTS`), the generated-kernel tests (`debug_generated`, twenty-five of
 /// `DEBUG_GPU_TESTS`, the ones before the capture and graph names), the capture tests (`debug_capture`, eleven of it)
-/// and the staged-graph tests (`debug_graph`, five of it) and the step-through trace tests (`debug_trace`, nine
+/// and the staged-graph tests (`debug_graph`, five of it) and the step-through trace tests (`debug_trace`, ten
 /// of it) and the texture-capture tests (`debug_capture_textures`, eight of it) and the indirect-count check tests
 /// (`debug_indirect`, twelve of it, m15.indcheck) of `gust-compute-wgpu`, and the
 /// frame test of `gust-algo` (`debug_frame`, the last name; the one test of that crate that this call builds), one
@@ -671,11 +671,11 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 27] = [
 ];
 /// The tests of `tests/debug_assert.rs` (eleven of them for the frame stages of a batch, m15.dbg2b), then the
 /// twenty-five of `tests/debug_generated.rs` (m15.dbg1a, m15.dbg1b, m15.dbg1c, m15.dbg1d, m15.dbg1s), then the eleven of `tests/debug_capture.rs`
-/// (m15.capdbg), then the five of `tests/debug_graph.rs` (m15.dbg2c), then the nine of `tests/debug_trace.rs`
+/// (m15.capdbg), then the five of `tests/debug_graph.rs` (m15.dbg2c), then the ten of `tests/debug_trace.rs`
 /// (m15.t1), then the eight of `tests/debug_capture_textures.rs` (m15.texcap), then the twelve of
 /// `tests/debug_indirect.rs` (m15.indcheck), then the one of gust-algo's
 /// `tests/debug_frame.rs` (m15.dbg1c), each of which must pass under `GUST_DEBUG=1`.
-pub(crate) const DEBUG_GPU_TESTS: [&str; 135] = [
+pub(crate) const DEBUG_GPU_TESTS: [&str; 136] = [
     "a_failing_assert_reports_its_site_and_element",
     "a_passing_assert_reports_nothing",
     "the_cpu_twin_panics_on_a_failing_element_like_assert",
@@ -797,6 +797,7 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 135] = [
     "a_gpu_assert_kernel_traces_a_held_assert_and_keeps_the_trace_of_a_failed_one",
     "a_fault_the_gpu_reports_is_traced_up_to_the_reported_line",
     "a_match_kernel_traces_the_arm_taken_and_a_module_enum_prints_its_variant",
+    "a_store_to_a_field_of_a_buffer_element_traces_its_field_path_index_and_value",
     "a_long_array_prints_its_first_sixteen_elements_and_its_total",
     "a_struct_and_an_enum_outside_a_module_print_under_the_switch",
     // m15.texcap: capture of texture kernels, in `tests/debug_capture_textures.rs`.

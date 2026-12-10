@@ -1905,6 +1905,10 @@ pub(crate) struct GpuSuitePin {
 /// `tests/debug_indirect.rs` are in no plain run (`test = false`; `DEBUG_GPU_TESTS` names them, 135 names in all), and
 /// its four unit tests are in `gust`'s own suite, which this pin does not count. The Gpu suite on the RTX 5090 is what
 /// sets the number (see the slice's hand-back for the printed pin line).
+///
+/// Slice m15.tracefield (2026-12-10): no pin moves. The one new GPU test, in `tests/debug_trace.rs` (`test = false`,
+/// counted in no plain run), is named by `DEBUG_GPU_TESTS`, which is 136 names in all after it.
+///
 /// Slice m15.texio (slice T3, 2026-12-09; fix round 1): the thirteen GPU tests and the one `test result:` line of
 /// the new `tests/texture_io.rs`, and one doc test (the guide's region and in-frame read example). On its own base
 /// the lane's Gpu suite measured 953 over 94 (939 over 93 plus these); on top of main's 940 over 93 (m15.indcheck) it

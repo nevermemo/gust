@@ -7,6 +7,12 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed (m15.tracefield; provisional, D344): the step-through trace (`Captured::trace_element`, under
+  `GUST_DEBUG=1`) records a store to a field path of an indexed buffer element (`buf[i].x = v`, `buf[i].a.b = v`, and
+  the compound `buf[i].x += v`) as a `store` event, where it was an `untraced` line. `TraceKind::Store` gained a
+  `field: Option<String>` (the path, `None` for a store of the whole element); code that builds or exhaustively matches
+  `Store` must name it. The JSON adds `"field"` between `index` and `value` only when present, so the other events are
+  unchanged. Other places the walker cannot read (`buf[i].x[j]`, a base that is not a single name) stay `untraced`.
 - Fixed (m15.dbg2bcost, M15 item 1, D401; provisional, D344): under `GUST_DEBUG=1`, a blocking `Submitted::wait` of a
   `gpu_batch!` frame with debug stages waited for all work on the device when it read the frame's reports, so with
   `in_flight(n)` it also waited for every frame submitted after it. It now waits for its own submission and polls for

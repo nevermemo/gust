@@ -303,30 +303,40 @@ impl Walker {
     ) {
         let left = strip_parens(left);
         match left {
-            // `buffer[index] = value`: each operand is evaluated once, the right one first.
-            Expr::Index(index) if single_name(&index.expr).is_some() => {
-                let base = &index.expr;
+            // `buffer[index] = value`, or `buffer[index].a.b = value`: each operand is evaluated once, the right
+            // one first. A field path adds its text to the event (`__store_field`).
+            place if store_target(place).is_some() => {
+                let (base, position, members) = store_target(place).expect("checked by the guard");
                 let label = tidy(&base.to_token_stream());
-                let position = &index.index;
                 let index_text = text_of(&quote!(__gust_i));
+                let field = tidy(&quote!(#(#members).*));
+                let element = quote!(#base[__gust_i] #(.#members)*);
+                let record = |value: TokenStream| -> TokenStream {
+                    if members.is_empty() {
+                        quote!(::gust::trace::__store(#at, #label, #index_text, #value);)
+                    } else {
+                        quote!(::gust::trace::__store_field(#at, #label, #index_text, #field, #value);)
+                    }
+                };
                 let store: Stmt = match op {
                     None => {
                         let value_text = text_of(&quote!(__gust_v));
+                        let record = record(quote!(__gust_t));
                         syn::parse_quote!({
                             let __gust_v = #right;
                             let __gust_i = #position;
                             let __gust_t = #value_text;
-                            #base[__gust_i] = __gust_v;
-                            ::gust::trace::__store(#at, #label, #index_text, __gust_t);
+                            #element = __gust_v;
+                            #record
                         })
                     }
                     Some(op) => {
-                        let value_text = text_of(&quote!(#base[__gust_i]));
+                        let record = record(text_of(&element));
                         syn::parse_quote!({
                             let __gust_v = #right;
                             let __gust_i = #position;
-                            #base[__gust_i] #op __gust_v;
-                            ::gust::trace::__store(#at, #label, #index_text, #value_text);
+                            #element #op __gust_v;
+                            #record
                         })
                     }
                 };
@@ -464,6 +474,26 @@ fn single_name(expression: &Expr) -> Option<&syn::Ident> {
     match strip_parens(expression) {
         Expr::Path(path) if path.qself.is_none() => path.path.get_ident(),
         _ => None,
+    }
+}
+
+/// A store target: `name[index]` followed by any number of field accesses. The name, the index expression and the
+/// fields in source order (none for a plain element).
+fn store_target(expression: &Expr) -> Option<(&Expr, &Expr, Vec<&syn::Member>)> {
+    let mut members = Vec::new();
+    let mut current = strip_parens(expression);
+    loop {
+        match current {
+            Expr::Field(field) => {
+                members.push(&field.member);
+                current = strip_parens(&field.base);
+            }
+            Expr::Index(index) if single_name(&index.expr).is_some() => {
+                members.reverse();
+                return Some((&index.expr, &index.index, members));
+            }
+            _ => return None,
+        }
     }
 }
 

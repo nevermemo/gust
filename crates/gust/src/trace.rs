@@ -168,13 +168,17 @@ pub enum TraceKind {
         /// Its value after the statement.
         value: String,
     },
-    /// A store to `buffer[index]`.
+    /// A store to `buffer[index]`, or to a field of that element (`buffer[index].a.b`): then `field` holds the path
+    /// (`a.b`).
     Store {
         /// The buffer (or array) as written.
         buffer: String,
         /// The index.
         index: String,
-        /// The value stored (the new value of the element for a compound assignment).
+        /// The field path stored to, as written without the leading dot (`a.b`); `None` for a store of the whole
+        /// element.
+        field: Option<String>,
+        /// The value stored (the new value of the field or element for a compound assignment).
         value: String,
     },
     /// The value of an `if` or `while` condition.
@@ -269,10 +273,14 @@ impl TraceKind {
             Self::Store {
                 buffer,
                 index,
+                field,
                 value,
             } => {
                 json_field("buffer", buffer, out);
                 json_field("index", index, out);
+                if let Some(field) = field {
+                    json_field("field", field, out);
+                }
                 json_field("value", value, out);
             }
             Self::Branch {
@@ -310,8 +318,15 @@ impl fmt::Display for TraceKind {
             Self::Store {
                 buffer,
                 index,
+                field: None,
                 value,
             } => write!(formatter, "{buffer}[{index}] = {value}"),
+            Self::Store {
+                buffer,
+                index,
+                field: Some(field),
+                value,
+            } => write!(formatter, "{buffer}[{index}].{field} = {value}"),
             Self::Branch {
                 keyword,
                 condition,
@@ -412,7 +427,7 @@ impl ElementTrace {
     /// | --- | --- |
     /// | `let` | `name`, `value` |
     /// | `assign` | `place`, `value` |
-    /// | `store` | `buffer`, `index`, `value` |
+    /// | `store` | `buffer`, `index`, `field` (only for a store to a field of the element), `value` |
     /// | `branch` | `keyword`, `condition`, `taken` (a JSON boolean) |
     /// | `iteration` | `name`, `value` |
     /// | `return` | `value` (a string, or `null` for a bare `return`) |
@@ -580,6 +595,33 @@ pub fn __store(
         TraceKind::Store {
             buffer,
             index,
+            field: None,
+            value,
+        },
+    );
+}
+
+/// A store to a field of `buffer[index]`. Macro support.
+#[doc(hidden)]
+pub fn __store_field(
+    file: &'static str,
+    line: u32,
+    column: u32,
+    buffer: &str,
+    index: String,
+    field: &str,
+    value: String,
+) {
+    let buffer = buffer.to_owned();
+    let field = Some(field.to_owned());
+    push(
+        file,
+        line,
+        column,
+        TraceKind::Store {
+            buffer,
+            index,
+            field,
             value,
         },
     );
@@ -748,7 +790,14 @@ mod tests {
             TraceKind::Store {
                 buffer: "out".to_owned(),
                 index: "3".to_owned(),
+                field: None,
                 value: "NaN".to_owned(),
+            },
+            TraceKind::Store {
+                buffer: "agents".to_owned(),
+                index: "2".to_owned(),
+                field: Some("pos.x".to_owned()),
+                value: "1.5".to_owned(),
             },
             TraceKind::Branch {
                 keyword: "if",
@@ -783,6 +832,7 @@ mod tests {
             "\"let\",\"name\":\"p\",\"value\":\"(1, 2)\",\"text\":\"let p = (1, 2)\"",
             "\"assign\",\"place\":\"p.x\",\"value\":\"4\",\"text\":\"p.x = 4\"",
             "\"store\",\"buffer\":\"out\",\"index\":\"3\",\"value\":\"NaN\",\"text\":\"out[3] = NaN\"",
+            "\"store\",\"buffer\":\"agents\",\"index\":\"2\",\"field\":\"pos.x\",\"value\":\"1.5\",\"text\":\"agents[2].pos.x = 1.5\"",
             "\"branch\",\"keyword\":\"if\",\"condition\":\"a < b\",\"taken\":false,\"text\":\"if a < b: false\"",
             "\"iteration\",\"name\":\"k\",\"value\":\"2\",\"text\":\"for k = 2\"",
             "\"return\",\"value\":null,\"text\":\"return\"",

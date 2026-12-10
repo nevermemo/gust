@@ -2993,9 +2993,12 @@ the CPU twin" that D238 asks for, in text and JSON as D240 asks. It exists only 
   `trace_element` runs the copy on the calling thread and changes the captured read-write buffers as `run_element` does.
   Without the switch it returns `ReplayError::NotTraced`.
 - **What is traced.** A `let` (every name it binds, ident and tuple patterns, with its value), an assignment or compound
-  assignment to a local or a field of a local (the place's new value), a store `buffer[index] = value` (the index and the
-  value stored, each operand evaluated once, the right one first as Rust does for scalars; for a compound assignment the element's new
-  value), the value of an `if` or `while` condition, the arm that a statement `match` took (after its guard, named by the
+  assignment to a local or a field of a local (the place's new value), a store `buffer[index] = value` or
+  `buffer[index].a.b = value` (the index, the field path and the value stored, each operand evaluated once, the right
+  one first as Rust does for scalars; for a compound assignment the element's or field's new
+  value; for a compound store through a non-primitive `AddAssign`, Rust evaluates the place first while the traced copy
+  evaluates the right side first, which shows only if both sides have side effects), the value of an `if` or `while`
+  condition, the arm that a statement `match` took (after its guard, named by the
   matched expression and the arm's pattern as written), the loop variable at the start of each `for` iteration, a `return`
   (with its value), `gpu_assert!` (the condition's value; the macro then runs as written, so a failure panics with the
   twin's own message) and `gpu_log!` (its format with each hole filled by the argument's value in the trace's spelling, not
@@ -3024,8 +3027,9 @@ the CPU twin" that D238 asks for, in text and JSON as D240 asks. It exists only 
   `panic = "abort"` cannot keep the trace**: the process ends at the panic.
 - **`Untraced`.** A form the walker does not read becomes an event `untraced: <what>` at its line, runs as written and
   never leaves a silent gap: `if let`, `while let`, `let` with `else`, a `let` or `for` pattern that is not a name or a
-  tuple of names, an assignment to another place than a local, a field of a local or `buffer[index]` (a dereference, a
-  destructuring assignment, `a[i].x`), any macro but `gpu_assert!` and `gpu_log!`, a `gpu_log!` with a format that is not
+  tuple of names, an assignment to another place than a local, a field of a local, `buffer[index]` or a field path of
+  it (a dereference, a destructuring assignment, `a[i].x[j]`, `a.b[i].x`), any macro but `gpu_assert!` and
+  `gpu_log!`, a `gpu_log!` with a format that is not
   a string literal, a statement that is an expression only (a call, a method call; a texture `store` is one, so bind
   its value to a `let` first to see it, m15.texcap), and the body of a `match` arm that is an expression only (it keeps
   its value). Nothing inside an expression is walked: a `let` initialiser, a closure, a
@@ -3040,12 +3044,14 @@ the CPU twin" that D238 asks for, in text and JSON as D240 asks. It exists only 
   naming the count (a constant of the code).
 - **JSON.** `ElementTrace::to_json()` is one line: `kernel`, `element`, `dropped`, `events` and `panicked` (a string or
   `null`). Each event is an object with `file`, `line`, `column`, `kind`, the fields of its kind and the display `text`.
-  The kinds and their fields: `let` (`name`, `value`), `assign` (`place`, `value`), `store` (`buffer`, `index`, `value`),
+  The kinds and their fields: `let` (`name`, `value`), `assign` (`place`, `value`), `store` (`buffer`, `index`,
+  `field` only for a store to a field of the element, `value`),
   `branch` (`keyword`, `condition`, `taken`), `iteration` (`name`, `value`), `return` (`value`, a string or `null`),
-  `assert` (`condition`, `held`), `log` (`message`, the formatted line), `arm` (`scrutinee`, `arm`) and `untraced` (`what`). A value is a string
+  `assert` (`condition`, `held`), `log` (`message`, the formatted line), `arm` (`scrutinee`, `arm`) and `untraced`
+  (`what`). A value is a string
   in the spelling above, so a non-finite float needs no special case; `taken` and `held` are JSON booleans. The `Display`
   text is not a stable format; the fields are the provisional contract (D344) and may change before 1.0.
-- **Evidence.** `crates/gust-wgpu/tests/debug_trace.rs` (nine tests, `GUST_DEBUG=1`, RTX 5090, text compared with
+- **Evidence.** `crates/gust-wgpu/tests/debug_trace.rs` (ten tests, `GUST_DEBUG=1`, RTX 5090, text compared with
   hand-written expected traces): a struct and a branch, a loop, a helper call, a `gpu_log!` kernel, a `gpu_assert!`
   kernel held and failed, the end-to-end workflow (a planted fault in a debug kernel, the GPU's report from
   `submit_batch`, the trace of the element it names, whose last event sits on the report's line), a `match` on a module

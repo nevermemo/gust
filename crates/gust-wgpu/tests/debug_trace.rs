@@ -192,6 +192,28 @@ mod modes {
     }
 }
 
+const FIELDS_AT: u32 = line!();
+#[gust::gpu_module]
+mod fields {
+    pub struct Inner {
+        pub x: float,
+    }
+
+    pub struct Cell {
+        pub inner: Inner,
+        pub tag: uint,
+    }
+
+    #[kernel(workgroup_size(64, 1, 1))]
+    pub fn bump(id: SV_DispatchThreadID, mut cells: RWStructuredBuffer<Cell>) {
+        let i = id.x;
+        if i < cells.len() {
+            cells[i].inner.x = 2.5f32;
+            cells[i].tag += 7u32;
+        }
+    }
+}
+
 const LONGS_AT: u32 = line!();
 #[gust::gpu_module]
 mod longs {
@@ -729,6 +751,51 @@ fn a_long_array_prints_its_first_sixteen_elements_and_its_total() {
     let got = captured.trace_element([4, 0, 0]).unwrap();
     println!("{got}");
     assert_eq!(got.to_string(), want);
+}
+
+/// A store to a field of a buffer element (`cells[i].inner.x = v`, and a compound `cells[i].tag += v`) is an event of
+/// its own with the buffer, the index, the field path and the stored value (the new value for the compound one).
+#[test]
+fn a_store_to_a_field_of_a_buffer_element_traces_its_field_path_index_and_value() {
+    let device = capture_device("trace fields");
+    let cells: Vec<fields::Cell> = (0..N as u32)
+        .map(|i| fields::Cell {
+            inner: fields::Inner { x: 0.0 },
+            tag: i,
+        })
+        .collect();
+    let buffer = device.create_typed_buffer("cells", &cells, GpuBufferAccess::ReadWrite);
+    let captured = fields::bump::capture(&device, &fields::bump::call(N as u32, &buffer)).unwrap();
+    if !traced_build() {
+        assert_eq!(
+            captured.trace_element([4, 0, 0]).unwrap_err(),
+            ReplayError::NotTraced
+        );
+        return;
+    }
+    let base = FIELDS_AT;
+    let mut want = "fields::bump, element (4, 0, 0)".to_string();
+    want += &at(base, 14, 9, "let i = 4");
+    want += &at(base, 15, 9, "if i < cells.len(): true");
+    want += &at(base, 16, 13, "cells[4].inner.x = 2.5");
+    want += &at(base, 17, 13, "cells[4].tag = 11");
+    let got = captured.trace_element([4, 0, 0]).unwrap();
+    println!("{got}");
+    assert_eq!(got.to_string(), want);
+    assert_eq!(got.panicked, None);
+    // The JSON names the field path in a field of its own, only on a store to a field.
+    let json = got.to_json();
+    assert!(
+        json.contains("\"kind\":\"store\",\"buffer\":\"cells\",\"index\":\"4\",\"field\":\"inner.x\",\"value\":\"2.5\",\"text\":\"cells[4].inner.x = 2.5\"}"),
+        "{json}"
+    );
+    assert!(
+        json.contains("\"kind\":\"store\",\"buffer\":\"cells\",\"index\":\"4\",\"field\":\"tag\",\"value\":\"11\",\"text\":\"cells[4].tag = 11\"}"),
+        "{json}"
+    );
+    // The traced run changed the captured buffer as a plain run does.
+    let after = captured.buffer::<fields::Cell>("cells").unwrap().read();
+    assert_eq!((after[4].inner.x, after[4].tag), (2.5, 11));
 }
 
 /// Structs and enums outside a module (`#[derive(GpuStruct)]`, `#[derive(GpuEnum)]`) print under the switch; without it

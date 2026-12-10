@@ -285,9 +285,10 @@ panicked: index out of bounds: the len is 100 but the index is 1009
 `trace_element(id)` runs one invocation on a second copy of the twin body that the macro writes only under
 `GUST_DEBUG=1` (the ordinary twin is not changed, and without the switch the call returns `ReplayError::NotTraced`).
 Like `run_element`, it changes the captured read-write buffers. The trace has one event per statement it understands:
-a `let` (each name it binds, with its value), an assignment to a local or a field, a store to a buffer (the index and
-the stored value), the value of each `if` and `while` condition, the arm that a statement `match` took, the loop
-variable at the start of each `for` iteration, a `return`, a `gpu_assert!` (with whether it held) and a `gpu_log!`
+a `let` (each name it binds, with its value), an assignment to a local or a field, a store to a buffer or to a field of a
+buffer element (the index, the field path and the stored value), the value of each `if` and `while` condition, the arm
+that a statement `match` took, the loop variable at the start of each `for` iteration, a `return`, a `gpu_assert!` (with
+whether it held) and a `gpu_log!`
 (its format with each hole filled by the argument's value in the trace's spelling, not converted by the hole's letter: a
 `{x}` hole shows decimal; a replay opens no log scope, but a trace shows the lines). Each event has its file, line and
 column. The traced copy evaluates the condition of a `gpu_assert!` and each argument of a `gpu_log!` twice (once for the
@@ -310,8 +311,9 @@ event, once by the macro), so keep them free of effects.
 - **Some forms are `Untraced`.** The walker reads tokens, not types. A statement it does not understand gets an event
   `untraced: <what>` at its line, never a silent gap, and runs as written. The forms are: `if let`, `while let`, a
   `let` with `else`, a `let` or `for` pattern that is not a name or a tuple of names, an assignment to a place that is
-  not a local, a field of a local or `buffer[index]`, any macro other than `gpu_assert!` and `gpu_log!`, a `gpu_log!`
-  whose format is not a literal, a statement that is only an expression (a call, a method call), and the body of a
+  not a local, a field of a local, `buffer[index]` or a field path of it (`buffer[index].a.b`), any macro other than
+  `gpu_assert!` and `gpu_log!`, a `gpu_log!` whose format is not a literal, a statement that is only an expression (a
+  call, a method call), and the body of a
   `match` arm that is only an expression. Nothing inside an expression is traced either: a `let` initialiser, a
   closure, a helper's body, a `match` that gives a value. A helper call shows as the value of the `let` that holds it.
 - **Not every kernel has a traced copy.** The kernels that `par_for!`, `gpu_task!`, `gpu_batch!` and `#[gpu_fn]`
@@ -323,8 +325,9 @@ event, once by the macro), so keep them free of effects.
 
 `ElementTrace` prints as the text above and also has `to_json()`, one line of JSON for a tool. Each event has `file`,
 `line`, `column` and `kind`, then the parts of its kind as fields of their own (`name` and `value` for a `let`,
-`condition` and `taken` for a branch, `scrutinee` and `arm` for a `match`, `what` for an untraced form), then the
-display `text`. The text is for people and may change; the JSON fields are the provisional contract, and
+`field` for a store to a field of a buffer element, `condition` and `taken` for a branch, `scrutinee` and `arm` for a
+`match`, `what` for an untraced form), then the display `text`. The text is for people and may change; the JSON fields
+are the provisional contract, and
 `docs/SEMANTICS.md` section 20 lists them.
 
 ## Where to go next

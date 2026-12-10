@@ -38,11 +38,13 @@ they take buffers. The evidence above is from the RTX 5090 only. The Radeon 890M
 **The order contract.** On the encode paths (`encode_batch`, `encode_prepared`, `encode_dispatch_indirect`) GUST tracks
 nothing across calls and reorders nothing. The caller's encoder order is the dependency order. A frame such as "GUST
 stage, your render pass using the texture, GUST stage" is recorded into one encoder, with the two GUST stages through
-`encode_batch` (or `encode_prepared`), and submitted once, with no wait. The second stage sees what the pass rendered, and
-the pass sees what the first stage wrote, because wgpu orders the uses of a texture inside one encoder in the order you
-record them. A kernel with a texture parameter is accepted by `encode_dispatch_indirect` too (a texture has no length, so the
-indirect grid is independent of it; a staged graph still refuses such a kernel). GUST makes no submission of its own in such a frame (`gust_submissions` does not change). There is nothing to
-tell GUST about the pass. Inside one pass a texture can hold one role only (wgpu's usage rule): do not sample the texture
+`encode_batch` (or `encode_prepared`), and submitted once, with no wait. The second stage sees what the pass rendered,
+and the pass sees what the first stage wrote, because wgpu orders the uses of a texture inside one encoder in the order
+you record them. A `FrameRun::encode` (the frame of a `gpu_batch!`) is ordered against your own recordings in the same
+encoder by call order, exactly like `encode_batch`. A kernel with a texture parameter is accepted by
+`encode_dispatch_indirect` too (a texture has no length, so the indirect grid is independent of it; a staged graph
+still refuses such a kernel). GUST makes no submission of its own in such a frame (`gust_submissions` does not
+change). There is nothing to tell GUST about the pass. Inside one pass a texture can hold one role only (wgpu's usage rule): do not sample the texture
 in the pass that renders into it.
 
 A blended target is a case of the same rule: a pass that blends additively into an `R32Float` texture needs a device that
@@ -112,6 +114,12 @@ held from the encode call, so dropping your `OwnedTexture2d` after `encode_batch
 command you record into your own encoder through `as_wgpu_view` is not such a holder, and GUST cannot see it:
 **keep the `OwnedTexture2d` alive until you have submitted that encoder.** A texture that a submitted, unfinished batch
 still reads is safe to drop: wgpu keeps it alive for the submission, and the next owner's commands are ordered after it on the queue.
+
+*Never `destroy` a pooled texture.* The texture that `OwnedTexture2d::as_wgpu_texture` returns belongs to the pool, and
+an uncleared one goes back to the idle list when its last holder drops. Calling `destroy()` on it would put a destroyed
+texture in the pool, and the next `uncleared_on` or `from_texels_on` of the same description would hand it out. Use the texture for raw
+passes and copies only, as for the view. (An adopted texture is yours, and the adoption section below says what its
+`destroy` must wait for.)
 
 *Resize.* After the window changes size, `texture_pool().release_idle_size(old_width, old_height)` drops every idle
 texture of the old size in one call, whatever its format or usage, and returns the bytes released. Textures still handed
@@ -222,6 +230,14 @@ level's own size. Texels travel row-major over the region (`texels[y * width + x
 or not inside the level, or a slice of the wrong length, is `Error::TextureSize`; a texture without `COPY_DST` (for a
 write) or `COPY_SRC` (for a read) is `Error::TextureCopyUsage`, which only an adopted texture can be. The other texels
 are untouched. A write is a `Queue::write_texture` and makes no GUST submission; a blocking read is one.
+
+*A host write lands before the whole next submission.* `write_texture`, `write_subtexture` and `write_texture_region`
+(and so `OwnedTexture2d::write` and `from_texels_on`) are `Queue::write_texture` calls, not commands in an encoder.
+They are ordered after every earlier submission and before the next one, whatever you recorded before them. A kernel
+that you recorded earlier into an encoder you have not yet submitted therefore sees the new data, not the old: GUST has
+no host texture write that is ordered inside an encoder. The safe pattern is to submit what must see the old texels
+first, and then write; or to write a second texture (a ping-pong pair) and let each recording bind its own; or to
+write before you record anything that reads the texture; or to record your own `copy_buffer_to_texture` in the encoder.
 
 A texture-to-buffer copy needs each row of the staging buffer padded to a multiple of 256 bytes. GUST pads the staging
 rows and takes the padding out again, so a row of 252, 256 or 260 bytes reads back alike. Every host texture read now

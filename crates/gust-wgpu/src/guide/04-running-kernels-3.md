@@ -42,6 +42,30 @@ The rules are those of one wgpu queue, which GUST does not change:
 - An error from `encode_batch` leaves your encoder as it was, except for the attachment of a `pixel` call (out of
   memory), after which you discard the encoder.
 
+*Recipe: a `gpu_batch!` frame, written kernels and a raw pass in one encoder.* No public `gpu_batch!` stage form takes a
+written kernel or a texture kernel (a hidden `Op`, outside the promise, can; see below), so a frame that needs all of them is several recordings into one encoder and one
+submission. With `device` an `Arc<HeadlessDevice>` that wraps your wgpu device (`HeadlessDevice::adopt`):
+
+```text
+let mut encoder = device.wgpu_device().create_command_encoder(&Default::default());
+let rule  = device.encode_batch(&mut encoder, &rule_dispatches)?;     // written kernel that samples a texture
+let decay = device.encode_batch(&mut encoder, &decay_dispatches)?;    // written kernel that stores to a texture
+let mut run = pollster::block_on(batch.begin())?;                     // the gpu_batch! frame (write inputs, take tickets)
+let frame = run.encode(&mut encoder)?;                                // its stages, fused or not
+// your own pass, sampling `pooled.as_wgpu_view()`, goes here
+let index = device.wgpu_queue().submit([encoder.finish()]);
+let (rule, decay) = (rule.submitted(&index), decay.submitted(&index));
+let frame = frame.submitted(&index);
+```
+
+What GUST tracks across these calls is nothing. The order of the calls is the dependency order: a later recording sees
+what an earlier one wrote, as in any one encoder, and none of the three is told about the others. The buffers of the
+`gpu_batch!` frame belong to its batch and are separate from yours: a frame cannot bind a `GpuVec` or an
+`OwnedTexture2d` of yours, so its data goes in through `run.write` and comes out through a ticket, or to a pass
+recorded after `run.encode` through `Batch::view`, not through your resources. `gust_submissions` does not change in
+such a frame, and `submitted` is called after your `queue.submit`, once per job. Keep every buffer, texture and job
+alive until then, as the rules above say. With `GUST_DEBUG=1`, each recording is one `batch` in a report (see below).
+
 A kernel can also be launched with a workgroup count that another kernel wrote, from your own encoder (native only):
 `device.encode_dispatch_indirect(&mut encoder, &dispatch, args.as_buffer(), offset)` records one indirect compute pass and
 returns the same `EncodedJob`. `args` is a `GpuVec<u32>` created with `RenderUse::INDIRECT` (or a buffer from
@@ -142,6 +166,27 @@ validation, so a call that fails after validation, or an encoding that is never 
 fails partway drops the reports it had not yet read. Every frame leases re-cleared pooled buffers, so a frame never sees
 the failures of the one before. With `GUST_DEBUG` unset nothing of this exists: the kernels, the bindings and the
 submissions are what they were.
+
+*Reading the kernel name and the numbers.* The kernels that `gpu_batch!` and `par_for!` generate have no name of your
+own: a report names one `__gust_pf_<hash>::run`, where `<hash>` is the content key of the lowered Slang. A kernel that
+two stages fused into one (`fuse(on);`) is one such kernel, so one report line stands for both stages. `cargo gust
+fusion` does not print the hash. It prints which stages the macro fused (`fused: a+c`), so map a report to stages by
+counting: `dispatch` is the index among the dispatches of the frame's stages in stage order, and a fused pair is one
+dispatch. Count dispatches, not stages: a library op, a counted stage and a deferred sync can each add more than one.
+A kernel you wrote in a `#[gpu_module]` keeps its own `module::kernel` name. The `batch` and `dispatch` numbers
+count per recording, not per frame of your program: each `encode_batch` call and each `FrameRun::encode` call is one
+batch, so a frame of three recordings in one encoder reports three batches, and the line carries no frame number of your
+own. To tie reports to your frames, wait that frame's jobs and its `Submitted` (a job dropped without `wait` loses its
+reports), then take the reports once per frame (`take_debug_launches`) and keep the number yourself.
+
+*What `fuse(on);` fused.* Run `cargo gust fusion -p <crate>` (add `--all-targets` to count tests, examples and
+benches). It prints one block per `gpu_batch!` block, with a line for each pair it offered (`fused: a+c`,
+`grouped at or above the device's row bound: a+c` under `fuse(auto);`, `fused chain: a->b`, which may end in
+`, first result not stored`, or `not fused: <reason> (a+c)`), and a totals table. It is a report and not a gate, its
+wording may change, and it has no `--json`. It shows what the macro's analysis decided; a device whose launch limit
+(such as storage buffers) is below what the fused kernel needs runs the two stages instead, and the report does not say
+so. The dispatch count of a debug report
+tells you what ran.
 
 A prepared batch (`prepare_batch`, then `encode_prepared` or `submit_prepared`, and so `PairedBatch`) leases its debug
 buffers once, at `prepare_batch`, and keeps them until it is dropped (the pool's `outstanding` count is higher by the

@@ -1953,16 +1953,19 @@ pub(crate) struct GpuSuitePin {
 /// Slice m15.texstore (2026-12-10): no pin moves. The one new GPU test, in `tests/debug_capture_textures.rs`
 /// (`test = false`, counted in no plain run), is named by `DEBUG_GPU_TESTS`, which is 139 names in all after it.
 ///
-/// Slice m15.dbgbind (2026-12-10): no pin moves. The two new GPU tests, `an_earlier_dispatchs_error_comes_before_a_later_debug_dispatch_one_binding_short`
-/// in `tests/debug_capture.rs` and `a_debug_graph_node_one_binding_short_is_a_binding_count_error` in
-/// `tests/debug_graph.rs` (both `test = false`, counted in no plain run), are named by `DEBUG_GPU_TESTS`, which is 141
-/// names in all after them.
+/// Slice m15.dbgbind (2026-12-10): on top of main's 978 over 97 (m15.typedenc) it is 979 over 97, measured by the
+/// t203 pin pre-check: the one library unit test `a_launch_that_never_binds_the_hidden_buffer_is_a_debug_path_error`
+/// in `src/check/validation/tests.rs` (not feature-gated, so this call runs it), no new result line. The slice first
+/// said no pin moves; the merge gate's listing caught it. The two new GPU tests,
+/// `an_earlier_dispatchs_error_comes_before_a_later_debug_dispatch_one_binding_short` in `tests/debug_capture.rs` and
+/// `a_debug_graph_node_one_binding_short_is_a_binding_count_error` in `tests/debug_graph.rs` (both `test = false`,
+/// counted in no plain run), are named by `DEBUG_GPU_TESTS`, which is 141 names in all after them.
 ///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 978,
+    passed: 979,
     result_lines: 97,
 };
 
@@ -2117,8 +2120,11 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// Slice m15.typedenc (2026-12-10): the one test added to `tests/texture_pool.rs` and the one `no_run` doctest of
 /// `encode_batch` (see [`GPU_SUITE_PIN`]) take it from 989 over 98 to 991 over 98, counted; the next `GpuRoute` run
 /// checks the pin.
+///
+/// Slice m15.dbgbind (2026-12-10): the one library unit test of `check/validation/tests.rs` (see [`GPU_SUITE_PIN`])
+/// takes it from 991 over 98 to 992 over 98, counted; the next `GpuRoute` run checks the pin.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 991,
+    passed: 992,
     result_lines: 98,
 };
 

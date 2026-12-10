@@ -1198,6 +1198,104 @@ fn an_opted_out_stage_beside_a_checked_one_runs_unfused_under_fuse_on_and_only_t
     );
 }
 
+#[test]
+fn a_fused_kernels_report_names_its_members_and_every_report_carries_the_frame_number() {
+    let device = handle();
+    drain(&device);
+    let (mut checked, h) = build_pair_checked(&device).unwrap();
+    let (_, _, first) = pair_frame(&device, &mut checked, &h);
+    let (_, _, second) = pair_frame(&device, &mut checked, &h);
+    if !debug_build() {
+        assert!(
+            first.is_empty() && second.is_empty(),
+            "{first:?} {second:?}"
+        );
+        return;
+    }
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(second.len(), 1, "{second:?}");
+    // The members in order, then the generated kernel, whose module is the hash.
+    let kernel = &first[0].report.kernel;
+    assert!(kernel.starts_with("fused(q+s) __gust_pf_"), "{kernel}");
+    assert!(kernel.ends_with("::run"), "{kernel}");
+    // Frames count from 1 on the batch; the device's `batch` number counts debug batches (one per frame or call that
+    // has a debug kernel), and the launches of one frame share it.
+    assert_eq!(first[0].frame, Some(1), "{first:?}");
+    assert_eq!(second[0].frame, Some(2), "{second:?}");
+    assert!(
+        first[0].to_string().starts_with(&format!(
+            "batch {}, frame 1, dispatch 0: fused(q+s) ",
+            first[0].batch
+        )),
+        "{}",
+        first[0]
+    );
+}
+
+struct SizedPair {
+    size: Param<u32>,
+    x: Stage<u32, D1>,
+    y: Stage<u32, D1>,
+    q: Stage<u32, D1>,
+    s: Stage<u32, D1>,
+}
+
+/// The checked pair of `build_pair_checked` with every extent following the parameter `size`: a `set` that changes it
+/// re-prepares the stages of the batch (the `remake` path), and the fused kernel must keep its label through it.
+fn build_pair_sized(
+    device: &Arc<HeadlessDevice>,
+) -> Result<(Batch<HeadlessDevice>, SizedPair), BatchError> {
+    gpu_batch!("pair-sized", on(device); in_flight(1); fuse(on); |b| {
+        let size = b.param::<u32>(TABLE);
+        let x = b.input::<u32>(&size);
+        let y = b.input::<u32>(&size);
+        let q = gpu_task!(&size, |i| -> u32 { x[i] / y[i] });
+        let s = gpu_task!(&size, |i| -> u32 { x[i] + y[i] });
+        SizedPair { size, x, y, q, s }
+    })
+}
+
+/// A `set` of the parameter that sizes a fused pair re-prepares its kernel: the report of the frame after it still
+/// names the members (`fused(q+s)`) and the frame number goes on counting.
+#[test]
+fn a_fused_pair_keeps_its_name_in_the_frames_after_a_resize_re_prepares_its_stages() {
+    let device = handle();
+    drain(&device);
+    let (mut batch, h) = build_pair_sized(&device).unwrap();
+    let mut seen = Vec::new();
+    for (frame, rows) in [TABLE, TABLE / 2, TABLE].into_iter().enumerate() {
+        let x: Vec<u32> = (0..rows).map(|i| i + 10).collect();
+        let y: Vec<u32> = (0..rows).map(|i| i % 5 + 1).collect();
+        let mut run = common::drive(batch.begin()).unwrap();
+        if frame > 0 {
+            run.set(&h.size, rows).unwrap();
+        }
+        run.write(&h.x, &x).unwrap();
+        run.write(&h.y, &y).unwrap();
+        let (q, s) = (run.ticket(&h.q).unwrap(), run.ticket(&h.s).unwrap());
+        run.submit().unwrap().wait().unwrap();
+        let (q, s) = (common::drive(q).unwrap(), common::drive(s).unwrap());
+        for i in 0..rows as usize {
+            assert_eq!(q[i], x[i] / y[i], "frame {frame}, q, element {i}");
+            assert_eq!(s[i], x[i] + y[i], "frame {frame}, s, element {i}");
+        }
+        seen.push(device.take_debug_launches());
+    }
+    if !debug_build() {
+        assert!(seen.iter().all(Vec::is_empty), "{seen:?}");
+        return;
+    }
+    for (frame, launches) in seen.iter().enumerate() {
+        assert_eq!(launches.len(), 1, "frame {frame}: {launches:?}");
+        let kernel = &launches[0].report.kernel;
+        assert!(
+            kernel.starts_with("fused(q+s) __gust_pf_"),
+            "frame {frame}: {kernel}"
+        );
+        assert_eq!(launches[0].frame, Some(frame as u64 + 1), "{launches:?}");
+    }
+}
+
 const ROWS: u32 = 300;
 const CELLS: u32 = 40;
 

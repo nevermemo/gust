@@ -7,6 +7,13 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.dbgnames; provisional, D344): under `GUST_DEBUG=1`, the debug report of a fused kernel of a `gpu_batch!`
+  names its members in front of the generated kernel, `fused(first+second) __gust_pf_<hash>::run`, so a report
+  says what `fuse(on)` fused; and `DebugLaunch` gained `frame: Option<u64>`, the batch's own frame number counted from
+  1 (`Some` for the reports of a `gpu_batch!` frame, `None` elsewhere). The line of a launch with a frame reads
+  `batch B, frame F, dispatch D: ...`; with `None` it is unchanged. Two defaulted `#[doc(hidden)]` methods joined
+  `BatchDevice`, `frame_number` and `label_stage`; a device that does not override them behaves as before. With the
+  switch unset nothing changes.
 - Changed (m15.tracefield; provisional, D344): the step-through trace (`Captured::trace_element`, under
   `GUST_DEBUG=1`) records a store to a field path of an indexed buffer element (`buf[i].x = v`, `buf[i].a.b = v`, and
   the compound `buf[i].x += v`) as a `store` event, where it was an `untraced` line. `TraceKind::Store` gained a

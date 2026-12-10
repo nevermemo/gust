@@ -1932,11 +1932,17 @@ pub(crate) struct GpuSuitePin {
 /// a frame ticket read of an encoded frame and a pending batch read on a destroyed device). On top of main's 969 over
 /// 96 (m15.devlost) it is 973 over 97, counted; the listing step measured it.
 ///
+/// Slice m15.dbgnames (2026-12-10): on top of main's 973 over 97 (m15.pooledlost) it is 975 over 97, counted: the two
+/// library unit tests of `debug.rs` (a launch names its frame only when it has one; a labelled set keeps its first
+/// label), no new result line. The two GPU tests of `tests/debug_generated.rs` (`test = false`, in no plain run) are
+/// named by `DEBUG_GPU_TESTS`, which is 138 names in all after them. Counted from the listing of the library tests
+/// (`cargo test -p gust-compute-wgpu --lib -- --list`), which names both new tests.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 973,
+    passed: 975,
     result_lines: 97,
 };
 
@@ -2081,8 +2087,11 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// Slice m15.pooledlost (2026-12-10): the four tests and the one result line of the new
 /// `tests/device_lost_buffers.rs` (see [`GPU_SUITE_PIN`]; the file is not feature-gated, so this call runs it) move it
 /// from 982 over 97 to 986 over 98, counted; the next `GpuRoute` run checks the pin.
+///
+/// Slice m15.dbgnames (2026-12-10): the two library unit tests of `debug.rs` (see [`GPU_SUITE_PIN`]) take it from 986
+/// over 98 to 988 over 98, counted; the next `GpuRoute` run checks the pin.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 986,
+    passed: 988,
     result_lines: 98,
 };
 

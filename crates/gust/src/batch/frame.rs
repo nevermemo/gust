@@ -309,13 +309,14 @@ impl<D: BatchDevice> super::Batch<D> {
                 .map_err(Error::Device)?;
         }
         claim.oldest = None;
-        let frame = core.device.begin_frame().map_err(device_error::<D>)?;
+        let mut frame = core.device.begin_frame().map_err(device_error::<D>)?;
         claim.armed = false;
         let number = {
             let mut run = core.run.lock().unwrap_or_else(PoisonError::into_inner);
             run.frames += 1;
             run.frames
         };
+        core.device.frame_number(&mut frame, number);
         Ok(FrameRun {
             core: Arc::clone(core),
             frame: Some(frame),

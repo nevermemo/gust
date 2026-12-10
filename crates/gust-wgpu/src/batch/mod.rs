@@ -111,6 +111,16 @@ impl BatchDevice for HeadlessDevice {
         Ok(Self::new_frame())
     }
 
+    fn frame_number(&self, frame: &mut GpuFrame, number: u64) {
+        frame.number = Some(number);
+    }
+
+    fn label_stage(&self, prepared: &mut GpuStage, label: &str) {
+        for part in &prepared.debug {
+            part.set.set_label(label);
+        }
+    }
+
     fn frame_write<T: GpuPod>(
         &self,
         frame: &mut GpuFrame,

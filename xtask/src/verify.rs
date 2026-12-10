@@ -1950,6 +1950,9 @@ pub(crate) struct GpuSuitePin {
 /// Counted by the listing step (`cargo test -p gust-compute-wgpu --test texture_pool -- --list` and
 /// `--doc -- --list`).
 ///
+/// Slice m15.texstore (2026-12-10): no pin moves. The one new GPU test, in `tests/debug_capture_textures.rs`
+/// (`test = false`, counted in no plain run), is named by `DEBUG_GPU_TESTS`, which is 139 names in all after it.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.

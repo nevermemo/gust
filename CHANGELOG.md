@@ -22,6 +22,12 @@ breaks existing code bumps the minor version, and the promise is described in th
   `batch B, frame F, dispatch D: ...`; with `None` it is unchanged. Two defaulted `#[doc(hidden)]` methods joined
   `BatchDevice`, `frame_number` and `label_stage`; a device that does not override them behaves as before. With the
   switch unset nothing changes.
+- Changed (m15.texstore; provisional, D344): the step-through trace (`Captured::trace_element`, under `GUST_DEBUG=1`) records a
+  texture `store(x, y, value)` as a `texture_store` event, where it was an `untraced` line. It is a new `TraceKind::TextureStore { texture, x, y, value }`
+  (the enum is `#[non_exhaustive]`, so a match with a wildcard arm still compiles); the JSON kind is `texture_store` with the fields `texture`,
+  `x`, `y` and `value`, and the text reads `tex[(x, y)] = value`. The operands are evaluated once, in the order written, and the event follows the
+  store. The walker sees tokens, not types, which is enough: the validator admits a method `store` only on a texture. The event shows the value passed to `store`, before a 16-bit float format (`R16Float`, `Rg16Float`, `Rgba16Float`) rounds it (a D39 limitation; the quantized value is not traced). Other
+  method calls stay `untraced`.
 - Changed (m15.tracefield; provisional, D344): the step-through trace (`Captured::trace_element`, under
   `GUST_DEBUG=1`) records a store to a field path of an indexed buffer element (`buf[i].x = v`, `buf[i].a.b = v`, and
   the compound `buf[i].x += v`) as a `store` event, where it was an `untraced` line. `TraceKind::Store` gained a

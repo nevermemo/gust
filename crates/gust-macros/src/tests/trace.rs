@@ -149,6 +149,43 @@ fn a_store_to_a_field_of_an_element_records_the_field_path_with_index_and_value(
 }
 
 #[test]
+fn a_texture_store_runs_each_operand_once_in_order_and_records_texel_and_value() {
+    let text = traced("tex.store(i + 1u32, j, a + b);");
+    assert!(has(
+        &text,
+        "{ let __gust_x = i + 1u32; let __gust_y = j; let __gust_v = a + b;"
+    ));
+    // The store runs as written on the temporaries, then the event follows it.
+    assert!(has(&text, "tex.store(__gust_x, __gust_y, __gust_v);"));
+    assert!(has(
+        &text,
+        &format!("{}\"src/k.rs\"", call("__texture_store"))
+    ));
+    assert!(has(&text, "\"tex\","));
+    assert!(at(&text, "tex.store(__gust_x") < at(&text, "__texture_store("));
+    assert!(has(&text, "__gust_xt, __gust_yt, __gust_t)"));
+    assert!(!has(&text, "__untraced"), "{text}");
+    // A braceless `match` arm body is walked the same way.
+    let text = traced("match m { 0u32 => tex.store(i, j, v), _ => {} }");
+    assert!(has(&text, "tex.store(__gust_x, __gust_y, __gust_v);"));
+    assert!(has(&text, "__texture_store("));
+    assert!(!has(&text, "__untraced"), "{text}");
+    // Other method calls, a store with another arity and a receiver that is not a name stay untraced.
+    for source in [
+        "x.step();",
+        "tex.store(1u32, 2u32);",
+        "a.b.store(1u32, 2u32, 3u32);",
+    ] {
+        let text = traced(source);
+        assert!(
+            untraced_with(&text, "a statement the walker does not read"),
+            "{source}: {text}"
+        );
+        assert_eq!(text.matches(&squash(call("__texture_store"))).count(), 0);
+    }
+}
+
+#[test]
 fn a_plain_element_store_keeps_its_old_call_and_a_local_struct_field_stays_an_assign() {
     let text = traced("out[i].x = 1u32; out[i] = 2u32; p.x = 3u32;");
     assert_eq!(text.matches(&squash(call("__store_field"))).count(), 1);

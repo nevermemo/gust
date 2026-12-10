@@ -286,7 +286,7 @@ panicked: index out of bounds: the len is 100 but the index is 1009
 `GUST_DEBUG=1` (the ordinary twin is not changed, and without the switch the call returns `ReplayError::NotTraced`).
 Like `run_element`, it changes the captured read-write buffers. The trace has one event per statement it understands:
 a `let` (each name it binds, with its value), an assignment to a local or a field, a store to a buffer or to a field of a
-buffer element (the index, the field path and the stored value), the value of each `if` and `while` condition, the arm
+buffer element (the index, the field path and the stored value), a texture `store(x, y, value)` (the texel and the value passed, before a 16-bit float format rounds it), the value of each `if` and `while` condition, the arm
 that a statement `match` took, the loop variable at the start of each `for` iteration, a `return`, a `gpu_assert!` (with
 whether it held) and a `gpu_log!`
 (its format with each hole filled by the argument's value in the trace's spelling, not converted by the hole's letter: a
@@ -319,13 +319,14 @@ event, once by the macro), so keep them free of effects.
 - **Not every kernel has a traced copy.** The kernels that `par_for!`, `gpu_task!`, `gpu_batch!` and `#[gpu_fn]`
   generate have none, and a kernel whose portable body is a variant function, and a kernel with workgroup memory or a
   by-value parameter, are `NotTraced`, like a build without the switch. A kernel with a texture or a sampler is traced
-  like any other; a texture `store` shows as `untraced`.
+  like any other; a texture `store(x, y, value)` is a `texture_store` event (the texel and the value). The walker sees tokens,
+  not types, so any method named `store` with three arguments on a single name reads as one.
 - **A trace is bounded.** It keeps its first 65,536 events and counts the rest in `dropped` (a constant of the code,
   not a measurement).
 
 `ElementTrace` prints as the text above and also has `to_json()`, one line of JSON for a tool. Each event has `file`,
 `line`, `column` and `kind`, then the parts of its kind as fields of their own (`name` and `value` for a `let`,
-`field` for a store to a field of a buffer element, `condition` and `taken` for a branch, `scrutinee` and `arm` for a
+`field` for a store to a field of a buffer element, `texture`, `x` and `y` for a texture store, `condition` and `taken` for a branch, `scrutinee` and `arm` for a
 `match`, `what` for an untraced form), then the display `text`. The text is for people and may change; the JSON fields
 are the provisional contract, and
 `docs/SEMANTICS.md` section 20 lists them.

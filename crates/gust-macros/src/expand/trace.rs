@@ -219,6 +219,34 @@ impl Walker {
             Expr::Macro(item) => {
                 self.macro_statement(item.mac, item.attrs, semi, out);
             }
+            // `texture.store(x, y, value)`: a method call named `store` with three arguments on a single name. The
+            // walker sees tokens, not types, so any such call reads as a texture store. Each operand is evaluated
+            // once, in source order (x, y, value); the event follows the store.
+            Expr::MethodCall(call)
+                if call.method == "store"
+                    && call.args.len() == 3
+                    && single_name(&call.receiver).is_some() =>
+            {
+                let at = self.at(&call);
+                let receiver = (*call.receiver).clone();
+                let label = tidy(&receiver.to_token_stream());
+                let mut operands = call.args.iter();
+                let (x, y, value) = (operands.next(), operands.next(), operands.next());
+                let (x, y, value) = (x.expect("three"), y.expect("three"), value.expect("three"));
+                let x_text = text_of(&quote!(__gust_x));
+                let y_text = text_of(&quote!(__gust_y));
+                let value_text = text_of(&quote!(__gust_v));
+                out.push(syn::parse_quote!({
+                    let __gust_x = #x;
+                    let __gust_y = #y;
+                    let __gust_v = #value;
+                    let __gust_xt = #x_text;
+                    let __gust_yt = #y_text;
+                    let __gust_t = #value_text;
+                    #receiver.store(__gust_x, __gust_y, __gust_v);
+                    ::gust::trace::__texture_store(#at, #label, __gust_xt, __gust_yt, __gust_t);
+                }));
+            }
             Expr::Break(_) | Expr::Continue(_) => out.push(Stmt::Expr(expression, semi)),
             Expr::Match(mut matched) => {
                 let scrutinee = tidy(&matched.expr.to_token_stream());
@@ -270,6 +298,13 @@ impl Walker {
             | Expr::Continue(_) => {
                 self.expression_statement(
                     body,
+                    Some(syn::Token![;](arm.pat.span())),
+                    &mut statements,
+                );
+            }
+            Expr::MethodCall(call) if is_texture_store(&call) => {
+                self.expression_statement(
+                    Expr::MethodCall(call),
                     Some(syn::Token![;](arm.pat.span())),
                     &mut statements,
                 );
@@ -475,6 +510,14 @@ fn single_name(expression: &Expr) -> Option<&syn::Ident> {
         Expr::Path(path) if path.qself.is_none() => path.path.get_ident(),
         _ => None,
     }
+}
+
+/// Whether `call` is a texture store, `texture.store(x, y, value)`: a method named `store` with three arguments on a
+/// single name. The walker sees tokens, not types, but the label is always right: the validator admits a method
+/// `store` only on a texture (`MethodNameClash` refuses any other `fn store`, another receiver is
+/// `MethodNotInDialect`), so no kernel has a `store` call that is not a texture store.
+fn is_texture_store(call: &syn::ExprMethodCall) -> bool {
+    call.method == "store" && call.args.len() == 3 && single_name(&call.receiver).is_some()
 }
 
 /// A store target: `name[index]` followed by any number of field accesses. The name, the index expression and the

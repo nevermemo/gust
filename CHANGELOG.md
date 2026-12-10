@@ -7,6 +7,13 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.pcadopt, D415; provisional, D344): `HeadlessDevice::adopt_with_options(adapter, device, queue, &options)`
+  adopts a device like `adopt(.., options.capabilities)` and opens the on-disk pipeline cache on
+  `options.pipeline_cache_dir`. Request the device with `options.device_request(&adapter)` so that it has
+  `PIPELINE_CACHE`; without the feature the state is `Unsupported`. It reads only `capabilities` and
+  `pipeline_cache_dir`. `adopt` is unchanged and keeps the cache off. New `Error::PipelineCacheSave { path, reason }`.
+- Changed (m15.pcadopt, D415; provisional, D344): a failed `save_pipeline_cache` is `Error::PipelineCacheSave` with the
+  cache path and the file system's reason, where D414 returned `Error::Map`.
 - Added (m15.pcache, D414; provisional, D344): an opt-in on-disk pipeline cache for kernels built from a verified
   precompiled artifact. `DeviceOptions::with_pipeline_cache_dir(dir)` makes the device ask for wgpu's `PIPELINE_CACHE`
   feature (Vulkan) and read `<dir>/<cache key>.gustpc` once at open; `HeadlessDevice::save_pipeline_cache()` writes it

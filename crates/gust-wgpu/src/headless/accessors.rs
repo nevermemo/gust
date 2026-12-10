@@ -201,7 +201,9 @@ impl HeadlessDevice {
 
     /// What the on-disk pipeline cache of this device did: the state of its file and how many pipelines the loaded index
     /// knew (D414, provisional; see [`DeviceOptions::with_pipeline_cache_dir`]). A device without the option reads `Off`
-    /// and zeros. `known` is GUST's own index, not a driver hit: the driver does not report whether it used an entry.
+    /// and zeros, and so does one wrapped by [`adopt`](Self::adopt); [`adopt_with_options`](Self::adopt_with_options)
+    /// opens the cache on an adopted device (D415). `known` is GUST's own index, not a driver hit: the driver does not
+    /// report whether it used an entry.
     pub fn pipeline_disk_cache_stats(&self) -> PipelineDiskCacheStats {
         self.lock_disk_cache().stats()
     }
@@ -214,7 +216,8 @@ impl HeadlessDevice {
     ///
     /// # Errors
     ///
-    /// A file system failure, as [`Error::Map`] with the reason (there is no variant of its own yet).
+    /// A file system failure, as [`Error::PipelineCacheSave`] with the path and the reason (D415; D414 used
+    /// [`Error::Map`]).
     pub fn save_pipeline_cache(&self) -> Result<PipelineCacheSave, Error> {
         // The lock is released before the driver is asked for its data and before the file is written.
         let pending = self.lock_disk_cache().pending_save();

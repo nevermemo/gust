@@ -307,3 +307,178 @@ fn two_concurrent_saves_leave_a_loadable_file() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const ADOPT_CHILD_DIR: &str = "GUST_PCACHE_ADOPT_CHILD_DIR";
+
+/// A device and queue the caller opened in an instance of its own, from `options.device_request` (D415).
+struct Caller {
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+fn caller(request_options: &DeviceOptions) -> Caller {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::VULKAN;
+    let adapter = pollster::block_on(wgpu::Instance::new(descriptor).request_adapter(
+        &wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        },
+    ))
+    .expect("a Vulkan adapter is required; this test must not silently skip");
+    let request = request_options.device_request(&adapter).unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("caller device"),
+        required_features: request.features,
+        required_limits: request.limits,
+        ..Default::default()
+    }))
+    .unwrap();
+    Caller {
+        adapter,
+        device,
+        queue,
+    }
+}
+
+/// A caller device requested and adopted with the cache directory `dir`; where the adapter offers `PIPELINE_CACHE` the
+/// device must have it, so a pass cannot come from the feature never being requested.
+fn adopted(dir: &Path) -> HeadlessDevice {
+    let options = base_options().with_pipeline_cache_dir(dir);
+    let caller = caller(&options);
+    let offered = caller
+        .adapter
+        .features()
+        .contains(wgpu::Features::PIPELINE_CACHE);
+    let device =
+        HeadlessDevice::adopt_with_options(&caller.adapter, caller.device, caller.queue, &options)
+            .unwrap();
+    assert_eq!(
+        supported(&device),
+        offered && wgpu::util::pipeline_cache_key(device.adapter_info()).is_some()
+    );
+    device
+}
+
+#[test]
+fn an_adopted_fresh_process_reads_the_saved_file() {
+    if let Some(dir) = std::env::var_os(ADOPT_CHILD_DIR) {
+        let device = adopted(Path::new(&dir));
+        run(&device);
+        let stats = device.pipeline_disk_cache_stats();
+        if supported(&device) {
+            assert_eq!((stats.state, stats.known, stats.new), (State::Loaded, 1, 0));
+        } else {
+            assert_eq!(stats.state, State::Unsupported);
+        }
+        return;
+    }
+    let dir = scratch("adopt-fresh");
+    let cold = adopted(&dir);
+    run(&cold);
+    let saved = cold.save_pipeline_cache().unwrap();
+    if supported(&cold) {
+        assert_eq!(cold.pipeline_disk_cache_stats().state, State::Empty);
+        assert!(saved.bytes > 0 && saved.entries == 1, "{saved:?}");
+    } else {
+        assert_eq!(cold.pipeline_disk_cache_stats().state, State::Unsupported);
+        assert_eq!((saved.path, saved.bytes), (None, 0));
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "an_adopted_fresh_process_reads_the_saved_file",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(ADOPT_CHILD_DIR, &dir)
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(
+        output.status.success(),
+        "the child failed:\n{stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "the child ran no test:\n{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_device_requested_without_the_directory_is_unsupported_when_adopted_with_it() {
+    let dir = scratch("adopt-nofeature");
+    let caller = caller(&base_options());
+    // The Unsupported state must come from the device lacking the feature, not from an adapter that cannot use it.
+    if !caller
+        .adapter
+        .features()
+        .contains(wgpu::Features::PIPELINE_CACHE)
+        || wgpu::util::pipeline_cache_key(&caller.adapter.get_info()).is_none()
+    {
+        eprintln!("skipped: the adapter offers no PIPELINE_CACHE feature or has no cache key");
+        return;
+    }
+    assert!(
+        !caller
+            .device
+            .features()
+            .contains(wgpu::Features::PIPELINE_CACHE)
+    );
+    let device = HeadlessDevice::adopt_with_options(
+        &caller.adapter,
+        caller.device,
+        caller.queue,
+        &base_options().with_pipeline_cache_dir(&dir),
+    )
+    .unwrap();
+    assert_eq!(run(&device), run(&common::device()));
+    assert_eq!(device.pipeline_disk_cache_stats().state, State::Unsupported);
+    let saved = device.save_pipeline_cache().unwrap();
+    assert_eq!((saved.path, saved.bytes, saved.entries), (None, 0, 0));
+    assert!(!dir.exists(), "an unsupported device must not write");
+}
+
+#[test]
+fn adopted_warm_results_equal_uncached_and_plain_adopt_stays_off() {
+    let dir = scratch("adopt-equal");
+    let uncached = run(&common::device());
+    let cold = adopted(&dir);
+    assert_eq!(run(&cold), uncached);
+    cold.save_pipeline_cache().unwrap();
+    let warm = adopted(&dir);
+    assert_eq!(run(&warm), uncached);
+    let stats = warm.pipeline_disk_cache_stats();
+    if supported(&warm) {
+        assert_eq!(stats.state, State::Loaded);
+        assert_eq!((stats.loaded_entries, stats.known, stats.new), (1, 1, 0));
+    } else {
+        assert_eq!(stats.state, State::Unsupported);
+    }
+    // Plain `adopt` on a device that has the feature still keeps the cache off and writes nothing.
+    let caller = caller(&base_options().with_pipeline_cache_dir(&dir));
+    assert_eq!(
+        caller
+            .device
+            .features()
+            .contains(wgpu::Features::PIPELINE_CACHE),
+        caller
+            .adapter
+            .features()
+            .contains(wgpu::Features::PIPELINE_CACHE)
+    );
+    let plain = HeadlessDevice::adopt(&caller.adapter, caller.device, caller.queue, &[]).unwrap();
+    assert_eq!(run(&plain), uncached);
+    let stats = plain.pipeline_disk_cache_stats();
+    assert_eq!(
+        (stats.state, stats.loaded_entries, stats.known, stats.new),
+        (State::Off, 0, 0, 0)
+    );
+    assert_eq!(plain.save_pipeline_cache().unwrap().bytes, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -373,6 +373,15 @@ pub enum Error {
     /// A readback failed: the buffer could not be mapped (including a mapping that did not complete within the bounded
     /// wait), or the mapped bytes cannot be decoded as the requested element type. The text is the reason.
     Map(String),
+    /// [`HeadlessDevice::save_pipeline_cache`](crate::HeadlessDevice::save_pipeline_cache) could not write the on-disk
+    /// pipeline cache (D415, provisional; D414 reported it as [`Error::Map`]). `path` is the file it meant to write and
+    /// `reason` the file system's text. The old file, if any, is kept and the temp file removed.
+    PipelineCacheSave {
+        /// The cache file the save was writing.
+        path: std::path::PathBuf,
+        /// The file system failure, as text.
+        reason: String,
+    },
     /// A blocking wait was asked for on `wasm32`, where the browser cannot block: `WgpuJob::wait` and
     /// `WgpuJob::wait_timeout` always return this there, and so do the calls built on them (the generated `dispatch`
     /// and `dispatch_extent` of a kernel, `gust::Run::dispatch_call`, `gust::Device::dispatch`). The text is the

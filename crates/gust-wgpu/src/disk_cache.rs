@@ -19,7 +19,7 @@ const VERSION: u32 = 1;
 #[non_exhaustive]
 pub enum PipelineDiskCacheState {
     /// No directory was set ([`DeviceOptions::pipeline_cache_dir`](crate::DeviceOptions::pipeline_cache_dir) is
-    /// `None`), or the device was adopted. The default.
+    /// `None`), or the device was adopted with `adopt`. The default.
     #[default]
     Off,
     /// A directory was set but the device cannot use it: no `PIPELINE_CACHE` feature, no cache key for the adapter
@@ -316,7 +316,10 @@ fn write_file(
     driver: &(String, String),
 ) -> Result<PipelineCacheSave, Error> {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let fail = |error: std::io::Error| Error::Map(format!("pipeline cache save: {error}"));
+    let fail = |error: std::io::Error| Error::PipelineCacheSave {
+        path: path.clone(),
+        reason: error.to_string(),
+    };
     let bytes = encode(driver, index, blob);
     let temp = path.with_extension(format!(
         "{}.{}.tmp",
@@ -361,5 +364,29 @@ mod tests {
         let mut flipped = file.clone();
         flipped[last] ^= 1;
         assert!(parse(&flipped, &driver).is_none(), "checksum");
+    }
+
+    /// A parent that is a file cannot be a directory: the save fails as its own variant, naming the path (D415).
+    #[test]
+    fn a_save_under_a_file_is_a_pipeline_cache_save_error() {
+        let parent = std::env::temp_dir().join(format!("gust-pcache-unit-{}", std::process::id()));
+        std::fs::write(&parent, b"not a directory").unwrap();
+        let target = parent.join("key.gustpc");
+        let driver = ("drv".to_owned(), "info".to_owned());
+        let error = write_file(target.clone(), b"blob", &HashSet::new(), &driver)
+            .expect_err("a file is not a directory");
+        let _ = std::fs::remove_file(&parent);
+        match &error {
+            Error::PipelineCacheSave { path, reason } => {
+                assert_eq!(path, &target);
+                assert!(!reason.is_empty());
+            }
+            other => panic!("expected PipelineCacheSave, got {other:?}"),
+        }
+        assert!(
+            error
+                .to_string()
+                .starts_with("could not save the pipeline cache to `")
+        );
     }
 }

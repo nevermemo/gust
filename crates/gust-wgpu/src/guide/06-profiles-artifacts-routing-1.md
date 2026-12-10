@@ -53,7 +53,10 @@ D414): open the device with `DeviceOptions::with_pipeline_cache_dir(dir)`, creat
 open. Only grid kernels built from a verified artifact use it, on Vulkan; elsewhere the state is `Unsupported`. A
 warm-up process should save and the others only read, one directory per shard, because the file grows with the kernels
 and its load time is unmeasured at large sizes. `PipelineDiskCacheStats::known` counts GUST's own index, not driver
-hits. The directory is trusted input.
+hits. The directory is trusted input. A renderer that shares its device opens it with `options.device_request(&adapter)`
+and wraps it with `HeadlessDevice::adopt_with_options` (D415) to get the same cache; plain `adopt` keeps it off, and a
+device opened without the feature is `Unsupported`. A failed save is `Error::PipelineCacheSave`. GUST does not remove
+the `*.tmp` file of a saver that was killed.
 
 ## The CPU target
 

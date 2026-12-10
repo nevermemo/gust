@@ -260,6 +260,11 @@ impl fmt::Display for Error {
                 write!(formatter, "the GPU device was lost ({reason:?}): {message}")
             }
             Self::Map(error) => write!(formatter, "GPU readback failed: {error}"),
+            Self::PipelineCacheSave { path, reason } => write!(
+                formatter,
+                "could not save the pipeline cache to `{}`: {reason}",
+                path.display()
+            ),
             Self::WouldBlock(what) => write!(
                 formatter,
                 "`{what}` would block, which the browser cannot do; any work submitted will run: await a \

@@ -1,8 +1,10 @@
 //! Sharing a device with a renderer: what GUST asks an adapter for ([`DeviceRequest`]), and wrapping a device the
 //! caller opened ([`HeadlessDevice::adopt`]).
 
+use crate::disk_cache::DiskCache;
 use crate::{DeviceOptions, Error, HeadlessDevice, device, spirv_route_features};
 use gust::capability::Capability;
+use std::sync::Mutex;
 
 /// What GUST asks an adapter for under some [`DeviceOptions`]: the features and limits to put in the device
 /// descriptor. Merge your own needs in (`features | wgpu::Features::FLOAT32_BLENDABLE`,
@@ -32,7 +34,8 @@ impl DeviceOptions {
     /// non-empty set is refused the same way.
     ///
     /// With [`pipeline_cache_dir`](Self::pipeline_cache_dir) set, the request adds `PIPELINE_CACHE` where the adapter
-    /// offers it, even for a caller who then adopts the device: an adopted device keeps its disk cache `Off`.
+    /// offers it, even for a caller who then adopts the device: a device wrapped by `adopt` keeps it `Off`;
+    /// `adopt_with_options` opens it.
     ///
     /// ```no_run
     /// use gust_wgpu::{DeviceOptions, HeadlessDevice, wgpu};
@@ -100,8 +103,8 @@ impl HeadlessDevice {
     /// [`with_limits`](Self::with_limits) still lowers them). Optional features the device lacks are not errors, and
     /// each has a reporting accessor: [`supports_gpu_timestamps`](Self::supports_gpu_timestamps),
     /// [`supports_coherent_storage`](Self::supports_coherent_storage) and
-    /// [`float32_filterable`](Self::float32_filterable) are false, a linear sampler over a 32-bit float texture is [`Error::TextureFilter`], and
-    /// the SPIR-V route falls back to WGSL. Extra features and higher limits on the device are accepted and ignored.
+    /// [`float32_filterable`](Self::float32_filterable) are false, a linear sampler over a 32-bit float texture is
+    /// [`Error::TextureFilter`], and the SPIR-V route falls back to WGSL. Extra features and higher limits on the device are accepted and ignored.
     /// The backend is not checked either; adoption has evidence on Vulkan only (the browser path is not claimed yet).
     ///
     /// # Sharing a device
@@ -117,8 +120,8 @@ impl HeadlessDevice {
     /// - **Waits are shared.** GUST's blocking calls wait for every submission on the queue, so a GUST readback also
     ///   waits for the renderer's frames in flight, and your callbacks can run inside a GUST call.
     /// - **Errors are shared.** An error scope you have open on the same thread also catches the errors of GUST's
-    ///   infallible paths. GUST installs no uncaptured-error handler and, on native, no device-lost callback; yours stay in force
-    ///   (with a handler that does not panic, `create_typed_buffer` no longer panics: use the `try_` forms).
+    ///   infallible paths. GUST installs no uncaptured-error handler and, on native, no device-lost
+    ///   callback; yours stay in force (with a handler that does not panic, `create_typed_buffer` no longer panics: use the `try_` forms).
     /// - GUST never calls `destroy`: dropping the `HeadlessDevice` leaves your clone alive. Your `destroy`, and a
     ///   device loss, end both users.
     /// - **A lost device is `Error::Poll` unless you forward the loss (native).** wgpu-core keeps one device-lost
@@ -185,6 +188,37 @@ impl HeadlessDevice {
         let adopted = Self::finish(adapter, device, queue, capabilities);
         #[cfg(target_arch = "wasm32")]
         adopted.install_lost_callback();
+        Ok(adopted)
+    }
+
+    /// [`adopt`](Self::adopt) with the on-disk pipeline cache of `options` (D415, provisional; amends D414, which kept
+    /// adopted devices off). It runs `adopt` with `options.capabilities` and then opens the cache on
+    /// `options.pipeline_cache_dir`: the same file, states and [`save_pipeline_cache`](Self::save_pipeline_cache) as a
+    /// device GUST opened. `adopt` itself is unchanged and its cache stays `Off`.
+    ///
+    /// It reads only [`capabilities`](DeviceOptions::capabilities) and
+    /// [`pipeline_cache_dir`](DeviceOptions::pipeline_cache_dir); every other field describes how GUST opens a device
+    /// and is ignored here. Pair it with [`options.device_request(&adapter)`](DeviceOptions::device_request), which adds
+    /// `PIPELINE_CACHE` when the directory is set and the adapter offers it. A device opened without that feature (or an
+    /// adapter with no cache key, as on non-Vulkan backends and `wasm32`) is
+    /// [`Unsupported`](crate::PipelineDiskCacheState::Unsupported), never an error: nothing is read, and the save
+    /// returns `Ok` with 0 bytes. Without a directory the state is `Off`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`adopt`](Self::adopt); the cache itself never fails the call (a bad file is `Rejected`).
+    pub fn adopt_with_options(
+        adapter: &wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        options: &DeviceOptions,
+    ) -> Result<Self, Error> {
+        let mut adopted = Self::adopt(adapter, device, queue, options.capabilities)?;
+        adopted.disk_cache = Mutex::new(DiskCache::open(
+            &adopted.device,
+            &adopted.adapter_info,
+            options.pipeline_cache_dir.as_deref(),
+        ));
         Ok(adopted)
     }
 }

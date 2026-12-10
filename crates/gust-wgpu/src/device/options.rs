@@ -404,7 +404,8 @@ impl DeviceOptions {
     /// open ([`HeadlessDevice::pipeline_disk_cache_stats`] says what became of it). Nothing is written until
     /// [`HeadlessDevice::save_pipeline_cache`] is called: a warm-up process saves and the others only read; shard the
     /// files by directory. Only kernels built from a verified precompiled artifact with the `grid` shape use the
-    /// cache; run-time-compiled kernels, `pixel` kernels and adopted devices do not. wgpu has a cache key on Vulkan
+    /// cache; run-time-compiled kernels and `pixel` kernels do not. A device adopted with [`HeadlessDevice::adopt`]
+    /// has it off; [`HeadlessDevice::adopt_with_options`] (D415) opens it there. wgpu has a cache key on Vulkan
     /// only, so on other backends and in a browser the state is [`PipelineDiskCacheState::Unsupported`].
     ///
     /// A file for another driver, a corrupt file and a truncated file are ignored (the cache starts empty) and the open

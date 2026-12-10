@@ -2562,7 +2562,14 @@ into one staging buffer per frame, so a frame reports only its own faults, also 
 or submitted out of order. The reports are read when the frame's submission is waited for (`Submitted::wait`) or
 completes (`Submitted::finished`, or the `begin` that waits for the oldest of `in_flight(n)` frames), by the first
 waiter of the submission (it is `Clone`): a second waiter returns after that read ends and gets `Ok` whatever the read
-gave, and a read that fails returns its error to the waiter that read. A `DebugLaunch` of a frame carries the frame's own
+gave, and a read that fails returns its error to the waiter that read. The wait of a frame is the wait for its own
+submission (a submission-scoped `PollType::Wait`, then a poll for its own mapping), never a wait for the device: with
+`in_flight(n)`, `Submitted::wait` of frame N returns and reads frame N's reports while frame N+1 is still running, and
+a device loss or poll error caused by later work is reported by the wait of that later frame (D401; the debug job and
+graph paths, `collect_blocking`, keep a device-wide wait for the copy they submit themselves). Evidence:
+`a_frames_wait_returns_and_reads_its_reports_while_the_next_frame_is_still_running` (`tests/debug_generated.rs`, RTX
+5090, 2026-12-10: the first attempt saw the next frame still running; skipped on a software adapter, which cannot show
+a frame still running). A `DebugLaunch` of a frame carries the frame's own
 batch number (taken when the frame is recorded, one per frame that has a debug stage), the batch's own frame number
 (`DebugLaunch::frame`, counted from 1 on each `gpu_batch!`, `None` for the reports of every other call) and the index of
 the dispatch among the dispatches of the frame's stages, in stage order. The kernel of a fused pair is named

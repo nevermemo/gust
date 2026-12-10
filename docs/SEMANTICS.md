@@ -3008,7 +3008,8 @@ the CPU twin" that D238 asks for, in text and JSON as D240 asks. It exists only 
   converted by the hole's letter: a `{x}` hole shows decimal, an `{f}` hole of an integer shows the integer; a replay
   opens no log scope, so a trace is where the lines show). The blocks inside a `block`, `loop`, `if`, `else if`, `while`,
   `for` and `match` arm are walked. The condition of a `gpu_assert!` and the arguments of a `gpu_log!` are evaluated
-  twice in the traced copy (once for the event, once by the macro); keep them free of effects.
+  twice in the traced copy (once for the event, once by the macro); keep them free of effects. A texture store `texture.store(x, y, value)` (a method named `store` with three arguments on a single name; the walker sees
+  tokens, not types) records the texel and the value stored, the operands evaluated once in the order written.
 - **Value spelling.** A scalar as `Debug` (`3` and `3.0` differ; a float is the shortest text that reads back the same,
   `NaN` and `inf` as Rust prints them), a math vector or a tuple as `(a, b)`, an array as `[a, b]` with at most its first
   16 elements (a longer one ends `... (N total)`; the 16 is a choice, not a measurement), a struct as `Name { field: value }`
@@ -3033,8 +3034,7 @@ the CPU twin" that D238 asks for, in text and JSON as D240 asks. It exists only 
   tuple of names, an assignment to another place than a local, a field of a local, `buffer[index]` or a field path of
   it (a dereference, a destructuring assignment, `a[i].x[j]`, `a.b[i].x`), any macro but `gpu_assert!` and
   `gpu_log!`, a `gpu_log!` with a format that is not
-  a string literal, a statement that is an expression only (a call, a method call; a texture `store` is one, so bind
-  its value to a `let` first to see it, m15.texcap), and the body of a `match` arm that is an expression only (it keeps
+  a string literal, a statement that is an expression only (a call, a method call, except a texture `store(x, y, value)`, traced since m15.texstore), and the body of a `match` arm that is an expression only (it keeps
   its value). Nothing inside an expression is walked: a `let` initialiser, a closure, a
   helper's or method's body, a `match` or `if` that gives a value. A helper's result shows as the value of the `let` that
   holds it. Each form has a macro test.
@@ -3048,7 +3048,7 @@ the CPU twin" that D238 asks for, in text and JSON as D240 asks. It exists only 
 - **JSON.** `ElementTrace::to_json()` is one line: `kernel`, `element`, `dropped`, `events` and `panicked` (a string or
   `null`). Each event is an object with `file`, `line`, `column`, `kind`, the fields of its kind and the display `text`.
   The kinds and their fields: `let` (`name`, `value`), `assign` (`place`, `value`), `store` (`buffer`, `index`,
-  `field` only for a store to a field of the element, `value`),
+  `field` only for a store to a field of the element, `value`), `texture_store` (`texture`, `x`, `y`, `value`, the value passed to `store`, before a 16-bit float format rounds it),
   `branch` (`keyword`, `condition`, `taken`), `iteration` (`name`, `value`), `return` (`value`, a string or `null`),
   `assert` (`condition`, `held`), `log` (`message`, the formatted line), `arm` (`scrutinee`, `arm`) and `untraced`
   (`what`). A value is a string

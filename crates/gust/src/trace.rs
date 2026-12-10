@@ -181,6 +181,17 @@ pub enum TraceKind {
         /// The value stored (the new value of the field or element for a compound assignment).
         value: String,
     },
+    /// A store to a texture (`texture.store(x, y, value)`): the texel and the value stored.
+    TextureStore {
+        /// The texture as written.
+        texture: String,
+        /// The texel column.
+        x: String,
+        /// The texel row.
+        y: String,
+        /// The value stored.
+        value: String,
+    },
     /// The value of an `if` or `while` condition.
     Branch {
         /// `if` or `while`.
@@ -234,6 +245,7 @@ impl TraceKind {
             Self::Let { .. } => "let",
             Self::Assign { .. } => "assign",
             Self::Store { .. } => "store",
+            Self::TextureStore { .. } => "texture_store",
             Self::Branch { .. } => "branch",
             Self::Iteration { .. } => "iteration",
             Self::Return { .. } => "return",
@@ -283,6 +295,17 @@ impl TraceKind {
                 }
                 json_field("value", value, out);
             }
+            Self::TextureStore {
+                texture,
+                x,
+                y,
+                value,
+            } => {
+                json_field("texture", texture, out);
+                json_field("x", x, out);
+                json_field("y", y, out);
+                json_field("value", value, out);
+            }
             Self::Branch {
                 keyword,
                 condition,
@@ -327,6 +350,12 @@ impl fmt::Display for TraceKind {
                 field: Some(field),
                 value,
             } => write!(formatter, "{buffer}[{index}].{field} = {value}"),
+            Self::TextureStore {
+                texture,
+                x,
+                y,
+                value,
+            } => write!(formatter, "{texture}[({x}, {y})] = {value}"),
             Self::Branch {
                 keyword,
                 condition,
@@ -428,6 +457,7 @@ impl ElementTrace {
     /// | `let` | `name`, `value` |
     /// | `assign` | `place`, `value` |
     /// | `store` | `buffer`, `index`, `field` (only for a store to a field of the element), `value` |
+    /// | `texture_store` | `texture`, `x`, `y`, `value` |
     /// | `branch` | `keyword`, `condition`, `taken` (a JSON boolean) |
     /// | `iteration` | `name`, `value` |
     /// | `return` | `value` (a string, or `null` for a bare `return`) |
@@ -627,6 +657,31 @@ pub fn __store_field(
     );
 }
 
+/// A store to a texture: `texture.store(x, y, value)`. Macro support.
+#[doc(hidden)]
+pub fn __texture_store(
+    file: &'static str,
+    line: u32,
+    column: u32,
+    texture: &str,
+    x: String,
+    y: String,
+    value: String,
+) {
+    let texture = texture.to_owned();
+    push(
+        file,
+        line,
+        column,
+        TraceKind::TextureStore {
+            texture,
+            x,
+            y,
+            value,
+        },
+    );
+}
+
 /// The value of a condition. Macro support.
 #[doc(hidden)]
 pub fn __branch(
@@ -799,6 +854,12 @@ mod tests {
                 field: Some("pos.x".to_owned()),
                 value: "1.5".to_owned(),
             },
+            TraceKind::TextureStore {
+                texture: "img".to_owned(),
+                x: "4".to_owned(),
+                y: "5".to_owned(),
+                value: "(1, 0.5)".to_owned(),
+            },
             TraceKind::Branch {
                 keyword: "if",
                 condition: "a < b".to_owned(),
@@ -833,6 +894,7 @@ mod tests {
             "\"assign\",\"place\":\"p.x\",\"value\":\"4\",\"text\":\"p.x = 4\"",
             "\"store\",\"buffer\":\"out\",\"index\":\"3\",\"value\":\"NaN\",\"text\":\"out[3] = NaN\"",
             "\"store\",\"buffer\":\"agents\",\"index\":\"2\",\"field\":\"pos.x\",\"value\":\"1.5\",\"text\":\"agents[2].pos.x = 1.5\"",
+            "\"texture_store\",\"texture\":\"img\",\"x\":\"4\",\"y\":\"5\",\"value\":\"(1, 0.5)\",\"text\":\"img[(4, 5)] = (1, 0.5)\"",
             "\"branch\",\"keyword\":\"if\",\"condition\":\"a < b\",\"taken\":false,\"text\":\"if a < b: false\"",
             "\"iteration\",\"name\":\"k\",\"value\":\"2\",\"text\":\"for k = 2\"",
             "\"return\",\"value\":null,\"text\":\"return\"",

@@ -61,8 +61,7 @@
 //! a nearest `sample` is exact away from a texel edge and every `load` is exact. A signaling-NaN `f16` texel becomes
 //! quiet in the twin's copy (D39). The
 //! replay checks every texel address (an out-of-range one panics, "index out of bounds"), which the GPU run does not.
-//! A texture store is shown as an `untraced` event by [`Captured::trace_element`]; bind its value to a `let` first to
-//! see it.
+//! A texture store is shown as a `texture_store` event by [`Captured::trace_element`], with the texel and the value passed to `store`, before a 16-bit float format (`R16Float`, `Rg16Float`, `Rgba16Float`) rounds it (a D39 limitation: the quantized value is not traced).
 //!
 //! A kernel with `cpu = "unsupported"`, or with no body that runs without a capability, has no twin: its `capture`
 //! returns [`Error::NoTwin`]. A call the GPU would refuse (the same buffer bound twice with one writer, a binding of

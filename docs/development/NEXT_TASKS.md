@@ -875,9 +875,6 @@ not rows of docs/DECISIONS.md.
 
 ## M15 follow-ups
 
-- Store event for `tex.store` (filed by m15.texcap, ruling Q9). `Captured::trace_element` shows a texture `store` as an
-  `untraced` event, because the statement is a method call and the walker does not read those. Give it a real event
-  (the texel address and the value stored) the way a buffer store has one. Not planned for any milestone yet.
 - `trace_until` (filed at the M15 item 1 close, D403). The step-through view stops at one element (`trace_element`); a ruling on the debugging plan named a `trace_until` follow-up (trace up to the first failing check) that was never built. Not planned for any milestone yet.
 - Binding count for a debug batch call (filed at the M15 item 1 close, D379, D403). A batch call one binding short reports `DebugPath`, not `BindingCount`. Report the plain binding error first.
 - Graph debug reports by position (filed at the M15 item 1 close, D380, D403). Reports from a staged graph name the `NodeId`, not the node's position; settle before the graph API leaves the provisional list.

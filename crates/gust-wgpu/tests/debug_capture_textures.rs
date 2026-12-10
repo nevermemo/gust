@@ -1,7 +1,7 @@
 //! Capture of a texture kernel under `GUST_DEBUG=1` (slice m15.texcap, M15 item 2): the same rules as
 //! `debug_capture.rs`. A debug kernel has a hidden last buffer that a launch supplies; `capture` launches nothing, so
 //! its call check judges the call over the buffers, textures and samplers the call binds. The capture is accepted,
-//! `run_element` and `run_all` replay the twin, and `trace_element` shows a texture store as an `untraced` event.
+//! `run_element` and `run_all` replay the twin, and `trace_element` shows a texture store as a store event (m15.texstore).
 //!
 //! The file builds with and without `GUST_DEBUG=1` and is declared `test = false` in the manifest for the same reason as
 //! `debug_capture.rs`: it reads `GUST_DEBUG` at compile time. `Step::DebugGpu` runs it with the switch on. The
@@ -30,7 +30,7 @@ mod dtex {
         }
     }
 
-    /// A store into a write-only texture: the texture store is an `untraced` event.
+    /// A store into a write-only texture: the trace shows it as a texture store event.
     #[kernel(workgroup_size(4, 4, 1))]
     pub fn paint(id: SV_DispatchThreadID, mut out: WriteTexture2D<Rgba32Float>) {
         if id.x < out.width() && id.y < out.height() {
@@ -172,7 +172,7 @@ fn a_debug_texture_kernel_is_captured_and_replays_the_gpu_result() {
 }
 
 #[test]
-fn a_texture_store_is_an_untraced_event_in_the_element_trace() {
+fn a_texture_store_is_a_store_event_in_the_element_trace() {
     let device = device();
     let extent = Extent::new(W, H, 1);
     let out = device
@@ -194,21 +194,33 @@ fn a_texture_store_is_an_untraced_event_in_the_element_trace() {
     }
     let trace = captured.trace_element([2, 1, 0]).unwrap();
     assert!(trace.panicked.is_none(), "{trace}");
-    // The `untraced` event sits at the line of the store in the kernel above.
+    // The store event sits at the line of the store in the kernel above, with the texel and the value stored.
     let store_line = 1 + include_str!("debug_capture_textures.rs")
         .lines()
         .position(|line| line.contains("out.store("))
         .expect("the kernel stores into the texture") as u32;
-    let untraced: Vec<u32> = trace
+    let stores: Vec<(u32, String)> = trace
         .events
         .iter()
-        .filter(|event| event.kind.to_string().starts_with("untraced"))
-        .map(|event| event.line)
+        .filter(|event| matches!(event.kind, gust::trace::TraceKind::TextureStore { .. }))
+        .map(|event| (event.line, event.kind.to_string()))
         .collect();
     assert_eq!(
-        untraced,
-        [store_line],
-        "a texture store is one untraced event, at its own line: {trace}"
+        stores,
+        [(store_line, "out[(2, 1)] = (2.0, 1.0, 1.0, 1.0)".to_owned())],
+        "a texture store is one store event, at its own line: {trace}"
+    );
+    assert!(
+        !trace
+            .events
+            .iter()
+            .any(|event| event.kind.to_string().starts_with("untraced")),
+        "{trace}"
+    );
+    let json = trace.to_json();
+    assert!(
+        json.contains("\"kind\":\"texture_store\",\"texture\":\"out\",\"x\":\"2\",\"y\":\"1\",\"value\":\"(2.0, 1.0, 1.0, 1.0)\",\"text\":\"out[(2, 1)] = (2.0, 1.0, 1.0, 1.0)\"}"),
+        "{json}"
     );
     // The trace ran the body: the texel is written, and only that texel.
     let copy = captured.texture::<Rgba32Float>("out").unwrap().read();
@@ -293,6 +305,47 @@ fn a_let_of_a_loaded_texel_traces_the_host_texel_for_f32_vec4_and_u32() {
     assert_eq!(
         let_v(&trace),
         Some(format!("let v = {:?}", uints[at])),
+        "{trace}"
+    );
+}
+
+/// A store into a read-write storage texture after a load: the event carries the texel and the new value, and comes
+/// after the `let` of the loaded texel.
+#[test]
+fn a_storage_texture_store_traces_its_texel_and_computed_value() {
+    let device = device();
+    let extent = Extent::new(W, H, 1);
+    let input: Vec<u32> = (0..W * H).collect();
+    let field = device
+        .create_texture_2d::<R32Uint>(W, H, TextureUse::STORAGE)
+        .unwrap();
+    device.write_texture(&field, &input).unwrap();
+    let captured = dtex::bump::capture(&device, &dtex::bump::call_extent(extent, &field)).unwrap();
+    if !debug_build() {
+        assert!(matches!(
+            captured.trace_element([3, 2, 0]),
+            Err(ReplayError::NotTraced)
+        ));
+        return;
+    }
+    // Texel (3, 2) holds 2 * W + 3 = 15, so the kernel stores 20 there.
+    let trace = captured.trace_element([3, 2, 0]).unwrap();
+    assert!(trace.panicked.is_none(), "{trace}");
+    let texts: Vec<String> = trace
+        .events
+        .iter()
+        .map(|event| event.kind.to_string())
+        .collect();
+    let load = texts.iter().position(|text| text == "let v = 15");
+    let store = texts.iter().position(|text| text == "field[(3, 2)] = 20");
+    assert!(
+        matches!((load, store), (Some(a), Some(b)) if a < b),
+        "{trace}"
+    );
+    assert!(
+        trace
+            .to_json()
+            .contains("\"kind\":\"texture_store\",\"texture\":\"field\",\"x\":\"3\",\"y\":\"2\",\"value\":\"20\""),
         "{trace}"
     );
 }

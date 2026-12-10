@@ -2127,7 +2127,7 @@ and a NEXT_TASKS pointer to an item never filed; both fixed. D152 corrects D138'
       next is one screen again, with the older paragraphs kept below it as milestone notes.
     - M14 surface sanity check (D338, D339, no code; an independent Fable read of the public surface at dev head):
       proceed with fixes. D337's sentence that Breeze had run on the surface is corrected: Breeze uses the raw
-      tier (kernels, `dispatch_batch`, `encode_batch`, adoption, generics, column groups; since 2026-12-10 Breeze says adoption, generics and column groups are not called), and its spikes pin
+      tier (kernels, `dispatch_batch`, `encode_batch`, adoption, generics, column groups; since 2026-12-10 Breeze says generics, column groups and `adopt_texture_2d` are not called; Breeze corrected adoption the same day: bz-x14 at 6e3a84de calls `HeadlessDevice::adopt` (its unvalidated-device rows) and `DeviceOptions::device_request`), and its spikes pin
       older GUST commits. `gpu_assert!` also fails in a frame of several dispatches. Fixes: the owner's digest of
       the rulings on public surface since D258, and one docs slice for the batch tier. `unchecked_kernels` gets
       its decision row (D339).

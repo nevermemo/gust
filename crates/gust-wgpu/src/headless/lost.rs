@@ -89,7 +89,8 @@ impl LostSlot {
 
     /// The error of a failed mapping future (`MappingReady`): a failed poll is [`Error::DeviceLost`] when the loss is
     /// recorded after one more poll, else [`Error::Poll`]; a failed map is [`Error::DeviceLost`] when the loss is
-    /// recorded by then (the poll that ran the lost callback is the one that failed the map), else [`Error::Map`].
+    /// recorded by then, else [`Error::Map`]. Under `destroy` the map itself succeeds (the poll that ran the lost
+    /// callback maps the buffer) and the `get_mapped_range` after it fails, so that step goes through here too.
     /// Any other error passes through.
     pub(crate) fn refine_mapping(&self, device: &wgpu::Device, error: Error) -> Error {
         match error {

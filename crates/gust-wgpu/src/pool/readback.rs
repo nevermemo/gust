@@ -15,7 +15,8 @@ use super::{Lease, STAGING_POOL_CEILING_BYTES, TextureLease};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::completion::blocking::block_on_mapping;
 use crate::{
-    Completion, Error, GpuBuffer, GpuBufferAccess, HeadlessDevice, MappingReady, pod_vec_from_bytes,
+    Completion, Error, GpuBuffer, GpuBufferAccess, HeadlessDevice, LostSlot, MappingReady,
+    pod_vec_from_bytes,
 };
 
 impl HeadlessDevice {
@@ -45,6 +46,9 @@ impl HeadlessDevice {
         &self,
         buffer: &GpuBuffer<T>,
     ) -> Result<StagedReadback<T>, Error> {
+        // Every pooled buffer read starts here (`read_pooled`, a frame ticket's `reserve`, the batch-read forms): a
+        // recorded loss is `DeviceLost` before any other check, as for the typed reads.
+        self.check_not_lost()?;
         self.validate_buffer_device(buffer)?;
         if buffer.access != GpuBufferAccess::ReadWrite {
             return Err(Error::PersistentBufferNotReadable);
@@ -54,6 +58,7 @@ impl HeadlessDevice {
                 lease: None,
                 recorded: false,
                 bytes: 0,
+                lost: self.lost.clone(),
                 marker: PhantomData,
             });
         }
@@ -69,6 +74,7 @@ impl HeadlessDevice {
             lease: Some(self.pool.lease(raw, usage, class)),
             recorded: false,
             bytes,
+            lost: self.lost.clone(),
             marker: PhantomData,
         })
     }
@@ -136,6 +142,8 @@ pub(crate) struct PooledReadback<T> {
     /// `None` for an empty buffer, which has no mapping.
     mapped: Option<Completion<Result<(), String>>>,
     bytes: u64,
+    /// The device's record of its loss: a failed poll or mapping of this readback is `Error::DeviceLost` when it is set.
+    lost: LostSlot,
     marker: PhantomData<fn() -> T>,
 }
 
@@ -149,6 +157,8 @@ pub(crate) struct StagedReadback<T> {
     /// A copy into the staging buffer was recorded.
     recorded: bool,
     bytes: u64,
+    /// The device's record of its loss, handed on to the [`PooledReadback`].
+    lost: LostSlot,
     marker: PhantomData<fn() -> T>,
 }
 
@@ -181,6 +191,7 @@ impl<T: GpuPod> StagedReadback<T> {
                 slot: Arc::new(Mutex::new(Slot::default())),
                 mapped: None,
                 bytes: 0,
+                lost: self.lost.clone(),
                 marker: PhantomData,
             };
         };
@@ -217,6 +228,7 @@ impl<T: GpuPod> StagedReadback<T> {
             slot,
             mapped: Some(completion),
             bytes,
+            lost: self.lost.clone(),
             marker: PhantomData,
         }
     }
@@ -240,18 +252,21 @@ impl<T: GpuPod> PooledReadback<T> {
         if self.mapped.is_some() {
             device
                 .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|error| Error::Poll(error.to_string()))?;
+                .map_err(|error| self.lost.poll_error(device, &error))?;
         }
         Ok(())
     }
 
-    /// Await the mapping, copy the bytes out, unmap, and give the staging buffer back to the pool.
+    /// Await the mapping, copy the bytes out, unmap, and give the staging buffer back to the pool. A failed poll or
+    /// mapping is `Error::DeviceLost` when the device's loss is recorded (see `LostSlot::refine_mapping`).
     pub(crate) async fn finish(mut self, device: &wgpu::Device) -> Result<Vec<T>, Error> {
         let Some(mapped) = self.mapped.take() else {
             return Ok(Vec::new());
         };
         // On an error the buffer stays in the slot and `Drop` recycles it.
-        MappingReady { device, mapped }.await?;
+        MappingReady { device, mapped }
+            .await
+            .map_err(|error| self.lost.refine_mapping(device, error))?;
         let lease = self
             .slot
             .lock()
@@ -263,7 +278,10 @@ impl<T: GpuPod> PooledReadback<T> {
             let view = lease
                 .buffer()
                 .get_mapped_range(0..self.bytes)
-                .map_err(|error| Error::Map(error.to_string()))?;
+                .map_err(|error| {
+                    self.lost
+                        .refine_mapping(device, Error::Map(error.to_string()))
+                })?;
             pod_vec_from_bytes(&view)?
         };
         lease.recycle(true);
@@ -286,7 +304,9 @@ impl<T: GpuPod> PooledReadback<T> {
         let Some(mapped) = self.mapped.take() else {
             return Ok(ran.await?.then(Vec::new));
         };
-        MappingReady { device, mapped }.await?;
+        MappingReady { device, mapped }
+            .await
+            .map_err(|error| self.lost.refine_mapping(device, error))?;
         let lease = self
             .slot
             .lock()
@@ -300,7 +320,10 @@ impl<T: GpuPod> PooledReadback<T> {
                     let view = lease
                         .buffer()
                         .get_mapped_range(0..self.bytes)
-                        .map_err(|error| Error::Map(error.to_string()))?;
+                        .map_err(|error| {
+                            self.lost
+                                .refine_mapping(device, Error::Map(error.to_string()))
+                        })?;
                     pod_vec_from_bytes(&view)?
                 };
                 lease.recycle(true);

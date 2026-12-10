@@ -20,6 +20,9 @@ use crate::{Error, validate_kernel};
 /// workgroup takes `extent: [u32; 3]` and divides each axis by the workgroup size. Neither shape checks the device
 /// limits or the invocation cap: the generated host bypasses the checks `HeadlessDevice` makes (D36).
 ///
+/// For a kernel with a sampler or a sampled float texture, `new` takes `filterable_layout: bool`, the layout variant
+/// and not the device feature (D413); a caller that wants both variants builds two pipelines.
+///
 /// The snippet is a compute host. A `pixel` kernel is [`Error::ShapeUnsupported`]: it runs as a render pass
 /// (slice mx.p1b), and no pixel snippet exists in MX.
 pub fn render_wgpu_source(kernel: &KernelDescriptor) -> Result<String, Error> {
@@ -141,13 +144,13 @@ pub fn render_wgpu_source(kernel: &KernelDescriptor) -> Result<String, Error> {
     source.push_str("}\n\n");
     write_line(&mut source, format_args!("impl {pipeline_type} {{"));
     // A kernel with a sampler or a sampled float texture has two layout variants (module docs of `texture.rs`): `new`
-    // then takes whether the device enabled `float32-filterable` and renders the layout entries from it.
+    // then takes `filterable_layout`, the layout variant (D413), and renders the layout entries from it.
     if resources
         .iter()
         .any(|parameter| follows_filtering(parameter))
     {
         source.push_str(
-            "    /// `float32_filterable` is whether `device` was opened with the `float32-filterable` feature\n    /// (`HeadlessDevice::float32_filterable`): float textures are then filterable and samplers filtering.\n    pub fn new(\n        device: &wgpu::Device,\n        descriptor: &gust::KernelDescriptor,\n        float32_filterable: bool,\n    ) -> Self {\n",
+            "    /// `filterable_layout` is the layout variant, not the device feature: `true` builds the filterable one (filterable\n    /// float textures, filtering samplers). Pass `device.features().contains(wgpu::Features::FLOAT32_FILTERABLE)`, or\n    /// `true` on any device when every sampled float texture bound is 16-bit.\n    /// A caller that needs both variants builds two pipelines.\n    pub fn new(\n        device: &wgpu::Device,\n        descriptor: &gust::KernelDescriptor,\n        filterable_layout: bool,\n    ) -> Self {\n",
         );
     } else {
         source.push_str(
@@ -307,8 +310,8 @@ pub fn render_wgpu_source(kernel: &KernelDescriptor) -> Result<String, Error> {
     Ok(source)
 }
 
-/// Whether the layout entry of `parameter` depends on `float32-filterable`: a sampler, or a sampled float texture (the
-/// two layout variants of `texture.rs`).
+/// Whether the layout entry of `parameter` depends on the layout variant (`filterable_layout`, D413): a sampler, or a
+/// sampled float texture (the two layout variants of `texture.rs`).
 fn follows_filtering(parameter: &gust::ParameterDescriptor) -> bool {
     parameter.kind == ParameterKind::Sampler
         || parameter
@@ -322,17 +325,17 @@ fn follows_filtering(parameter: &gust::ParameterDescriptor) -> bool {
             })
 }
 
-/// The `ty:` line of a texture or sampler layout entry. The generated `new` takes `float32_filterable` when a kernel
+/// The `ty:` line of a texture or sampler layout entry. The generated `new` takes `filterable_layout` when a kernel
 /// has a sampler or a sampled float texture ([`follows_filtering`]) and spells both variants from it: a float texture
-/// is `filterable: float32_filterable` and a sampler `Filtering` or `NonFiltering`, as `HeadlessDevice` picks per
-/// device. A write-only storage texture stays `WriteOnly`: wgpu refuses `ReadWrite` outside the `r32` formats (D120).
+/// is `filterable: filterable_layout` and a sampler `Filtering` or `NonFiltering`, the variant the caller picks (D413).
+/// A write-only storage texture stays `WriteOnly`: wgpu refuses `ReadWrite` outside the `r32` formats (D120).
 fn render_texture_type(
     target: &mut String,
     parameter: &gust::ParameterDescriptor,
 ) -> Result<(), Error> {
     if parameter.kind == ParameterKind::Sampler {
         target.push_str(
-            "                ty: wgpu::BindingType::Sampler(if float32_filterable {\n                    wgpu::SamplerBindingType::Filtering\n                } else {\n                    wgpu::SamplerBindingType::NonFiltering\n                }),\n",
+            "                ty: wgpu::BindingType::Sampler(if filterable_layout {\n                    wgpu::SamplerBindingType::Filtering\n                } else {\n                    wgpu::SamplerBindingType::NonFiltering\n                }),\n",
         );
         return Ok(());
     }
@@ -348,7 +351,7 @@ fn render_texture_type(
             let sample_type = match texture.class {
                 gust::texture::SampleClass::Uint => "Uint",
                 gust::texture::SampleClass::Sint => "Sint",
-                _ => "Float { filterable: float32_filterable }",
+                _ => "Float { filterable: filterable_layout }",
             };
             write_line(
                 target,

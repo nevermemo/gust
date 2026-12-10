@@ -32,7 +32,7 @@ mod common;
 use common::device_handle;
 
 use gust::{
-    Access, Extent, LengthRule, Resource, TextureUse,
+    Access, Extent, Independent, LengthRule, Resource, TextureUse,
     math::Vec4,
     pod_slice_as_bytes,
     texture::{R16Float, R32Float, Rgba16Float, Rgba32Float},
@@ -77,6 +77,37 @@ mod tp {
     pub fn base_f1(id: SV_DispatchThreadID, mut field: StorageTexture2D<R32Float>) {
         if id.x < field.width() && id.y < field.height() {
             field.store(id.x, id.y, id.x as f32 + 10.0f32 * id.y as f32);
+        }
+    }
+
+    /// The sampled `load` of an `R32Float` texture into a buffer, row-major.
+    #[kernel(workgroup_size(8, 8, 1))]
+    pub fn read_f1(id: SV_DispatchThreadID, src: Texture2D<f32>, mut out: RWStructuredBuffer<f32>) {
+        if id.x < src.width() && id.y < src.height() {
+            out[id.y * src.width() + id.x] = src.load(id.x, id.y);
+        }
+    }
+
+    /// An element-indexed buffer, a texture that has nothing to do with the element count, and a one-word control
+    /// buffer. Invocation `i` doubles the texel `(i % width, i / width)` and adds one, in place, stores `i` in
+    /// `agents[i]`, and invocation 0 stores the element count in `control[0]`.
+    #[kernel(workgroup_size(64, 1, 1))]
+    pub fn bump_texel(
+        id: SV_DispatchThreadID,
+        mut field: StorageTexture2D<R32Float>,
+        mut agents: RWStructuredBuffer<u32>,
+        mut control: RWStructuredBuffer<u32>,
+    ) {
+        let i = id.x;
+        if i < agents.len() {
+            let x = i % field.width();
+            let y = i / field.width();
+            let old = field.load(x, y);
+            field.store(x, y, old * 2.0f32 + 1.0f32);
+            agents[i] = i;
+            if i == 0u32 {
+                control[0] = agents.len();
+            }
         }
     }
 }
@@ -1005,4 +1036,86 @@ fn the_pool_is_consistent_under_four_threads() {
         stats.free_textures as u64, stats.misses,
         "every allocation is idle again"
     );
+}
+
+// ---- typed calls in the caller's encoder (m15.typedenc) ----
+
+/// The typed calls of generated kernels go into the caller's encoder through `BufferDispatch::from(&call)`, with no
+/// hand-ordered binding list, and the argument types are checked at compile time. One pooled `R32Float` texture is bound
+/// two ways across the calls (read-write storage in `base_f1` and `bump_texel`, sampled in `read_f1`); one call is an
+/// extent call over the texture; one call mixes an n-element buffer, the texture (independent of n) and a one-word
+/// control buffer behind `Independent`. Three calls of one `encode_batch` borrow the same texture, one read-write after
+/// the other, and the second (a count-n call) sees what the first (an extent call) wrote, in recording order.
+#[test]
+fn typed_calls_into_the_callers_encoder_share_one_texture_in_recording_order() {
+    const W: u32 = 9;
+    const H: u32 = 5;
+    const TEXELS: u32 = W * H;
+    // Fewer elements than texels, so the texture is independent of the element count: the last texels are not bumped.
+    const N: u32 = TEXELS - 7;
+    let device = device_handle();
+    let texture = OwnedTexture2d::<R32Float>::zeroed_on(
+        &device,
+        W,
+        H,
+        TextureUse::SAMPLED | TextureUse::STORAGE,
+    )
+    .unwrap();
+    let agents = device.create_typed_buffer(
+        "agents",
+        &[u32::MAX; N as usize],
+        GpuBufferAccess::ReadWrite,
+    );
+    let control = device.create_typed_buffer("control", &[u32::MAX], GpuBufferAccess::ReadWrite);
+    let out = device.create_typed_buffer(
+        "out",
+        &[-1.0f32; TEXELS as usize],
+        GpuBufferAccess::ReadWrite,
+    );
+    let extent = Extent::new(W, H, 1);
+
+    let write = tp::base_f1::call_extent(extent, &texture);
+    let bump = tp::bump_texel::call(N, &texture, &agents, Independent(&control));
+    let read = tp::read_f1::call_extent(extent, &texture, &out);
+    let batch: [BufferDispatch<'_>; 3] = [(&write).into(), (&bump).into(), (&read).into()];
+
+    let counted = device.gust_submissions();
+    let mut recording = encoder(&device);
+    let job = device.encode_batch(&mut recording, &batch).unwrap();
+    let index = device.wgpu_queue().submit([recording.finish()]);
+    job.submitted(&index).wait().unwrap();
+    assert_eq!(
+        device.gust_submissions(),
+        counted,
+        "the frame is the caller's one submission"
+    );
+    // `base_f1` wrote `x + 10 y`; `bump_texel` then doubled the first N texels and added one, in place. The last texels
+    // keep what `base_f1` wrote.
+    let expected: Vec<f32> = (0..TEXELS)
+        .map(|i| {
+            let base = (i % W) as f32 + 10.0 * (i / W) as f32;
+            if i < N { base * 2.0 + 1.0 } else { base }
+        })
+        .collect();
+    let bits = |values: &[f32]| {
+        values
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        bits(&texture.read().unwrap()),
+        bits(&expected),
+        "the second call saw the first call's writes"
+    );
+    assert_eq!(
+        bits(&device.read_typed_buffer(&out).unwrap()),
+        bits(&expected),
+        "the sampled call saw the second call's writes"
+    );
+    assert_eq!(
+        device.read_typed_buffer(&agents).unwrap(),
+        (0..N).collect::<Vec<_>>()
+    );
+    assert_eq!(device.read_typed_buffer(&control).unwrap(), [N]);
 }

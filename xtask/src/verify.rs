@@ -1943,11 +1943,18 @@ pub(crate) struct GpuSuitePin {
 /// Gpu-suite file: no `test = false`, no feature gate), no new result line. Counted by the listing step
 /// (`cargo test -p gust-compute-wgpu --test capture -- --list`: ten tests before, eleven after).
 ///
+/// Slice m15.typedenc (2026-12-10): on top of main's 976 over 97 (m15.indlen) it is 978 over 97, counted: the one GPU
+/// test `typed_calls_into_the_callers_encoder_share_one_texture_in_recording_order` added to the existing
+/// `tests/texture_pool.rs` (a plain Gpu-suite file: no `test = false`, no feature gate) and the one `no_run` doctest
+/// of `HeadlessDevice::encode_batch` ("Typed calls in your own encoder", compiled, never run), no new result line.
+/// Counted by the listing step (`cargo test -p gust-compute-wgpu --test texture_pool -- --list` and
+/// `--doc -- --list`).
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 976,
+    passed: 978,
     result_lines: 97,
 };
 
@@ -2098,8 +2105,12 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///
 /// Slice m15.indlen (2026-12-10): the one test added to `tests/capture.rs` (see [`GPU_SUITE_PIN`]) takes it from 988 over
 /// 98 to 989 over 98, counted; the next `GpuRoute` run checks the pin.
+///
+/// Slice m15.typedenc (2026-12-10): the one test added to `tests/texture_pool.rs` and the one `no_run` doctest of
+/// `encode_batch` (see [`GPU_SUITE_PIN`]) take it from 989 over 98 to 991 over 98, counted; the next `GpuRoute` run
+/// checks the pin.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 989,
+    passed: 991,
     result_lines: 98,
 };
 

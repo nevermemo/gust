@@ -7,6 +7,14 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Documented (m15.typedenc; Breeze adoption frame, friction 5): a generated typed call goes into your own encoder
+  without a hand-ordered binding list: `device.encode_batch(&mut encoder, &[(&call).into()])` takes the `BufferDispatch`
+  of a `kernel::call` or `call_extent` (`From<&Call>`, unchanged), buffers, textures, samplers (the sampled-call impl), `Independent` control
+  buffers and extents included, and the types of the arguments are checked when the call is built. A new section of
+  the `encode_batch` rustdoc and a test (`tests/texture_pool.rs`) cover one pooled `R32Float` texture bound as sampled
+  and as read-write storage across calls of one batch, an extent call, a call that mixes an n-element buffer, the
+  texture and a one-word control buffer, and a second call that sees the first's writes in recording order. No public
+  item changed.
 - Added (m15.dbgnames; provisional, D344): under `GUST_DEBUG=1`, the debug report of a fused kernel of a `gpu_batch!`
   names its members in front of the generated kernel, `fused(first+second) __gust_pf_<hash>::run`, so a report
   says what `fuse(on)` fused; and `DebugLaunch` gained `frame: Option<u64>`, the batch's own frame number counted from

@@ -885,7 +885,6 @@ not rows of docs/DECISIONS.md.
 - Tests for the debug forms the rows name without a test of their own (D403): in-place and 2-D `gpu_task!` under `GUST_DEBUG=1`, a debug node added through `graph.dispatch`, `gpu_log!` in a graph node, the debug form of an indirect texture launch, a level or layer bound under the switch, the stderr lines of the 4096 cap.
 - An order test through `encode_dispatch_indirect` (D404): stage, raw pass, stage, as `encode_batch` and `encode_prepared` have.
 - Caller resources in a batch (Breeze adoption frame, friction 1): recipe documented (m15.callerres); a read-only, fixed-size `Builder::import` of a `GpuBuffer` is parked until a real stage needs caller data per frame (bz.f1 pays no copy today: zero bytes per frame in steady state, Breeze 2026-12-10); textures in stages are a non-goal without a new D row.
-- A typed form of `encode_batch` (Breeze adoption frame, friction 5). Bindings are hand-ordered and checked only at run time.
 
 ## Deferred language/runtime breadth
 

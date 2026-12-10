@@ -51,6 +51,7 @@ impl HeadlessDevice {
         drop(source);
         let device = self.device.clone();
         let epoch = submission.epoch.clone();
+        let lost = self.lost.clone();
         Box::pin(async move {
             // The mapping is awaited whether or not the copy ran: a staging buffer is not given back with a mapping
             // still requested. When the encoder's epoch word says the copy never ran, the buffer is retired, not
@@ -61,9 +62,13 @@ impl HeadlessDevice {
             let polling = device.clone();
             let ran = core::future::poll_fn(move |cx| {
                 if let Err(error) = polling.poll(wgpu::PollType::Poll) {
-                    return Poll::Ready(Err(Error::Poll(error.to_string())));
+                    // `DeviceLost` once the loss is recorded, as for the mapping wait.
+                    return Poll::Ready(Err(lost.poll_error(&polling, &error)));
                 }
-                epoch.poll(cx.waker()).map_err(Error::Map)
+                // The epoch word's own mapping fails like any mapping when the device was destroyed.
+                epoch
+                    .poll(cx.waker())
+                    .map_err(|text| lost.refine_mapping(&polling, Error::Map(text)))
             });
             readback
                 .finish_if_ran(&device, ran)

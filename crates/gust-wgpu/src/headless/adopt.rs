@@ -31,6 +31,9 @@ impl DeviceOptions {
     /// A capability the adapter does not offer is [`Error::MissingCapability`], as at open, and in a browser a
     /// non-empty set is refused the same way.
     ///
+    /// With [`pipeline_cache_dir`](Self::pipeline_cache_dir) set, the request adds `PIPELINE_CACHE` where the adapter
+    /// offers it, even for a caller who then adopts the device: an adopted device keeps its disk cache `Off`.
+    ///
     /// ```no_run
     /// use gust_wgpu::{DeviceOptions, HeadlessDevice, wgpu};
     ///
@@ -71,7 +74,13 @@ impl DeviceOptions {
                     | wgpu::Features::MEMORY_DECORATION_COHERENT))
                 | self.features.required_features(adapter)
                 | spirv_route_features(adapter)
-                | capability_features,
+                | capability_features
+                // The disk cache's feature, only when asked for (D414): an unset option changes nothing.
+                | if self.pipeline_cache_dir.is_some() {
+                    available & wgpu::Features::PIPELINE_CACHE
+                } else {
+                    wgpu::Features::empty()
+                },
             limits,
         })
     }

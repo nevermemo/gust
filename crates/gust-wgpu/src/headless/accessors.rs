@@ -1,7 +1,10 @@
 use crate::cache::PipelineCache;
 #[cfg(doc)]
 use crate::{DeviceOptions, GpuVec, LimitsPolicy};
-use crate::{Error, GpuBuffer, HeadlessDevice, PipelineCacheStats, ShaderChecks};
+use crate::{
+    Error, GpuBuffer, HeadlessDevice, PipelineCacheSave, PipelineCacheStats,
+    PipelineDiskCacheStats, ShaderChecks,
+};
 use gust::capability::Capability;
 use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
@@ -194,6 +197,41 @@ impl HeadlessDevice {
     /// that kept a bind group still holds its kernel until the node is executed again or the graph drops.
     pub fn clear_pipeline_cache(&self) {
         *self.lock_pipeline_cache() = PipelineCache::default();
+    }
+
+    /// What the on-disk pipeline cache of this device did: the state of its file and how many pipelines the loaded index
+    /// knew (D414, provisional; see [`DeviceOptions::with_pipeline_cache_dir`]). A device without the option reads `Off`
+    /// and zeros. `known` is GUST's own index, not a driver hit: the driver does not report whether it used an entry.
+    pub fn pipeline_disk_cache_stats(&self) -> PipelineDiskCacheStats {
+        self.lock_disk_cache().stats()
+    }
+
+    /// Write the on-disk pipeline cache: what was loaded at open plus what this device built since, to
+    /// `<dir>/<cache key>.gustpc` through a temp file and a rename (D414, provisional). Nothing else writes it: not drop,
+    /// not a miss. Concurrent savers each write what they loaded plus what they built and the last rename wins, so a
+    /// race loses additions and never corrupts; a failed write is an error and the old file stays. A device whose cache
+    /// is off or unsupported, or whose driver returns no data, writes nothing and returns `Ok` with 0 bytes.
+    ///
+    /// # Errors
+    ///
+    /// A file system failure, as [`Error::Map`] with the reason (there is no variant of its own yet).
+    pub fn save_pipeline_cache(&self) -> Result<PipelineCacheSave, Error> {
+        // The lock is released before the driver is asked for its data and before the file is written.
+        let pending = self.lock_disk_cache().pending_save();
+        match pending {
+            Some(pending) => pending.write(),
+            None => Ok(PipelineCacheSave {
+                path: None,
+                bytes: 0,
+                entries: 0,
+            }),
+        }
+    }
+
+    pub(crate) fn lock_disk_cache(&self) -> MutexGuard<'_, crate::disk_cache::DiskCache> {
+        self.disk_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(crate) fn lock_pipeline_cache(&self) -> MutexGuard<'_, PipelineCache> {

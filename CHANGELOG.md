@@ -7,6 +7,13 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.pcache, D414; provisional, D344): an opt-in on-disk pipeline cache for kernels built from a verified
+  precompiled artifact. `DeviceOptions::with_pipeline_cache_dir(dir)` makes the device ask for wgpu's `PIPELINE_CACHE`
+  feature (Vulkan) and read `<dir>/<cache key>.gustpc` once at open; `HeadlessDevice::save_pipeline_cache()` writes it
+  (temp file and rename; never on drop), and `pipeline_disk_cache_stats()` reports the state (`Off`, `Unsupported`,
+  `Empty`, `Loaded`, `Rejected`) and how many pipelines the file's index knew. A corrupt or foreign file is ignored.
+  Run-time-compiled kernels, `pixel` kernels and adopted devices do not use it. Without the option nothing changes. The
+  directory is trusted input.
 - Changed (m15.hostfilter, D413; provisional, D344): the generated host snippet of `render_wgpu_source` names the
   filter argument of `new` `filterable_layout` instead of `float32_filterable`, for a kernel with a sampler or a sampled
   float texture, and its emitted doc says it is the layout variant, not the device feature: pass

@@ -47,6 +47,14 @@ The headless backend feeds the Slang-generated WGSL to wgpu; the SPIR-V is expor
 unless you opt in to the `spirv-route` feature of `gust-compute-wgpu` (Vulkan only, run-time compile only), which has
 its own documented result differences.
 
+A process that creates many precompiled kernels can keep the driver's pipeline compile work between runs (provisional,
+D414): open the device with `DeviceOptions::with_pipeline_cache_dir(dir)`, create the kernels, and call
+`HeadlessDevice::save_pipeline_cache` yourself. The next process that opens the same directory reads the file once at
+open. Only grid kernels built from a verified artifact use it, on Vulkan; elsewhere the state is `Unsupported`. A
+warm-up process should save and the others only read, one directory per shard, because the file grows with the kernels
+and its load time is unmeasured at large sizes. `PipelineDiskCacheStats::known` counts GUST's own index, not driver
+hits. The directory is trusted input.
+
 ## The CPU target
 
 `GUST_PROFILE=cpu cargo build --release` makes the CPU the one target of the build. The macro emits each kernel's `Run`

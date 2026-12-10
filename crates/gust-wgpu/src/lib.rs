@@ -91,6 +91,7 @@ mod compile;
 mod completion;
 mod debug;
 mod device;
+mod disk_cache;
 mod dispatch;
 mod encode;
 mod error;
@@ -140,6 +141,7 @@ pub use device::{
     AdapterChoice, DeviceHandle, DeviceOptions, FeaturesPolicy, LimitsPolicy, ShaderChecks,
     default_device, default_device_async, set_default_device, set_default_options,
 };
+pub use disk_cache::{PipelineCacheSave, PipelineDiskCacheState, PipelineDiskCacheStats};
 pub use dispatch::*;
 pub use error::Error;
 #[doc(hidden)]

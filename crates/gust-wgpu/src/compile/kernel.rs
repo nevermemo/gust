@@ -233,6 +233,20 @@ impl HeadlessDevice {
             }
             (None, None) => unreachable!("a kernel without a shared module has its own source"),
         };
+        // The disk cache serves only grid pipelines built from a verified precompiled artifact (D414); the artifact was
+        // verified above, or by the base kernel whose module a filterable variant shares.
+        let disk_identity = crate::cache::preferred_artifact(kernel)
+            .filter(|_| !pixel)
+            .map(|artifact| {
+                (
+                    artifact.key.to_owned(),
+                    kernel.entry_point.to_owned(),
+                    filterable_layout,
+                )
+            });
+        let disk_cache = disk_identity
+            .as_ref()
+            .and_then(|_| self.lock_disk_cache().cache.clone());
         let pipeline = if pixel {
             let vertex = self.fullscreen_module();
             Pipeline::Render(render::build_pipeline(
@@ -251,10 +265,13 @@ impl HeadlessDevice {
                     module: &shader,
                     entry_point: Some(kernel.entry_point),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: disk_cache.as_ref(),
                 },
             ))
         };
+        if let (Some(identity), Some(_)) = (disk_identity, &disk_cache) {
+            self.lock_disk_cache().note_built(identity);
+        }
         Ok(CachedKernel {
             shader,
             bind_group_layout,

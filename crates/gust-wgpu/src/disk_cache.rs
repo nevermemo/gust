@@ -1,0 +1,365 @@
+//! The on-disk pipeline cache (D414, provisional): one wgpu `PipelineCache` per device, loaded from a file at open and
+//! written only by [`HeadlessDevice::save_pipeline_cache`](crate::HeadlessDevice::save_pipeline_cache).
+//!
+//! File layout, all integers little endian: magic `GUSTPC01`, format version `u32`, blob length `u64`, index length
+//! `u64`, checksum `u64` (FNV-1a 64 over 8-byte words, then the tail bytes) of the index bytes followed by the blob, the adapter's `driver` and `driver_info`
+//! (each a `u32` length and UTF-8 bytes), the index (a `u32` count, then per entry the artifact key, the entry point
+//! and a layout-variant byte), then wgpu's blob. The checksum guards against a damaged file, not against an edited one.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use crate::Error;
+
+const MAGIC: &[u8; 8] = b"GUSTPC01";
+const VERSION: u32 = 1;
+
+/// What the opened device made of its pipeline cache file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PipelineDiskCacheState {
+    /// No directory was set ([`DeviceOptions::pipeline_cache_dir`](crate::DeviceOptions::pipeline_cache_dir) is
+    /// `None`), or the device was adopted. The default.
+    #[default]
+    Off,
+    /// A directory was set but the device cannot use it: no `PIPELINE_CACHE` feature, no cache key for the adapter
+    /// (every backend but Vulkan has none), or `wasm32`. Nothing was read and a save writes nothing.
+    Unsupported,
+    /// The file did not exist; the cache starts empty.
+    Empty,
+    /// The file was valid for this adapter and driver and its blob was handed to wgpu.
+    Loaded,
+    /// The file was unreadable, corrupt, truncated or written for another driver. It was ignored and the cache starts
+    /// empty; the next save replaces it.
+    Rejected,
+}
+
+/// What the disk cache of a device did ([`HeadlessDevice::pipeline_disk_cache_stats`](crate::HeadlessDevice)).
+///
+/// `known` and `new` count GUST's own index of the file, not the driver: a driver does not report whether it used an
+/// entry. `known` is the number of pipelines built whose identity (artifact key, entry point, layout variant) was in
+/// the loaded index; `new` is every other pipeline built through the cache. Two threads that race to compile one kernel
+/// both build it, so one miss of the in-process cache can count two builds here. Two threads that race to compile one kernel
+/// both build it, so one miss of the in-process cache can count two builds here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PipelineDiskCacheStats {
+    /// What the open made of the file.
+    pub state: PipelineDiskCacheState,
+    /// The number of identities in the loaded index; 0 unless the state is `Loaded`.
+    pub loaded_entries: usize,
+    /// Pipelines built whose identity the loaded index held.
+    pub known: u64,
+    /// Pipelines built whose identity the loaded index did not hold.
+    pub new: u64,
+}
+
+/// What [`HeadlessDevice::save_pipeline_cache`](crate::HeadlessDevice::save_pipeline_cache) wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PipelineCacheSave {
+    /// The file written; `None` when nothing was (the cache is off or unsupported, or the driver gave no data).
+    pub path: Option<PathBuf>,
+    /// The size of the file in bytes; 0 when nothing was written.
+    pub bytes: u64,
+    /// The identities the file's index holds.
+    pub entries: usize,
+}
+
+/// A pipeline's identity in the index: the artifact key, the entry point and whether it is the filterable variant.
+pub(crate) type Identity = (String, String, bool);
+
+#[derive(Default)]
+pub(crate) struct DiskCache {
+    state: PipelineDiskCacheState,
+    path: Option<PathBuf>,
+    pub(crate) cache: Option<wgpu::PipelineCache>,
+    driver: (String, String),
+    loaded: HashSet<Identity>,
+    built: HashSet<Identity>,
+    known: u64,
+    new: u64,
+}
+
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// FNV-1a over little-endian 8-byte words, then the tail byte by byte, continuing from `hash`: a large blob is not
+/// hashed a byte at a time. Each step is a bijection of the state, so a change in any one word changes the result.
+fn fnv_words(mut hash: u64, bytes: &[u8]) -> u64 {
+    let (words, tail) = bytes.as_chunks::<8>();
+    for word in words {
+        hash = (hash ^ u64::from_le_bytes(*word)).wrapping_mul(FNV_PRIME);
+    }
+    for &byte in tail {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME);
+    }
+    hash
+}
+
+/// The checksum of a file: the index bytes, then the blob.
+fn checksum_of(index: &[u8], blob: &[u8]) -> u64 {
+    fnv_words(fnv_words(0xcbf2_9ce4_8422_2325, index), blob)
+}
+
+// The reader and `parse` serve the open, which reads no file on `wasm32`.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+struct Reader<'a>(&'a [u8]);
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        (n <= self.0.len()).then(|| {
+            let (head, tail) = self.0.split_at(n);
+            self.0 = tail;
+            head
+        })
+    }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+    fn string(&mut self) -> Option<String> {
+        let n = self.u32()? as usize;
+        String::from_utf8(self.take(n)?.to_vec()).ok()
+    }
+}
+
+fn put_string(out: &mut Vec<u8>, text: &str) {
+    out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    out.extend_from_slice(text.as_bytes());
+}
+
+/// The file's bytes for `index` (sorted, so equal indexes give equal files) and wgpu's `blob`.
+fn encode(driver: &(String, String), index: &HashSet<Identity>, blob: &[u8]) -> Vec<u8> {
+    let mut entries: Vec<_> = index.iter().collect();
+    entries.sort();
+    let mut idx = (entries.len() as u32).to_le_bytes().to_vec();
+    for (key, entry, filterable) in entries {
+        put_string(&mut idx, key);
+        put_string(&mut idx, entry);
+        idx.push(u8::from(*filterable));
+    }
+    let mut out = Vec::with_capacity(128 + idx.len() + blob.len());
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&VERSION.to_le_bytes());
+    out.extend_from_slice(&(blob.len() as u64).to_le_bytes());
+    out.extend_from_slice(&(idx.len() as u64).to_le_bytes());
+    out.extend_from_slice(&checksum_of(&idx, blob).to_le_bytes());
+    put_string(&mut out, &driver.0);
+    put_string(&mut out, &driver.1);
+    out.extend_from_slice(&idx);
+    out.extend_from_slice(blob);
+    out
+}
+
+/// The index and the blob of a file written for `driver`, or `None` for anything else: a wrong magic, version or
+/// driver, a length that does not add up, a checksum mismatch or an index that does not parse.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn parse<'a>(file: &'a [u8], driver: &(String, String)) -> Option<(HashSet<Identity>, &'a [u8])> {
+    let mut reader = Reader(file);
+    if reader.take(8)? != MAGIC || reader.u32()? != VERSION {
+        return None;
+    }
+    let (blob_len, index_len, checksum) = (reader.u64()?, reader.u64()?, reader.u64()?);
+    if reader.string()? != driver.0 || reader.string()? != driver.1 {
+        return None;
+    }
+    let body = reader.0;
+    if u64::try_from(body.len()).ok()? != index_len.checked_add(blob_len)? {
+        return None;
+    }
+    let (index_bytes, blob) = body.split_at(usize::try_from(index_len).ok()?);
+    if checksum_of(index_bytes, blob) != checksum {
+        return None;
+    }
+    let mut index = Reader(index_bytes);
+    let count = index.u32()? as usize;
+    // Each entry is at least 9 bytes, so a count beyond that is not an index.
+    if count > index_bytes.len() / 9 {
+        return None;
+    }
+    let mut entries = HashSet::with_capacity(count);
+    for _ in 0..count {
+        let (key, entry) = (index.string()?, index.string()?);
+        entries.insert((key, entry, *index.take(1)?.first()? != 0));
+    }
+    index.0.is_empty().then_some((entries, blob))
+}
+
+impl DiskCache {
+    /// Open the cache of a device on `info` under `dir`: read the file once and create the wgpu cache.
+    pub(crate) fn open(
+        device: &wgpu::Device,
+        info: &wgpu::AdapterInfo,
+        dir: Option<&std::path::Path>,
+    ) -> Self {
+        let Some(dir) = dir else {
+            return Self::default();
+        };
+        let unsupported = Self {
+            state: PipelineDiskCacheState::Unsupported,
+            ..Self::default()
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (device, info, dir);
+            unsupported
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let key = wgpu::util::pipeline_cache_key(info);
+            let (true, Some(key)) = (
+                device.features().contains(wgpu::Features::PIPELINE_CACHE),
+                key,
+            ) else {
+                return unsupported;
+            };
+            let path = dir.join(format!("{key}.gustpc"));
+            let driver = (info.driver.clone(), info.driver_info.clone());
+            let read = std::fs::read(&path);
+            let (state, parsed) = match &read {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    (PipelineDiskCacheState::Empty, None)
+                }
+                Err(_) => (PipelineDiskCacheState::Rejected, None),
+                Ok(file) => match parse(file, &driver) {
+                    Some(parsed) => (PipelineDiskCacheState::Loaded, Some(parsed)),
+                    None => (PipelineDiskCacheState::Rejected, None),
+                },
+            };
+            let (loaded, blob) = parsed.unwrap_or_default();
+            // SAFETY: `create_pipeline_cache` needs data that a `PipelineCache::get_data` call produced. `blob` is the
+            // blob of a file that passed the header check (magic, format version, this adapter's `driver` and
+            // `driver_info`) and the FNV-1a checksum over its index and blob, so it is the byte string GUST's own
+            // `save_pipeline_cache` stored for this driver. The directory is trusted input: someone who can write the
+            // file can also forge the header and the checksum. `fallback: true` makes wgpu drop a blob its own header
+            // check refuses.
+            let cache = unsafe {
+                device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                    label: Some("GUST pipeline cache"),
+                    data: (!blob.is_empty()).then_some(blob),
+                    fallback: true,
+                })
+            };
+            Self {
+                state,
+                path: Some(path),
+                cache: Some(cache),
+                driver,
+                loaded,
+                ..Self::default()
+            }
+        }
+    }
+
+    /// Count a pipeline that was just built through the cache.
+    pub(crate) fn note_built(&mut self, identity: Identity) {
+        if self.loaded.contains(&identity) {
+            self.known += 1;
+        } else {
+            self.new += 1;
+        }
+        self.built.insert(identity);
+    }
+
+    pub(crate) fn stats(&self) -> PipelineDiskCacheStats {
+        PipelineDiskCacheStats {
+            state: self.state,
+            loaded_entries: self.loaded.len(),
+            known: self.known,
+            new: self.new,
+        }
+    }
+
+    /// What a save needs, copied out so that the caller can release the lock before the driver is asked for its data;
+    /// `None` when the cache is off or unsupported.
+    pub(crate) fn pending_save(&self) -> Option<PendingSave> {
+        Some(PendingSave {
+            cache: self.cache.clone()?,
+            path: self.path.clone()?,
+            index: self.loaded.union(&self.built).cloned().collect(),
+            driver: self.driver.clone(),
+        })
+    }
+}
+
+/// A save in progress: the wgpu cache handle and the index as they were when the save began.
+pub(crate) struct PendingSave {
+    cache: wgpu::PipelineCache,
+    path: PathBuf,
+    index: HashSet<Identity>,
+    driver: (String, String),
+}
+
+impl PendingSave {
+    /// Ask the driver for its data and write the file; nothing is written when the driver returns none.
+    pub(crate) fn write(self) -> Result<PipelineCacheSave, Error> {
+        match self.cache.get_data().filter(|blob| !blob.is_empty()) {
+            Some(blob) => write_file(self.path, &blob, &self.index, &self.driver),
+            None => Ok(PipelineCacheSave {
+                path: None,
+                bytes: 0,
+                entries: 0,
+            }),
+        }
+    }
+}
+
+/// Write `blob` and `index` to `path` through a temp file in the same directory and a rename: a concurrent writer
+/// loses additions at worst (the last rename wins), and a failed write leaves the old file in place.
+fn write_file(
+    path: PathBuf,
+    blob: &[u8],
+    index: &HashSet<Identity>,
+    driver: &(String, String),
+) -> Result<PipelineCacheSave, Error> {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let fail = |error: std::io::Error| Error::Map(format!("pipeline cache save: {error}"));
+    let bytes = encode(driver, index, blob);
+    let temp = path.with_extension(format!(
+        "{}.{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(fail)?;
+    }
+    let written = std::fs::write(&temp, &bytes).and_then(|()| std::fs::rename(&temp, &path));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(fail(error));
+    }
+    Ok(PipelineCacheSave {
+        path: Some(path),
+        bytes: bytes.len() as u64,
+        entries: index.len(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_round_trips_and_every_damage_is_refused() {
+        let driver = ("drv".to_owned(), "info".to_owned());
+        let index: HashSet<Identity> = [
+            ("k1".into(), "main".into(), false),
+            ("k1".into(), "main".into(), true),
+        ]
+        .into_iter()
+        .collect();
+        let file = encode(&driver, &index, b"blob bytes");
+        assert_eq!(parse(&file, &driver), Some((index, &b"blob bytes"[..])));
+        assert!(parse(&file, &("other".to_owned(), "info".to_owned())).is_none());
+        for cut in 0..file.len() {
+            assert!(parse(&file[..cut], &driver).is_none(), "truncated to {cut}");
+        }
+        let last = file.len() - 1;
+        let mut flipped = file.clone();
+        flipped[last] ^= 1;
+        assert!(parse(&flipped, &driver).is_none(), "checksum");
+    }
+}

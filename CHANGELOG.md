@@ -12,6 +12,16 @@ breaks existing code bumps the minor version, and the promise is described in th
   saw the next frame still running) shows that `Submitted::wait` of a `gpu_batch!` frame with `in_flight(2)` returns
   and reads its reports while the next frame, a bounded spin, is still running (polled once after the wait, not
   timed). No public item changes.
+- Added (m15.gentrace; provisional, D344): under `GUST_DEBUG=1`, `Captured::trace_element` and `trace_until_failure`
+  now work for a `#[gpu_fn]` kernel (`<fn>::map_kernel::capture`, and `<module>::<fn>_map_kernel::capture` for a
+  function inside a `#[gpu_module]` module). The trace shows the generator's own statements (the grid-stride loop, the
+  `__gust_*` reads, the call as the value of `let __gust_r`, or `let (__gust_r0, ..)` for a tuple result, the store);
+  the body of the user's function is a helper and is not walked. Every event of a free function's trace sits at the
+  line of its `#[gpu_fn]` attribute, column 1; an in-module `#[gpu_fn]` trace sits at the `#[gpu_module]` attribute,
+  column 1. `#[gpu_fn(debug = "off")]` has no marker, so it was already traced
+  before this slice. The instances of a generic `instances(..)` kernel were already traced (each is an ordinary kernel
+  before the walk); a test now covers it. `par_for!`, `gpu_task!` and `gpu_batch!` kernels stay `NotTraced` (no
+  reachable capture). A macro test checks that the `#[gpu_fn]` expansion with the switch unset holds no trace text.
 - Added (m15.graphpos; provisional, D344): under `GUST_DEBUG=1`, `DebugLaunch` gained `node: Option<usize>`, the
   `index()` of the `NodeId` of the node of an executed `StagedGraph` that ran the dispatch (`Some` for a graph's reports, `None` elsewhere), so a
   report is found in the graph by the id the graph returned (`NodeId::index` counts transfer nodes, which `dispatch`

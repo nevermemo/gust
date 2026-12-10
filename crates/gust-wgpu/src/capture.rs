@@ -89,15 +89,27 @@ impl CaptureTextures for HeadlessDevice {
     /// as stored bytes. A plain texture is level 0, layer 0; a whole chain or array never gets here (the call check
     /// refuses it). The `COPY_SRC` check is on the wgpu texture's own usage and falls before the copy is encoded, so a
     /// refused texture submits nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ForeignPersistentBuffer`] for a binding of another device; [`Error::BindingKind`] (parameter
+    /// `"capture_texture"`, the call itself) for a binding that is not a texture; [`Error::TextureSubresource`] and
+    /// [`Error::TextureCopyUsage`] as above; [`Error::DeviceLost`] when the device was lost before or during the
+    /// copy.
     fn capture_texture(&self, binding: &BufferBinding<'_>) -> Result<TextureBytes, Error> {
         if binding.device_id != self.id {
             return Err(Error::ForeignPersistentBuffer);
         }
         let (Raw::Texture(raw, level, layer), Some(texture)) = (binding.raw, binding.texture)
         else {
-            unreachable!(
-                "a texture parameter is bound to a texture (the call check proved the kind)"
-            );
+            // The generated `capture` never gets here (the call check proved the kind); a direct call with a buffer
+            // binding is refused as a binding of the wrong kind.
+            return Err(Error::BindingKind {
+                // No kernel parameter is involved; the call itself is named (documented on `Error::BindingKind`).
+                parameter: "capture_texture".to_owned(),
+                expected: gust::BindingKind::Texture,
+                actual: binding.kind,
+            });
         };
         // Every field is named, so the next field a slice adds stops this from compiling until capture reads it.
         // `width` and `height` are the bound level's own size. The generated `capture` never gets here with more than

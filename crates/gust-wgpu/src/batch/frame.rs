@@ -453,16 +453,22 @@ impl HeadlessDevice {
     ///
     /// A frame with `GUST_DEBUG=1` stages also reads its debug reports before the future completes (m15.dbg2b): the
     /// first completion of the submission (or the first wait) reads them, and the others complete after that read ends.
-    /// A read that fails is the error of the future that read.
+    /// A read that fails is the error of the future that read. A failed poll of the device is [`Error::DeviceLost`]
+    /// when the loss is recorded (as for a wait), else [`Error::Poll`]; so is a failed poll while the epoch word of a
+    /// frame recorded into a caller's encoder is awaited (the frame's debug buffers are retired, and the error is the
+    /// future's). The poll-error mapping is confirmed by reading only: in wgpu-core 30 a destroyed device never fails
+    /// `PollType::Poll` and still completes its submitted work, so only a real hardware loss reaches it.
     pub(super) fn completion_of(
         &self,
         submission: &GpuSubmission,
     ) -> BoxFuture<Result<(), gust::map::Error>> {
         let device = self.device.clone();
         let done = Arc::clone(&submission.done);
+        let lost = self.lost.clone();
         let completed = core::future::poll_fn(move |cx| {
             if let Err(error) = device.poll(wgpu::PollType::Poll) {
-                return Poll::Ready(Err(map_error(Error::Poll(error.to_string()))));
+                // `DeviceLost` once the loss is recorded, as `wait_submission` gives through `poll_failed`.
+                return Poll::Ready(Err(map_error(lost.poll_error(&device, &error))));
             }
             done.poll(cx.waker()).map(Ok)
         });
@@ -471,26 +477,33 @@ impl HeadlessDevice {
             let handles = self.debug_handles();
             let epoch = submission.epoch.clone();
             let polling = self.device.clone();
+            let slot = self.lost.clone();
             return Box::pin(async move {
                 completed.await?;
-                // A frame recorded into a caller's encoder is read only if its epoch word says the encoder ran.
+                // A frame recorded into a caller's encoder is read only if its epoch word says the encoder ran. A
+                // failed poll is the error of the future, as in the blocking wait (`DeviceLost` when recorded), and
+                // the frame's leases are retired first.
                 let ran = async move {
                     let Some(epoch) = epoch else {
-                        return true;
+                        return Ok(true);
                     };
                     core::future::poll_fn(move |cx| {
-                        if polling.poll(wgpu::PollType::Poll).is_err() {
-                            return Poll::Ready(false);
+                        if let Err(error) = polling.poll(wgpu::PollType::Poll) {
+                            return Poll::Ready(Err(slot.poll_error(&polling, &error)));
                         }
-                        epoch.poll(cx.waker()).map(|word| word.unwrap_or(false))
+                        epoch.poll(cx.waker()).map(|word| Ok(word.unwrap_or(false)))
                     })
                     .await
                 };
                 FrameDebug::collect_async(debug, move |frame| async move {
-                    if ran.await {
-                        return frame.collect_recorded_async(handles).await;
+                    match ran.await {
+                        Ok(true) => return frame.collect_recorded_async(handles).await,
+                        Ok(false) => frame.retire_silently(),
+                        Err(error) => {
+                            frame.retire_silently();
+                            return Err(error);
+                        }
                     }
-                    frame.retire_silently();
                     Ok(())
                 })
                 .await
@@ -510,10 +523,17 @@ impl HeadlessDevice {
             return Ok(());
         };
         debug.collect_blocking(|frame| {
-            let ran = submission
-                .epoch
-                .as_ref()
-                .is_none_or(|epoch| self.epoch_ran_blocking(epoch));
+            let ran = match submission.epoch.as_ref() {
+                Some(epoch) => match self.epoch_ran_blocking(epoch) {
+                    Ok(ran) => ran,
+                    Err(error) => {
+                        // Not read, and not recycled: the caller's encoder may still be submitted late.
+                        frame.retire_silently();
+                        return Err(error);
+                    }
+                },
+                None => true,
+            };
             if ran {
                 return frame.collect_recorded_blocking(&self.debug_handles());
             }
@@ -523,15 +543,32 @@ impl HeadlessDevice {
     }
 
     /// Whether the encoder of a frame recorded into a caller's encoder ran, once its epoch word has been read: polls the
-    /// device until the word lands. A device that fails to poll (a lost one) answers `false`, the safe answer.
+    /// device until the word lands, for at most [`MAPPING_WAIT`](crate::completion::blocking::MAPPING_WAIT) (the limit
+    /// of a blocking mapping).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::DeviceLost`] (or [`Error::Poll`] with no loss recorded) when the device fails to poll, and
+    /// [`Error::Map`] when the word has not landed within the limit (the encoder was not submitted, or not within
+    /// the limit). The frame's debug reports are then not read, and its debug buffers are retired, not returned to the
+    /// pool (`wait_submission` does it): an encoder that is submitted late must not write into buffers that were
+    /// leased again.
     #[cfg(not(target_arch = "wasm32"))]
-    fn epoch_ran_blocking(&self, epoch: &Epoch) -> bool {
+    fn epoch_ran_blocking(&self, epoch: &Epoch) -> Result<bool, Error> {
+        let started = std::time::Instant::now();
         loop {
             if let Some(word) = epoch.peek() {
-                return word.unwrap_or(false);
+                return Ok(word.unwrap_or(false));
             }
-            if self.device.poll(wgpu::PollType::Poll).is_err() {
-                return false;
+            if let Err(error) = self.device.poll(wgpu::PollType::Poll) {
+                return Err(self.poll_failed(&error));
+            }
+            if started.elapsed() >= crate::completion::blocking::MAPPING_WAIT {
+                return Err(Error::Map(format!(
+                    "the epoch word of a frame recorded into your encoder did not land {} s after the frame's \
+                     submission finished: was the encoder submitted?",
+                    crate::completion::blocking::MAPPING_WAIT.as_secs()
+                )));
             }
             std::thread::yield_now();
         }

@@ -33,6 +33,7 @@ impl HeadlessDevice {
     /// - [`Error::DeviceLimit`] naming `max_texture_dimension_2d` for a side above the device's limit.
     /// - [`Error::TextureUse`] when the format does not allow one of `uses` on this device.
     /// - [`Error::OutOfMemory`] when the adapter has no memory for it (native).
+    /// - [`Error::DeviceLost`] when the device's loss is recorded (checked first, before the other checks).
     pub fn create_texture_2d<F: TextureFormat>(
         &self,
         width: u32,
@@ -96,6 +97,7 @@ impl HeadlessDevice {
         height: u32,
         options: &TextureOptions,
     ) -> Result<wgpu::TextureFormat, Error> {
+        self.check_not_lost()?;
         if width == 0 || height == 0 {
             return Err(Error::TextureSize {
                 width,
@@ -206,11 +208,14 @@ impl HeadlessDevice {
     /// kernel submitted afterwards reads what was written. It is not a command in an encoder: a kernel you recorded
     /// earlier into an encoder that is not yet submitted also sees the new data. Submit what must see the old texels
     /// before you write, or write a second texture.
+    ///
+    /// A recorded device loss is [`Error::DeviceLost`], checked first.
     pub fn write_texture<F: TextureFormat>(
         &self,
         texture: &GpuTexture2d<F>,
         texels: &[F::Texel],
     ) -> Result<(), Error> {
+        self.check_not_lost()?;
         self.validate_texture_device(texture)?;
         texture.require_copy_usage(wgpu::TextureUsages::COPY_DST, "COPY_DST", "write_texture")?;
         Self::require_whole_texture(texture, "write_texture")?;
@@ -228,11 +233,14 @@ impl HeadlessDevice {
     /// and before the next one (so a kernel recorded earlier into an unsubmitted encoder sees the new data, as for
     /// [`write_texture`](Self::write_texture)), and it makes no submission of GUST's own.
     /// [`Error::ForeignPersistentBuffer`] for a texture of another device. Provisional (D344).
+    ///
+    /// A recorded device loss is [`Error::DeviceLost`], checked first.
     pub fn write_subtexture<F: TextureFormat>(
         &self,
         sub: &GpuSubTexture2d<'_, F>,
         texels: &[F::Texel],
     ) -> Result<(), Error> {
+        self.check_not_lost()?;
         self.validate_texture_device(sub.parent())?;
         sub.parent().require_copy_usage(
             wgpu::TextureUsages::COPY_DST,
@@ -261,6 +269,7 @@ impl HeadlessDevice {
     ///
     /// - [`Error::ForeignPersistentBuffer`] for a texture of another device.
     /// - [`Error::TextureCopyUsage`] naming `COPY_DST` for an adopted texture that lacks it (a texture GUST creates has it).
+    /// - [`Error::DeviceLost`] when the device's loss is recorded (checked first).
     /// - [`Error::TextureSize`] for a region with a zero side or one that is not inside the level, and when `texels` is
     ///   not exactly `size.0 * size.1` long. Nothing is written.
     pub fn write_texture_region<F: TextureFormat>(
@@ -270,6 +279,7 @@ impl HeadlessDevice {
         size: (u32, u32),
         texels: &[F::Texel],
     ) -> Result<(), Error> {
+        self.check_not_lost()?;
         self.validate_texture_device(sub.parent())?;
         sub.parent().require_copy_usage(
             wgpu::TextureUsages::COPY_DST,
@@ -357,6 +367,7 @@ impl HeadlessDevice {
     ///   is larger than the device's `max_buffer_size`: the readback is one copy, not row bands, so a very large
     ///   texture (rgba32f at 8192 x 8192 is 1 GiB) cannot be read back on a device with the default 256 MiB limit.
     /// - [`Error::OutOfMemory`] when the adapter has no memory for the staging buffer.
+    /// - [`Error::DeviceLost`] when the device's loss is recorded (checked first).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_texture<F: TextureFormat>(
         &self,
@@ -425,6 +436,7 @@ impl HeadlessDevice {
     /// - [`Error::DeviceLimit`] naming `max_buffer_size` when the padded staging buffer is larger than the device's
     ///   limit.
     /// - [`Error::OutOfMemory`] when the adapter has no memory for the staging buffer.
+    /// - [`Error::DeviceLost`] when the device's loss is recorded (checked first).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_texture_region<F: TextureFormat>(
         &self,
@@ -473,6 +485,7 @@ impl HeadlessDevice {
         origin: (u32, u32),
         size: (u32, u32),
     ) -> Result<EncodedTextureRead<F>, Error> {
+        self.check_not_lost()?;
         self.validate_texture_device(sub.parent())?;
         sub.parent().require_copy_usage(
             wgpu::TextureUsages::COPY_SRC,
@@ -503,6 +516,7 @@ impl HeadlessDevice {
         size: (u32, u32),
         operation: &'static str,
     ) -> Result<PendingTextureRead<F>, Error> {
+        self.check_not_lost()?;
         self.validate_texture_device(sub.parent())?;
         sub.parent()
             .require_copy_usage(wgpu::TextureUsages::COPY_SRC, "COPY_SRC", operation)?;
@@ -581,6 +595,7 @@ impl HeadlessDevice {
         &self,
         texture: &GpuTexture2d<F>,
     ) -> Result<PendingTextureRead<F>, Error> {
+        self.check_not_lost()?;
         self.validate_texture_device(texture)?;
         texture.require_copy_usage(wgpu::TextureUsages::COPY_SRC, "COPY_SRC", "read_texture")?;
         Self::require_whole_texture(texture, "read_texture")?;
@@ -598,6 +613,7 @@ impl HeadlessDevice {
         &self,
         sub: &GpuSubTexture2d<'_, F>,
     ) -> Result<PendingTextureRead<F>, Error> {
+        self.check_not_lost()?;
         self.validate_texture_device(sub.parent())?;
         sub.parent().require_copy_usage(
             wgpu::TextureUsages::COPY_SRC,
@@ -624,6 +640,7 @@ impl HeadlessDevice {
         (level, layer): (u32, u32),
         (width, height): (u32, u32),
     ) -> Result<RawTextureReadback, Error> {
+        self.check_not_lost()?;
         let row_bytes = width * bytes_per_texel;
         let padded_row = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let size = u64::from(padded_row) * u64::from(height);
@@ -675,6 +692,7 @@ impl HeadlessDevice {
             height: height as usize,
             row_bytes: row_bytes as usize,
             padded_row: padded_row as usize,
+            lost: self.lost.clone(),
         })
     }
 
@@ -737,31 +755,38 @@ pub(crate) struct RawTextureReadback {
     row_bytes: usize,
     /// The bytes of one row in the staging buffer: `row_bytes` rounded up to 256.
     padded_row: usize,
+    /// The device's loss slot: a failed wait, poll or mapping is `Error::DeviceLost` once the loss is recorded.
+    lost: crate::LostSlot,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl RawTextureReadback {
-    /// Block until the device has finished the submitted work (see `TypedReadback::wait`).
+    /// Block until the device has finished the submitted work (see `TypedReadback::wait`). A failed wait is
+    /// `Error::DeviceLost` when the loss is recorded after one flushing poll, else `Error::Poll`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn wait(&self, device: &wgpu::Device) -> Result<(), Error> {
         device
             .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|error| Error::Poll(error.to_string()))?;
+            .map_err(|error| self.lost.poll_error(device, &error))?;
         Ok(())
     }
 
-    /// Await the mapping, copy the rows out without their padding and unmap.
+    /// Await the mapping, copy the rows out without their padding and unmap. A failed poll or mapping is
+    /// `Error::DeviceLost` when the loss is recorded (see `LostSlot::refine_mapping`).
     pub(crate) async fn finish(self, device: &wgpu::Device) -> Result<Vec<u8>, Error> {
         let Self {
             mapping: PendingMapping { readback, mapped },
             height,
             row_bytes,
             padded_row,
+            lost,
         } = self;
-        MappingReady { device, mapped }.await?;
+        MappingReady { device, mapped }
+            .await
+            .map_err(|error| lost.refine_mapping(device, error))?;
         let view = readback
             .get_mapped_range(..)
-            .map_err(|error| Error::Map(error.to_string()))?;
+            .map_err(|error| lost.refine_mapping(device, Error::Map(error.to_string())))?;
         let mut packed = Vec::with_capacity(row_bytes * height);
         for row in 0..height {
             let start = row * padded_row;

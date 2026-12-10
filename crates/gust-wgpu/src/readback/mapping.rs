@@ -46,15 +46,10 @@ impl<T: GpuPod> TypedReadback<T> {
         let lost = self.lost;
         MappingReady { device, mapped }
             .await
-            .map_err(|error| match error {
-                Error::Poll(text) => lost.refine(device, text),
-                // The poll above ran the lost callback and wgpu-core then failed the map: the loss is the cause.
-                Error::Map(text) => lost.get().map_or(Error::Map(text), Error::from),
-                other => other,
-            })?;
+            .map_err(|error| lost.refine_mapping(device, error))?;
         let view = readback
             .get_mapped_range(..)
-            .map_err(|error| Error::Map(error.to_string()))?;
+            .map_err(|error| lost.refine_mapping(device, Error::Map(error.to_string())))?;
         let values = pod_vec_from_bytes(&view)?;
         drop(view);
         readback.unmap();

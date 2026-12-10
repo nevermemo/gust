@@ -554,7 +554,10 @@ impl<F: TextureFormat> PendingTextureRead<F> {
     /// # Errors
     ///
     /// - [`Error::ForeignPersistentBuffer`] when `device` is not the device that made this read.
-    /// - [`Error::Map`] when the mapping failed.
+    /// - [`Error::DeviceLost`] when the device was lost: a failed poll or a failed mapping is this once the loss is
+    ///   recorded (the poll that fails the mapping runs the lost callback).
+    /// - [`Error::Poll`] when polling the device failed and no loss is recorded.
+    /// - [`Error::Map`] when the mapping failed and no loss is recorded.
     pub async fn finish(self, device: &HeadlessDevice) -> Result<Vec<F::Texel>, Error> {
         self.check_device(device)?;
         let Self {
@@ -572,7 +575,8 @@ impl<F: TextureFormat> PendingTextureRead<F> {
             device: &device.device,
             mapped,
         }
-        .await?;
+        .await
+        .map_err(|error| device.lost.refine_mapping(&device.device, error))?;
         let lease = staging
             .slot
             .lock()
@@ -584,7 +588,12 @@ impl<F: TextureFormat> PendingTextureRead<F> {
             let view = lease
                 .buffer()
                 .get_mapped_range(0..layout.staging_bytes())
-                .map_err(|error| Error::Map(error.to_string()))?;
+                .map_err(|error| {
+                    // A device destroyed after the mapping landed destroys the staging buffer: the loss is the cause.
+                    device
+                        .lost
+                        .refine_mapping(&device.device, Error::Map(error.to_string()))
+                })?;
             let mut packed = Vec::with_capacity(layout.row_bytes * layout.height);
             for row in 0..layout.height {
                 let start = row * layout.padded_row;

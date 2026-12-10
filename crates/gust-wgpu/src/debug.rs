@@ -1276,8 +1276,8 @@ impl HeadlessDevice {
     }
 }
 
-/// The rules of the shared read of a frame's reports, without a device (m15.dbg2b): which waiter reads, and that the
-/// others do not return before that read ends.
+/// The rules of the shared read of a frame's reports (m15.dbg2b), which need no device: which waiter reads, and that the
+/// others do not return before that read ends. One test (m15.waitscope) opens a device.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
@@ -1546,5 +1546,51 @@ mod tests {
             second.as_mut().poll(&mut Context::from_waker(&waker)),
             Poll::Ready(Ok(()))
         ));
+    }
+
+    /// A detached frame with no leases whose staging buffer is the one the copies were recorded into.
+    fn frame_with_staging(device: &HeadlessDevice) -> DetachedDebug {
+        let staging = device.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("waitscope staging"),
+            size: 16,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        DetachedDebug {
+            batch: 0,
+            parts: Vec::new(),
+            frame: None,
+            staging: Some(staging),
+            handed_over: true,
+            read: false,
+        }
+    }
+
+    /// m15.waitscope (D401): guards the one device-wide read-back wait that m15.dbg2bcost removed from
+    /// `collect_recorded_blocking`. The device-wide wait of the read-back (`TypedReadback::wait`) is counted per thread
+    /// in a test build; the old code made it before `block_on_mapping`, which with `in_flight(n)` also waited for every
+    /// frame submitted after this one. Not covered: `wait_for_submission` (`dispatch/submit.rs`) uses a
+    /// submission-scoped `PollType::Wait`, checked by reading only, and the other `wait_indefinitely` sites are outside
+    /// the frame path and outside this guard.
+    #[test]
+    fn a_recorded_frames_blocking_read_makes_no_device_wide_wait() {
+        let device = HeadlessDevice::new().expect("a GPU adapter");
+        let waits = || crate::readback::DEVICE_WIDE_WAITS.with(std::cell::Cell::get);
+
+        // The counter works: the device-wide wait of a read-back is counted (the path of a debug job keeps it).
+        let before = waits();
+        let readback = frame_with_staging(&device)
+            .map_recorded(&device.lost)
+            .expect("a staging buffer to read");
+        readback.wait(&device.device).expect("the wait");
+        assert_eq!(waits(), before + 1);
+        drop(readback);
+
+        // The read of a frame recorded with its copies does not make one.
+        let before = waits();
+        frame_with_staging(&device)
+            .collect_recorded_blocking(&device.debug_handles())
+            .expect("the read");
+        assert_eq!(waits(), before);
     }
 }

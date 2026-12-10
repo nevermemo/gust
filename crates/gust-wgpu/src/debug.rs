@@ -50,7 +50,8 @@ pub struct DebugLaunch {
     pub batch: u64,
     /// The index of the dispatch in the slice given to `submit_batch`, `encode_batch`, `prepare_batch`,
     /// `submit_batch_read`, `encode_batch_read` or `dispatch_batch_timed` (0 for `encode_dispatch_indirect`). For a
-    /// staged graph, the position of the node among the graph's dispatch nodes, counting those with no debug kernel.
+    /// staged graph, the position of the node among the graph's dispatch nodes, counting those with no debug kernel; the
+    /// graph's [`node`](Self::node) names the node itself.
     pub dispatch: usize,
     /// The number of the `gpu_batch!` frame that ran the dispatch, counted from 1 on each batch (`FrameRun`'s own
     /// number); `None` for every other source of reports (`submit_batch`, `encode_batch`, a graph, ...). Unlike
@@ -58,9 +59,31 @@ pub struct DebugLaunch {
     /// kernel, shared by its launches), it is the batch's own count, so the
     /// batches of one program that run once per program frame agree on it (m15.dbgnames; provisional, D344).
     pub frame: Option<u64>,
+    /// The graph node that ran the dispatch, as the `index()` of the `NodeId` that `StagedGraph::run`, `dispatch` and
+    /// the other node methods returned (the node's position in insertion order, which is the order the graph runs in,
+    /// so a transfer node before it counts): `Some` for the reports of an executed `StagedGraph`, `None` for every
+    /// other source of reports. Unlike [`dispatch`](Self::dispatch), which counts dispatch nodes only, it names the
+    /// node itself (m15.graphpos; provisional, D344). A plain index because `StagedGraph` is native only and this type is not.
+    pub node: Option<usize>,
     /// What the dispatch reported; its `kernel` names the kernel. The kernel of a fused pair of a `gpu_batch!` is
     /// `fused(first+second)`, a space and the generated `module::name`, whose module is a hash.
     pub report: DebugReport,
+}
+
+impl DebugLaunch {
+    /// `batch B, dispatch D`, with `node N, ` before the dispatch for a graph's report (the cap's stderr line).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn position(&self) -> String {
+        self.node.map_or_else(
+            || format!("batch {}, dispatch {}", self.batch, self.dispatch),
+            |node| {
+                format!(
+                    "batch {}, node {node}, dispatch {}",
+                    self.batch, self.dispatch
+                )
+            },
+        )
+    }
 }
 
 impl fmt::Display for DebugLaunch {
@@ -68,6 +91,9 @@ impl fmt::Display for DebugLaunch {
         write!(out, "batch {}, ", self.batch)?;
         if let Some(frame) = self.frame {
             write!(out, "frame {frame}, ")?;
+        }
+        if let Some(node) = self.node {
+            write!(out, "node {node}, ")?;
         }
         write!(out, "dispatch {}: {}", self.dispatch, self.report)
     }
@@ -134,8 +160,8 @@ impl DebugInner {
                 && !self.warned.swap(true, Ordering::Relaxed)
             {
                 eprintln!(
-                    "GUST_DEBUG: the device keeps {REPORT_LIMIT} untaken reports and dropped the oldest, which held a fault or log lines (batch {}, dispatch {}); take them with take_debug_launches, count the dropped with debug_reports_dropped",
-                    old.batch, old.dispatch
+                    "GUST_DEBUG: the device keeps {REPORT_LIMIT} untaken reports and dropped the oldest, which held a fault or log lines ({}); take them with take_debug_launches, count the dropped with debug_reports_dropped",
+                    old.position()
                 );
             }
         }
@@ -284,6 +310,9 @@ pub(crate) struct DebugSet {
     retire_on_drop: AtomicBool,
     /// The name the reports of the set put in front of the kernel's own (m15.dbgnames): `fused(first+second)`.
     label: std::sync::OnceLock<String>,
+    /// For a graph's set, the index of the node of each dispatch node, in dispatch order (m15.graphpos); empty for every
+    /// other set, whose reports name no node.
+    nodes: Vec<usize>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -343,6 +372,13 @@ impl DebugSet {
 }
 
 impl DebugSet {
+    /// Records the node index of each dispatch of the set, so its reports name the node (m15.graphpos).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn with_nodes(mut self, nodes: Vec<usize>) -> Self {
+        self.nodes = nodes;
+        self
+    }
+
     /// Names the set for its reports (the first name stays): see `BatchDevice::label_stage`.
     pub(crate) fn set_label(&self, label: &str) {
         let _ = self.label.set(label.to_owned());
@@ -669,6 +705,7 @@ impl DetachedDebug {
                         batch: self.batch,
                         dispatch: part.first + lease.dispatch,
                         frame: self.frame,
+                        node: part.set.nodes.get(lease.dispatch).copied(),
                         report,
                     }),
                     Err(error) => {
@@ -996,6 +1033,7 @@ impl HeadlessDevice {
             log_header,
             retire_on_drop: AtomicBool::new(false),
             label: std::sync::OnceLock::new(),
+            nodes: Vec::new(),
         })
     }
 
@@ -1355,11 +1393,12 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_names_its_frame_only_when_it_has_one() {
+    fn a_launch_names_its_frame_or_node_only_when_it_has_one() {
         let mut launch = DebugLaunch {
             batch: 4,
             dispatch: 2,
             frame: None,
+            node: None,
             report: clean_report("m::run"),
         };
         // Without a frame number the line is what it always was.
@@ -1372,6 +1411,13 @@ mod tests {
             launch.to_string(),
             "batch 4, frame 7, dispatch 2: m::run: no fault recorded"
         );
+        // A graph's report names its node (m15.graphpos); the dispatch stays the position among the dispatch nodes.
+        launch.frame = None;
+        launch.node = Some(5);
+        assert_eq!(
+            launch.to_string(),
+            "batch 4, node 5, dispatch 2: m::run: no fault recorded"
+        );
     }
 
     #[test]
@@ -1382,6 +1428,7 @@ mod tests {
             log_header: None,
             retire_on_drop: AtomicBool::new(false),
             label: std::sync::OnceLock::new(),
+            nodes: Vec::new(),
         };
         assert_eq!(set.label.get(), None);
         set.set_label("fused(a+b)");

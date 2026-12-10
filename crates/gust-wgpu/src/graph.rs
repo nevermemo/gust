@@ -477,14 +477,33 @@ impl<'a> StagedGraph<'a> {
     /// The dispatch of every dispatch node, in node order: what a debug kernel's report calls its `dispatch` index is
     /// the position in this list.
     fn dispatch_nodes(&self) -> Vec<BufferDispatch<'a>> {
+        self.indexed_dispatches()
+            .into_iter()
+            .map(|(_, dispatch)| dispatch)
+            .collect()
+    }
+
+    /// Every dispatch node as (its node index, its dispatch), in node order: the one filter [`dispatch_nodes`] and
+    /// [`dispatch_node_indices`] both come from, so they cannot drift apart (m15.graphpos).
+    fn indexed_dispatches(&self) -> Vec<(usize, BufferDispatch<'a>)> {
         self.nodes
             .iter()
-            .filter_map(|node| match &node.kind {
+            .enumerate()
+            .filter_map(|(index, node)| match &node.kind {
                 NodeKind::Dispatch(dispatch) | NodeKind::DispatchIndirect { dispatch, .. } => {
-                    Some(*dispatch)
+                    Some((index, *dispatch))
                 }
                 NodeKind::Upload { .. } | NodeKind::Readback { .. } => None,
             })
+            .collect()
+    }
+
+    /// The index of the node of every dispatch node, in node order: the same positions as [`dispatch_nodes`], so a
+    /// report's `dispatch` indexes this list to give the node it came from (m15.graphpos).
+    fn dispatch_node_indices(&self) -> Vec<usize> {
+        self.indexed_dispatches()
+            .into_iter()
+            .map(|(index, _)| index)
             .collect()
     }
 

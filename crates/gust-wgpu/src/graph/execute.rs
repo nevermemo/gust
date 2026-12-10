@@ -76,9 +76,10 @@ impl HeadlessDevice {
     /// it as the hidden last parameter in a bind group of its own (a debug node keeps no bind group from one execution
     /// to the next), records one copy of each buffer after the last node, and, after the wait the graph already makes,
     /// reads and decodes them. The reports are kept on the device
-    /// ([`take_debug_launches`](Self::take_debug_launches)): one execution is one batch, and `dispatch` is the position
-    /// of the node among the dispatch nodes of the graph (counting the ones with no debug kernel). A graph with no
-    /// debug node does none of this. The cost is one mapping per execution and a bind group per debug node. A timed
+    /// ([`take_debug_launches`](Self::take_debug_launches)): one execution is one batch, `dispatch` is the position
+    /// of the node among the dispatch nodes of the graph (counting the ones with no debug kernel), and `node` is the
+    /// `index()` of its `NodeId` (transfer nodes count), so a graph's line reads `batch B, node N, dispatch D: ...`
+    /// (m15.graphpos). A graph with no debug node does none of this. The cost is one mapping per execution and a bind group per debug node. A timed
     /// graph's `gpu_elapsed` covers the instrumented passes, and its `host_elapsed` includes the debug read. In a wasm32
     /// build the graph does not exist.
     pub fn execute_graph(&self, graph: &StagedGraph<'_>) -> Result<GraphOutput, Error> {
@@ -167,7 +168,10 @@ impl HeadlessDevice {
             Vec::new()
         };
         let debug_set = if has_debug {
-            Some(Arc::new(self.lease_debug_set(&dispatch_nodes, false)?))
+            Some(Arc::new(
+                self.lease_debug_set(&dispatch_nodes, false)?
+                    .with_nodes(graph.dispatch_node_indices()),
+            ))
         } else {
             None
         };

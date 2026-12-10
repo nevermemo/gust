@@ -2921,7 +2921,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     );
     assert!(!GPU_SUITE_CALL.contains(&"debug_capture"));
     assert!(!ALGO_GPU_CALL.contains(&"debug_capture"));
-    // The staged-graph tests (m15.dbg2c) are eight names (in two places: the graph group and two in the trailing m15.dbgforms block), in a file of their own, declared `test = false` too.
+    // The staged-graph tests (m15.dbg2c) are nine names (in two places: the graph group, which m15.graphpos extended, and two in the trailing m15.dbgforms block), in a file of their own, declared `test = false` too.
     assert!(
         manifest.contains(
             "[[test]]\nname = \"debug_graph\"\npath = \"tests/debug_graph.rs\"\ntest = false\n"

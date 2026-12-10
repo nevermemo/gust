@@ -354,15 +354,26 @@ fn a_buffer_from_another_device_gives_the_error_the_batch_gives() {
 }
 
 #[test]
-fn a_count_off_by_more_than_the_hidden_binding_is_a_binding_count_error() {
+fn a_wrong_count_is_the_captures_binding_count_error() {
     let device = capture_device();
     let (input, out) = (input(&device), output(&device, N));
     let spare = output(&device, N);
-    // One binding short of the call's own two: `BindingCount` for the capture. (A batch gives `DebugPath` here under the
-    // switch, because its own hidden binding makes it exactly one short of the kernel's three; not asserted.)
+    // One binding short of the call's own two: `BindingCount` for the capture and for the batch, with the same counts
+    // and the same text (m15.dbgbind: the batch used to give `DebugPath` here, because its own hidden binding made it
+    // exactly one short of the kernel's three).
     let short = [BufferBinding::read_only(&input)];
-    let (capture, _batch) = both_errors(&device, &short);
-    assert!(matches!(capture, Error::BindingCount { .. }), "{capture:?}");
+    let (capture, batch) = both_errors(&device, &short);
+    assert!(
+        matches!(
+            capture,
+            Error::BindingCount {
+                expected: 2,
+                actual: 1
+            }
+        ),
+        "{capture:?}"
+    );
+    same_error(&capture, &batch);
     // One too many, which a hidden binding must not absorb: `BindingCount`, as it is for a batch.
     let long = [
         BufferBinding::read_only(&input),
@@ -371,14 +382,60 @@ fn a_count_off_by_more_than_the_hidden_binding_is_a_binding_count_error() {
     ];
     let (capture, batch) = both_errors(&device, &long);
     assert!(matches!(capture, Error::BindingCount { .. }), "{capture:?}");
-    // Variant only, on purpose: the two counts differ by design (the batch adds its own hidden binding), so the texts
-    // differ and `same_error` must not be used here.
+    // The batch judges the caller's own count too (m15.dbgbind), so the counts and the texts are the capture's.
     assert!(matches!(batch, Error::BindingCount { .. }), "{batch:?}");
+    same_error(&capture, &batch);
     // No binding at all: `BindingCount` for both, and never the `DebugPath` refusal of the other launch paths.
     let none: [BufferBinding<'_>; 0] = [];
     let (capture, batch) = both_errors(&device, &none);
     assert!(matches!(capture, Error::BindingCount { .. }), "{capture:?}");
     assert!(matches!(batch, Error::BindingCount { .. }), "{batch:?}");
+    same_error(&capture, &batch);
+}
+
+/// m15.dbgbind: the batch judges a debug dispatch's count in its own turn. A later dispatch one binding short does not
+/// pre-empt the error of an earlier one (a buffer of the wrong length), as without the switch.
+#[test]
+fn an_earlier_dispatchs_error_comes_before_a_later_debug_dispatch_one_binding_short() {
+    let device = capture_device();
+    let (input, out) = (input(&device), output(&device, N));
+    let long = output(&device, N + 1);
+    let first = [
+        BufferBinding::read_only(&input),
+        BufferBinding::read_write(&long),
+    ];
+    let short = [BufferBinding::read_only(&input)];
+    let extent = Extent::linear(N);
+    let error = device
+        .submit_batch(&[
+            BufferDispatch::new_extent(&caps::shift::DESCRIPTOR, extent, &first),
+            BufferDispatch::new_extent(&caps::shift::DESCRIPTOR, extent, &short),
+        ])
+        .map(|_job| ())
+        .expect_err("the batch refuses the first dispatch");
+    assert!(matches!(error, Error::BufferLength { .. }), "{error:?}");
+    // The second dispatch alone gives its own count error, over the caller's two parameters.
+    let good = [
+        BufferBinding::read_only(&input),
+        BufferBinding::read_write(&out),
+    ];
+    let error = device
+        .submit_batch(&[
+            BufferDispatch::new_extent(&caps::shift::DESCRIPTOR, extent, &good),
+            BufferDispatch::new_extent(&caps::shift::DESCRIPTOR, extent, &short),
+        ])
+        .map(|_job| ())
+        .expect_err("the batch refuses the second dispatch");
+    assert!(
+        matches!(
+            error,
+            Error::BindingCount {
+                expected: 2,
+                actual: 1
+            }
+        ),
+        "{error:?}"
+    );
 }
 
 #[test]

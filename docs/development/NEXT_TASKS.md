@@ -876,7 +876,6 @@ not rows of docs/DECISIONS.md.
 ## M15 follow-ups
 
 - `trace_until` (filed at the M15 item 1 close, D403). The step-through view stops at one element (`trace_element`); a ruling on the debugging plan named a `trace_until` follow-up (trace up to the first failing check) that was never built. Not planned for any milestone yet.
-- Binding count for a debug batch call (filed at the M15 item 1 close, D379, D403). A batch call one binding short reports `DebugPath`, not `BindingCount`. Report the plain binding error first.
 - Graph debug reports by position (filed at the M15 item 1 close, D380, D403). Reports from a staged graph name the `NodeId`, not the node's position; settle before the graph API leaves the provisional list.
 - A test for the debug frame wait scope (D401, D403): a test-only counter in the read-back wait could show that a blocking wait under `in_flight(n)` waits for its own submission only. The fix is confirmed by review only.
 - Tests for the debug forms the rows name without a test of their own (D403): in-place and 2-D `gpu_task!` under `GUST_DEBUG=1`, a debug node added through `graph.dispatch`, `gpu_log!` in a graph node, the debug form of an indirect texture launch, a level or layer bound under the switch, the stderr lines of the 4096 cap.

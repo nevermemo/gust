@@ -7,6 +7,17 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Fixed (m15.dbgbind, M15 follow-up; provisional, D344): under `GUST_DEBUG=1`, a batch call whose binding list was one
+  binding short of a debug kernel's parameters reported `Error::DebugPath`, because the batch appended the hidden debug
+  buffer and the launch check then saw the list one short of the kernel's parameters, as for a path that never binds
+  it. Every path that binds the hidden buffer (`submit_batch`, `dispatch_batch`, `encode_batch`, the prepared and
+  paired batches, the read-back forms, `encode_dispatch_indirect`, the timed batch, staged graphs and the stages of a
+  `gpu_batch!` frame) now marks the binding it appends, and the launch check gives `Error::BindingCount` with the
+  counts the caller sees (the user parameters, not the hidden one), in the order of the dispatch's other checks, as
+  without the switch (an earlier dispatch's error still comes first). A list one binding too many gave
+  `BindingCount` before but with the hidden buffer counted in; it now reports the caller's counts too.
+  `Error::DebugPath` is unchanged for a launch that never binds the hidden buffer. Nothing changes with `GUST_DEBUG`
+  unset.
 - Documented (m15.typedenc; Breeze adoption frame, friction 5): a generated typed call goes into your own encoder
   without a hand-ordered binding list: `device.encode_batch(&mut encoder, &[(&call).into()])` takes the `BufferDispatch`
   of a `kernel::call` or `call_extent` (`From<&Call>`, unchanged), buffers, textures, samplers (the sampled-call impl), `Independent` control

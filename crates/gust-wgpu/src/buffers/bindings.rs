@@ -117,6 +117,10 @@ pub struct BufferBinding<'a> {
     pub(crate) access: Access,
     pub(crate) device_id: u64,
     pub(crate) independent_length: bool,
+    /// The hidden debug buffer a batch path appended after the caller's own bindings (m15.dbgbind): the count check
+    /// reports a mismatch over the caller's bindings, without this one.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) hidden_debug: bool,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) indirect: bool,
     /// Storage buffer or uniform; checked against the parameter's kind before anything else.
@@ -222,6 +226,13 @@ impl<'a> BufferBinding<'a> {
         self
     }
 
+    /// Marks the binding as the hidden debug buffer of a launch (m15.dbgbind).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) const fn hidden_debug(mut self) -> Self {
+        self.hidden_debug = true;
+        self
+    }
+
     pub(crate) fn new<T: GpuPod>(buffer: &'a GpuBuffer<T>, access: Access) -> Self {
         Self {
             raw: Raw::Buffer(&buffer.raw),
@@ -231,6 +242,7 @@ impl<'a> BufferBinding<'a> {
             access,
             device_id: buffer.device_id,
             independent_length: false,
+            hidden_debug: false,
             indirect: buffer.indirect,
             kind: BindingKind::Storage,
             bytes: buffer.logical_bytes(),
@@ -248,6 +260,7 @@ impl<'a> BufferBinding<'a> {
             access,
             device_id: view.device_id,
             independent_length: false,
+            hidden_debug: false,
             indirect: view.indirect,
             kind: BindingKind::Storage,
             bytes: view.bytes,
@@ -266,6 +279,7 @@ impl<'a> BufferBinding<'a> {
             access,
             device_id: uniform.device_id,
             independent_length: true,
+            hidden_debug: false,
             indirect: false,
             kind: BindingKind::Uniform,
             bytes: uniform.raw.size(),

@@ -587,3 +587,49 @@ fn the_hidden_debug_parameter_name_matches_the_one_the_macro_emits() {
         KernelDescriptor::__gust_debug_parameter(0).name
     );
 }
+
+static DEBUG_INFO: gust::debug::DebugInfo = gust::debug::DebugInfo {
+    binding: 1,
+    sites: &[],
+};
+
+/// `DESCRIPTOR` (one user parameter, `out`) as a `GUST_DEBUG=1` kernel: the hidden `__gust_debug` buffer is its last
+/// parameter, at binding 1.
+fn debug_descriptor() -> KernelDescriptor {
+    let parameters = Box::leak(Box::new([
+        PARAMETERS[0],
+        KernelDescriptor::__gust_debug_parameter(1),
+    ]));
+    DESCRIPTOR
+        .with_parameters(parameters)
+        .with_debug(Some(&DEBUG_INFO))
+}
+
+/// m15.dbgbind: a path that never binds the hidden buffer still says so. A launch of a debug kernel whose list is
+/// exactly one binding short of the kernel's parameters, hidden one included, is `DebugPath`; any other count is
+/// `BindingCount` with the kernel's own counts.
+#[test]
+fn a_launch_that_never_binds_the_hidden_buffer_is_a_debug_path_error() {
+    // The hidden parameter only: no user binding to pass, and one short of the kernel's one parameter.
+    let hidden_only = Box::leak(Box::new([KernelDescriptor::__gust_debug_parameter(1)]));
+    let kernel = DESCRIPTOR
+        .with_parameters(hidden_only)
+        .with_debug(Some(&DEBUG_INFO));
+    let error =
+        validate_dispatch_extent(0, false, &kernel, Extent::linear(1), &[], &[]).unwrap_err();
+    assert!(matches!(error, Error::DebugPath { .. }), "{error:?}");
+    // Two short is a plain count error over the kernel's parameters, the hidden one included.
+    let kernel = debug_descriptor();
+    let error =
+        validate_dispatch_extent(0, false, &kernel, Extent::linear(1), &[], &[]).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::BindingCount {
+                expected: 2,
+                actual: 0
+            }
+        ),
+        "{error:?}"
+    );
+}

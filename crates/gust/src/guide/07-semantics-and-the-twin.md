@@ -198,6 +198,32 @@ captured.run_element([1042, 0, 0])?;
 let after = captured.buffer::<Particle>("out").unwrap().read();
 ```
 
+*Where `capture` exists.* `capture` (the typed function on a kernel, which gives you the replay) is generated only
+under `cfg(any(test, gust_dual))`, in the crate that defines the kernel (D26, D40, D41). Some kernels have none at all:
+the `cpu` profile has no GPU to capture from, a kernel with a plain by-value parameter has none, and a kernel with
+samplers and no resource has no typed call. In an ordinary build of a program there is no such function, and rustc
+reports E0599, no function named `capture`. `cfg(test)` is true only for the crate's own unit tests; its `tests/`
+integration tests, like a binary, need the other cfg, which you set through the environment and never through a Cargo
+feature:
+
+```text
+RUSTFLAGS="--cfg gust_dual" cargo run
+```
+
+Use the same `RUSTFLAGS` for every build of that target directory, so cargo does not rebuild between two settings.
+A `cfg(gust_dual)` you write yourself, such as the gate around a call to `capture`, makes rustc warn about an
+unexpected cfg condition (the generated code allows it, D41). Declare it in the `Cargo.toml` of each crate that writes
+it, as the `tests/dual` crates do:
+
+```toml
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(gust_dual)'] }
+```
+
+`capture` is generic over the device and takes it by reference, so give it a `&HeadlessDevice`. From an
+`Arc<HeadlessDevice>`, pass `&*device`: with `&device`, rustc takes the `Arc` itself for the device type and reports
+E0277 on the bound and E0308 on the call argument.
+
 `run_element(id)` runs one invocation, `run_until(id)` runs the twin's launch from its first invocation up to and
 including `id` (x fastest, then y, then z), and `run_all()` runs the whole launch exactly as the twin does. The launch
 covers every axis rounded up to whole workgroups, so `run_until` and `run_all` also run the padding ids, which a kernel

@@ -234,6 +234,10 @@ impl<F: TextureFormat> OwnedTexture2d<F> {
     }
 
     /// The underlying wgpu texture, for advanced code. The same rule as for the view applies.
+    ///
+    /// Never call `destroy()` on it. The allocation belongs to the device's texture pool, and an uncleared one goes
+    /// back to it when the last holder of the lease drops (a [`zeroed_on`](Self::zeroed_on) texture is discarded), so
+    /// a destroyed texture would be handed out again. Use it for copies and raw passes only.
     pub fn as_wgpu_texture(&self) -> &wgpu::Texture {
         self.texture.as_wgpu_texture()
     }

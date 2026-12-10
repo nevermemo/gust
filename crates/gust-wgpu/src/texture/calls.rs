@@ -203,7 +203,9 @@ impl HeadlessDevice {
     /// sub-resource at a time ([`write_subtexture`](Self::write_subtexture)): [`Error::TextureSubresource`] here.
     ///
     /// The write is a `Queue::write_texture`: ordered after every earlier submission and before the next one, so a
-    /// kernel submitted afterwards reads what was written.
+    /// kernel submitted afterwards reads what was written. It is not a command in an encoder: a kernel you recorded
+    /// earlier into an encoder that is not yet submitted also sees the new data. Submit what must see the old texels
+    /// before you write, or write a second texture.
     pub fn write_texture<F: TextureFormat>(
         &self,
         texture: &GpuTexture2d<F>,
@@ -223,8 +225,9 @@ impl HeadlessDevice {
     /// Replace the whole contents of one mip level of one layer with `texels`, row-major over the level's own width
     /// and height ([`GpuSubTexture2d::width`] and `height`): [`Error::TextureSize`] unless there are exactly that many.
     /// The same `Queue::write_texture` as [`write_texture`](Self::write_texture): ordered after every earlier submission
-    /// and before the next one, and it makes no submission of GUST's own. [`Error::ForeignPersistentBuffer`] for a
-    /// texture of another device. Provisional (D344).
+    /// and before the next one (so a kernel recorded earlier into an unsubmitted encoder sees the new data, as for
+    /// [`write_texture`](Self::write_texture)), and it makes no submission of GUST's own.
+    /// [`Error::ForeignPersistentBuffer`] for a texture of another device. Provisional (D344).
     pub fn write_subtexture<F: TextureFormat>(
         &self,
         sub: &GpuSubTexture2d<'_, F>,
@@ -251,7 +254,8 @@ impl HeadlessDevice {
     /// `texture.sub(0, 0)?` is the whole texture. Provisional (D344).
     ///
     /// The write is a `Queue::write_texture`, like [`write_texture`](Self::write_texture): ordered after every earlier
-    /// submission and before the next one, and it makes no submission of GUST's own.
+    /// submission and before the next one, and it makes no submission of GUST's own. A kernel recorded earlier into an
+    /// unsubmitted encoder therefore sees the new data too; submit what must see the old texels first.
     ///
     /// # Errors
     ///

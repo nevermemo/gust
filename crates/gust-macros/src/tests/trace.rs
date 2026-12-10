@@ -598,11 +598,13 @@ const CORPUS: &[(&str, &str)] = &[
 /// Re-pinned once (m15.texcap, T7): the four `Other` values of the twinned kernels moved for one doc sentence of the
 /// generated `capture` ("Textures and samplers are not supported yet." became false); the `cpu` values and the
 /// untwinned row did not move.
+/// Re-pinned again (m15.indlen): the same four `Other` values moved for one added doc sentence of the generated `capture`
+/// (a buffer bound with `gust::Independent` is copied whole); the `cpu` values and the untwinned row did not move.
 const MAIN_HASHES: &[(&str, u64, u64)] = &[
-    ("agents", 0x7fcb_dc28_35ae_9f59, 0x5817_1393_408f_5ce2),
-    ("sums", 0x9225_030a_b188_6b59, 0xe1b1_69c8_2b9d_0a21),
-    ("shares", 0x41d1_a522_f6ae_f8d8, 0x723a_2401_7e9f_aae5),
-    ("logged", 0x127c_e194_56c7_e6a6, 0x92f1_15a0_e1b5_7e62),
+    ("agents", 0xeabf_7ffc_5cf3_fcd2, 0x5817_1393_408f_5ce2),
+    ("sums", 0xab6e_ed3f_9e4c_11e4, 0xe1b1_69c8_2b9d_0a21),
+    ("shares", 0xd7cf_a4d7_562c_d7f5, 0x723a_2401_7e9f_aae5),
+    ("logged", 0xdcf1_1c73_6f2d_dc73, 0x92f1_15a0_e1b5_7e62),
     ("untwinned", 0x54be_8790_7e2a_2bf0, 0xd322_f35e_388b_204e),
 ];
 

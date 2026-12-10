@@ -1938,11 +1938,16 @@ pub(crate) struct GpuSuitePin {
 /// named by `DEBUG_GPU_TESTS`, which is 138 names in all after them. Counted from the listing of the library tests
 /// (`cargo test -p gust-compute-wgpu --lib -- --list`), which names both new tests.
 ///
+/// Slice m15.indlen (2026-12-10): on top of main's 975 over 97 (m15.dbgnames) it is 976 over 97, counted: the one GPU
+/// test `a_one_word_control_buffer_is_independent_and_captured_whole` added to the existing `tests/capture.rs` (a plain
+/// Gpu-suite file: no `test = false`, no feature gate), no new result line. Counted by the listing step
+/// (`cargo test -p gust-compute-wgpu --test capture -- --list`: ten tests before, eleven after).
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 975,
+    passed: 976,
     result_lines: 97,
 };
 
@@ -2090,8 +2095,11 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///
 /// Slice m15.dbgnames (2026-12-10): the two library unit tests of `debug.rs` (see [`GPU_SUITE_PIN`]) take it from 986
 /// over 98 to 988 over 98, counted; the next `GpuRoute` run checks the pin.
+///
+/// Slice m15.indlen (2026-12-10): the one test added to `tests/capture.rs` (see [`GPU_SUITE_PIN`]) takes it from 988 over
+/// 98 to 989 over 98, counted; the next `GpuRoute` run checks the pin.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 988,
+    passed: 989,
     result_lines: 98,
 };
 

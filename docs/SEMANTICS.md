@@ -252,7 +252,8 @@ used to stand beside these rules are in the appendix "SEMANTICS run narratives (
     `the_ceiling_is_65535_workgroups_of_256`), and each invocation handles element `i`, then `i + CEILING`, and so on
     below `n`, the length of the output. No call has an element limit below `u32::MAX`; the test
     `more_elements_than_one_round_takes_a_second_round` runs `CEILING + 1000` elements. Every buffer is bound
-    `Independent`, so a one-element buffer passes the length rule.
+    `Independent`, so a one-element buffer passes the length rule (in a typed call or `capture` the same opt-in is
+    `Independent(&buffer)`, see the README).
   - *Arguments.* An argument is a `MapArg` keyed on the host type of its parameter. It is a host slice (`&[T]`,
     `&Vec<T>` or `&[T; N]`), uploaded; a `Broadcast(T)`, one value that every element sees, uploaded as a one-element
     buffer; or `&R` for a buffer that is already on the device (`GpuVec`, `GpuBuffer`, `CpuBuffer`), bound without a

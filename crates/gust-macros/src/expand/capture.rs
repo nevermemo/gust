@@ -230,7 +230,9 @@ pub(super) fn capture_items(
         bound,
         &format!(
             "Capture the call `__gust_call` of `{kernel}` for replay on its CPU twin: copy every bound buffer and \
-             uniform from `__gust_device` as they are now, so call it before the dispatch. The result owns the copies, \
+             uniform from `__gust_device` as they are now, so call it before the dispatch. A buffer bound with \
+             `gust::Independent` (a one-word counter beside the element-indexed buffers) is copied whole, at its own \
+             length. The result owns the copies, \
              and `run_element`, `run_until` and `run_all` run chosen invocations of the twin over them (a debugger can \
              break in the kernel body there). A call the device would refuse is refused first, with the device's \
              error. A replay reproduces the twin's order, not the GPU's schedule: for a race-free kernel without \

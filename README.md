@@ -870,6 +870,24 @@ wrapped as `Independent(&buffer)` at the call site (a settings buffer, a
 reduction's input or output); the kernel must then guard that buffer with its own
 `.len()`, and an empty independent buffer is rejected when the dispatch has work.
 
+A one-word control buffer (a counter or a flag) beside an N-element buffer is the usual case. Neither pad it to N nor
+split the kernel; bind it as independent in the call (which `capture` takes) and in the dispatch, and guard it in the
+kernel. `capture` exists only in a test build or a dual build (`--cfg gust_dual`, see above); it and `dispatch` return
+different error types:
+
+```rust,ignore
+let agents = device.create_typed_buffer("agents", &start, GpuBufferAccess::ReadWrite); // N elements
+let control = device.create_typed_buffer("control", &[0u32], GpuBufferAccess::ReadWrite); // one word
+let call = sim::tick::call(n, &agents, Independent(&control));
+let captured = sim::tick::capture(&device, &call)?; // test or gust_dual builds only; copies the word whole, length one
+sim::tick::dispatch(&device, n, &agents, Independent(&control))?;
+// in the kernel: `if i < agents.len() { .. }`, and index `control` only inside `control.len()`
+// (index 0 is always safe: an empty independent buffer is refused when the dispatch has work)
+```
+
+On the twin and in a replay the buffer is a whole buffer of its own length. Indexing it past its length panics on the
+twin and is unspecified on the GPU (a documented limitation, D39), so the `.len()` guard is the kernel's job.
+
 Launch limits come from the device `HeadlessDevice` opened (m7.a0, D84).
 `HeadlessDevice::new()` requests wgpu's default limits, the portable ones the
 browser always gets. `HeadlessDevice::with_options` takes `DeviceOptions`, whose

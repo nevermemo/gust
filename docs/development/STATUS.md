@@ -128,7 +128,7 @@ M13 and M14 close on the RTX 5090 plus lavapipe; these runs are done when the 89
   switch-unset branches run only by hand, and the slice's builder ran them once).
 - The 890M and browser halves of m15.tex0 (D383; slice T0; builder-reported GPU runs were on the RTX 5090 only): the
   tests of `crates/gust-wgpu/tests/textures_frame.rs` (one texture in three roles with a raw render pass, the
-  order contract through `encode_batch` and `encode_prepared`, a blended `R32Float` target on a device with
+  order contract through `encode_batch`, `encode_prepared` and `encode_dispatch_indirect` (m15.indorder), a blended `R32Float` target on a device with
   `FLOAT32_BLENDABLE`, a texture ping-pong through `PairedBatch`, the launch paths, resident textures). The browser
   half needs a page that opens its own device; the blended test skips on a software adapter that lacks the feature
   and fails on a hardware one. Which branch it takes on lavapipe (run or skip) is unknown until a `--nocapture` run on

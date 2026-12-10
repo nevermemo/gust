@@ -13,7 +13,7 @@
 //!   the texture, a kernel reads it. Formats: `R32Float` with read-write storage, `Rgba32Float` with a write-only store
 //!   and a sampled `load`, `R32Uint` as the index grid.
 //! - The order contract: GUST stage, raw render pass using the texture, GUST stage, in one encoder, through
-//!   `encode_batch` and again through `encode_prepared`.
+//!   `encode_batch`, again through `encode_prepared`, and a third time through `encode_dispatch_indirect`.
 //! - An additively blended `R32Float` target read by a kernel, on a device the caller opened with
 //!   `FLOAT32_BLENDABLE` and GUST adopted. A software adapter that lacks the feature skips with a printed reason; a
 //!   hardware adapter that lacks it fails the test.
@@ -134,6 +134,14 @@ mod frame {
                 Vec4::new(here.x + right.x, here.y + 1.0f32, here.z * 2.0f32, here.w),
             );
         }
+    }
+
+    /// The three workgroup counts of an indirect dispatch.
+    #[derive(Debug, PartialEq)]
+    pub struct DispatchArgs {
+        pub x: uint,
+        pub y: uint,
+        pub z: uint,
     }
 }
 
@@ -860,6 +868,78 @@ fn the_order_contract_holds_through_encode_prepared() {
             "frame {frame_number}: what the second stage saw"
         );
     }
+}
+
+/// The same frame through `encode_dispatch_indirect` on both sides of the pass. The caller wrote the arguments buffer
+/// (three entries: a decoy of one workgroup, then two of 3 x 1 x 1 workgroups of 8 x 8, which cover the 19 x 7
+/// grid; the stages read the entries at bytes 12 and 24, so an offset ignored leaves a partial grid). The first
+/// stage stores the texture, the pass samples it and then renders into it, the second stage loads it.
+#[test]
+fn the_order_contract_holds_through_encode_dispatch_indirect() {
+    let device = device_logged("tex0 order encode_dispatch_indirect");
+    let field: GpuTexture2d<Rgba32Float> = device.create_texture_2d(W, H, all_uses()).unwrap();
+    let shot: GpuTexture2d<Rgba32Float> =
+        device.create_texture_2d(W, H, TextureUse::TARGET).unwrap();
+    let raster = Raster::new(&device, Kind::F4, false);
+    let seen: GpuBuffer<Vec4> = zeros(&device, "seen");
+    let args = device
+        .create_indirect_buffer(
+            "args",
+            &[
+                frame::DispatchArgs { x: 1, y: 1, z: 1 },
+                frame::DispatchArgs { x: 3, y: 1, z: 1 },
+                frame::DispatchArgs { x: 3, y: 1, z: 1 },
+            ],
+        )
+        .unwrap();
+
+    let first_bindings = [tex(&field, Access::ReadWrite)];
+    let second_bindings = [tex(&field, Access::ReadOnly), out_binding(&seen)];
+    let counted = device.gust_submissions();
+    let mut encoder = new_encoder(&device);
+    let first = device
+        .encode_dispatch_indirect(
+            &mut encoder,
+            &BufferDispatch::new(&frame::write_f4::DESCRIPTOR, 1, &first_bindings),
+            &args,
+            12,
+        )
+        .unwrap();
+    raster.sample(&mut encoder, field.as_wgpu_view(), shot.as_wgpu_view());
+    raster.fill(&mut encoder, field.as_wgpu_view());
+    let second = device
+        .encode_dispatch_indirect(
+            &mut encoder,
+            &BufferDispatch::new(&frame::read_f4::DESCRIPTOR, 1, &second_bindings),
+            &args,
+            24,
+        )
+        .unwrap();
+    let index = device.wgpu_queue().submit([encoder.finish()]);
+    first.submitted(&index).wait().unwrap();
+    second.submitted(&index).wait().unwrap();
+    assert_eq!(
+        device.gust_submissions(),
+        counted,
+        "two indirect GUST stages and a raw pass: one caller submission, none of GUST's"
+    );
+
+    let stage_one: Vec<[f32; 4]> = texels(|x, y| plus_one(written_f4(x, y)));
+    assert_eq!(
+        bits4(&device.read_texture(&shot).unwrap()),
+        bits4(&quads(&stage_one)),
+        "the first indirect stage's output is what the pass sampled"
+    );
+    assert_eq!(
+        bits4(&device.read_typed_buffer(&seen).unwrap()),
+        bits4(&quads(&texels(fill_f))),
+        "the second indirect stage saw the pass's output"
+    );
+    assert_eq!(
+        bits4(&device.read_texture(&field).unwrap()),
+        bits4(&quads(&texels(fill_f))),
+        "the texture ends as the pass left it"
+    );
 }
 
 // ---- the other launch paths of a texture kernel ----

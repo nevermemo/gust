@@ -1909,6 +1909,9 @@ pub(crate) struct GpuSuitePin {
 /// Slice m15.tracefield (2026-12-10): no pin moves. The one new GPU test, in `tests/debug_trace.rs` (`test = false`,
 /// counted in no plain run), is named by `DEBUG_GPU_TESTS`, which is 136 names in all after it.
 ///
+/// Slice m15.traceuntil (2026-12-10): no pin moves. The one new GPU test, in `tests/debug_trace.rs` (`test = false`,
+/// counted in no plain run), is named by `DEBUG_GPU_TESTS`, which is 149 names in all after it.
+///
 /// Slice m15.texio (slice T3, 2026-12-09; fix round 1): the thirteen GPU tests and the one `test result:` line of
 /// the new `tests/texture_io.rs`, and one doc test (the guide's region and in-frame read example). On its own base
 /// the lane's Gpu suite measured 953 over 94 (939 over 93 plus these); on top of main's 940 over 93 (m15.indcheck) it

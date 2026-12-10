@@ -331,6 +331,21 @@ event, once by the macro), so keep them free of effects.
 are the provisional contract, and
 `docs/SEMANTICS.md` section 20 lists them.
 
+To find the element rather than be told it, `trace_until_failure()` (provisional, D344) traces the extent in the twin's
+order (`x` fastest, the padding of the launch not visited) and returns the trace of the first element whose body fails
+a check: a failed `gpu_assert!` (its event, `held: false`, is the last), an index past a buffer, an overflow or a zero
+divisor. It returns `Ok(None)` when no element fails and `ReplayError::NotTraced` where `trace_element` does. The trace
+is the one `trace_element` gives for that element, cut at the failing check.
+
+- **Each element alone.** Every element is replayed over the captured state, not after the ones before it. `run_until`
+  and `run_all` accumulate state and also visit the padding ids, so a kernel whose elements read what others write can
+  fail in one and not the other.
+- **Not the report's element.** The GPU's `DebugReport` sorts its faults by site and then by element (`x` major) and
+  keeps at most 16 records, so its first record can be another element, and the cap can leave this one out.
+- **Cost.** One replay per element up to the failing one, each restoring the captured read-write buffers and storage
+  textures: elements times those bytes. For a large extent search in pieces with `trace_until_failure_in(first,
+  count)` (linear element indices in the same order), or trace the element a report names with `trace_element`.
+
 ## Where to go next
 
 - The kernel-side rules for atomics, workgroup memory and subgroups are in

@@ -3031,6 +3031,25 @@ the CPU twin" that D238 asks for, in text and JSON as D240 asks. It exists only 
   `gpu_assert!` event comes before the check, so a failed assert has its own, with `false`). The capture's state is
   `RefCell` cells whose guards the unwind releases, so a later trace starts clean (tested). **A build with
   `panic = "abort"` cannot keep the trace**: the process ends at the panic.
+- **Up to the first failing check.** `Captured::trace_until_failure()` (m15.traceuntil; provisional, D344) traces the
+  elements of the captured extent in the twin's order (`x` fastest, then `y`, then `z`; the padding of the launch is not
+  visited) and returns `Ok(Some(trace))` for the first element whose body panics (a failed `gpu_assert!`, an index past a
+  buffer, an overflow or a zero divisor: the failing checks of the twin), `Ok(None)` when none does, and
+  `ReplayError::NotTraced` where `trace_element` returns it; an `Err(ReplayError::Twin)` from any element stops the walk.
+  The trace is that of `trace_element` for the element: it ends at the failing check (for a `gpu_assert!` its own
+  `held: false` event is the last event) with the message in `panicked`. `trace_until_failure_in(first, count)` is the
+  same search over `count` elements from the linear element `first` (`x + extent.x * (y + extent.y * z)`, the order of
+  the walk); `trace_until_failure()` is it over the whole extent.
+  - **Each element alone.** Every element is replayed over the captured state, as `trace_element` does, not after the
+    elements before it. The twin's own launch (`run_until`, `run_all`) accumulates state from one invocation to the next
+    and visits the padding ids, so a kernel whose elements read what others write can fail in one and not the other, and
+    a faulting unguarded padding id panics in the launch but is skipped here. The buffers end as the last replayed
+    element left them, over the captured state (tested).
+  - **The GPU's report.** `DebugReport` sorts its faults by site and then by element (`x` major) and keeps at most 16
+    records, so its first record can be another element than this search finds, and the cap can leave this element out.
+  - **Cost.** One replay per element up to the failing one (the whole extent for a clean dispatch), and each replay
+    restores the captured read-write buffers and storage textures: elements times those bytes. Search a large dispatch
+    in pieces with `trace_until_failure_in`, or trace the element a report names. It adds no macro output.
 - **`Untraced`.** A form the walker does not read becomes an event `untraced: <what>` at its line, runs as written and
   never leaves a silent gap: `if let`, `while let`, `let` with `else`, a `let` or `for` pattern that is not a name or a
   tuple of names, an assignment to another place than a local, a field of a local, `buffer[index]` or a field path of
@@ -3056,12 +3075,13 @@ the CPU twin" that D238 asks for, in text and JSON as D240 asks. It exists only 
   (`what`). A value is a string
   in the spelling above, so a non-finite float needs no special case; `taken` and `held` are JSON booleans. The `Display`
   text is not a stable format; the fields are the provisional contract (D344) and may change before 1.0.
-- **Evidence.** `crates/gust-wgpu/tests/debug_trace.rs` (ten tests, `GUST_DEBUG=1`, RTX 5090, text compared with
+- **Evidence.** `crates/gust-wgpu/tests/debug_trace.rs` (eleven tests, `GUST_DEBUG=1`, RTX 5090, text compared with
   hand-written expected traces): a struct and a branch, a loop, a helper call, a `gpu_log!` kernel, a `gpu_assert!`
   kernel held and failed, the end-to-end workflow (a planted fault in a debug kernel, the GPU's report from
   `submit_batch`, the trace of the element it names, whose last event sits on the report's line), a `match` on a module
-  enum, a long array, and the derives' impls. The macro tests are in `crates/gust-macros/src/tests/trace.rs`. The 890M
-  half is owed (D341).
+  enum, a long array, `trace_until_failure` (the first failing element, none for a clean dispatch), and the derives'
+  impls. The macro tests are in `crates/gust-macros/src/tests/trace.rs`, the unit tests of the search in
+  `crates/gust/src/capture.rs`. The 890M half is owed (D341).
 
 ## 21. Column groups (m14.c1, D314)
 

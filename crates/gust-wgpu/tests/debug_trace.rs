@@ -1,7 +1,8 @@
 //! The step-through view of one element on the CPU twin (m15.t1): `Captured::trace_element` over debug kernels (a struct
 //! and a branch, a loop, a helper call, `gpu_log!`, `gpu_assert!`, a statement `match` on a module enum, arrays), four
 //! elements for the first three, against hand-written expected traces (exact text), the end-to-end workflow (a fault the
-//! GPU reports, traced up to the reported line), the JSON fields of each event and the value spelling.
+//! GPU reports, traced up to the reported line), `trace_until_failure` (the first failing element, none for a clean
+//! dispatch, m15.traceuntil), the JSON fields of each event and the value spelling.
 //!
 //! Like `debug_assert.rs`, the file reads `GUST_DEBUG` at compile time and is declared `test = false`; run it with
 //! `GUST_DEBUG=1 cargo test -p gust-compute-wgpu --test debug_trace`. The capture copies the buffers from a real device, so
@@ -587,6 +588,47 @@ fn a_gpu_assert_kernel_traces_a_held_assert_and_keeps_the_trace_of_a_failed_one(
         want += &at(ASSERTS_AT, 12, 13, "out[3] = 38");
         want
     });
+}
+
+/// `trace_until_failure` on the assert kernel (m15.traceuntil): the first element whose assert fails, its trace ending
+/// at the failed assert, the prefix equal to `trace_element`'s, and `None` for a dispatch whose asserts all hold.
+#[test]
+fn trace_until_failure_finds_the_first_failed_assert_and_none_for_a_clean_dispatch() {
+    let device = capture_device("trace until failure");
+    let input = device.create_typed_buffer("input", &uint_inputs(), GpuBufferAccess::ReadOnly);
+    let out = device.create_typed_buffer("out", &vec![0u32; N], GpuBufferAccess::ReadWrite);
+    let captured =
+        asserts::below::capture(&device, &asserts::below::call(N as u32, &input, &out)).unwrap();
+    if !traced_build() {
+        assert_eq!(
+            captured.trace_until_failure().unwrap_err(),
+            ReplayError::NotTraced
+        );
+        return;
+    }
+    // Element i holds i * 10 + 7: the first one at or above 500 is element 50 (503).
+    let got = captured.trace_until_failure().unwrap().expect("a failure");
+    println!("{got}");
+    let mut want = prologue("asserts::below", ASSERTS_AT, 50);
+    want += &at(ASSERTS_AT, 11, 13, "assert input[i] < 500u32: false");
+    want += "\npanicked: assertion failed: input[i] < 500u32";
+    assert_eq!(got.to_string(), want);
+    assert_eq!(got.element, [50, 0, 0]);
+    // The same trace `trace_element` gives for that element, ending at the failed assert.
+    let alone = captured.trace_element([50, 0, 0]).unwrap();
+    assert_eq!(got, alone);
+    assert!(matches!(
+        got.events.last().map(|event| &event.kind),
+        Some(gust::trace::TraceKind::Assert { held: false, .. })
+    ));
+
+    // A dispatch whose asserts all hold has no failing element.
+    let small = vec![7u32; N];
+    let input = device.create_typed_buffer("input", &small, GpuBufferAccess::ReadOnly);
+    let out = device.create_typed_buffer("out", &vec![0u32; N], GpuBufferAccess::ReadWrite);
+    let clean =
+        asserts::below::capture(&device, &asserts::below::call(N as u32, &input, &out)).unwrap();
+    assert_eq!(clean.trace_until_failure().unwrap(), None);
 }
 
 /// The intended workflow: the GPU reports a fault at element N; the user traces element N, and the trace ends at the

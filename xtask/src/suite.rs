@@ -634,7 +634,7 @@ const DIFFTEST_GPU: Step = Step::CheckDifftest(&[]);
 /// The `cargo test` call of [`Step::DebugGpu`]: the `gpu_assert!` tests (`debug_assert`, `DEBUG_GPU_TESTS`), the
 /// `gpu_log!` tests (`debug_log`, `DEBUG_LOG_TESTS`), the generated-kernel tests (`debug_generated`, twenty-nine of
 /// `DEBUG_GPU_TESTS`, the ones before the capture and graph names), the capture tests (`debug_capture`, twelve of it)
-/// and the staged-graph tests (`debug_graph`, eight of it) and the step-through trace tests (`debug_trace`, ten
+/// and the staged-graph tests (`debug_graph`, eight of it) and the step-through trace tests (`debug_trace`, eleven
 /// of it) and the texture-capture tests (`debug_capture_textures`, ten of it) and the indirect-count check tests
 /// (`debug_indirect`, thirteen of it, m15.indcheck) of `gust-compute-wgpu`, and the
 /// frame test of `gust-algo` (`debug_frame`, the last name; the one test of that crate that this call builds), one
@@ -671,13 +671,13 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 27] = [
 ];
 /// The tests of `tests/debug_assert.rs` (eleven of them for the frame stages of a batch, m15.dbg2b, and the report cap's stderr line, m15.dbgforms), then the
 /// twenty-nine of `tests/debug_generated.rs` (m15.dbg1a, m15.dbg1b, m15.dbg1c, m15.dbg1d, m15.dbg1s, m15.dbgforms), then the twelve of `tests/debug_capture.rs`
-/// (m15.capdbg), then the eight of `tests/debug_graph.rs` (m15.dbg2c, m15.dbgbind, m15.dbgforms), then the ten of `tests/debug_trace.rs`
-/// (m15.t1), then the ten of `tests/debug_capture_textures.rs` (m15.texcap, m15.texstore, m15.dbgforms), then the thirteen of
+/// (m15.capdbg), then the eight of `tests/debug_graph.rs` (m15.dbg2c, m15.dbgbind, m15.dbgforms), then the eleven of `tests/debug_trace.rs`
+/// (m15.t1, m15.traceuntil), then the ten of `tests/debug_capture_textures.rs` (m15.texcap, m15.texstore, m15.dbgforms), then the thirteen of
 /// `tests/debug_indirect.rs` (m15.indcheck), then the one of gust-algo's
 /// `tests/debug_frame.rs` (m15.dbg1c), each of which must pass under `GUST_DEBUG=1`. The seven names of m15.dbgforms
 /// (two in `debug_generated`, two in `debug_graph`, one each in `debug_indirect`, `debug_capture_textures` and
 /// `debug_assert`) are a trailing block just before gust-algo's name, not in their files' groups; the counts above include them.
-pub(crate) const DEBUG_GPU_TESTS: [&str; 148] = [
+pub(crate) const DEBUG_GPU_TESTS: [&str; 149] = [
     "a_failing_assert_reports_its_site_and_element",
     "a_passing_assert_reports_nothing",
     "the_cpu_twin_panics_on_a_failing_element_like_assert",
@@ -803,6 +803,7 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 148] = [
     "a_gpu_log_kernel_traces_its_log_events_in_statement_order",
     "a_gpu_assert_kernel_traces_a_held_assert_and_keeps_the_trace_of_a_failed_one",
     "a_fault_the_gpu_reports_is_traced_up_to_the_reported_line",
+    "trace_until_failure_finds_the_first_failed_assert_and_none_for_a_clean_dispatch",
     "a_match_kernel_traces_the_arm_taken_and_a_module_enum_prints_its_variant",
     "a_store_to_a_field_of_a_buffer_element_traces_its_field_path_index_and_value",
     "a_long_array_prints_its_first_sixteen_elements_and_its_total",

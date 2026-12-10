@@ -7,6 +7,14 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.traceuntil; provisional, D344): `Captured::trace_until_failure()` (under `GUST_DEBUG=1`) traces the
+  elements of a captured call in the twin's order and returns the trace of the first element whose body fails a check (a
+  failed `gpu_assert!`, an index past a buffer, an overflow, a zero divisor), cut at the failing check, as
+  `Ok(Some(ElementTrace))`; `Ok(None)` when no element fails, and `ReplayError::NotTraced` where `trace_element`
+  returns it. `trace_until_failure_in(first, count)` searches a range of linear element indices (`x + extent.x * (y +
+  extent.y * z)`). The trace is the one `trace_element` gives for that element. Each element is replayed alone over the
+  captured state (unlike `run_all`, which accumulates), at the cost of one restore of the captured read-write buffers and
+  storage textures per element. No macro output changed.
 - Fixed (m15.dbgbind, M15 follow-up; provisional, D344): under `GUST_DEBUG=1`, a batch call whose binding list was one
   binding short of a debug kernel's parameters reported `Error::DebugPath`, because the batch appended the hidden debug
   buffer and the launch check then saw the list one short of the kernel's parameters, as for a path that never binds

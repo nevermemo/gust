@@ -87,6 +87,32 @@ impl Guard {
     }
 }
 
+/// Masks in `prepared` (one entry per stage, in order) the stages a frame whose buffers have the extents `sizes` does not
+/// record: a spare sync runs only in a frame that asked for it (`requested`), and a pair `fuse(auto);` guards is the
+/// fused stage in a frame whose rows are at or above the device's bound and the two stages as written below it (the
+/// other records stay prepared and are not recorded). Shared by the frame and by the seal's check
+/// ([`BatchDevice::seal_stages`]), so the two judge the same stages.
+pub(crate) fn mask_unrecorded<D: BatchDevice>(
+    stages: &[StageRec<D>],
+    carried: &[Carried],
+    requested: impl Fn(usize) -> bool,
+    sizes: &[[u32; 2]],
+    prepared: &mut [Option<Arc<D::Prepared>>],
+) {
+    for spare in carried {
+        if !requested(spare.stage) {
+            prepared[spare.stage] = None;
+        }
+    }
+    for (index, stage) in stages.iter().enumerate() {
+        if let Some(guard) = stage.guard
+            && !guard.runs(rows_of(sizes[stage.write]))
+        {
+            prepared[index] = None;
+        }
+    }
+}
+
 pub(crate) struct StageRec<D: BatchDevice> {
     pub(crate) name: String,
     /// What the stage dispatches as it was sealed: `None` for an op sealed over zero elements, where nothing is

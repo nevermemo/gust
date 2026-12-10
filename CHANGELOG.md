@@ -7,6 +7,13 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed (m15.sealrb, D410; provisional, D344): under `GUST_DEBUG=1` a `gpu_batch!` whose debug stages, as a frame at
+  the built extents records them, exceed the device's `max_buffer_size` together is refused once, at seal, with
+  `Error::StageDevice` (naming the batch) holding the `DeviceLimit`, instead of at every frame. The new hidden hook
+  `BatchDevice::seal_stages` (defaulted) carries it; the two sides of a `fuse(auto);` pair are not summed together, an
+  unrequested spare sync and a stage over zero rows count nothing. A resize or a guard flip after the seal is judged per
+  frame as before. With the switch off nothing changes.
+
 - Tests (m15.inflightdbg): `a_frames_wait_returns_and_reads_its_reports_while_the_next_frame_is_still_running`
   (`tests/debug_generated.rs`, run under `GUST_DEBUG=1` by `Step::DebugGpu`; RTX 5090, 2026-12-10: the first attempt
   saw the next frame still running) shows that `Submitted::wait` of a `gpu_batch!` frame with `in_flight(2)` returns

@@ -10,8 +10,8 @@ use crate::{
     },
     lint::lint,
     process::{
-        require_command, run_cargo_test_captured_env, run_cargo_test_captured_under, run_counted,
-        run_counted_tool_free, run_direct, without_colors,
+        require_command, run_capture, run_cargo_test_captured_env, run_cargo_test_captured_under,
+        run_counted, run_counted_tool_free, run_direct, without_colors, workspace_command,
     },
     ui::check_ui,
     verify::{
@@ -607,6 +607,48 @@ pub(crate) fn check_debug_gpu(args: &[String]) -> Result<(), String> {
     prepare_helper(&root, None)?;
     println!("{}", run_debug_adapter_tests(&root)?.trim_end());
     Ok(())
+}
+
+/// How the Full mode of `verify` records the clippy run of [`debug_switch_clippy_args`] (`.ai/VALIDATION.json`).
+pub(crate) const DEBUG_CLIPPY_CHECK: &str =
+    "clippy -D warnings under GUST_DEBUG=1 (the DebugGpu targets)";
+
+/// The clippy call under the switch (m15.dbgbuild): exactly the packages and `--test` targets of [`DEBUG_GPU_ARGS`]
+/// (the `debug_*` binaries of `gust-compute-wgpu` and gust-algo's `debug_frame`), built from that list so the two
+/// cannot drift apart, with `-D warnings`. No gate lints the traced copy of a kernel body otherwise: every other clippy
+/// call runs with the switch unset. It is not a workspace call on purpose: `GUST_DEBUG=1` refuses some kernels by
+/// design (GUST-E0762, GUST-E0765), so a workspace build under the switch is not a goal.
+pub(crate) fn debug_switch_clippy_args() -> Vec<String> {
+    let mut call: Vec<String> = DEBUG_GPU_ARGS
+        .iter()
+        .take_while(|arg| **arg != "--")
+        .map(|arg| (*arg).to_owned())
+        .collect();
+    call[0] = "clippy".to_owned();
+    call.extend(["--", "-D", "warnings"].map(str::to_owned));
+    call
+}
+
+/// Runs [`debug_switch_clippy_args`] with `GUST_DEBUG=1`, for the Full mode of `verify`.
+pub(crate) fn run_debug_switch_clippy(root: &Path) -> Result<String, String> {
+    let call = debug_switch_clippy_args();
+    let mut command = workspace_command("cargo");
+    command.env("GUST_DEBUG", "1").args(&call).current_dir(root);
+    let output = run_capture(&mut command, "cargo")?;
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    // Cargo prints clippy's findings and progress on stderr; show it, and keep it in the record.
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+    eprint!("{stderr}");
+    if !output.status.success() {
+        return Err(format!(
+            "GUST_DEBUG=1 cargo {} failed (exit {})\n{stderr}",
+            call.join(" "),
+            output.status.code().unwrap_or(-1)
+        ));
+    }
+    Ok(format!(
+        "{stderr}clippy passed under GUST_DEBUG=1 on the targets of the DebugGpu step\n"
+    ))
 }
 const BENCH_GPU_ARGV: [&str; BENCH_TEST_HEAD.len() + BENCH_ADAPTER_TESTS.len()] = bench_argv(false);
 /// Its nested `cargo check` runs without `--locked`, so it relies on [`BENCH_CLIPPY`] having run first on the same lock.

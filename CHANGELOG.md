@@ -25,6 +25,9 @@ breaks existing code bumps the minor version, and the promise is described in th
   compare with. A compute kernel with a texture `load` or `store` is a debug kernel under the switch, so it takes the
   hidden debug buffer and binding; pixel kernels are not checked. With the switch unset nothing changes. No public
   item changes.
+- Tests (m15.dbgbuild, D407): the full gate (`check-full`) runs clippy with `-D warnings` under `GUST_DEBUG=1` on the
+  `debug_*` test binaries of `gust-compute-wgpu` and `gust-algo`'s `debug_frame` (the targets of the debug GPU step),
+  which no gate linted with the switch on. No public item changes.
 - Tests (m15.inflightdbg): `a_frames_wait_returns_and_reads_its_reports_while_the_next_frame_is_still_running`
   (`tests/debug_generated.rs`, run under `GUST_DEBUG=1` by `Step::DebugGpu`; RTX 5090, 2026-12-10: the first attempt
   saw the next frame still running) shows that `Submitted::wait` of a `gpu_batch!` frame with `in_flight(2)` returns

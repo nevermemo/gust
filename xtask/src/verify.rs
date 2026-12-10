@@ -1977,11 +1977,19 @@ pub(crate) struct GpuSuitePin {
 /// `tests/debug_indirect.rs`, `tests/debug_capture_textures.rs` and `tests/debug_assert.rs`, all `test = false` files that
 /// count in no plain run; `DEBUG_GPU_TESTS` names them, 148 names in all.
 ///
+/// Slice m15.dbgbig (2026-12-10): on top of m15.dbgforms' 981 over 97 it is 982 over 97, counted: the one library unit
+/// test `a_read_back_above_the_buffer_limit_is_a_named_device_limit_error` in `debug.rs` (a fake limit, no device), no new
+/// result line. Counted by the listing step (`cargo test -p gust-compute-wgpu --lib -- --list`: 158 tests after, 157
+/// without the new one). The GPU test of the slice, `a_debug_batch_over_the_read_back_limit_is_refused_with_a_named_error`,
+/// and the frame test `the_frames_of_a_gpu_batch_whose_debug_stages_fit_alone_but_not_together_are_refused` are in
+/// `tests/debug_log.rs` (`test = false`, counted in no plain run); `DEBUG_LOG_TESTS` names them, 16 names in all
+/// (`DEBUG_GPU_TESTS` stays at 148).
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 981,
+    passed: 982,
     result_lines: 97,
 };
 
@@ -2146,8 +2154,12 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// Slice m15.waitscope (2026-12-10): the one library unit test of `debug.rs`
 /// `a_recorded_frames_blocking_read_makes_no_device_wide_wait` takes it from 993 over 98 to 994 over 98, counted; the
 /// next `GpuRoute` run checks the pin.
+///
+/// Slice m15.dbgbig (2026-12-10): the one library unit test of `debug.rs`
+/// `a_read_back_above_the_buffer_limit_is_a_named_device_limit_error` (see [`GPU_SUITE_PIN`]) takes it from 994 over 98 to
+/// 995 over 98, counted; the next `GpuRoute` run checks the pin.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 994,
+    passed: 995,
     result_lines: 98,
 };
 

@@ -206,8 +206,16 @@ impl fmt::Display for Error {
                     formatter,
                     "{what} `{kernel}` needs {requested} for `{limit}`, the limit is {maximum}"
                 )?;
+                // The remedy of a debug read-back over the limit (m15.dbgbig).
+                if *limit == "max_buffer_size" && kernel.starts_with("GUST debug readback of ") {
+                    write!(
+                        formatter,
+                        "; the debug reports of one submission are read through one buffer, so split the batch or \
+                         graph into submissions with fewer debug dispatches (for a `gpu_batch!`, put its debug stages \
+                         into several batches)"
+                    )?;
                 // The remedy of a workgroup count over the limit: x names no axis, y and z end in `(y)` and `(z)`.
-                if *limit == "max_compute_workgroups_per_dimension" {
+                } else if *limit == "max_compute_workgroups_per_dimension" {
                     write!(
                         formatter,
                         "; split the work into several dispatches, or spread it over y and z with a \

@@ -2544,7 +2544,14 @@ them in `wait` or `finish`, after the values; a `PendingRead` dropped unread los
 passes only, `host_elapsed` includes the read, and timings under the switch measure the instrumented kernels, not those
 of a build without it. The device keeps at most 4096 untaken reports: past that the oldest report of an earlier batch is
 dropped, never one of the batch being read, `HeadlessDevice::debug_reports_dropped` counts them, and the first dropped
-report that held a fault or log lines prints one line to stderr (provisional). The frame stages of a `gpu_batch!` take a
+report that held a fault or log lines prints one line to stderr (provisional). The reports of one submission are read
+through one buffer, so a batch, a graph or a frame (over all its debug stages) whose read-back would be above the
+device's `max_buffer_size` is refused with `Error::DeviceLimit` (limit `max_buffer_size`, the text naming the number of
+debug dispatches, the bytes and the limit, and saying to split the batch) before any debug buffer is leased or copied
+(a frame's uploads and update hooks have run by then): a `gpu_log!` dispatch holds 131,616 bytes, so 2040 of them are over
+a 256 MiB limit, 4096 need 539,099,136 bytes. The stages of a `gpu_batch!` are checked one stage at a time when the batch
+is sealed and all together on each frame, so a batch whose debug stages fit alone but not together is accepted at the seal
+and refused on every frame; split its debug stages into several batches (m15.dbgbig, provisional, D344). The frame stages of a `gpu_batch!` take a
 debug kernel too (m15.dbg2b, provisional, D344): a stage over a written kernel or a library op's dispatches
 (`HeadlessDevice::prepare_list`; a counted stage's two kernels through `CountedDevice::prepare_counted`) leases its
 debug buffers once, when the batch is sealed, and keeps them for its lifetime (one buffer per debug dispatch and one

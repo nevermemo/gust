@@ -842,8 +842,8 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 148] = [
     "the_frames_of_a_batch_of_gust_algo_ops_have_their_reports_read_when_they_are_waited_for",
 ];
 /// The tests of `tests/debug_log.rs` (m14.g4log), each of which must pass under `GUST_DEBUG=1` in the same call. The last
-/// three are step 2d's: the GPU against the CPU twin's log sink.
-pub(crate) const DEBUG_LOG_TESTS: [&str; 14] = [
+/// three before the new last one are step 2d's: the GPU against the CPU twin's log sink; the last two are m15.dbgbig's.
+pub(crate) const DEBUG_LOG_TESTS: [&str; 16] = [
     "one_invocation_logs_every_letter_a_vector_and_braces_with_exact_text",
     "more_than_4096_logs_keep_4096_count_the_rest_and_name_r0004",
     "two_hundred_lines_are_all_read_sorted_with_nothing_dropped",
@@ -858,6 +858,8 @@ pub(crate) const DEBUG_LOG_TESTS: [&str; 14] = [
     "gpu_and_twin_lines_are_equal_for_race_free_kernels",
     "past_the_capacity_gpu_and_twin_agree_on_the_counts_and_the_r0004_line_only",
     "the_twin_of_a_log_kernel_records_lines_only_under_the_switch",
+    "a_debug_batch_over_the_read_back_limit_is_refused_with_a_named_error",
+    "the_frames_of_a_gpu_batch_whose_debug_stages_fit_alone_but_not_together_are_refused",
 ];
 /// The beginning of the run-time report line a failing assert prints (GUST-R0003): present only if the switch was on.
 pub(crate) const DEBUG_GPU_REPORT_LINE: &str = "GUST-R0003 assertion failed";

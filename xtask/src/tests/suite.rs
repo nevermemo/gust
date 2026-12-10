@@ -2901,7 +2901,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
             "{name}"
         );
     }
-    // The step-through trace tests (m15.t1) are the last nine names, in a file of their own, declared `test = false`
+    // The step-through trace tests (m15.t1) are the ten names from `agents_step_traces_four_elements_exactly` to the struct and enum test, in a file of their own, declared `test = false`
     // too; the file reads `GUST_DEBUG` at compile time and its switch-unset branches run only by hand.
     assert!(
         manifest.contains(

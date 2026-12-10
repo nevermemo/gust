@@ -114,6 +114,50 @@ fn a_store_runs_each_operand_once_right_first_and_records_index_and_value() {
 }
 
 #[test]
+fn a_store_to_a_field_of_an_element_records_the_field_path_with_index_and_value() {
+    let text = traced("agents[i + 1u32].x = a + b;");
+    assert!(has(
+        &text,
+        "{ let __gust_v = a + b; let __gust_i = i + 1u32;"
+    ));
+    assert!(has(&text, "agents[__gust_i].x = __gust_v;"));
+    assert!(has(
+        &text,
+        &format!("{}\"src/k.rs\"", call("__store_field"))
+    ));
+    assert!(has(&text, "\"agents\","));
+    assert!(has(&text, "\"x\","));
+    // The store runs first, then the record, whose value is the temp read before the store.
+    assert!(at(&text, "agents[__gust_i].x = __gust_v;") < at(&text, "__store_field("));
+    assert!(has(&text, "\"x\", __gust_t)"));
+    assert_eq!(text.matches(&squash(call("__store"))).count(), 0, "{text}");
+    assert!(!has(&text, "__untraced"), "{text}");
+    // A nested path keeps every field, in order, and a tuple field its number.
+    let text = traced("agents[i].a.b = v;");
+    assert!(has(&text, "agents[__gust_i].a.b = __gust_v;"));
+    assert!(has(&text, "\"a.b\","));
+    assert!(!has(&text, "__untraced"), "{text}");
+    let text = traced("agents[i].0.y = v;");
+    assert!(has(&text, "agents[__gust_i].0.y = __gust_v;"));
+    assert!(has(&text, "\"0.y\","));
+    // A compound store reads the field back after it.
+    let text = traced("agents[i].x += 2u32;");
+    assert!(has(&text, "agents[__gust_i].x += __gust_v;"));
+    assert!(has(&text, "::gust::trace::__Probe(&(agents[__gust_i].x))"));
+    assert!(has(&text, "\"x\","));
+    assert!(!has(&text, "__untraced"), "{text}");
+}
+
+#[test]
+fn a_plain_element_store_keeps_its_old_call_and_a_local_struct_field_stays_an_assign() {
+    let text = traced("out[i].x = 1u32; out[i] = 2u32; p.x = 3u32;");
+    assert_eq!(text.matches(&squash(call("__store_field"))).count(), 1);
+    assert_eq!(text.matches(&squash(call("__store"))).count(), 1);
+    assert_eq!(text.matches(&squash(call("__assign"))).count(), 1);
+    assert!(!has(&text, "__untraced"), "{text}");
+}
+
+#[test]
 fn an_if_records_the_value_of_its_condition_and_walks_both_branches() {
     let text = traced("if a < b { x = 1u32; } else if c { x = 2u32; } else { x = 3u32; }");
     assert_eq!(text.matches(&squash(call("__branch"))).count(), 2, "{text}");
@@ -287,7 +331,7 @@ const UNTRACED: &[(&str, &str)] = &[
         "an assignment to a place the walker does not read",
     ),
     (
-        "out[i].x = 1.0f32;",
+        "out[i].x[j] = 1.0f32;",
         "an assignment to a place the walker does not read",
     ),
     (

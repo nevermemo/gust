@@ -288,6 +288,16 @@ pub(crate) struct DebugSet {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl DebugSet {
+    /// The leases of the set and their bytes: what a read-back buffer of the set holds (m15.dbgbig).
+    pub(crate) fn readback_totals(&self) -> (usize, u64) {
+        let bytes = self
+            .leases
+            .iter()
+            .map(|lease| lease.buffer.len as u64 * size_of::<u32>() as u64)
+            .sum();
+        (self.leases.len(), bytes)
+    }
+
     /// For each dispatch of `dispatches` with a debug kernel, its bindings with the lease of the set appended as the
     /// last one (the dispatches without one: `None`). The leases are taken in order.
     pub(crate) fn extended_bindings<'a>(
@@ -467,6 +477,14 @@ impl PendingDebug<'_> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl DetachedDebug {
+    /// The buffers the frame will read and the bytes of its one read-back buffer (m15.dbgbig).
+    pub(crate) fn readback_totals(&self) -> (usize, u64) {
+        self.parts.iter().fold((0, 0), |(count, bytes), part| {
+            let (set_count, set_bytes) = part.set.readback_totals();
+            (count + set_count, bytes + set_bytes)
+        })
+    }
+
     /// Records into `encoder` one copy per lease into one staging buffer, each lease at its own offset, in dispatch
     /// order. The staging buffer is kept for the read, which maps it once. The encoder must be submitted after the
     /// batch's passes were recorded into it.
@@ -479,9 +497,8 @@ impl DetachedDebug {
             return;
         }
         let leases = || self.parts.iter().flat_map(|part| part.set.leases.iter());
-        let total: u64 = leases()
-            .map(|lease| lease.buffer.len as u64 * size_of::<u32>() as u64)
-            .sum();
+        // The size is the one the up-front check judged (`check_readback_size`), from the same sum.
+        let (_, total) = self.readback_totals();
         let staging = device.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("GUST debug readback"),
             size: total,
@@ -806,6 +823,27 @@ impl FrameDebug {
     }
 }
 
+/// Refuses a read-back buffer of `bytes` for `dispatches` debug dispatches when it is above `maximum`, the device's
+/// `max_buffer_size` (m15.dbgbig): the one staging buffer a batch (or a frame, over its stages) is read through would
+/// otherwise be a wgpu validation panic. `DeviceLimit` names the dispatches and carries the bytes and the limit; its text
+/// ends with the remedy.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn check_readback_size(
+    dispatches: usize,
+    bytes: u64,
+    maximum: u64,
+) -> Result<(), Error> {
+    if bytes > maximum {
+        return Err(Error::DeviceLimit {
+            kernel: format!("GUST debug readback of {dispatches} debug dispatches"),
+            limit: "max_buffer_size",
+            requested: bytes,
+            maximum,
+        });
+    }
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl HeadlessDevice {
     /// Validates and prepares a batch that includes a debug kernel: every debug dispatch gets a leased buffer with the
@@ -886,16 +924,34 @@ impl HeadlessDevice {
         // A kernel with a `gpu_log!` leases the larger buffer (fault records, then the log region); any other debug kernel
         // leases the buffer it always did (m14.g4log).
         let initial = gust::debug::initial_words();
-        let mut initial_logs = Vec::new();
+        let debug_kernels = || {
+            dispatches
+                .iter()
+                .filter(|request| request.kernel.debug.is_some())
+        };
+        let initial_logs = if debug_kernels().any(|request| !request.kernel.debug_logs.is_empty()) {
+            gust::debug::initial_words_with_logs()
+        } else {
+            Vec::new()
+        };
+        // The batch's one read-back buffer must fit the device (m15.dbgbig): refused here, before anything is leased.
+        let bytes = debug_kernels()
+            .map(|request| {
+                let words = if request.kernel.debug_logs.is_empty() {
+                    initial.len()
+                } else {
+                    initial_logs.len()
+                };
+                words as u64 * size_of::<u32>() as u64
+            })
+            .sum();
+        check_readback_size(debug_kernels().count(), bytes, self.limits.max_buffer_size)?;
         let mut leases = Vec::new();
         for (dispatch, request) in dispatches.iter().enumerate() {
             let Some(info) = request.kernel.debug else {
                 continue;
             };
             let logs = request.kernel.debug_logs;
-            if !logs.is_empty() && initial_logs.is_empty() {
-                initial_logs = gust::debug::initial_words_with_logs();
-            }
             let words = if logs.is_empty() {
                 &initial
             } else {
@@ -1592,5 +1648,33 @@ mod tests {
             .collect_recorded_blocking(&device.debug_handles())
             .expect("the read");
         assert_eq!(waits(), before);
+    }
+
+    /// m15.dbgbig: the read-back buffer of a debug batch is refused above the device's `max_buffer_size`, with a fake
+    /// limit (no device): at the limit it fits, one byte over is a `DeviceLimit` that names the dispatches, the bytes and
+    /// the limit and ends with the remedy.
+    #[test]
+    fn a_read_back_above_the_buffer_limit_is_a_named_device_limit_error() {
+        // 4096 `gpu_log!` dispatches of the 256 MiB limit's example: 539 MB of read-back.
+        let lease = (gust::debug::LOG_BUFFER_WORDS * 4) as u64;
+        let limit = 256 << 20;
+        assert!(check_readback_size(2039, 2039 * lease, limit).is_ok());
+        assert!(check_readback_size(1, limit, limit).is_ok());
+        assert!(check_readback_size(0, 0, limit).is_ok());
+        let refused = check_readback_size(4096, 4096 * lease, limit).unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                Error::DeviceLimit { limit: "max_buffer_size", requested, maximum, .. }
+                    if *requested == 4096 * lease && *maximum == limit
+            ),
+            "{refused:?}"
+        );
+        let text = refused.to_string();
+        assert!(text.contains("4096 debug dispatches"), "{text}");
+        assert!(text.contains(&(4096 * lease).to_string()), "{text}");
+        assert!(text.contains("the limit is 268435456"), "{text}");
+        assert!(text.contains("split the batch"), "{text}");
+        assert!(check_readback_size(1, limit + 1, limit).is_err());
     }
 }

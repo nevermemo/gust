@@ -7,6 +7,12 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Fixed (m15.dbgbig, M15 follow-up; provisional, D344): under `GUST_DEBUG=1`, a batch, graph or frame whose debug
+  read-back was larger than the device's `max_buffer_size` (a batch of 4096 `gpu_log!` dispatches needs 539 MB against a
+  256 MiB limit) was a wgpu validation panic at the read-back buffer. It is now `Error::DeviceLimit` (limit
+  `max_buffer_size`), returned before any debug buffer is leased or copied, with the number of debug dispatches, the bytes,
+  the limit and the remedy (split the batch) in its text. A `gpu_batch!` whose debug stages fit alone but not together is
+  accepted when it is sealed and refused on every frame. Nothing else changes: a batch within the limit reads as before.
 - Fixed (m15.dbgbind, M15 follow-up; provisional, D344): under `GUST_DEBUG=1`, a batch call whose binding list was one
   binding short of a debug kernel's parameters reported `Error::DebugPath`, because the batch appended the hidden debug
   buffer and the launch check then saw the list one short of the kernel's parameters, as for a path that never binds

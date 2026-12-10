@@ -10,7 +10,10 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use gust::Extent;
+use gust::batch::{Batch, D1, Empty, Op, OpDraft, Stage};
 use gust::cpu::{CpuBuffer, CpuDevice};
 use gust::debug::DebugReport;
 use gust_wgpu::{
@@ -902,4 +905,161 @@ fn twin_one_maybe(
     let mut reports = cpu.take_debug_reports();
     assert!(reports.len() <= 1, "{reports:?}");
     reports.pop()
+}
+
+/// A debug batch whose read-back would be larger than the device's `max_buffer_size` (m15.dbgbig): a batch of 4096
+/// `gpu_log!` dispatches needs 539 MB of read-back on a device with a 256 MB limit, and was a wgpu validation panic. Every
+/// route that leases the batch's buffers refuses it with the `DeviceLimit` error that names the dispatches, the bytes and
+/// the limit, before any debug buffer is leased or copied; the device runs the next batch as it did. The device is opened
+/// with a lowered limit, so a handful of dispatches are over it.
+#[test]
+fn a_debug_batch_over_the_read_back_limit_is_refused_with_a_named_error() {
+    if !switch_on("read-back limit") {
+        return;
+    }
+    let device = lowered_device(300_000);
+    eprintln!("debug_log adapter: {}", device.adapter_info().name);
+    let limit = device.limits().max_buffer_size;
+    assert_eq!(limit, 300_000);
+    let lease = (gust::debug::LOG_BUFFER_WORDS * 4) as u64;
+    // Two leases fit, three do not.
+    let count = (limit / lease + 1) as usize;
+    assert_eq!(count, 3);
+    let data = level(&device, false);
+    let bindings = [BufferBinding::read_write(&data)];
+    let dispatches: Vec<BufferDispatch<'_>> = (0..count)
+        .map(|_| BufferDispatch::new(&logs::flip_log::DESCRIPTOR, COUNT, &bindings))
+        .collect();
+    let base = device.buffer_pool_stats();
+    let check = |refused: Error| {
+        let Error::DeviceLimit {
+            kernel,
+            limit: name,
+            requested,
+            maximum,
+        } = &refused
+        else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(*name, "max_buffer_size");
+        assert_eq!(*requested, count as u64 * lease);
+        assert_eq!(*maximum, limit);
+        assert!(
+            kernel.contains(&format!("{count} debug dispatches")),
+            "{kernel}"
+        );
+        let text = refused.to_string();
+        assert!(text.contains("split the batch"), "{text}");
+        eprintln!("debug_log read-back limit: {text}");
+    };
+    check(device.submit_batch(&dispatches).map(|_job| ()).unwrap_err());
+    let mut encoder = device
+        .wgpu_device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    check(
+        device
+            .encode_batch(&mut encoder, &dispatches)
+            .map(|_job| ())
+            .unwrap_err(),
+    );
+    check(
+        device
+            .prepare_batch(&dispatches)
+            .map(|_batch| ())
+            .unwrap_err(),
+    );
+    let after = device.buffer_pool_stats();
+    assert_eq!(after.outstanding, base.outstanding, "{after:?}");
+    assert_eq!(after.misses, base.misses, "nothing was leased: {after:?}");
+    assert!(device.take_debug_launches().is_empty());
+    // The device is as it was: a batch within the limit runs and reports in order.
+    let launches = run_batch(&device, &dispatches[..2]);
+    assert_eq!(launches.len(), 2);
+    assert!(
+        launches
+            .iter()
+            .all(|launch| launch.report.kernel.ends_with("flip_log"))
+    );
+}
+
+/// A device like the common one with `max_buffer_size` lowered to `limit` bytes.
+fn lowered_device(limit: u64) -> HeadlessDevice {
+    let device = common::device();
+    let mut limits = device.limits().clone();
+    limits.max_buffer_size = limit;
+    device.with_limits(limits).expect("a lowered limit")
+}
+
+/// A stage of one `flip_log` dispatch over the stage's own result, written as a library op's list is (`prepare_list`).
+struct LogStage<'a>(&'a Stage<u32, D1>);
+
+impl Op<HeadlessDevice> for LogStage<'_> {
+    type Out = Stage<u32, D1>;
+
+    fn record(self, mut draft: OpDraft<'_, HeadlessDevice>) -> Self::Out {
+        let Some((_, len)) = draft.read(self.0) else {
+            return draft.abandon();
+        };
+        if draft.result::<u32>(len).is_none() {
+            return draft.abandon();
+        }
+        draft.seal(
+            |device, operands| {
+                let (input, out) = (operands.read::<u32>(0), operands.result::<u32>(0));
+                let bindings = [BufferBinding::read_write(&out)];
+                let dispatches = [BufferDispatch::new(
+                    &logs::flip_log::DESCRIPTOR,
+                    COUNT,
+                    &bindings,
+                )];
+                device.prepare_list((Arc::clone(&input), Arc::clone(&out)), &dispatches)
+            },
+            Empty::Nothing,
+        )
+    }
+}
+
+/// The frames of a `gpu_batch!` whose two `gpu_log!` stages each fit the device's `max_buffer_size` but not together
+/// (m15.dbgbig): a frame reads the debug buffers of all its stages through one buffer, so the batch is sealed (each stage
+/// is judged alone) and every frame is refused with the named `DeviceLimit` error, before any debug buffer is copied. The
+/// batch and the device stay usable: the same error again on the next frame, no lease leaked, no report made.
+#[test]
+fn the_frames_of_a_gpu_batch_whose_debug_stages_fit_alone_but_not_together_are_refused() {
+    if !switch_on("frame read-back limit") {
+        return;
+    }
+    let device = Arc::new(lowered_device(200_000));
+    eprintln!("debug_log adapter: {}", device.adapter_info().name);
+    let lease = (gust::debug::LOG_BUFFER_WORDS * 4) as u64;
+    assert!(lease <= 200_000 && 2 * lease > 200_000);
+    let (mut batch, x): (Batch<HeadlessDevice>, Stage<u32, D1>) =
+        gust::gpu_batch!("two log stages", on(&device); in_flight(2); |b| {
+            let x = b.input::<u32>(COUNT);
+            let y = b.op(&["y"], LogStage(&x));
+            let z = b.op(&["z"], LogStage(&y));
+            b.expose(&z);
+            x
+        })
+        .expect("each stage fits alone, so the batch is sealed");
+    let sealed = device.buffer_pool_stats();
+    let values: Vec<u32> = (0..COUNT).collect();
+    for attempt in 0..2 {
+        let mut run = common::drive(batch.begin()).unwrap();
+        run.write(&x, &values).unwrap();
+        let refused = run.submit().map(|_submitted| ()).unwrap_err().to_string();
+        assert!(
+            refused.contains("GUST debug readback of 2 debug dispatches"),
+            "attempt {attempt}: {refused}"
+        );
+        assert!(
+            refused.contains(&format!("needs {} for `max_buffer_size`", 2 * lease)),
+            "{refused}"
+        );
+        assert!(refused.contains("the limit is 200000"), "{refused}");
+        assert!(refused.contains("gpu_batch!"), "{refused}");
+        let after = device.buffer_pool_stats();
+        assert_eq!(after.outstanding, sealed.outstanding, "{after:?}");
+        assert_eq!(after.misses, sealed.misses, "nothing was leased: {after:?}");
+        assert!(device.take_debug_launches().is_empty());
+    }
 }

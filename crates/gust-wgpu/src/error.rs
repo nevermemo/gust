@@ -296,6 +296,11 @@ pub enum Error {
     /// (`global_invocation_id`, 2^32), more than `MAX_SPLIT_DISPATCHES` pieces (`split dispatches`), and any launch that
     /// cannot be cut, with the unchanged text of the workgroup limit.
     ///
+    /// A `GUST_DEBUG=1` batch, graph or frame whose debug reports would be read through one buffer larger than
+    /// `max_buffer_size` (about 131 KB per `gpu_log!` dispatch, so a few thousand of them) is this error too, with `kernel`
+    /// of the form `GUST debug readback of N debug dispatches`: returned before any debug buffer is leased or copied, with
+    /// the remedy (split the batch) in its text (m15.dbgbig, provisional).
+    ///
     /// `kernel` is the qualified name of the kernel; for a limit met outside a launch it names the operation
     /// (`create_texture_2d 5x1`, a buffer label).
     DeviceLimit {

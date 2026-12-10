@@ -162,7 +162,7 @@ impl BatchDevice for HeadlessDevice {
         stages: &[&GpuStage],
     ) -> Result<(), Error> {
         #[cfg(not(target_arch = "wasm32"))]
-        self.begin_stages(frame, encoder, stages);
+        self.begin_stages(frame, encoder, stages)?;
         #[cfg(target_arch = "wasm32")]
         let _ = (frame, encoder, stages);
         Ok(())

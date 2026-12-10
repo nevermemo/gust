@@ -137,7 +137,8 @@ impl HeadlessDevice {
     /// raised, but has no effect. `max_buffer_size` is read by the fallible buffer functions
     /// ([`try_create_typed_buffer`](Self::try_create_typed_buffer),
     /// [`create_zeroed_buffer`](Self::create_zeroed_buffer),
-    /// [`GpuVec`]) and by nothing else; `create_typed_buffer` never checks it.
+    /// [`GpuVec`]) and, under `GUST_DEBUG=1`, by the check of the one read-back buffer of a batch's debug reports
+    /// ([`Error::DeviceLimit`], m15.dbgbig), and by nothing else; `create_typed_buffer` never checks it.
     pub fn with_limits(mut self, limits: wgpu::Limits) -> Result<Self, Error> {
         let mut raised = None;
         limits.check_limits_with_fail_fn(

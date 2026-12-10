@@ -324,8 +324,20 @@ impl HeadlessDevice {
         frame: &mut GpuFrame,
         encoder: &mut wgpu::CommandEncoder,
         stages: &[&GpuStage],
-    ) {
+    ) -> Result<(), Error> {
         let number = frame.number;
+        // The frame's one read-back buffer holds the leases of all its stages: refused before anything is recorded for
+        // them (m15.dbgbig).
+        let (mut count, mut bytes) = frame
+            .debug
+            .as_ref()
+            .map_or((0, 0), DetachedDebug::readback_totals);
+        for part in stages.iter().flat_map(|stage| &stage.debug) {
+            let (set_count, set_bytes) = part.set.readback_totals();
+            count += set_count;
+            bytes += set_bytes;
+        }
+        crate::debug::check_readback_size(count, bytes, self.limits.max_buffer_size)?;
         for stage in stages {
             for part in &stage.debug {
                 let debug = frame.debug.get_or_insert_with(|| {
@@ -337,6 +349,7 @@ impl HeadlessDevice {
             }
             frame.dispatched += stage.dispatches.len();
         }
+        Ok(())
     }
 
     /// Finish the encoder and make the frame's one counted queue submission.

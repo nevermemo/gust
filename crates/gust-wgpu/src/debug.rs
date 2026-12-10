@@ -511,6 +511,10 @@ impl PendingDebug<'_> {
     }
 }
 
+/// A requested read of the debug buffers and the submission that made its copies, when the read made one itself.
+#[cfg(not(target_arch = "wasm32"))]
+type StartedRead = (TypedReadback<u32>, Option<wgpu::SubmissionIndex>);
+
 #[cfg(not(target_arch = "wasm32"))]
 impl DetachedDebug {
     /// The buffers the frame will read and the bytes of its one read-back buffer (m15.dbgbig).
@@ -599,11 +603,28 @@ impl DetachedDebug {
     /// are made here in a submission of their own. The frame counts as read once it is decoded, so a read that fails
     /// before that still returns the leases to the pool but prints the "dropped unread" line; the reports not yet read
     /// are lost.
+    ///
+    /// The wait is scoped to the copy (m15.collectwait): when this call submitted the copies it waits for that
+    /// submission only, and when they were recorded with the frame the caller has waited for that submission already,
+    /// so the read polls for its own mapping and nothing else. It never waits for later work on the device.
     pub(crate) fn collect_blocking(mut self, device: &HeadlessDevice) -> Result<(), Error> {
-        let Some(readback) = self.start_read(device)? else {
+        let Some((readback, own_submission)) = self.start_read(device)? else {
             return Ok(());
         };
-        readback.wait(&device.device)?;
+        self.read_blocking(device, readback, own_submission)
+    }
+
+    /// The second half of [`collect_blocking`](Self::collect_blocking): waits for `own_submission` when there is one,
+    /// then polls for the mapping and keeps the reports.
+    fn read_blocking(
+        &mut self,
+        device: &HeadlessDevice,
+        readback: TypedReadback<u32>,
+        own_submission: Option<wgpu::SubmissionIndex>,
+    ) -> Result<(), Error> {
+        if let Some(submission) = own_submission {
+            device.wait_for_submission(submission)?;
+        }
         let all_words = block_on_mapping(readback.finish(&device.device))?;
         self.keep(&device.debug, &all_words)
     }
@@ -611,7 +632,7 @@ impl DetachedDebug {
     /// [`collect_blocking`](Self::collect_blocking) as a future, for [`PendingRead::finish`](crate::PendingRead::finish):
     /// every poll polls the device once and nothing blocks. The reads of the two forms are the same.
     pub(crate) async fn collect_async(mut self, device: &HeadlessDevice) -> Result<(), Error> {
-        let Some(readback) = self.start_read(device)? else {
+        let Some((readback, _)) = self.start_read(device)? else {
             return Ok(());
         };
         let all_words = readback.finish(&device.device).await?;
@@ -622,7 +643,7 @@ impl DetachedDebug {
     /// the handles of its device instead of a borrow of the device. Call it after the frame's own submission has
     /// finished: it then polls for its own mapping only (`block_on_mapping`) and does not wait for the device's other
     /// work, so a wait on one frame does not also wait for the frames submitted after it (m15.dbg2bcost).
-    /// [`collect_blocking`](Self::collect_blocking), the path of a debug job, keeps its device-wide wait.
+    /// [`collect_blocking`](Self::collect_blocking) is scoped the same way since m15.collectwait.
     pub(crate) fn collect_recorded_blocking(mut self, handles: &DebugHandles) -> Result<(), Error> {
         let Some(readback) = self.map_recorded(&handles.lost) else {
             return Ok(());
@@ -645,12 +666,14 @@ impl DetachedDebug {
     }
 
     /// The first half of a read: makes the copies when the batch recorded none, takes the staging buffer, counts the
-    /// frame as read and requests the mapping. `None` when there is nothing to read.
-    fn start_read(&mut self, device: &HeadlessDevice) -> Result<Option<TypedReadback<u32>>, Error> {
+    /// frame as read and requests the mapping. `None` when there is nothing to read. The index is that of the
+    /// submission this call made for the copies, `None` when they were recorded with the frame.
+    fn start_read(&mut self, device: &HeadlessDevice) -> Result<Option<StartedRead>, Error> {
         self.handed_over = true;
         if self.lease_count() == 0 {
             return Ok(None);
         }
+        let mut own_submission = None;
         if self.staging.is_none() {
             let mut encoder =
                 device
@@ -659,9 +682,11 @@ impl DetachedDebug {
                         label: Some("GUST debug readback encoder"),
                     });
             self.record_copies(device, &mut encoder);
-            device.submit_counted([encoder.finish()]);
+            own_submission = Some(device.submit_counted([encoder.finish()]));
         }
-        Ok(self.map_recorded(&device.lost))
+        Ok(self
+            .map_recorded(&device.lost)
+            .map(|readback| (readback, own_submission)))
     }
 
     /// Takes the staging buffer the copies were recorded into, hands the frame over and requests the mapping. The frame
@@ -1680,7 +1705,7 @@ mod tests {
         let device = HeadlessDevice::new().expect("a GPU adapter");
         let waits = || crate::readback::DEVICE_WIDE_WAITS.with(std::cell::Cell::get);
 
-        // The counter works: the device-wide wait of a read-back is counted (the path of a debug job keeps it).
+        // The counter works: the device-wide wait of a read-back is counted (no `DetachedDebug` read makes one any more; capture and replay and the graph path's own poll still wait device-wide).
         let before = waits();
         let readback = frame_with_staging(&device)
             .map_recorded(&device.lost)
@@ -1695,6 +1720,53 @@ mod tests {
             .collect_recorded_blocking(&device.debug_handles())
             .expect("the read");
         assert_eq!(waits(), before);
+    }
+
+    /// m15.collectwait (D412): `collect_blocking` itself, on a frame with one lease and no staging buffer, makes its own
+    /// copy submission, waits for that index and reads the clean report, with no device-wide wait of a read-back
+    /// (putting `readback.wait` back into it would count one).
+    #[test]
+    fn collect_blocking_waits_for_its_own_copy_and_makes_no_device_wide_wait() {
+        static INFO: DebugInfo = DebugInfo {
+            binding: 0,
+            sites: &[],
+        };
+        let device = HeadlessDevice::new().expect("a GPU adapter");
+        let waits = || crate::readback::DEVICE_WIDE_WAITS.with(std::cell::Cell::get);
+        let words = gust::debug::initial_words();
+        let set = DebugSet {
+            leases: vec![DebugLease {
+                dispatch: 0,
+                kernel: "collectwait".to_string(),
+                info: &INFO,
+                logs: &[],
+                buffer: device
+                    .pooled_buffer::<u32>("collectwait", words.len(), Fill::Values(&words))
+                    .expect("a pooled buffer"),
+            }],
+            header: None,
+            log_header: None,
+            retire_on_drop: AtomicBool::new(false),
+            label: std::sync::OnceLock::new(),
+            nodes: Vec::new(),
+        };
+        let frame = DetachedDebug {
+            batch: 0,
+            parts: vec![StageDebug {
+                set: Arc::new(set),
+                first: 0,
+            }],
+            frame: None,
+            staging: None,
+            handed_over: true,
+            read: false,
+        };
+        let before = waits();
+        frame.collect_blocking(&device).expect("the read");
+        assert_eq!(waits(), before);
+        let launches = device.take_debug_launches();
+        assert_eq!(launches.len(), 1, "{launches:?}");
+        assert!(launches[0].report.is_clean(), "{}", launches[0]);
     }
 
     /// m15.dbgbig: the read-back buffer of a debug batch is refused above the device's `max_buffer_size`, with a fake

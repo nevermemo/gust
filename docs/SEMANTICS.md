@@ -2568,8 +2568,10 @@ waiter of the submission (it is `Clone`): a second waiter returns after that rea
 gave, and a read that fails returns its error to the waiter that read. The wait of a frame is the wait for its own
 submission (a submission-scoped `PollType::Wait`, then a poll for its own mapping), never a wait for the device: with
 `in_flight(n)`, `Submitted::wait` of frame N returns and reads frame N's reports while frame N+1 is still running, and
-a device loss or poll error caused by later work is reported by the wait of that later frame (D401; the debug job and
-graph paths, `collect_blocking`, keep a device-wide wait for the copy they submit themselves). Evidence:
+a device loss or poll error caused by later work is reported by the wait of that later frame (D401; since
+m15.collectwait, D412, the debug job and graph paths, `collect_blocking`, wait for the submission of the copy they make
+themselves or poll for their own mapping only; the graph execution keeps its own separate device-wide poll in
+`graph/execute.rs`). Evidence:
 `a_frames_wait_returns_and_reads_its_reports_while_the_next_frame_is_still_running` (`tests/debug_generated.rs`, RTX
 5090, 2026-12-10: the first attempt saw the next frame still running; skipped on a software adapter, which cannot show
 a frame still running). A `DebugLaunch` of a frame carries the frame's own

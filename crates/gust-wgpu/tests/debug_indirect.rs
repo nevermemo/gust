@@ -14,10 +14,11 @@ mod common;
 use std::sync::Arc;
 
 use gust::debug::LaunchFault;
-use gust::{Independent, KernelDescriptor};
+use gust::texture::{Address, Filter, R32Float, SamplerOptions, TextureOptions};
+use gust::{Access, Independent, KernelDescriptor, LengthRule, Resource, TextureUse};
 use gust_wgpu::{
-    BufferBinding, BufferDispatch, DebugLaunch, GpuBuffer, GpuBufferAccess, GpuVec, HeadlessDevice,
-    RenderUse, StagedGraph, wgpu,
+    BufferBinding, BufferDispatch, DebugLaunch, GpuBuffer, GpuBufferAccess, GpuSamplerBinding,
+    GpuVec, HeadlessDevice, OwnedTexture2d, RenderUse, StagedGraph, wgpu,
 };
 
 #[gust::gpu_module]
@@ -75,6 +76,28 @@ mod kernels {
         gpu_assert!(id.x < 100u32);
         if id.x < marks.len() {
             marks[id.x] = 1u32;
+        }
+    }
+
+    /// A texture kernel with a debug descriptor (a checked store into `out`): copies each texel of `src` and asserts it
+    /// is below 100.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn texel_below_hundred(
+        id: SV_DispatchThreadID,
+        src: Texture2D<f32>,
+        filter: Sampler,
+        mut out: RWStructuredBuffer<f32>,
+    ) {
+        let w = src.width();
+        let h = src.height();
+        if id.x < w && id.y < h {
+            let v = src.sample(
+                filter,
+                (id.x as f32 + 0.5f32) / w as f32,
+                (id.y as f32 + 0.5f32) / h as f32,
+            );
+            gpu_assert!(v < 100.0f32);
+            out[id.y * w + id.x] = v;
         }
     }
 }
@@ -699,4 +722,98 @@ fn a_lowered_limit_reports_against_the_emulated_limit_and_shares_one_report_with
     let (launches, ran) = launch_encoded(device, &kernels::mark::DESCRIPTOR, &args, 0);
     assert_clean(only(&launches));
     assert_eq!(ran, 100);
+}
+
+/// The debug form of an indirect texture launch (m15.dbgforms, D403): a texture kernel with a debug descriptor goes
+/// through `encode_dispatch_indirect` with its texture, and its report names the two failing texels and, as for a
+/// buffer kernel, a count above the limit as `GUST-R0006` with no thread run.
+#[test]
+fn an_indirect_launch_of_a_debug_texture_kernel_reports_its_assert_and_an_oversized_count() {
+    require_debug();
+    let handle = common::device_handle();
+    let device: &HeadlessDevice = &handle;
+    assert!(kernels::texel_below_hundred::DESCRIPTOR.debug.is_some());
+    let (width, height) = (8u32, 4u32);
+    // Texel (3, 1) is 500 and texel (6, 3) is 900: the two that break the bound.
+    let texels: Vec<f32> = (0..width * height)
+        .map(|i| match i {
+            11 => 500.0,
+            30 => 900.0,
+            other => other as f32,
+        })
+        .collect();
+    // An owned (pooled) texture and a sampler, so that the debug launch leases the texture and binds the sampler.
+    let options = TextureOptions::new().with_uses(TextureUse::SAMPLED);
+    let texture: OwnedTexture2d<R32Float> =
+        OwnedTexture2d::zeroed_on(&handle, width, height, options).unwrap();
+    device.write_texture(texture.as_texture(), &texels).unwrap();
+    let sampler = device
+        .create_sampler(SamplerOptions::new(Filter::Nearest, Address::ClampToEdge))
+        .unwrap();
+    let samplers = [GpuSamplerBinding::new(&sampler)];
+    let out = device.create_typed_buffer(
+        "texel out",
+        &vec![0.0f32; texels.len()],
+        GpuBufferAccess::ReadWrite,
+    );
+    let limit = limit_of(device);
+    for (words, runs) in [([width, height, 1], true), ([limit + 1, 1, 1], false)] {
+        device
+            .write_typed_buffer(&out, &vec![0.0f32; texels.len()])
+            .unwrap();
+        let args = args_vec(&handle, &words);
+        let bindings = [
+            texture
+                .as_texture()
+                .bind(Access::ReadOnly, LengthRule::Independent),
+            BufferBinding::read_write(&out).independent_length(),
+        ];
+        let mut encoder = new_encoder(device);
+        let job = device
+            .encode_dispatch_indirect(
+                &mut encoder,
+                &BufferDispatch::new(&kernels::texel_below_hundred::DESCRIPTOR, 1, &bindings)
+                    .with_samplers(&samplers),
+                args.as_buffer(),
+                0,
+            )
+            .unwrap();
+        let index = device.wgpu_queue().submit([encoder.finish()]);
+        let job = job.submitted(&index);
+        job.wait().unwrap();
+        drop(job);
+        let launches = device.take_debug_launches();
+        let launch = only(&launches);
+        let written = device.read_typed_buffer(&out).unwrap();
+        if runs {
+            // The check records and the launch runs unchanged: every texel was copied, the failing ones too.
+            assert_eq!(written, texels, "{launch}");
+            let report = &launch.report;
+            assert!(report.launch_faults.is_empty(), "{launch}");
+            assert_eq!(report.attempts, 2, "{launch}");
+            let mut found: Vec<_> = report
+                .faults
+                .iter()
+                .map(|fault| (fault.kind, fault.element))
+                .collect();
+            found.sort_by_key(|fault| fault.1);
+            let kind = gust::debug::FaultKind::Assert;
+            assert_eq!(
+                found,
+                vec![(kind, [3, 1, 0]), (kind, [6, 3, 0])],
+                "{launch}"
+            );
+            assert!(
+                report.faults[0]
+                    .site
+                    .text
+                    .replace(' ', "")
+                    .contains("v<100.0f32"),
+                "{launch}"
+            );
+        } else {
+            assert_one_fault(launch, words, limit);
+            assert!(written.iter().all(|&word| word == 0.0), "no thread ran");
+        }
+    }
 }

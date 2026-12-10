@@ -11,9 +11,13 @@ mod common;
 
 use gust::capture::ReplayError;
 use gust::math::Vec4;
-use gust::texture::{Address, Filter, R32Float, R32Uint, Rgba32Float, SamplerOptions, TextureUse};
-use gust::{Extent, pod_slice_as_bytes};
-use gust_wgpu::{DeviceOptions, GpuBufferAccess, HeadlessDevice};
+use gust::texture::{
+    Address, Filter, R32Float, R32Uint, Rgba32Float, SamplerOptions, TextureOptions, TextureUse,
+};
+use gust::{Access, Extent, LengthRule, Resource, pod_slice_as_bytes};
+use gust_wgpu::{
+    BufferBinding, BufferDispatch, DeviceOptions, GpuBufferAccess, HeadlessDevice, OwnedTexture2d,
+};
 
 #[gust::gpu_module]
 mod dtex {
@@ -490,4 +494,74 @@ fn let_v_named(trace: &gust::trace::ElementTrace, name: &str) -> Option<String> 
         .iter()
         .map(|event| event.kind.to_string())
         .find(|text| text.starts_with(&prefix))
+}
+
+/// A level and a layer bound to a debug kernel (m15.dbgforms, D403): the kernel sees the sub-resource's own size, each
+/// launch makes one report, a store inside the output is clean, and a store one past a short output is reported at the
+/// last texel of that level, by its own coordinates.
+#[test]
+fn a_level_and_a_layer_bound_to_a_debug_kernel_are_reported_at_their_own_size() {
+    assert!(debug_build(), "this test runs under GUST_DEBUG=1 only");
+    let handle = common::device_handle();
+    let device: &HeadlessDevice = &handle;
+    let options = TextureOptions::new()
+        .with_uses(TextureUse::SAMPLED)
+        .with_mip_levels(2)
+        .with_layers(2);
+    let texture: OwnedTexture2d<R32Float> =
+        OwnedTexture2d::zeroed_on(&handle, 8, 4, options).unwrap();
+    let seed = |level: u32, layer: u32, texels: u32| -> Vec<f32> {
+        (0..texels)
+            .map(|i| (level * 1000 + layer * 100 + i) as f32)
+            .collect()
+    };
+    for (level, layer) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        let sub = texture.sub(level, layer).unwrap();
+        let texels = seed(level, layer, sub.width() * sub.height());
+        device.write_subtexture(&sub, &texels).unwrap();
+    }
+    let _ = device.take_debug_launches();
+    // (level, layer, length of the output): the layer 1 of level 0 (8 by 4), the level 1 of layer 0 and of layer 1
+    // (4 by 2), and the last one with an output one word short.
+    for (level, layer, length) in [(0u32, 1u32, 32usize), (1, 0, 8), (1, 1, 8), (1, 1, 7)] {
+        let sub = texture.sub(level, layer).unwrap();
+        let (width, height) = (sub.width(), sub.height());
+        let out = device.create_typed_buffer(
+            "level out",
+            &vec![0.0f32; length],
+            GpuBufferAccess::ReadWrite,
+        );
+        let bindings = [
+            sub.bind(Access::ReadOnly, LengthRule::Independent),
+            BufferBinding::read_write(&out).independent_length(),
+        ];
+        let extent = Extent::new(width, height, 1);
+        device
+            .submit_batch(&[BufferDispatch::new_extent(
+                &dtex::load_into::DESCRIPTOR,
+                extent,
+                &bindings,
+            )])
+            .unwrap()
+            .wait()
+            .unwrap();
+        let what = format!("level {level}, layer {layer}, output of {length}");
+        let launches = device.take_debug_launches();
+        assert_eq!(launches.len(), 1, "{what}: {launches:?}");
+        let report = &launches[0].report;
+        let texels = seed(level, layer, width * height);
+        let written = device.read_typed_buffer(&out).unwrap();
+        for (at, word) in written.iter().enumerate() {
+            assert_eq!(*word, texels[at] + 1.0, "{what}: word {at}");
+        }
+        if length as u32 == width * height {
+            assert!(report.is_clean(), "{what}: {report}");
+            continue;
+        }
+        assert_eq!(report.faults.len(), 1, "{what}: {report}");
+        let fault = &report.faults[0];
+        assert_eq!(fault.kind, gust::debug::FaultKind::Index, "{what}");
+        assert_eq!(fault.element, [width - 1, height - 1, 0], "{what}");
+        assert_eq!([fault.args[0], fault.args[1]], [7, 7], "{what}");
+    }
 }

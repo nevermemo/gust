@@ -233,35 +233,13 @@ fn validate_extent_inner(
         resource_parameters.pop();
     }
     if resource_parameters.len() != bindings.len() {
-        // A `GUST_DEBUG=1` kernel's hidden buffer is the host's to bind: the batch paths do (`submit_batch`,
-        // `encode_batch`, prepared batches, the read-back forms, the indirect encoding, the timed batch and the staged
-        // graph, m15.dbg2c), before this check, and mark the binding they append (`BufferBinding::hidden_debug`). A
-        // list that is short or long then fails here as it does without the switch (m15.dbgbind): `BindingCount` with
-        // the counts the caller sees, in the order of this dispatch's other checks. A path that never binds it (a
-        // hand-built `dispatch`) comes up one binding short here and says so (m14.g3a1). A descriptor that claims a
-        // hidden binding its module does not have keeps the plain counts, the appended binding included (m15.pairfix).
-        if bindings.last().is_some_and(|binding| binding.hidden_debug)
-            && resource_parameters
-                .last()
-                .is_some_and(|parameter| parameter.name == HIDDEN_DEBUG_PARAMETER)
-        {
-            return Err(Error::BindingCount {
-                expected: resource_parameters.len() - 1,
-                actual: bindings.len() - 1,
-            });
-        }
-        if !hidden_debug_is_host_supplied
-            && kernel.debug.is_some()
-            && resource_parameters.len() == bindings.len() + 1
-        {
-            return Err(Error::DebugPath {
-                kernel: kernel.qualified_name().to_string(),
-            });
-        }
-        return Err(Error::BindingCount {
-            expected: resource_parameters.len(),
-            actual: bindings.len(),
-        });
+        return Err(binding_count_error(
+            kernel,
+            &resource_parameters,
+            bindings.len(),
+            bindings.last().is_some_and(|binding| binding.hidden_debug),
+            hidden_debug_is_host_supplied,
+        ));
     }
     if sampler_parameters.len() != samplers.len() {
         return Err(Error::BindingCount {
@@ -441,3 +419,49 @@ pub(crate) fn validate_kernel(
 
 #[cfg(test)]
 mod tests;
+
+/// The error of a resource-binding list whose length is not the parameters' (`resource_parameters` is what pairs with
+/// `bindings`). Split out of `validate_extent_inner` so the count rules can be unit-tested without a device: a
+/// `BufferBinding` holds a wgpu resource, which needs an adapter.
+///
+/// A `GUST_DEBUG=1` kernel's hidden buffer is the host's to bind: the batch paths do (`submit_batch`, `encode_batch`,
+/// prepared batches, the read-back forms, the indirect encoding, the timed batch and the staged graph, m15.dbg2c),
+/// before this check, and mark the binding they append (`BufferBinding::hidden_debug`, `last_is_hidden`). A list that
+/// is short or long then fails here as it does without the switch (m15.dbgbind): `BindingCount` with the counts the
+/// caller sees, in the order of this dispatch's other checks. A path that never binds it (a hand-built `dispatch`)
+/// comes up one binding short here and says so (m14.g3a1). A descriptor that claims a hidden binding its module does
+/// not have keeps the plain counts, the appended binding included (m15.pairfix).
+fn binding_count_error(
+    kernel: &KernelDescriptor,
+    resource_parameters: &[&ParameterDescriptor],
+    bindings_len: usize,
+    last_is_hidden: bool,
+    hidden_debug_is_host_supplied: bool,
+) -> Error {
+    debug_assert!(
+        !last_is_hidden || bindings_len > 0,
+        "a marked last binding implies a binding"
+    );
+    if last_is_hidden
+        && resource_parameters
+            .last()
+            .is_some_and(|parameter| parameter.name == HIDDEN_DEBUG_PARAMETER)
+    {
+        return Error::BindingCount {
+            expected: resource_parameters.len() - 1,
+            actual: bindings_len - 1,
+        };
+    }
+    if !hidden_debug_is_host_supplied
+        && kernel.debug.is_some()
+        && resource_parameters.len() == bindings_len + 1
+    {
+        return Error::DebugPath {
+            kernel: kernel.qualified_name().to_string(),
+        };
+    }
+    Error::BindingCount {
+        expected: resource_parameters.len(),
+        actual: bindings_len,
+    }
+}

@@ -1992,12 +1992,16 @@ pub(crate) struct GpuSuitePin {
 /// unit test `a_launch_names_its_frame_only_when_it_has_one` in `debug.rs` was renamed and extended, not added (the
 /// listing step still counts 158). The new GPU test `a_graph_report_names_its_node_as_well_as_its_dispatch_position` is in
 /// `tests/debug_graph.rs` (`test = false`, counted in no plain run); `DEBUG_GPU_TESTS` names it, 150 names in all.
+/// Slice m15.records (2026-12-10): the four library unit tests of `check/validation/tests.rs` for the binding-count
+/// rules with a hidden debug binding (`binding_count_error`, no device) take it from 982 over 97 to 986 over 97, counted
+/// by the listing step (`cargo test -p gust-compute-wgpu --lib -- --list`: 162 tests after, 158 without them), no new
+/// result line.
 ///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 982,
+    passed: 986,
     result_lines: 97,
 };
 
@@ -2166,8 +2170,11 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// Slice m15.dbgbig (2026-12-10): the one library unit test of `debug.rs`
 /// `a_read_back_above_the_buffer_limit_is_a_named_device_limit_error` (see [`GPU_SUITE_PIN`]) takes it from 994 over 98 to
 /// 995 over 98, counted; the next `GpuRoute` run checks the pin.
+///
+/// Slice m15.records (2026-12-10): the four library unit tests of `check/validation/tests.rs` (see [`GPU_SUITE_PIN`])
+/// take it from 995 over 98 to 999 over 98, counted; the next `GpuRoute` run checks the pin.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 995,
+    passed: 999,
     result_lines: 98,
 };
 

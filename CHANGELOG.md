@@ -12,6 +12,7 @@ breaks existing code bumps the minor version, and the promise is described in th
   report is found in the graph by the id the graph returned (`NodeId::index` counts transfer nodes, which `dispatch`
   does not). The line of a graph's launch reads `batch B, node N, dispatch D: ...` (it was `batch B, dispatch D: ...`);
   `dispatch` keeps its meaning, and every other line is unchanged. With the switch unset nothing changes.
+- Tests (m15.records): adapter-free unit tests of the binding-count check with a hidden debug binding.
 - Fixed (m15.dbgbig, M15 follow-up; provisional, D344): under `GUST_DEBUG=1`, a batch, graph or frame whose debug
   read-back was larger than the device's `max_buffer_size` (a batch of 4096 `gpu_log!` dispatches needs 539 MB against a
   256 MiB limit) was a wgpu validation panic at the read-back buffer. It is now `Error::DeviceLimit` (limit

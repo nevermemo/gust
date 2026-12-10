@@ -703,6 +703,9 @@ impl<K: Kernel> Captured<K> {
     /// traced body) the call is [`ReplayError::NotTraced`], whatever the extent. An `Err(ReplayError::Twin)` from any
     /// element stops the walk. The default panic hook prints its `panicked at` line to stderr for the failing element.
     /// A `panic = "abort"` build cannot keep the trace.
+    ///
+    /// A texel address out of range (a texture load or store) panics in the twin, so it is a failure here; the GPU does
+    /// not check texel addresses under `GUST_DEBUG=1`, so no `DebugReport` lists it.
     pub fn trace_until_failure(&self) -> Result<Option<crate::trace::ElementTrace>, ReplayError> {
         self.trace_until_failure_in(0, usize::MAX)
     }

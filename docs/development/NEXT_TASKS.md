@@ -876,6 +876,13 @@ not rows of docs/DECISIONS.md.
 ## M15 follow-ups
 
 - Caller resources in a batch (Breeze adoption frame, friction 1): recipe documented (m15.callerres); a read-only, fixed-size `Builder::import` of a `GpuBuffer` is parked until a real stage needs caller data per frame (bz.f1 pays no copy today: zero bytes per frame in steady state, Breeze 2026-12-10); textures in stages are a non-goal without a new D row.
+- D401 wait scope (restored; D407). m15.waitscope guards only the device-wide wait removed from `collect_recorded_blocking`; no test shows frame N's wait returning while frame N+1 is in flight; `collect_blocking` keeps its device-wide wait.
+- Generated kernels are not traced (D407). `par_for!`, `gpu_task!`, `gpu_batch!` and `#[gpu_fn]` kernels return `NotTraced` from `trace_element` and `trace_until_failure` (`crates/gust/src/capture.rs`).
+- Texel checks under the switch (D407). The twin panics on an out-of-range texel while the GPU has no texel check under `GUST_DEBUG=1`, so `trace_until_failure` can report a failure no `DebugReport` lists.
+- Debug read-back of a `gpu_batch!` (D407). A `gpu_batch!` whose debug stages exceed `max_buffer_size` together is refused on every frame, not at seal.
+- Generated host `new` and `float32_filterable` (D400 open, D407). The generated host `new` still takes `float32_filterable`.
+- Clippy under `GUST_DEBUG=1` (D407). No gate runs clippy with the switch on.
+- Debug on lavapipe (D407). Add a `GUST_DEBUG=1` step to the lavapipe nightly; debug has no lavapipe evidence.
 
 ## Deferred language/runtime breadth
 

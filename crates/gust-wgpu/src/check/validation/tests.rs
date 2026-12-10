@@ -633,3 +633,109 @@ fn a_launch_that_never_binds_the_hidden_buffer_is_a_debug_path_error() {
         "{error:?}"
     );
 }
+
+/// `binding_count_error` for a launch (the switch's hidden buffer is the batch path's, not supplied by the host) over
+/// the first `parameters` parameters of `kernel`, with `bindings_len` bindings, the last marked hidden or not.
+fn count_error(
+    kernel: &KernelDescriptor,
+    parameters: usize,
+    bindings_len: usize,
+    last_is_hidden: bool,
+) -> Error {
+    let resources: Vec<&ParameterDescriptor> = kernel.parameters.iter().take(parameters).collect();
+    binding_count_error(kernel, &resources, bindings_len, last_is_hidden, false)
+}
+
+/// m15.records: a list one short of a module that has the hidden parameter, its marked hidden binding included, is
+/// `BindingCount` over the caller's counts (the hidden one left out of both).
+#[test]
+fn a_marked_list_one_short_of_a_debug_module_counts_the_callers_bindings() {
+    let parameters = Box::leak(Box::new([
+        PARAMETERS[0],
+        ParameterDescriptor {
+            name: "second",
+            ..PARAMETERS[0]
+        },
+        KernelDescriptor::__gust_debug_parameter(2),
+    ]));
+    let kernel = DESCRIPTOR
+        .with_parameters(parameters)
+        .with_debug(Some(&DEBUG_INFO));
+    // Three parameters (two user, one hidden); the caller bound one and the host appended the hidden one.
+    let error = count_error(&kernel, 3, 2, true);
+    assert!(
+        matches!(
+            error,
+            Error::BindingCount {
+                expected: 2,
+                actual: 1
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+/// m15.records: one binding too many, the marked hidden one last, is `BindingCount` over the caller's counts too.
+#[test]
+fn a_marked_list_one_too_long_for_a_debug_module_counts_the_callers_bindings() {
+    let kernel = debug_descriptor();
+    // Two parameters (`out`, hidden); the caller bound three and the host appended the hidden one: four bindings.
+    let error = count_error(&kernel, 2, 4, true);
+    assert!(
+        matches!(
+            error,
+            Error::BindingCount {
+                expected: 1,
+                actual: 3
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+/// m15.pairfix: a marked last binding over a module WITHOUT the hidden parameter keeps the plain counts, the marked
+/// binding included.
+#[test]
+fn a_marked_binding_over_a_module_without_the_hidden_parameter_keeps_the_plain_counts() {
+    let parameters = Box::leak(Box::new([
+        PARAMETERS[0],
+        ParameterDescriptor {
+            name: "second",
+            ..PARAMETERS[0]
+        },
+    ]));
+    let kernel = DESCRIPTOR
+        .with_parameters(parameters)
+        .with_debug(Some(&DEBUG_INFO));
+    let error = count_error(&kernel, 2, 3, true);
+    assert!(
+        matches!(
+            error,
+            Error::BindingCount {
+                expected: 2,
+                actual: 3
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+/// m15.records: a capture supplies the hidden buffer itself, so the pairing already left the hidden parameter out; a
+/// marked last binding then keeps the plain counts, and the list is judged over the parameters it can bind.
+#[test]
+fn a_host_supplied_hidden_buffer_is_left_out_of_the_count_before_the_error() {
+    let kernel = debug_descriptor();
+    // `out` is the only parameter left after the pairing; the caller bound three.
+    let resources: Vec<&ParameterDescriptor> = kernel.parameters.iter().take(1).collect();
+    let error = binding_count_error(&kernel, &resources, 3, true, true);
+    assert!(
+        matches!(
+            error,
+            Error::BindingCount {
+                expected: 1,
+                actual: 3
+            }
+        ),
+        "{error:?}"
+    );
+}

@@ -38,6 +38,12 @@
 # invocations) is about 22 s with its build. The pull request list's differential step (2 seeds) was not timed by
 # this dispatch, which ran the nightly list; its second batch costs about what its first does, so expect that step to
 # roughly double (an estimate, not a measurement). The time budgets above are from before m8.e.
+#
+# A second job, `gpu-software-debug` (m15.lavadbg), runs the debug GPU tests under `GUST_DEBUG=1` on the same lavapipe
+# (`cargo xtask check-debug-gpu`: gpu_assert!, gpu_log!, capture, trace, texel and indirect-count checks, the step the
+# Gpu suite calls DebugGpu, judged by name). It is on the nightly list only and is a job of its own with a 50-minute
+# timeout because the first job already takes 38-45 of its 60 minutes. It repeats the Mesa and Slang install of the
+# first job unchanged. Its first nightly result is owed (docs/development/NEXT_TASKS.md).
 name: gpu-software
 
 on:
@@ -390,5 +396,194 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gpu-software-${{ github.run_id }}
+          path: ${{ runner.temp }}/gpu-software-artifact
+          if-no-files-found: warn
+
+  # The `GUST_DEBUG=1` debug GPU tests on lavapipe (m15.lavadbg, D407): a job of its own because the first job of the nightly
+  # list measured 38-45 minutes of its 60, and these tests build nine more test units (the debug switch rebuilds the
+  # macro-expanded crates) and run one by one. It repeats the install of the first job step for step (same pins, same
+  # checks), runs on the nightly list only (a pull request and a push never start it), and has a timeout of its own, so it
+  # can neither eat the first job's budget nor be eaten by it. Never a required check, like the first job.
+  gpu-software-debug:
+    runs-on: ubuntu-24.04
+    if: ${{ github.event_name == 'schedule' || inputs.extended }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Prepare the artifact directory
+        run: mkdir -p "$RUNNER_TEMP/gpu-software-artifact"
+      - name: Install Mesa and the tools from the Ubuntu snapshot
+        # The snapshot is the only source of this install (stricter than R1-11, which allowed the runner's mirror with
+        # a `Snapshot:` field): sources and apt lists are redirected with -o, so nothing floats to the live archive.
+        run: |
+          set -euo pipefail
+          # The snapshot service answered 503/504 in three runs: five retries per file and a 30 s timeout
+          # per request, then one more try of the whole install after 60 s (below). The pinned snapshot, the packages
+          # and the identity assertions of the next step are unchanged; there is no fallback mirror (D52).
+          apt_get() {
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 \
+              -o Acquire::https::Timeout=30 "$@"
+          }
+          packages=("mesa-vulkan-drivers=$MESA_VERSION" vulkan-tools build-essential pkg-config spirv-tools)
+          echo "::notice::apt source: https://snapshot.ubuntu.com/ubuntu/$SNAPSHOT_ID/ only, for this install"
+          dir="$RUNNER_TEMP/apt-snapshot"
+          mkdir -p "$dir/sources.list.d" "$dir/lists/partial"
+          cat > "$dir/sources.list.d/ubuntu-snapshot.sources" <<EOF
+          Types: deb
+          URIs: https://snapshot.ubuntu.com/ubuntu/$SNAPSHOT_ID/
+          Suites: noble noble-updates noble-security
+          Components: main universe
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+          options=(-o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$dir/sources.list.d"
+            -o "Dir::State::lists=$dir/lists")
+          install_mesa() {
+            apt_get "${options[@]}" update && apt_get "${options[@]}" install --yes "${packages[@]}"
+          }
+          if ! install_mesa; then
+            echo "::warning::the Mesa install from the snapshot failed; trying the whole install once more in 60 s"
+            sleep 60
+            install_mesa
+          fi
+      - name: Check that Mesa did not drift, and that lavapipe is the device
+        run: |
+          set -euo pipefail
+          env_file="$RUNNER_TEMP/gpu-software-artifact/environment.txt"
+          {
+            echo "snapshot id: $SNAPSHOT_ID"
+            echo "pinned Mesa package: $MESA_VERSION"
+            apt-cache policy mesa-vulkan-drivers
+            dpkg-query -W mesa-vulkan-drivers libllvm20 spirv-tools vulkan-tools libvulkan1
+          } | tee "$env_file"
+          installed=$(apt-cache policy mesa-vulkan-drivers | awk '/^ *Installed:/ { print $2 }')
+          if [ "$installed" != "$MESA_VERSION" ]; then
+            echo "::error::mesa-vulkan-drivers is $installed, the pin is $MESA_VERSION"
+            exit 1
+          fi
+          test -f "$VK_DRIVER_FILES"
+          vulkaninfo --summary 2>&1 | tee -a "$env_file"
+      - name: Cache cargo and the target directory
+        # `target/slang-reflect` is left out: a helper restored from an older cache was judged up to date by its file
+        # times and then failed to load the Slang library of another install (m5.a2 run 41346473154; since m4.z
+        # freshness is a source-hash stamp, but the helper still need not outlive the job). The helper of
+        # this job is the manager's, built every run (GUST_SLANG_REFLECT).
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            !target/slang-reflect
+          key: gpu-software-debug-cargo-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            gpu-software-debug-cargo-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-
+            gpu-software-cargo-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-
+      - name: Read the Slang pin
+        # The cache key below is the manager's pin: the version (SLANG_PIN, read out of crates/gust/src/toolchain.rs) and
+        # the SHA-256 of the linux x86_64 archive of that version (read out of crates/cargo-gust/src/slang.rs). It is not
+        # a hash of a file: an unrelated edit would then drop the cache, and this key says in the log which Slang it is.
+        # The step fails (never guesses) when either value cannot be read, so a change of the layout is loud.
+        run: |
+          set -euo pipefail
+          file=crates/cargo-gust/src/slang.rs
+          pin_file=crates/gust/src/toolchain.rs
+          version=$(tr -d '\r' < "$pin_file" | sed -n 's/^pub const SLANG_PIN: &str = "\([^"]*\)";$/\1/p')
+          sha256=$(tr -d '\r' < "$file" | awk -F'"' '
+            /Asset \{/ { current = 0; os = ""; arch = "" }
+            /^ *version: SLANG_VERSION,/ { current = 1 }
+            /^ *os: / { os = $2 }
+            /^ *arch: / { arch = $2 }
+            /^ *sha256: / && current && os == "linux" && arch == "x86_64" { print $2 }')
+          one() {
+            count=$(printf '%s\n' "$1" | grep -c . || true)
+            if [ "$count" -ne 1 ]; then
+              echo "::error::expected exactly one $2 in ${3:-$file}, found $count"
+              exit 1
+            fi
+          }
+          one "$version" "SLANG_PIN line" "$pin_file"
+          one "$sha256" "linux x86_64 sha256 line of the pinned version"
+          if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+(\.[0-9]+)+$'; then
+            echo "::error::cannot read SLANG_PIN from $pin_file (got '$version')"
+            exit 1
+          fi
+          if ! printf '%s\n' "$sha256" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo "::error::cannot read the linux x86_64 SHA-256 of Slang $version from $file (got '$sha256')"
+            exit 1
+          fi
+          echo "Slang pin: $version, linux x86_64 archive $sha256"
+          {
+            echo "SLANG_PIN_VERSION=$version"
+            echo "SLANG_PIN_SHA256=$sha256"
+            # The manager's cache root. Explicit, so that it is the one directory the cache step below saves.
+            echo "GUST_SLANG_HOME=$RUNNER_TEMP/gust-slang"
+          } >> "$GITHUB_ENV"
+      - name: Cache the Slang release
+        id: slang-cache
+        # Only the extracted release, <root>/<version>. The helper is rebuilt every run (a few seconds with g++), so
+        # that a cached helper can never outlive a change of its source.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gust-slang/${{ env.SLANG_PIN_VERSION }}
+          key: gpu-software-slang-${{ runner.os }}-${{ env.SLANG_PIN_VERSION }}-${{ env.SLANG_PIN_SHA256 }}
+      - name: Install the pinned Slang and build the helper
+        # `cargo gust slang install` downloads the archive from Slang's own GitHub release and checks its SHA-256 before
+        # anything is extracted; on a cache hit it finds the release and downloads nothing. Later steps get the slangc,
+        # the SDK (for xtask) and the helper through the environment files, so xtask finds the manager's helper through
+        # GUST_SLANG_REFLECT and builds none of its own.
+        env:
+          CXX: g++
+          SLANG_CACHE_HIT: ${{ steps.slang-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          # Nothing in this job uses it; a stale one from an older cache must not be found by accident.
+          rm -rf target/slang-reflect
+          key="gpu-software-slang-$RUNNER_OS-$SLANG_PIN_VERSION-$SLANG_PIN_SHA256"
+          echo "Slang cache hit: ${SLANG_CACHE_HIT:-false} (key $key)"
+          gust() { cargo run --locked --quiet -p cargo-gust -- "$@"; }
+          gust slang install
+          gust slang locate > "$RUNNER_TEMP/locate.txt"
+          cat "$RUNNER_TEMP/locate.txt"
+          slangc=$(sed -n 's/^slangc: //p' "$RUNNER_TEMP/locate.txt")
+          gust slang build-helper > "$RUNNER_TEMP/helper.txt"
+          cat "$RUNNER_TEMP/helper.txt"
+          helper=$(sed -n 's/^helper: //p' "$RUNNER_TEMP/helper.txt")
+          test -n "$slangc"
+          test -n "$helper"
+          {
+            echo "SLANG_SDK=$(dirname "$(dirname "$slangc")")"
+            echo "GUST_SLANG_REFLECT=$helper"
+          } >> "$GITHUB_ENV"
+          dirname "$slangc" >> "$GITHUB_PATH"
+      - name: Doctor
+        # Must be healthy: the pinned slangc, and the manager's helper built against it (as in ci.yml). Not `xtask
+        # doctor`, which checks and rebuilds a helper of its own under target/slang-reflect.
+        run: |
+          slangc -version
+          cargo run --locked --quiet -p cargo-gust -- doctor
+      - name: Debug GPU tests under GUST_DEBUG=1 on lavapipe
+        # `cargo xtask check-debug-gpu` runs the one cargo call of the Gpu suite's debug step (every `debug_*` test file of
+        # gust-compute-wgpu and gust-algo, one test thread, `GUST_DEBUG=1` set on the child) and requires every name of
+        # DEBUG_GPU_TESTS and DEBUG_LOG_TESTS to pass and the switch's report line to appear, as the Gpu suite does. The
+        # tests that cannot show their point on a software adapter skip with a printed reason (the running-frame
+        # assertion of `debug_generated`). The step has its own timeout: a hang here costs this job, not the first one.
+        timeout-minutes: 35
+        run: |
+          set -o pipefail
+          cargo --locked xtask check-debug-gpu 2>&1 | tee "$RUNNER_TEMP/gpu-software-artifact/debug-gpu.log"
+      - name: Assert the debug tests ran on lavapipe
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/gpu-software-artifact/debug-gpu.log"
+          # Every adapter line the tests print names the device; lavapipe is the only Vulkan device (VK_DRIVER_FILES).
+          grep -Eq 'adapter: .*llvmpipe' "$log"
+      - name: Upload the log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gpu-software-debug-${{ github.run_id }}
           path: ${{ runner.temp }}/gpu-software-artifact
           if-no-files-found: warn

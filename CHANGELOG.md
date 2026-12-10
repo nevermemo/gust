@@ -7,6 +7,10 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.lavadbg, CI only): `cargo xtask check-debug-gpu` runs the debug GPU tests under `GUST_DEBUG=1` alone, and the
+  nightly list of the `gpu-software` workflow runs it on Mesa lavapipe in a job of its own (`gpu-software-debug`). No
+  library change.
+
 - Changed (m15.sealrb, D410; provisional, D344): under `GUST_DEBUG=1` a `gpu_batch!` whose debug stages, as a frame at
   the built extents records them, exceed the device's `max_buffer_size` together is refused once, at seal, with
   `Error::StageDevice` (naming the batch) holding the `DeviceLimit`, instead of at every frame. The new hidden hook

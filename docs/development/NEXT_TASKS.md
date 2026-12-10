@@ -881,7 +881,7 @@ not rows of docs/DECISIONS.md.
 - Debug read-back of a `gpu_batch!` after the seal (D407, D410). The seal refuses what the first frame at the built extents would refuse; a later `set` that resizes the batch or flips a `fuse(auto);` guard is still judged per frame, so such a batch can be accepted at seal and refused on a frame.
 - Generated host `new` and `float32_filterable` (D400 open, D407). The generated host `new` still takes `float32_filterable`.
 - Clippy under `GUST_DEBUG=1` (D407). No gate runs clippy with the switch on.
-- Debug on lavapipe (D407). Add a `GUST_DEBUG=1` step to the lavapipe nightly; debug has no lavapipe evidence.
+- Debug on lavapipe (D407): added (m15.lavadbg); first nightly result owed. The scheduled `gpu-software` workflow has a second job, `gpu-software-debug`, that runs `cargo xtask check-debug-gpu` (the Gpu suite's debug step alone, every name of `DEBUG_GPU_TESTS` and `DEBUG_LOG_TESTS` required to pass) on lavapipe, on the nightly list only, with its own 50-minute timeout. Read the first scheduled run (and a dispatch with `extended`) for the real time and for any test that fails on a software adapter; a failing one gets a printed-reason skip there (its assertions stay as they are on hardware), or a ledger row if it is an adapter difference.
 
 ## Deferred language/runtime breadth
 

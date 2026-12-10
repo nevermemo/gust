@@ -2005,12 +2005,15 @@ pub(crate) struct GpuSuitePin {
 /// rules with a hidden debug binding (`binding_count_error`, no device) take it from 982 over 97 to 986 over 97, counted
 /// by the listing step (`cargo test -p gust-compute-wgpu --lib -- --list`: 162 tests after, 158 without them), no new
 /// result line.
+/// Slice m15.collectwait (2026-12-10): the library unit test of `debug.rs`
+/// `collect_blocking_waits_for_its_own_copy_and_makes_no_device_wide_wait` (D412) takes it from 986 over 97 to 987
+/// over 97, counted by the listing step of light gate t220, no new result line.
 ///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 986,
+    passed: 987,
     result_lines: 97,
 };
 
@@ -2182,8 +2185,11 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///
 /// Slice m15.records (2026-12-10): the four library unit tests of `check/validation/tests.rs` (see [`GPU_SUITE_PIN`])
 /// take it from 995 over 98 to 999 over 98, counted; the next `GpuRoute` run checks the pin.
+///
+/// Slice m15.collectwait (2026-12-10): the one library unit test of `debug.rs` (see [`GPU_SUITE_PIN`]) takes it from 999
+/// over 98 to 1000 over 98, not counted; the next `GpuRoute` run checks the pin.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 999,
+    passed: 1000,
     result_lines: 98,
 };
 

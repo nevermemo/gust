@@ -86,6 +86,18 @@ impl LostSlot {
         let _ = device.poll(wgpu::PollType::Poll);
         self.get().map_or(Error::Poll(text), Error::from)
     }
+
+    /// The error of a failed mapping future (`MappingReady`): a failed poll is [`Error::DeviceLost`] when the loss is
+    /// recorded after one more poll, else [`Error::Poll`]; a failed map is [`Error::DeviceLost`] when the loss is
+    /// recorded by then (the poll that ran the lost callback is the one that failed the map), else [`Error::Map`].
+    /// Any other error passes through.
+    pub(crate) fn refine_mapping(&self, device: &wgpu::Device, error: Error) -> Error {
+        match error {
+            Error::Poll(text) => self.refine(device, text),
+            Error::Map(text) => self.get().map_or(Error::Map(text), Error::from),
+            other => other,
+        }
+    }
 }
 
 impl HeadlessDevice {

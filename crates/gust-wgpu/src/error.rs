@@ -110,6 +110,8 @@ pub enum Error {
     },
     /// A resource of one kind was bound to a parameter of the other: a storage buffer to a uniform parameter, or a
     /// uniform to a storage one. The typed `call` rules this out at compile time; a hand-built `Call` is caught here.
+    /// A direct `capture_texture` call with a buffer binding is this error too (`expected` is the texture kind, and
+    /// `parameter` names the call, `"capture_texture"`, since no kernel parameter is involved).
     BindingKind {
         /// The parameter's name.
         parameter: String,

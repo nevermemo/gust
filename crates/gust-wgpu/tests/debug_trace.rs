@@ -273,9 +273,9 @@ mod pools {
 }
 
 const SCALE_AT: u32 = line!();
-/// A `#[gpu_fn]` map kernel (m15.gentrace). Its kernel is generated, so its scaffold (the grid-stride loop, the index
-/// and value reads, the call, the store) is walked like any written kernel, at the attribute line; the traced kernel
-/// calls a traced copy of `scale` (m15.fnbody, D409), so its statements are events at their own lines.
+/// A `#[gpu_fn]` map kernel (m15.gentrace). Its generated scaffold is walked like any written kernel, at the attribute
+/// line; the traced kernel calls a traced copy of `scale` (m15.fnbody, D409), so its statements are events at their lines.
+#[allow(clippy::let_and_return)]
 #[gust::gpu_fn]
 pub fn scale(a: f32, x: f32) -> f32 {
     let p = a * x;
@@ -286,7 +286,7 @@ const MAPS_AT: u32 = line!();
 /// `#[gpu_fn]` functions inside a `#[gpu_module]` module (m15.gentrace): `mscale` is traced like the free `scale`; the
 /// other three are definitions only, so that the traced copy of a tuple result, of `bool` parameters and results and
 /// of a struct element builds under `GUST_DEBUG=1`.
-#[allow(dead_code)]
+#[allow(dead_code, clippy::let_and_return)]
 #[gust::gpu_module]
 mod maps {
     pub struct Item {
@@ -320,8 +320,8 @@ mod maps {
 }
 
 const RATIO_AT: u32 = line!();
-/// A `#[gpu_fn]` whose body can fault (m15.fnbody; `gpu_assert!` is refused in a helper, GUST-E0761): the trace of a
-/// zero divisor ends at the function's own last statement before the fault, and `trace_until_failure` finds it.
+/// A `#[gpu_fn]` whose body can fault (m15.fnbody; `gpu_assert!` is refused in a helper, GUST-E0761): a zero divisor's
+#[allow(clippy::let_and_return)]
 #[gust::gpu_fn]
 pub fn ratio(n: u32, d: u32) -> u32 {
     let m = n + 1u32;
@@ -1049,7 +1049,7 @@ fn a_gpu_fn_kernel_is_traced_with_its_scaffold_at_the_attribute_and_its_function
         assert_eq!(got.kernel, "scale::map_kernel");
         assert_eq!(kinds(&got), scale_expected(e), "element {e}");
         // The generator's tokens carry no line of their own: its events are at the attribute (`SCALE_AT` plus its
-        // three doc lines), column 1; the function's two statements are at their own lines (the `fn` is the next
+        // two doc lines and an `#[allow]`), column 1; the function's two statements are at their own lines (the `fn` is the next
         // line, then `let p` and the tail `p`), column 5.
         assert_positions(
             &got,
@@ -1190,7 +1190,7 @@ fn a_fault_inside_a_gpu_fn_body_is_traced_at_its_lines_and_found_by_trace_until_
         );
         return;
     }
-    // The scaffold up to the reads, at the attribute line (`RATIO_AT + 3`: two doc lines above it), column 1.
+    // The scaffold up to the reads, at the attribute line (`RATIO_AT + 3`: a doc line and an `#[allow]` above it), column 1.
     let scaffold = |e: u32| {
         let mut want = format!("ratio::map_kernel, element ({e}, 0, 0)");
         for text in [

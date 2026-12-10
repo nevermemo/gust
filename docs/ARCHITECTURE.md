@@ -405,7 +405,9 @@ one (D120). `check_kernel_limits` covers the texture counts and the 2-D size lim
 call checks use, format and device instance (`TextureUse`, `TextureFormat`), while creation checks size and sampler
 options (`TextureSize`, `SamplerOptions`, from `create_texture_2d`, `write_texture` and `create_sampler`). The staged
 graph refuses a kernel with a texture or sampler parameter (`Error::UnsupportedParameter`); the generated host snippet
-takes a `float32_filterable: bool` when a kernel samples.
+takes a `filterable_layout: bool` when a kernel samples: the layout variant, not the device feature (D413). Pass
+`device.features().contains(wgpu::Features::FLOAT32_FILTERABLE)`, or `true` when every sampled float texture is 16-bit;
+a caller that wants both variants builds two pipelines.
 
 The texture pool and the owned handle (slice m15.texpool, M15 item 2 slice T2; `crates/gust-wgpu/src/pool/texture.rs`,
 `texture/owned.rs`, `texture/pooled.rs`). `TexturePool` is a field of `HeadlessDevice` beside `BufferPool` and shares no

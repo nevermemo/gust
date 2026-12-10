@@ -1470,10 +1470,14 @@ fn a_texture_side_above_the_limit_is_an_error_at_creation_and_at_launch() {
 fn the_generated_host_renders_texture_and_sampler_bindings() {
     let sample = render_wgpu_source(&Sample::DESCRIPTOR).unwrap();
     assert!(sample.contains("wgpu::BindingType::Texture"), "{sample}");
-    // Both layout variants are rendered, chosen by the `float32_filterable` argument of `new` (S2).
-    assert!(sample.contains("float32_filterable: bool"), "{sample}");
+    // Both layout variants are rendered, chosen by the `filterable_layout` argument of `new` (S2, D413).
+    assert!(sample.contains("filterable_layout: bool"), "{sample}");
+    assert!(!sample.contains("float32_filterable"), "{sample}");
+    assert!(sample.contains("Sampler(if filterable_layout"), "{sample}");
+    assert!(sample.contains("FLOAT32_FILTERABLE"), "{sample}");
+    assert!(sample.contains("16-bit"), "{sample}");
     assert!(
-        sample.contains("Float { filterable: float32_filterable }"),
+        sample.contains("Float { filterable: filterable_layout }"),
         "{sample}"
     );
     assert!(
@@ -1515,15 +1519,16 @@ fn the_generated_host_renders_texture_and_sampler_bindings() {
     );
 }
 
-/// The generated `new` takes `float32_filterable` only when a layout entry depends on it (S2): a sampler or a sampled
+/// The generated `new` takes `filterable_layout` only when a layout entry depends on it (S2): a sampler or a sampled
 /// float texture. A kernel with a sampled `uint` texture or storage textures keeps the two-argument form.
 #[test]
-fn the_generated_host_takes_the_feature_only_when_the_layout_depends_on_it() {
-    // A sampled float texture without a sampler is filterable only on a feature device.
+fn the_generated_host_takes_the_layout_argument_only_when_the_layout_depends_on_it() {
+    // A sampled float texture without a sampler takes the argument too: its entry is `filterable: filterable_layout`.
     let sum = render_wgpu_source(&SumLoad::DESCRIPTOR).unwrap();
-    assert!(sum.contains("float32_filterable: bool"), "{sum}");
+    assert!(sum.contains("filterable_layout: bool"), "{sum}");
+    assert!(!sum.contains("float32_filterable"), "{sum}");
     assert!(
-        sum.contains("Float { filterable: float32_filterable }"),
+        sum.contains("Float { filterable: filterable_layout }"),
         "{sum}"
     );
     assert!(!sum.contains("SamplerBindingType"), "{sum}");
@@ -1532,7 +1537,7 @@ fn the_generated_host_takes_the_feature_only_when_the_layout_depends_on_it() {
         ("fill", render_wgpu_source(&Fill::DESCRIPTOR).unwrap()),
         ("rw", render_wgpu_source(&ReadWrite::DESCRIPTOR).unwrap()),
     ] {
-        assert!(!source.contains("float32_filterable"), "{name}: {source}");
+        assert!(!source.contains("filterable_layout"), "{name}: {source}");
         assert!(
             source.contains(
                 "pub fn new(device: &wgpu::Device, descriptor: &gust::KernelDescriptor) -> Self"

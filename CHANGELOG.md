@@ -7,6 +7,12 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed (m15.hostfilter, D413; provisional, D344): the generated host snippet of `render_wgpu_source` names the
+  filter argument of `new` `filterable_layout` instead of `float32_filterable`, for a kernel with a sampler or a sampled
+  float texture, and its emitted doc says it is the layout variant, not the device feature: pass
+  `device.features().contains(wgpu::Features::FLOAT32_FILTERABLE)`, or `true` when every sampled float texture is
+  16-bit. Emitted text only; the value a caller passed stays valid, and a caller that pasted the snippet renames the
+  argument or keeps its copy. No behaviour, runtime path, golden, export or artifact changes.
 - Added (m15.lavadbg, CI only): `cargo xtask check-debug-gpu` runs the debug GPU tests under `GUST_DEBUG=1` alone, and the
   nightly list of the `gpu-software` workflow runs it on Mesa lavapipe in a job of its own (`gpu-software-debug`). No
   library change.

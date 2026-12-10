@@ -1045,7 +1045,10 @@ fn a_gpu_batch_whose_debug_stages_fit_alone_but_not_together_is_refused_at_seal(
         run.submit().unwrap().wait().unwrap();
         return;
     }
-    let refused = built.err().expect("the seal refuses the batch").to_string();
+    let Err(refused) = built else {
+        panic!("the seal refuses the batch");
+    };
+    let refused = refused.to_string();
     assert!(
         refused.contains("batch `two log stages`"),
         "the error names the batch: {refused}"
@@ -1098,7 +1101,8 @@ fn a_fuse_auto_pair_whose_prepared_stages_together_exceed_the_limit_seals_and_ru
     let lease = (gust::debug::BUFFER_WORDS * 4) as u64;
     let device = Arc::new(lowered_device(lease + lease / 2).with_fuse_bound(1));
     eprintln!("debug_log adapter: {}", device.adapter_info().name);
-    let built: Result<(Batch<HeadlessDevice>, [Stage<u32, D1>; 4]), _> = gust::gpu_batch!("auto pair", on(&device); in_flight(1); fuse(auto); |b| {
+    type Sealed = (Batch<HeadlessDevice>, [Stage<u32, D1>; 4]);
+    let built: Result<Sealed, _> = gust::gpu_batch!("auto pair", on(&device); in_flight(1); fuse(auto); |b| {
         let x = b.input::<u32>(COUNT);
         let y = b.input::<u32>(COUNT);
         let q = gust::gpu_task!(COUNT, |i| -> u32 { x[i] / y[i] });

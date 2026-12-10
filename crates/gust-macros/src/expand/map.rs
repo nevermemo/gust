@@ -871,7 +871,10 @@ fn build(
 
     // The user's function as a private helper of the module: their tokens, so errors in the body point at their code.
     let mut helper = function.clone();
-    helper.attrs.clear();
+    // Only `allow` stays, so that a lint the user silenced on the function stays silent on its copy.
+    helper
+        .attrs
+        .retain(|attribute| attribute.path().is_ident("allow"));
     helper.vis = syn::Visibility::Inherited;
 
     let kernel = kernel_function(signature, debug_off);

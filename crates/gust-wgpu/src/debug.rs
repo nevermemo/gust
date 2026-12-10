@@ -301,7 +301,11 @@ impl DebugSet {
                 request.kernel.debug.map(|_| {
                     let lease = next.next().expect("one lease per debug dispatch");
                     let mut bindings = request.bindings.to_vec();
-                    bindings.push(BufferBinding::read_write(&lease.buffer).independent_length());
+                    bindings.push(
+                        BufferBinding::read_write(&lease.buffer)
+                            .independent_length()
+                            .hidden_debug(),
+                    );
                     bindings
                 })
             })
@@ -871,7 +875,8 @@ impl HeadlessDevice {
     }
 
     /// The leases of a batch that includes a debug kernel, with the constant headers when `reset_header` is set. Nothing
-    /// is validated beyond the loss of the device, and nothing is recorded.
+    /// is validated beyond the loss of the device, and nothing is recorded: the caller's binding counts are judged
+    /// later, per dispatch and in order, on the extended bindings (`BufferBinding::hidden_debug`, m15.dbgbind).
     pub(crate) fn lease_debug_set(
         &self,
         dispatches: &[BufferDispatch<'_>],

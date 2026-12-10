@@ -448,6 +448,7 @@ impl<'a> BufferBinding<'a> {
             access,
             device_id: texture.device_id,
             independent_length: true,
+            hidden_debug: false,
             indirect: false,
             kind: BindingKind::Texture,
             bytes: 0,

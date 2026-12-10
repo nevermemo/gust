@@ -316,6 +316,42 @@ fn a_graph_with_no_debug_node_under_the_switch_reports_nothing_and_takes_no_batc
     }
 }
 
+/// m15.dbgbind: a debug graph node one binding short is `BindingCount` over the caller's parameters (the hidden buffer
+/// not counted), untimed and timed. The gate runs this file under `GUST_DEBUG=1` only.
+#[test]
+fn a_debug_graph_node_one_binding_short_is_a_binding_count_error() {
+    let device = common::device();
+    let input = words(&device, "short input", &input_values());
+    let short = [BufferBinding::read_only(&input)];
+    let mut graph = StagedGraph::new();
+    graph.dispatch(
+        BufferDispatch::new_extent(
+            &kernels::below_hundred::DESCRIPTOR,
+            gust::Extent::linear(COUNT),
+            &short,
+        ),
+        &[],
+    );
+    for timed in [false, true] {
+        let error = if timed {
+            device.execute_graph_timed(&graph).err()
+        } else {
+            device.execute_graph(&graph).err()
+        };
+        assert!(
+            matches!(
+                error,
+                Some(Error::BindingCount {
+                    expected: 2,
+                    actual: 1
+                })
+            ),
+            "{error:?}"
+        );
+    }
+    assert!(device.take_debug_launches().is_empty());
+}
+
 /// A debug graph that validation refuses gives its leases back and takes no batch number: the pool's outstanding and
 /// retired counts are as before, nothing is reported, and the next good debug graph is batch 0.
 #[test]

@@ -563,7 +563,9 @@ pub enum Error {
     /// through `encode_batch_read`, `submit_batch_read`, `encode_dispatch_indirect` and the timed batch (slice
     /// m15.dbg2a), through staged graphs, `execute_graph` and `execute_graph_timed` (slice m15.dbg2c), and in the
     /// frame stages of a `gpu_batch!` (`prepare_list`, `prepare_counted`; slice m15.dbg2b). The variant also stays
-    /// for a hand-built dispatch that omits the hidden binding.
+    /// for a hand-built dispatch that omits the hidden binding. A batch call whose own binding list has the wrong
+    /// length is not this error: the paths above mark the hidden binding they append, and the count check gives
+    /// [`Error::BindingCount`] with the counts the caller sees, as with the switch unset (slice m15.dbgbind).
     DebugPath {
         /// The kernel's `module::name`.
         kernel: String,

@@ -2831,8 +2831,10 @@ the switch unset nothing changes: no Slang, no binding, every golden and record 
 - The CPU twin is unchanged: it panics on an out-of-bounds index or a zero divisor as Rust does, while the GPU runs on
   with a value the hardware defines. That is the documented edge-case difference of D39, not something to match.
 - A kernel with checks is a debug kernel, so every launch path that refuses a debug kernel refuses it
-  (`Error::DebugPath` text names the paths and `debug = "off"`), and export mode refuses it (GUST-E0763). A kernel with a
-  `gpu_assert!` stays a debug kernel with `debug = "off"`: the option removes only the automatic checks.
+  (`Error::DebugPath` text names the paths and `debug = "off"`; a batch call with the wrong number of bindings is
+  `Error::BindingCount` over the caller's own parameters, the hidden one not counted, m15.dbgbind), and export mode
+  refuses it (GUST-E0763). A kernel with a `gpu_assert!` stays a debug kernel with `debug = "off"`: the option removes
+  only the automatic checks.
 
 **An indirect count above the device limit (m15.indcheck, provisional, D344).** The host never sees the three
 workgroup-count words of an indirect launch, so in a release build nothing checks them. With `GUST_DEBUG=1`, a launch of

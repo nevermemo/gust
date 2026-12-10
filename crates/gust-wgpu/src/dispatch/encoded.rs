@@ -57,6 +57,103 @@ impl HeadlessDevice {
     /// dispatch sees the writes of the one before it, in one pass or across passes), and an empty request is valid and
     /// records nothing.
     ///
+    /// # Typed calls in your own encoder
+    ///
+    /// A generated typed call is a dispatch already: `BufferDispatch::from(&call)`, or `(&call).into()`, is the
+    /// dispatch that [`submit_batch`](Self::submit_batch) runs for `kernel::submit`, so a batch of typed calls needs no
+    /// hand-ordered `BufferBinding` list. The arguments of `kernel::call` and `kernel::call_extent` are checked by type
+    /// when you build the call (an element type, a buffer where a texture is wanted, another device type), and the
+    /// device checks the rest (access, length, aliasing) when `encode_batch` validates the dispatch, exactly as for a
+    /// hand-built one. Textures and samplers work like buffers. The four cases of a frame of this shape:
+    ///
+    /// 1. One [`OwnedTexture2d`](crate::OwnedTexture2d) bound two ways across calls, read-write storage in one kernel
+    ///    and a sampled `Texture2D` in another: each call states its own access, the same texture is the argument.
+    /// 2. An extent call over the texture: `call_extent(Extent::new(w, h, 1), &texture)`.
+    /// 3. A call that mixes an n-element buffer, a texture of any size (independent of n) and a one-word control
+    ///    buffer: wrap the control buffer in `Independent(&control)`. A texture is never held to the element count.
+    /// 4. Several calls in one array, the second writing the texture the first wrote: `[(&a).into(), (&b).into()]`.
+    ///    Shared borrows of the one texture are fine; the dispatches run in the order of the array, so `b` sees the
+    ///    writes of `a`, as in [Ordering](#ordering).
+    ///
+    /// ```no_run
+    /// use gust::{Extent, Independent, TextureUse, gpu_module, texture::R32Float};
+    /// use gust_wgpu::{BufferDispatch, GpuBufferAccess, HeadlessDevice, OwnedTexture2d};
+    ///
+    /// #[gpu_module]
+    /// mod frame {
+    ///     /// `field = x + 10 y`, a read-write storage texture.
+    ///     #[kernel(workgroup_size(8, 8, 1))]
+    ///     pub fn base(id: SV_DispatchThreadID, mut field: StorageTexture2D<R32Float>) {
+    ///         if id.x < field.width() && id.y < field.height() {
+    ///             field.store(id.x, id.y, id.x as f32 + 10.0f32 * id.y as f32);
+    ///         }
+    ///     }
+    ///
+    ///     /// An n-element buffer, a texture independent of n and a one-word control buffer.
+    ///     #[kernel(workgroup_size(64, 1, 1))]
+    ///     pub fn bump(
+    ///         id: SV_DispatchThreadID,
+    ///         mut field: StorageTexture2D<R32Float>,
+    ///         mut agents: RWStructuredBuffer<u32>,
+    ///         mut control: RWStructuredBuffer<u32>,
+    ///     ) {
+    ///         let i = id.x;
+    ///         if i < agents.len() {
+    ///             let x = i % field.width();
+    ///             let y = i / field.width();
+    ///             field.store(x, y, field.load(x, y) * 2.0f32 + 1.0f32);
+    ///             agents[i] = i;
+    ///             if i == 0u32 {
+    ///                 control[0] = agents.len();
+    ///             }
+    ///         }
+    ///     }
+    ///
+    ///     /// The texture, sampled, into a buffer.
+    ///     #[kernel(workgroup_size(8, 8, 1))]
+    ///     pub fn read(id: SV_DispatchThreadID, src: Texture2D<f32>, mut out: RWStructuredBuffer<f32>) {
+    ///         if id.x < src.width() && id.y < src.height() {
+    ///             out[id.y * src.width() + id.x] = src.load(id.x, id.y);
+    ///         }
+    ///     }
+    /// }
+    ///
+    /// fn main() -> Result<(), gust_wgpu::Error> {
+    ///     let device = std::sync::Arc::new(HeadlessDevice::new()?);
+    ///     let (w, h) = (9, 5);
+    ///     let n = w * h;
+    ///     let texture = OwnedTexture2d::<R32Float>::zeroed_on(
+    ///         &device, w, h, TextureUse::SAMPLED | TextureUse::STORAGE,
+    ///     )?;
+    ///     let agents = device.create_typed_buffer("agents", &vec![0u32; n as usize], GpuBufferAccess::ReadWrite);
+    ///     let control = device.create_typed_buffer("control", &[0u32], GpuBufferAccess::ReadWrite);
+    ///     let out = device.create_typed_buffer("out", &vec![0.0f32; n as usize], GpuBufferAccess::ReadWrite);
+    ///     let extent = Extent::new(w, h, 1);
+    ///
+    ///     // The calls must outlive the `encode_batch` call (the dispatches borrow them); the buffers and the texture
+    ///     // must outlive your `queue.submit`.
+    ///     let base = frame::base::call_extent(extent, &texture);
+    ///     let bump = frame::bump::call(n, &texture, &agents, Independent(&control));
+    ///     let read = frame::read::call_extent(extent, &texture, &out);
+    ///     let batch: [BufferDispatch<'_>; 3] = [(&base).into(), (&bump).into(), (&read).into()];
+    ///
+    ///     let mut encoder = device
+    ///         .wgpu_device()
+    ///         .create_command_encoder(&gust_wgpu::wgpu::CommandEncoderDescriptor::default());
+    ///     let job = device.encode_batch(&mut encoder, &batch)?;
+    ///     // ... your own passes, recorded into `encoder` ...
+    ///     let index = device.wgpu_queue().submit([encoder.finish()]);
+    ///     job.submitted(&index).wait()?;
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// The `Call` values need to live only until `encode_batch` returns: the validation, the bind groups and the
+    /// recording all happen inside that call, and the returned [`EncodedJob`] holds no borrow of them. What must live
+    /// until your `queue.submit` is what the dispatches bind (see the buffers rule under [Ordering](#ordering)); a
+    /// pooled `OwnedTexture2d` is held by the job while you keep the [`EncodedJob`]. A typed call exists for every
+    /// kernel the macro builds, a hand-written `#[kernel]` and a texture kernel included.
+    ///
     /// # Errors leave the encoder alone, with one exception
     ///
     /// Every fallible step that does not need the encoder runs before the first pass is recorded: the validation of

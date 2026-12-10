@@ -1040,6 +1040,78 @@ fn gpu_software_runs_the_ledger_through_the_guarded_xtask_command() {
     assert_eq!(workflow.matches("--test mismatch").count(), 0);
 }
 
+/// The `GUST_DEBUG=1` debug GPU tests run on lavapipe in a job of their own (m15.lavadbg): the nightly list only, with a
+/// timeout of its own (the first job's measured 38-45 minutes of 60 leave no room), through the guarded xtask command that
+/// shares the Gpu suite's judging, on the same Mesa and Slang pins as the first job. Reads the workflow, no GPU.
+#[test]
+fn gpu_software_runs_the_debug_gpu_tests_in_a_job_of_its_own() {
+    let workflow = workflow_text("gpu-software.yml");
+    let job = job_text(&workflow, "gpu-software-debug");
+    assert!(
+        job.contains("    if: ${{ github.event_name == 'schedule' || inputs.extended }}\n"),
+        "{job}"
+    );
+    assert!(job.contains("    timeout-minutes: 50\n"), "{job}");
+    let step = step_text(&job, "Debug GPU tests under GUST_DEBUG=1 on lavapipe");
+    assert!(step.contains("        timeout-minutes: 35\n"), "{step}");
+    assert!(
+        step.contains(
+            "          cargo --locked xtask check-debug-gpu 2>&1 | tee \"$RUNNER_TEMP/gpu-software-artifact/debug-gpu.log\"\n"
+        ),
+        "{step}"
+    );
+    // The same install and checks as the first job, step for step: the Mesa pin, the drift check, the Slang pin.
+    let first = job_text(&workflow, "gpu-software");
+    for name in [
+        "Install Mesa and the tools from the Ubuntu snapshot",
+        "Check that Mesa did not drift, and that lavapipe is the device",
+        "Read the Slang pin",
+        "Install the pinned Slang and build the helper",
+        "Doctor",
+    ] {
+        assert_eq!(step_text(&job, name), step_text(&first, name), "{name}");
+    }
+    // The adapter assertion and the log upload (the log is the evidence of the run).
+    let assert_step = step_text(&job, "Assert the debug tests ran on lavapipe");
+    assert!(
+        assert_step.contains("grep -Eq 'adapter: .*llvmpipe' \"$log\"\n"),
+        "{assert_step}"
+    );
+    assert!(
+        assert_step.contains("log=\"$RUNNER_TEMP/gpu-software-artifact/debug-gpu.log\"\n"),
+        "{assert_step}"
+    );
+    let upload = step_text(&job, "Upload the log");
+    for needed in [
+        "        if: always()\n",
+        "          name: gpu-software-debug-${{ github.run_id }}\n",
+        "          path: ${{ runner.temp }}/gpu-software-artifact\n",
+    ] {
+        assert!(upload.contains(needed), "{upload}");
+    }
+    // Its own cargo cache key, with the first job's key prefix as a second restore key so that a red first night does not
+    // leave every later run cold; the first job saves the target directory of the plain build.
+    assert!(job.contains("key: gpu-software-debug-cargo-"), "{job}");
+    assert!(
+        job.contains(
+            "            gpu-software-debug-cargo-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-\n            gpu-software-cargo-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-\n"
+        ),
+        "{job}"
+    );
+    // Nothing else in the workflow starts it: the job has no `needs`, and the pull request list never runs it.
+    assert!(!job.contains("needs:"), "{job}");
+    // The command is the one the Gpu suite's debug step makes, through the suite's own function.
+    let source = include_str!("../suite.rs").replace("\r\n", "\n");
+    let function = &source[source
+        .find("pub(crate) fn check_debug_gpu(")
+        .expect("the command")..];
+    let function = &function[..function.find("\n}\n").expect("its end")];
+    assert!(
+        function.contains("run_debug_adapter_tests(&root)"),
+        "{function}"
+    );
+}
+
 /// The Mesa install survives a short outage of the snapshot service (m5.f1) without changing what is installed: the
 /// retry options sit in `apt_get`, the whole install is tried once more after 60 s, and the pinned snapshot, the
 /// package list and the identity checks of the next step are the ones of D52.

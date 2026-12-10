@@ -18,8 +18,8 @@ use crate::{
         ADAPTER_INFO_ARGS, ALGO_GPU_CALL, GPU_ROUTE_CALL, GPU_ROUTE_ENV, GPU_SUITE_CALL,
         GPU_SUITE_PIN, ProfileTestRunner, VerifyMode, check_algo_gpu_counts,
         check_gpu_route_counts, check_gpu_suite_counts, check_gpu_target_profile,
-        gpu_route_env_prefix, gpu_target_pin, name_adapter, run_gpu_profile_suite, run_gpu_target,
-        verify,
+        gpu_route_env_prefix, gpu_target_pin, name_adapter, prepare_helper, run_gpu_profile_suite,
+        run_gpu_target, verify,
     },
     workspace::workspace_root,
 };
@@ -593,6 +593,20 @@ pub(crate) fn run_debug_adapter_tests(root: &Path) -> Result<String, String> {
         "the {} gpu_assert! and gpu_log! tests of gust-compute-wgpu passed under GUST_DEBUG=1, each by name\n",
         DEBUG_GPU_TESTS.len() + DEBUG_LOG_TESTS.len()
     ))
+}
+/// `cargo xtask check-debug-gpu` (m15.lavadbg): [`Step::DebugGpu`] alone, with the same constants and the same judging
+/// of the output as the Gpu suite and the Full mode, for the nightly list of the `gpu-software` workflow (the software
+/// adapter's `GUST_DEBUG=1` evidence). Needs `slangc`, the reflection helper (prepared as `verify` does) and a Vulkan
+/// adapter, and is evidence only for the adapter the test output names.
+pub(crate) fn check_debug_gpu(args: &[String]) -> Result<(), String> {
+    if !args.is_empty() {
+        return Err("check-debug-gpu takes no arguments".to_owned());
+    }
+    require_command("slangc")?;
+    let root = workspace_root()?;
+    prepare_helper(&root, None)?;
+    println!("{}", run_debug_adapter_tests(&root)?.trim_end());
+    Ok(())
 }
 const BENCH_GPU_ARGV: [&str; BENCH_TEST_HEAD.len() + BENCH_ADAPTER_TESTS.len()] = bench_argv(false);
 /// Its nested `cargo check` runs without `--locked`, so it relies on [`BENCH_CLIPPY`] having run first on the same lock.

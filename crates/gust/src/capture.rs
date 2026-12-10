@@ -680,6 +680,64 @@ impl<K: Kernel> Captured<K> {
         }
     }
 
+    /// Trace the elements of the captured extent in the twin's order (`x` fastest, then `y`, then `z`; the padding of
+    /// the launch is not visited) and return the trace of the first one whose body fails a check (provisional,
+    /// m15.traceuntil). `Ok(None)` is a dispatch where no element failed. A failing check is a panic of the body: a
+    /// failed `gpu_assert!` (its event, `held: false`, is the last event of the trace), an index out of range, an
+    /// integer overflow, a zero divisor. The trace is [`trace_element`](Self::trace_element)'s for that element: it ends
+    /// at the failing check, and [`ElementTrace::panicked`](crate::trace::ElementTrace::panicked) holds the message.
+    /// It is [`trace_until_failure_in`](Self::trace_until_failure_in) over the whole extent.
+    ///
+    /// Each element is replayed alone over the captured state (as `trace_element` does), not after the elements before
+    /// it. That differs from the twin's own launch: [`run_until`](Self::run_until) and [`run_all`](Self::run_all)
+    /// accumulate state from one invocation to the next and visit the padding ids, so a kernel whose elements read what
+    /// others write can fail here where the launch does not, or the other way round, and a faulting unguarded padding id
+    /// panics in the launch but is skipped here. The element the GPU's `DebugReport` lists first can differ from this
+    /// one too: the report sorts its faults by site and then by element (`x` major) and keeps at most 16 records, so
+    /// its first record need not be this search's element, and the cap can leave this element out of the report.
+    ///
+    /// The cost is one replay per element up to the failing one (the whole extent for a clean dispatch), and each
+    /// replay restores the captured read-write buffers and storage textures: elements times those bytes. Use
+    /// `trace_element` on the element a report names, or the bounded form, for a large extent. The buffers end as the
+    /// last replayed element left them, over the captured state. Without `GUST_DEBUG=1` (or for a kernel with no
+    /// traced body) the call is [`ReplayError::NotTraced`], whatever the extent. An `Err(ReplayError::Twin)` from any
+    /// element stops the walk. The default panic hook prints its `panicked at` line to stderr for the failing element.
+    /// A `panic = "abort"` build cannot keep the trace.
+    pub fn trace_until_failure(&self) -> Result<Option<crate::trace::ElementTrace>, ReplayError> {
+        self.trace_until_failure_in(0, usize::MAX)
+    }
+
+    /// [`trace_until_failure`](Self::trace_until_failure) over `count` elements from the linear element `first`
+    /// (provisional, m15.traceuntil). The linear index of `(x, y, z)` is `x + extent.x * (y + extent.y * z)`, the
+    /// order of the walk, so `(0, usize::MAX)` is the whole extent. A range past the end of the extent is cut to it; an
+    /// empty range is `Ok(None)`. Use it to search a large dispatch in pieces: each piece costs its own elements.
+    pub fn trace_until_failure_in(
+        &self,
+        first: usize,
+        count: usize,
+    ) -> Result<Option<crate::trace::ElementTrace>, ReplayError> {
+        if self.traced.is_none() {
+            return Err(ReplayError::NotTraced);
+        }
+        let Extent { x, y, z } = self.extent;
+        let (width, height) = (u64::from(x), u64::from(y));
+        let total = width * height * u64::from(z);
+        let begin = (first as u64).min(total);
+        let end = begin.saturating_add(count as u64).min(total);
+        for index in begin..end {
+            let id = [
+                (index % width) as u32,
+                (index / width % height) as u32,
+                (index / (width * height)) as u32,
+            ];
+            let trace = self.trace_element(id)?;
+            if trace.panicked.is_some() {
+                return Ok(Some(trace));
+            }
+        }
+        Ok(None)
+    }
+
     /// The extent of the captured call.
     pub fn extent(&self) -> Extent {
         self.extent
@@ -891,5 +949,194 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ---- trace_until_failure over hand-written kernels in the form the macro emits ----
+
+    struct Probe;
+    impl Kernel for Probe {
+        const DESCRIPTOR: KernelDescriptor =
+            KernelDescriptor::new("capture_tests", "probe", "probe", [4, 1, 1], &[], "");
+    }
+
+    /// The traced body of `Probe`: a `let`, then `gpu_assert!(!(id.x == 5 || (id.x == 1 && id.y == 1)))` (the assert is
+    /// an event first, then the twin's `assert!`), then a `let` that only a passing element reaches. Two ids fail, so
+    /// the order of the walk decides which is found: row-major finds (5, 0, 0), an x-slowest walk (1, 1, 0).
+    fn probe_replay(
+        _: &CpuDevice,
+        _: Extent,
+        _: &[Slot],
+        ids: &mut dyn Iterator<Item = UVec3>,
+    ) -> Result<(), cpu::Error> {
+        for id in ids {
+            crate::trace::__let("probe.rs", 1, 1, "i", id.x.to_string());
+            let held = !(id.x == 5 || (id.x == 1 && id.y == 1));
+            crate::trace::__assert("probe.rs", 2, 1, "ok", held);
+            assert!(held, "assertion failed: ok");
+            crate::trace::__let("probe.rs", 3, 1, "after", "1".to_owned());
+        }
+        Ok(())
+    }
+
+    fn probe_with(
+        extent: Extent,
+        traced: bool,
+        slots: Vec<Slot>,
+        replay: ReplayFn,
+    ) -> Captured<Probe> {
+        let captured = Captured::<Probe>::new(CpuDevice::new(), extent, slots, replay);
+        if traced {
+            captured.with_trace(replay)
+        } else {
+            captured
+        }
+    }
+
+    fn probe(extent: Extent, traced: bool) -> Captured<Probe> {
+        probe_with(extent, traced, Vec::new(), probe_replay)
+    }
+
+    /// A read-write `u32` slot of four zeros named `cells`.
+    fn cells_slot() -> Slot {
+        let device = CpuDevice::new();
+        Slot {
+            name: "cells",
+            data: Box::new(StorageSlot {
+                work: device.buffer(&[0u32; 4]),
+                captured: Some(vec![0u32; 4]),
+                length: LengthRule::Independent,
+            }),
+        }
+    }
+
+    /// The traced body of the chain kernel: element `x` checks that `cells[0]` still holds the captured 0 (an element
+    /// that sees the write of an earlier one fails), then writes `cells[x] = 10 + x`.
+    fn chain_replay(
+        _: &CpuDevice,
+        _: Extent,
+        slots: &[Slot],
+        ids: &mut dyn Iterator<Item = UVec3>,
+    ) -> Result<(), cpu::Error> {
+        let cells = &slots[0]
+            .data
+            .as_any()
+            .downcast_ref::<StorageSlot<u32>>()
+            .expect("the cells slot")
+            .work;
+        for id in ids {
+            let mut values = cells.read();
+            let held = values[0] == 0 || id.x == 0;
+            crate::trace::__assert("chain.rs", 1, 1, "cells[0] == 0", held);
+            assert!(held, "assertion failed: cells[0] == 0");
+            values[id.x as usize] = 10 + id.x;
+            cells.write(&values)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn trace_until_failure_returns_the_first_failing_element_cut_at_the_failing_check() {
+        let captured = probe(Extent::linear(8), true);
+        let trace = captured.trace_until_failure().unwrap().unwrap();
+        assert_eq!(trace.element, [5, 0, 0]);
+        assert!(trace.panicked.as_deref().unwrap().contains("ok"));
+        let last = trace.events.last().unwrap();
+        assert!(matches!(
+            &last.kind,
+            crate::trace::TraceKind::Assert { held: false, .. }
+        ));
+        assert_eq!(trace.events.len(), 2);
+        // Everything before the failing event is `trace_element`'s own trace of that element.
+        let alone = captured.trace_element([5, 0, 0]).unwrap();
+        assert_eq!(trace, alone);
+    }
+
+    #[test]
+    fn trace_until_failure_walks_x_fastest_then_y_then_z() {
+        // In (6, 2, 1) the ids (5, 0, 0) and (1, 1, 0) fail: row-major order reaches (5, 0, 0) first.
+        let captured = probe(Extent::new(6, 2, 1), true);
+        let trace = captured.trace_until_failure().unwrap().unwrap();
+        assert_eq!(trace.element, [5, 0, 0]);
+        // Without the first row only (1, 1, 0) is left, and in z the lower plane comes first.
+        let captured = probe(Extent::new(5, 2, 2), true);
+        let trace = captured.trace_until_failure().unwrap().unwrap();
+        assert_eq!(trace.element, [1, 1, 0]);
+    }
+
+    #[test]
+    fn trace_until_failure_skips_the_padding_of_the_launch() {
+        // The 4-wide workgroups launch x = 5, 6, 7 as padding, where x = 5 would fail: it is not visited.
+        assert_eq!(
+            probe(Extent::linear(5), true).trace_until_failure(),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn trace_until_failure_of_an_empty_dispatch_is_none() {
+        assert_eq!(
+            probe(Extent::linear(0), true).trace_until_failure(),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn trace_until_failure_needs_the_traced_body() {
+        assert_eq!(
+            probe(Extent::linear(8), false).trace_until_failure(),
+            Err(ReplayError::NotTraced)
+        );
+        assert_eq!(
+            probe(Extent::linear(0), false).trace_until_failure(),
+            Err(ReplayError::NotTraced)
+        );
+        assert_eq!(
+            probe(Extent::linear(8), false).trace_until_failure_in(0, 1),
+            Err(ReplayError::NotTraced)
+        );
+    }
+
+    #[test]
+    fn the_bounded_form_searches_a_range_of_linear_element_indices() {
+        // Linear index = x + 6 * (y + 2 * z): (5, 0, 0) is 5 and (1, 1, 0) is 7.
+        let captured = probe(Extent::new(6, 2, 1), true);
+        let found = |first, count| {
+            captured
+                .trace_until_failure_in(first, count)
+                .unwrap()
+                .map(|trace| trace.element)
+        };
+        assert_eq!(found(0, usize::MAX), Some([5, 0, 0]));
+        assert_eq!(found(0, 5), None);
+        assert_eq!(found(5, 1), Some([5, 0, 0]));
+        assert_eq!(found(6, 6), Some([1, 1, 0]));
+        assert_eq!(found(6, 1), None);
+        assert_eq!(found(8, 3), None);
+        assert_eq!(found(8, 4), Some([5, 1, 0]));
+        // An empty range, a start at or past the end, and a count that runs past the end are cut to the extent.
+        assert_eq!(found(0, 0), None);
+        assert_eq!(found(12, 3), None);
+        assert_eq!(found(usize::MAX, 1), None);
+        assert_eq!(found(7, usize::MAX), Some([1, 1, 0]));
+        assert_eq!(
+            captured.trace_until_failure().unwrap().map(|t| t.element),
+            found(0, usize::MAX)
+        );
+    }
+
+    #[test]
+    fn each_element_is_replayed_alone_over_the_captured_state() {
+        // Element 0 writes cells[0] = 10; element 1 asserts that cells[0] is still the captured 0. A walk that
+        // accumulated state (as `run_all` does) would fail at element 1.
+        let captured = probe_with(Extent::linear(3), true, vec![cells_slot()], chain_replay);
+        assert_eq!(captured.trace_until_failure(), Ok(None));
+        // The buffers end as the last element's writes over the captured state: not [10, 11, 12, 0].
+        assert_eq!(
+            captured.buffer::<u32>("cells").unwrap().read(),
+            vec![0, 0, 12, 0]
+        );
+        // The twin's own launch does accumulate, and fails at element 1.
+        let launch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| captured.run_all()));
+        assert!(launch.is_err());
     }
 }

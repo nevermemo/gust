@@ -172,6 +172,32 @@ fn function_stays_and_gains_a_module_of_its_name() {
 }
 
 #[test]
+fn the_helper_in_the_module_keeps_only_the_allow_attributes_of_the_function() {
+    let function: syn::ItemFn = parse_str(
+        "#[inline] #[must_use] #[allow(clippy::let_and_return)] \
+         pub fn scale(a: f32, x: f32) -> f32 { let p = a * x; p }",
+    )
+    .unwrap();
+    let generated = map_kernel(&function, Profile::Other).unwrap();
+    let (_, items) = generated.module.content.as_ref().unwrap();
+    let helper = items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Fn(function) if function.sig.ident == "scale" => Some(function),
+            _ => None,
+        })
+        .expect("the helper keeps the function's name inside the module");
+    let paths: Vec<String> = helper
+        .attrs
+        .iter()
+        .map(|attribute| quote::ToTokens::to_token_stream(attribute.path()).to_string())
+        .collect();
+    assert_eq!(paths, ["allow"], "{paths:?}");
+    let allow = quote::ToTokens::to_token_stream(&helper.attrs[0]).to_string();
+    assert!(allow.contains("let_and_return"), "{allow}");
+}
+
+#[test]
 fn gpu_profile_has_the_six_calls_the_descriptor_and_the_own_index_stamp() {
     let text = expanded(SAXPY, Profile::Other);
     for needle in [

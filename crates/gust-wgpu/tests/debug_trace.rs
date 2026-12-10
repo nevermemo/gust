@@ -320,7 +320,7 @@ mod maps {
 }
 
 const RATIO_AT: u32 = line!();
-/// A `#[gpu_fn]` whose body can fault (m15.fnbody; `gpu_assert!` is refused in a helper, GUST-E0761): a zero divisor's
+/// A `#[gpu_fn]` whose body can fault (m15.fnbody; `gpu_assert!` is refused in a helper, GUST-E0761): a zero divisor faults it.
 #[allow(clippy::let_and_return)]
 #[gust::gpu_fn]
 pub fn ratio(n: u32, d: u32) -> u32 {

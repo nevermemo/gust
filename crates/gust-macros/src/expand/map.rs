@@ -871,7 +871,8 @@ fn build(
 
     // The user's function as a private helper of the module: their tokens, so errors in the body point at their code.
     let mut helper = function.clone();
-    // Only `allow` stays, so that a lint the user silenced on the function stays silent on its copy.
+    // Only `allow` stays, so that a lint the user silenced on the function stays silent on its copy (`expect` is not
+    // carried over: a known limit).
     helper
         .attrs
         .retain(|attribute| attribute.path().is_ident("allow"));

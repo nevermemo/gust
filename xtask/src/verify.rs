@@ -1967,11 +1967,16 @@ pub(crate) struct GpuSuitePin {
 /// Counted by the listing step (`cargo test -p gust-compute-wgpu --test textures_frame -- --list`: twelve tests
 /// before, thirteen after).
 ///
+/// Slice m15.waitscope (2026-12-10): on top of main's 980 over 97 (m15.indorder) it is 981 over 97, counted: the one
+/// library unit test `a_recorded_frames_blocking_read_makes_no_device_wide_wait` in `debug.rs` (test-only counter of
+/// device-wide read-back waits, `readback/mapping.rs`), no new result line. Counted by the listing step
+/// (`cargo test -p gust-compute-wgpu --lib -- --list`: 157 tests after, 156 without the new one).
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 980,
+    passed: 981,
     result_lines: 97,
 };
 
@@ -2132,8 +2137,12 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///
 /// Slice m15.indorder (2026-12-10): the one test added to `tests/textures_frame.rs` (see [`GPU_SUITE_PIN`]) takes it
 /// from 992 over 98 to 993 over 98, counted; the next `GpuRoute` run checks the pin.
+///
+/// Slice m15.waitscope (2026-12-10): the one library unit test of `debug.rs`
+/// `a_recorded_frames_blocking_read_makes_no_device_wide_wait` takes it from 993 over 98 to 994 over 98, counted; the
+/// next `GpuRoute` run checks the pin.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 993,
+    passed: 994,
     result_lines: 98,
 };
 

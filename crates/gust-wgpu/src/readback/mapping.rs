@@ -12,6 +12,13 @@ pub(crate) struct PendingMapping {
     pub(crate) mapped: Completion<Result<(), String>>,
 }
 
+// Test-only (a test build on native, so it is not in any build a user links): how many device-wide waits
+// [`TypedReadback::wait`] made on this thread. A test of the debug frame wait scope reads it (m15.waitscope).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    pub(crate) static DEVICE_WIDE_WAITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A typed readback after its copy was submitted and its mapping requested. An empty buffer has no mapping.
 pub(crate) struct TypedReadback<T> {
     pub(crate) mapping: Option<PendingMapping>,
@@ -29,6 +36,8 @@ impl<T: GpuPod> TypedReadback<T> {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn wait(&self, device: &wgpu::Device) -> Result<(), Error> {
         if self.mapping.is_some() {
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            DEVICE_WIDE_WAITS.with(|waits| waits.set(waits.get() + 1));
             device
                 .poll(wgpu::PollType::wait_indefinitely())
                 .map_err(|error| self.lost.poll_error(device, &error))?;

@@ -636,7 +636,7 @@ const DIFFTEST_GPU: Step = Step::CheckDifftest(&[]);
 /// `DEBUG_GPU_TESTS`: twenty-nine before the capture and graph names, one after the m15.dbgforms block), the capture
 /// tests (`debug_capture`, twelve of it)
 /// and the staged-graph tests (`debug_graph`, nine of it) and the step-through trace tests (`debug_trace`, fifteen
-/// of it) and the texture-capture tests (`debug_capture_textures`, ten of it) and the indirect-count check tests
+/// of it) and the texture-capture tests (`debug_capture_textures`, eleven of it) and the indirect-count check tests
 /// (`debug_indirect`, thirteen of it, m15.indcheck) of `gust-compute-wgpu`, and the
 /// frame test of `gust-algo` (`debug_frame`, the last name; the one test of that crate that this call builds), one
 /// thread (the default-device tests of `debug_generated` need it), with the output of passing tests shown (the report
@@ -673,12 +673,12 @@ pub(crate) const DEBUG_GPU_ARGS: [&str; 27] = [
 /// The tests of `tests/debug_assert.rs` (eleven of them for the frame stages of a batch, m15.dbg2b, and the report cap's stderr line, m15.dbgforms), then the
 /// thirty of `tests/debug_generated.rs` (m15.dbg1a, m15.dbg1b, m15.dbg1c, m15.dbg1d, m15.dbg1s, m15.dbgforms, m15.inflightdbg), then the twelve of `tests/debug_capture.rs`
 /// (m15.capdbg), then the nine of `tests/debug_graph.rs` (m15.dbg2c, m15.dbgbind, m15.dbgforms, m15.graphpos), then the fifteen of `tests/debug_trace.rs`
-/// (m15.t1, m15.traceuntil, m15.gentrace, m15.fnbody), then the ten of `tests/debug_capture_textures.rs` (m15.texcap, m15.texstore, m15.dbgforms), then the thirteen of
+/// (m15.t1, m15.traceuntil, m15.gentrace, m15.fnbody), then the eleven of `tests/debug_capture_textures.rs` (m15.texcap, m15.texstore, m15.dbgforms, m15.texelchk), then the thirteen of
 /// `tests/debug_indirect.rs` (m15.indcheck), then the one of gust-algo's
 /// `tests/debug_frame.rs` (m15.dbg1c), each of which must pass under `GUST_DEBUG=1`. The seven names of m15.dbgforms
 /// (two in `debug_generated`, two in `debug_graph`, one each in `debug_indirect`, `debug_capture_textures` and
-/// `debug_assert`) are a trailing block just before gust-algo's name, not in their files' groups; the counts above include them. The name of m15.inflightdbg (in `debug_generated`) follows that block.
-pub(crate) const DEBUG_GPU_TESTS: [&str; 155] = [
+/// `debug_assert`) are a trailing block just before gust-algo's name, not in their files' groups; the counts above include them. The name of m15.inflightdbg (in `debug_generated`) follows that block, and the name of m15.texelchk (in `debug_capture_textures`) follows it.
+pub(crate) const DEBUG_GPU_TESTS: [&str; 156] = [
     "a_failing_assert_reports_its_site_and_element",
     "a_passing_assert_reports_nothing",
     "the_cpu_twin_panics_on_a_failing_element_like_assert",
@@ -850,6 +850,8 @@ pub(crate) const DEBUG_GPU_TESTS: [&str; 155] = [
     "the_report_cap_prints_one_stderr_line_for_a_dropped_fault_and_none_for_clean_reports",
     // m15.inflightdbg: a debug frame's wait returns while the next frame runs, in `tests/debug_generated.rs`.
     "a_frames_wait_returns_and_reads_its_reports_while_the_next_frame_is_still_running",
+    // m15.texelchk: a texel load and store past the texture are GUST-R0001 faults, in `tests/debug_capture_textures.rs`.
+    "a_texel_load_and_store_past_the_texture_are_reported_with_their_axis_and_site",
     // m15.dbg1c: gust-algo's `tests/debug_frame.rs`, in the same call.
     "the_frames_of_a_batch_of_gust_algo_ops_have_their_reports_read_when_they_are_waited_for",
 ];

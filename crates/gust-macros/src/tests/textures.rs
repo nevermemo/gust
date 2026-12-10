@@ -417,3 +417,160 @@ fn the_messages_for_a_missing_method_and_a_misused_name_fit_the_type() {
     );
     assert!(!sampler.contains(".load("), "{sampler}");
 }
+
+// --- The texel check under `GUST_DEBUG=1` (m15.texelchk, D407) ---
+
+/// A compute kernel that loads and stores a texel: the load is the first site and the store the second.
+fn texel_kernel() -> String {
+    texture_kernel(
+        "mut out: StorageTexture2D<R32Float>",
+        "let v = out.load(id.x + 1u32, id.y); out.store(id.x, id.y, v);",
+    )
+}
+
+#[test]
+fn the_texel_check_is_off_with_the_switch_off_and_adds_nothing_to_the_text() {
+    let _off = crate::slang::debug::force_switch(false);
+    let text = translate(&texel_kernel()).unwrap();
+    for absent in ["__gust_tchk", "__gust_debug", "__gpu_width_out"] {
+        assert!(!text.contains(absent), "{absent}: {text}");
+    }
+    assert!(text.contains("out[uint2("), "{text}");
+    assert!(text.contains("out.Store(uint2("), "{text}");
+}
+
+#[test]
+fn the_texel_check_wraps_a_load_and_a_store_with_the_switch_on() {
+    let _on = crate::slang::debug::force_switch(true);
+    let emitted = crate::regression_tests::translate_with_lines(&texel_kernel())
+        .unwrap_or_else(|e| panic!("{e}"));
+    let text = &emitted.source;
+    assert!(
+        text.contains("uint2 __gust_tchk(uint2 p, uint2 size, uint site, uint3 element)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("out.GetDimensions(__gpu_width_out, __gpu_height_out);"),
+        "{text}"
+    );
+    // The load is site 0 and the store site 1, in the order the emitter meets them.
+    assert!(
+        text.contains(
+            "out[__gust_tchk(uint2((id.x + uint(1)), id.y), uint2(__gpu_width_out, __gpu_height_out), 0u, id)]"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "out.Store(__gust_tchk(uint2(id.x, id.y), uint2(__gpu_width_out, __gpu_height_out), 1u, id),"
+        ),
+        "{text}"
+    );
+    assert_eq!(emitted.sites.len(), 2, "{:?}", emitted.sites);
+    for site in &emitted.sites {
+        assert_eq!(site.kind, crate::slang::debug::SiteKind::Index);
+    }
+    assert!(
+        emitted.sites[0].text.contains("load"),
+        "{:?}",
+        emitted.sites
+    );
+    assert!(
+        emitted.sites[1].text.contains("store"),
+        "{:?}",
+        emitted.sites
+    );
+}
+
+#[test]
+fn a_texture_kernel_without_a_load_or_a_store_is_not_a_debug_kernel() {
+    let _on = crate::slang::debug::force_switch(true);
+    let text = translate(&texture_kernel(
+        "image: Texture2D<f32>, filter: Sampler, mut out: WriteTexture2D<R32Float>",
+        "let w = out.width(); let v = image.sample(filter, 0.5f32, 0.5f32); let _x = w;",
+    ))
+    .unwrap();
+    assert!(!text.contains("__gust_debug"), "{text}");
+    assert!(!text.contains("__gust_tchk"), "{text}");
+}
+
+/// Every `__gpu_width_<t>` the Slang names has its declaration in the prologue.
+#[track_caller]
+fn assert_size_locals_declared(text: &str) {
+    for local in ["__gpu_width_out", "__gpu_height_out"] {
+        if text.matches(local).count() > 0 {
+            assert!(text.contains(&format!("uint {local};")), "{local}: {text}");
+        }
+    }
+    assert!(
+        text.contains("out.GetDimensions(__gpu_width_out, __gpu_height_out);"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_texel_access_inside_a_gpu_assert_or_a_gpu_log_has_its_size_locals() {
+    let _on = crate::slang::debug::force_switch(true);
+    let assert_text = translate(&texture_kernel(
+        "mut out: StorageTexture2D<R32Float>",
+        "gpu_assert!(out.load(id.x, 0u32) < 5.0f32);",
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_size_locals_declared(&assert_text);
+    let log_text = translate(&texture_kernel(
+        "mut out: StorageTexture2D<R32Float>",
+        "gpu_log!(\"{f}\", out.load(id.x, 0u32));",
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_size_locals_declared(&log_text);
+    assert!(log_text.contains("__gust_tchk("), "{log_text}");
+}
+
+#[test]
+fn a_pixel_kernel_with_a_texture_load_is_not_instrumented_under_the_switch() {
+    let _on = crate::slang::debug::force_switch(true);
+    let source = "mod shade { #[kernel(shape = pixel)] pub fn paint(id: SV_DispatchThreadID, \
+                  image: Texture2D<f32>, mut out: RWStructuredBuffer<f32>) { out[id.x] = image.load(id.x, 0u32); } }";
+    let item: proc_macro2::TokenStream = source.parse().unwrap();
+    let text = crate::gpu_impl_with(
+        proc_macro2::TokenStream::new(),
+        item,
+        crate::expand::Profile::Other,
+    )
+    .to_string();
+    assert!(!text.contains("compile_error"), "{text}");
+    assert!(!text.contains("__gust_debug"), "{text}");
+    assert!(!text.contains("__gust_tchk"), "{text}");
+}
+
+#[test]
+fn a_kernel_at_the_storage_buffer_limit_that_is_a_debug_kernel_only_through_a_texel_is_e0762() {
+    let params = (0..8)
+        .map(|n| format!("b{n}: StructuredBuffer<u32>"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = texture_kernel(
+        &format!("{params}, mut field: StorageTexture2D<R32Uint>"),
+        "field.store(id.x, 0u32, b0.len() as u32);",
+    );
+    {
+        let _off = crate::slang::debug::force_switch(false);
+        translate(&source).unwrap_or_else(|e| panic!("the switch off has no budget: {e}"));
+    }
+    let _on = crate::slang::debug::force_switch(true);
+    assert_rejected(&source, Code::DebugBindingBudget);
+}
+
+#[test]
+fn debug_off_leaves_a_texel_access_unwrapped() {
+    let _on = crate::slang::debug::force_switch(true);
+    let text = translate(
+        "mod m { #[kernel(debug = \"off\")] pub fn run(id: SV_DispatchThreadID, \
+         mut out: StorageTexture2D<R32Float>) { let v = out.load(id.x, id.y); out.store(id.x, id.y, v); } }",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    for absent in ["__gust_tchk", "__gust_debug"] {
+        assert!(!text.contains(absent), "{absent}: {text}");
+    }
+    assert!(text.contains("out[uint2("), "{text}");
+}

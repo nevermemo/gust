@@ -2703,6 +2703,20 @@ runs them, and the kernel writes what it writes without the check. The records s
 and the counting of GUST-R0003; a record's kind is word 4 and its two arguments (index and length) are words 5 and 6 (`DebugFault::args` has those two; word 7 is reserved). With
 the switch unset nothing changes: no Slang, no binding, every golden and record as before. The facts of the limits:
 
+- Texel checks (m15.texelchk, provisional, D344). A `load` or `store` on a texture parameter of a compute kernel, with the
+  texture named as a bare parameter, is a site: the texel `(x, y)` is compared with the width and the height the
+  prologue reads from `GetDimensions` of the bound view (the level or layer the host bound, at its own size), and a
+  coordinate outside records `GUST-R0001` with the first failing axis: `index` is `x` and `length` the width, or, when `x`
+  is inside, `y` and the height. It is record, then run, as for a buffer (D240): the access runs as in release, which
+  the ledger row KM-12 measured as a load that returns 0 and a store that changes no texel (one format, one adapter;
+  unspecified by WGSL). The twin panics at the first one with both coordinates and the whole extent ("index out of
+  bounds: the texel is (4, 0) but the texture is 4x2"), so the twin stops at the first and names both axes while the
+  GPU keeps running and names one axis per fault (D39; a difference, not chased). `sample` is not checked (it takes
+  normalised coordinates and an address mode). A pixel kernel has no debug buffer, so its texel accesses are not
+  checked, and they are not sites for the GUST-E0765 refusal either. The text of the site is the call as its tokens
+  print, so the fault names the call and the Rust position of the call. A texture kernel with a `load` or a `store` is a
+  debug kernel under the switch, so a compute kernel that had no other site now takes the hidden buffer and its binding
+  (and is refused with GUST-E0762 when its storage buffers leave no binding); with the switch unset nothing changes.
 - Divisor checks reach the helpers, methods and closures that a kernel can reach (m14.helpers1, provisional, D344). An
   integer `/`, `%`, `/=`, `%=` or `rem_euclid` with a divisor that is not a literal, in a helper function, a method of an
   `impl` (a trait impl and a generic helper included), a closure, or a helper of a shared `lib` module, records

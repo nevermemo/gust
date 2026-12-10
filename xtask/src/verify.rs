@@ -1961,11 +1961,17 @@ pub(crate) struct GpuSuitePin {
 /// `a_debug_graph_node_one_binding_short_is_a_binding_count_error` in `tests/debug_graph.rs` (both `test = false`,
 /// counted in no plain run), are named by `DEBUG_GPU_TESTS`, which is 141 names in all after them.
 ///
+/// Slice m15.indorder (2026-12-10): on top of main's 979 over 97 (m15.dbgbind) it is 980 over 97, counted: the one
+/// GPU test `the_order_contract_holds_through_encode_dispatch_indirect` added to the existing
+/// `tests/textures_frame.rs` (a plain Gpu-suite file: no `test = false`, no feature gate), no new result line.
+/// Counted by the listing step (`cargo test -p gust-compute-wgpu --test textures_frame -- --list`: twelve tests
+/// before, thirteen after).
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 979,
+    passed: 980,
     result_lines: 97,
 };
 
@@ -2123,8 +2129,11 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 ///
 /// Slice m15.dbgbind (2026-12-10): the one library unit test of `check/validation/tests.rs` (see [`GPU_SUITE_PIN`])
 /// takes it from 991 over 98 to 992 over 98, counted; the next `GpuRoute` run checks the pin.
+///
+/// Slice m15.indorder (2026-12-10): the one test added to `tests/textures_frame.rs` (see [`GPU_SUITE_PIN`]) takes it
+/// from 992 over 98 to 993 over 98, counted; the next `GpuRoute` run checks the pin.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 992,
+    passed: 993,
     result_lines: 98,
 };
 

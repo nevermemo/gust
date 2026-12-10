@@ -7,6 +7,12 @@ that mention those lines are history. The `semver` CI job is retired until the f
 
 Work lands on `main` from 2026-12-04 (D348); `dev` is kept on GitHub as it was at the merge.
 
+M15 items 1 and 2 closed with named limits (2026-12-10; D403, D404): the limits are listed in the rows, and the follow-ups moved to NEXT_TASKS.
+
+Timing on the RTX 5090 (2026-12-09, fusion splice spike, bench only): two copies of the same kernel on separately created devices differ by a repeatable 3 to 12 % at 2^20 elements and above, by layout, cell and size, and not at 2^16. One shared device or shared inputs do not remove it. A rotation round (2026-12-10) measured offsets by device creation position of up to 4 %, at different positions per cell; rotating the creation order over all arms and reading a balanced mean cancels it (314 of 315 pair ratios within 3 %). Large-size comparisons on this GPU that used one creation order may carry a bias of this size.
+
+Fusion splice spike: the A/A control failed in the smoke run (5 % between two copies of the unfused kernel), so the owner's proxy ordered an A/A-only instrument round before the series. The rules and the band are unchanged; the protocol will be registered as version 3.
+
 Slang pin (2026-12-08, m15.pin2231; D392): the pinned Slang moves from 2026.22.1 to
 2026.23.1 (SLANG_PIN, the three archive hashes and sizes, CI comment, README, guide, skill and VALIDATION text, the
 pin tests). Spike first: every committed `.slang` file (239 entries) compiled to WGSL and SPIR-V with both compilers

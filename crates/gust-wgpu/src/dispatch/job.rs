@@ -129,9 +129,10 @@ impl WgpuJob<'_> {
     /// When this returns `Complete` for the job of an [`encode_batch`](HeadlessDevice::encode_batch) that included
     /// kernels built with `GUST_DEBUG=1`, it also reads and decodes their debug buffers, as [`wait`](WgpuJob::wait)
     /// does (a call that returns `Pending` reads nothing). That read is **not** bounded by `timeout`: the copies of the debug buffers ride
-    /// in the batch's own submission, but the read maps their one staging buffer and then polls the device with
-    /// `poll(wait_indefinitely)`, which waits for all device work submitted so far, including work of other threads
-    /// that was submitted after this job. A second thread that
+    /// in the batch's own submission, which has finished, so the read maps their one staging buffer and polls for that
+    /// mapping only (up to 30 s, then `Error::Map`); it does not wait for work submitted after this job (m15.collectwait,
+    /// D412). That is also what a wrong submission index passed to `EncodedJob::submitted`
+    /// would meet: the job reads as complete too early and the mapping poll fails after 30 s. A second thread that
     /// calls `wait` or `wait_timeout` on the same job blocks until the first read ends. When the read fails after the
     /// job completed, this returns `Err` although the job finished, and the reports not yet read are dropped.
     /// [`status`](WgpuJob::status) never reads and never blocks.

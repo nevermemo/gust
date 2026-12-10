@@ -7,6 +7,12 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed (m15.collectwait, D412; provisional, D344): under `GUST_DEBUG=1` the blocking read of a debug job's reports
+  (`PendingRead::wait`, the graph execution, the typed batch forms) no longer waits for the whole device: it waits for
+  the submission of its own copy, or for its own mapping only when the copies were recorded with the caller's
+  submission, so later work on the queue is not waited for. A device loss or poll error caused by later work is no longer reported by this read; that work's own wait reports it. With the switch unset
+  nothing changes. No public item changes.
+
 - Changed (m15.sealrb, D410; provisional, D344): under `GUST_DEBUG=1` a `gpu_batch!` whose debug stages, as a frame at
   the built extents records them, exceed the device's `max_buffer_size` together is refused once, at seal, with
   `Error::StageDevice` (naming the batch) holding the `DeviceLimit`, instead of at every frame. The new hidden hook

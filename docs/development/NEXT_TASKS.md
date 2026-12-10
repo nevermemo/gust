@@ -167,8 +167,9 @@ that changes the file for another reason.
   `F32Binding`/`U32Binding` types are deprecated since 0.2.0, removal planned for 1.0.
 - O4: access typestate on `GpuBuffer` (`GpuBuffer<T, A>`) so a read-only buffer passed
   as read-write fails at compile time; changes every `create_*` signature and the pool.
-- O3: a `#[gpu_module]` parameter attribute for independent length, if D15's call-site
-  `Independent(&buf)` is revisited when M7's primitives need it.
+- O3: a `#[gpu_module]` parameter attribute for independent length, still only an idea. The call-site
+  `Independent(&buf)` (D15) covers a typed call and `capture` (a one-word control buffer, Breeze friction 4,
+  closed by docs, m15.indlen); revisit only if a kernel needs the rule declared on the kernel side.
 - Kernels with a `Uniform<T>`/`ConstantBuffer<T>` parameter have no generated typed call,
   and the headless runtime rejects them (`Error::UnsupportedParameter`); plain value
   parameters are rejected by the macro. Resolved at M3 close (D40): uniform kernels stay
@@ -883,9 +884,7 @@ not rows of docs/DECISIONS.md.
 - A test for the debug frame wait scope (D401, D403): a test-only counter in the read-back wait could show that a blocking wait under `in_flight(n)` waits for its own submission only. The fix is confirmed by review only.
 - Tests for the debug forms the rows name without a test of their own (D403): in-place and 2-D `gpu_task!` under `GUST_DEBUG=1`, a debug node added through `graph.dispatch`, `gpu_log!` in a graph node, the debug form of an indirect texture launch, a level or layer bound under the switch, the stderr lines of the 4096 cap.
 - An order test through `encode_dispatch_indirect` (D404): stage, raw pass, stage, as `encode_batch` and `encode_prepared` have.
-- Device-lost causes on pooled buffer reads (filed by m15.devlost, review). `PooledReadback` still returns a raw `Poll` or `Map` error on a lost device: its wait, the mapping awaits, `get_mapped_range`, and the frame ticket's epoch poll. That path carries `gpu_batch!` frame ticket reads and `encode_batch_read`. Give it the loss slot the texture reads use, and add a destroy test on a ticket read.
 - Caller resources in a batch (Breeze adoption frame, friction 1). A `gpu_batch!` stage cannot be a texture or written kernel, so one frame is several recordings into one encoder and the batch's buffers are separate from the caller's. Bind a caller's `GpuBuffer` or `OwnedTexture2d` into a batch as a handle, or document the recipe for the mix.
-- An independent length in a typed call (Breeze adoption frame, friction 4). A typed call and `capture` require equal buffer lengths, with no opt-out for a control buffer of one word.
 - A typed form of `encode_batch` (Breeze adoption frame, friction 5). Bindings are hand-ordered and checked only at run time.
 
 ## Deferred language/runtime breadth

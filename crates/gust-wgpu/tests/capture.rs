@@ -434,6 +434,63 @@ fn run_all_is_the_whole_launch_padding_included_and_run_until_stops_at_its_id() 
     assert_eq!(partial.iter().filter(|value| **value == 1).count(), 100);
 }
 
+#[gust::gpu_module]
+mod control {
+    /// An element-indexed buffer plus a one-word control buffer: thread 0 stores the element count in the control
+    /// word, and every thread adds one to its own element.
+    #[kernel(workgroup_size(64, 1, 1))]
+    pub fn tick(
+        id: SV_DispatchThreadID,
+        mut agents: RWStructuredBuffer<uint>,
+        mut control: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        if i < agents.len() {
+            let current = agents[i];
+            agents[i] = current + 1u32;
+            if i == 0u32 {
+                control[0] = agents.len();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_one_word_control_buffer_is_independent_and_captured_whole() {
+    let device = capture_device("capture control");
+    let agents_in: Vec<u32> = (0..N as u32).map(|i| i * 3).collect();
+    let agents = device.create_typed_buffer("agents", &agents_in, GpuBufferAccess::ReadWrite);
+    let control = device.create_typed_buffer("control", &[7u32], GpuBufferAccess::ReadWrite);
+    // Without the opt-out the one-word buffer is refused against the 150-element count.
+    let refused = control::tick::dispatch(&device, N as u32, &agents, &control);
+    assert!(
+        matches!(refused, Err(Error::BufferLength { .. })),
+        "{refused:?}"
+    );
+    // `capture` of the plain call is refused the same way, with the device's error inside the capture error.
+    let plain = control::tick::call(N as u32, &agents, &control);
+    let refused = control::tick::capture(&device, &plain).map(|_| ());
+    assert!(
+        matches!(refused, Err(CaptureError::Call(Error::BufferLength { .. }))),
+        "{refused:?}"
+    );
+    let call = control::tick::call(N as u32, &agents, Independent(&control));
+    let captured = control::tick::capture(&device, &call).unwrap();
+    control::tick::dispatch(&device, N as u32, &agents, Independent(&control)).unwrap();
+    let want: Vec<u32> = agents_in.iter().map(|value| value + 1).collect();
+    assert_eq!(device.read_typed_buffer(&agents).unwrap(), want);
+    assert_eq!(device.read_typed_buffer(&control).unwrap(), [N as u32]);
+
+    // The copy is whole: one word, with its pre-dispatch value; the replay equals the GPU.
+    assert_eq!(captured.buffer::<u32>("control").unwrap().read(), [7]);
+    captured.run_all().unwrap();
+    assert_eq!(captured.buffer::<u32>("agents").unwrap().read(), want);
+    assert_eq!(
+        captured.buffer::<u32>("control").unwrap().read(),
+        [N as u32]
+    );
+}
+
 #[test]
 fn a_call_the_device_refuses_is_not_captured() {
     let device = capture_device("capture aliased");

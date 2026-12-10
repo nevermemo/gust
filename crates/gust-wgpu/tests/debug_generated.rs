@@ -1656,3 +1656,135 @@ fn a_gpu_batch_stage_assert_and_log_report_in_the_frame_and_the_values_are_uncha
     assert!(launches[1].report.is_clean(), "{}", launches[1]);
     assert_eq!(device.debug_reports_dropped(), 0);
 }
+
+// ---- the wait of a frame while the next one runs (m15.inflightdbg, D401) ----
+
+/// Iterations of the spin that frame N+1 runs: 4M dependent xorshift steps per thread, about 25 to 35 ms on the
+/// development GPU (estimated from the 1 << 23 steps of `async_readback`, which take about 40 ms; not measured for
+/// this kernel). The literal in the kernel below must equal this value (`4194304u32`). The loop count is a constant, so the
+/// kernel is bounded whatever the input.
+const SPIN_STEPS: u32 = 1 << 22;
+
+/// `acc` after `SPIN_STEPS` xorshift steps, the host form of the kernel's loop body.
+fn spun(seed: u32) -> u32 {
+    (0..SPIN_STEPS).fold(seed, |mut acc, _| {
+        acc ^= acc << 13;
+        acc ^= acc >> 17;
+        acc ^ (acc << 5)
+    })
+}
+
+struct Spin {
+    go: Stage<u32, D1>,
+    out: Stage<u32, D1>,
+}
+
+/// One stage over four elements: a `go` of 1 spins, any other value does not; a `go` of 2 or more fails the assert.
+fn build_spin(device: &Arc<HeadlessDevice>) -> Result<(Batch<HeadlessDevice>, Spin), BatchError> {
+    gpu_batch!("spin", on(device); in_flight(2); |b| {
+        let go = b.input::<u32>(4u32);
+        let out = gpu_task!(4u32, |i| -> u32 {
+            gpu_assert!(go[i] < 2u32);
+            let mut acc = i + 1u32;
+            if go[i] == 1u32 {
+                for _ in 0u32..4194304u32 {
+                    acc ^= acc << 13u32;
+                    acc ^= acc >> 17u32;
+                    acc ^= acc << 5u32;
+                }
+            }
+            acc
+        });
+        Spin { go, out }
+    })
+}
+
+/// Two frames in flight (`in_flight(2)`): frame N is quick and has a failing assert, frame N+1 spins for tens of
+/// milliseconds. `Submitted::wait` of frame N returns and reads frame N's reports while frame N+1 is still running: the
+/// device-wide wait that `collect_recorded_blocking` made before m15.dbg2bcost would have waited for frame N+1 as well.
+/// Frame N+1 is seen running by polling its completion once after N's wait (`Pending`), never by a time threshold;
+/// the poll is a single non-blocking `PollType::Poll`. A test thread that is descheduled for the length of the spin
+/// sees frame N+1 done, so three attempts must show it running at least once (the precedent of `async_readback`). A
+/// software adapter runs the kernel on the polling thread, so it cannot show the pending path: the assertion is skipped
+/// there and the values are checked on every adapter.
+#[test]
+fn a_frames_wait_returns_and_reads_its_reports_while_the_next_frame_is_still_running() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    let device = handle();
+    drain(&device);
+    let (mut batch, h) = build_spin(&device).unwrap();
+    // Warm up: the pipeline is compiled and cached by a clean, quick frame before a frame is timed.
+    let mut run = common::drive(batch.begin()).unwrap();
+    run.write(&h.go, &[0u32; 4]).unwrap();
+    run.submit().unwrap().wait().unwrap();
+    let _ = device.take_debug_launches();
+
+    let mut seen_running = false;
+    for attempt in 0..3 {
+        // Frame N: quick, element 3 fails the assert (`go` 9). Frame N+1: every element spins.
+        let mut first = common::drive(batch.begin()).unwrap();
+        first.write(&h.go, &[0, 0, 0, 9]).unwrap();
+        let first_ticket = first.ticket(&h.out).unwrap();
+        let first_frame = first.submit().unwrap();
+        let mut second = common::drive(batch.begin()).unwrap();
+        second.write(&h.go, &[1u32; 4]).unwrap();
+        let second_ticket = second.ticket(&h.out).unwrap();
+        let second_frame = second.submit().unwrap();
+
+        first_frame.wait().unwrap();
+        // Frame N's reports are in hand when its wait returns; frame N+1's are not read yet.
+        let launches = device.take_debug_launches();
+        // One non-blocking look at frame N+1, taken right after frame N's wait returned.
+        let mut finished = std::pin::pin!(second_frame.finished());
+        let mut context = Context::from_waker(Waker::noop());
+        let still_running = match finished.as_mut().poll(&mut context) {
+            Poll::Pending => true,
+            Poll::Ready(result) => {
+                result.unwrap();
+                false
+            }
+        };
+        if debug_build() {
+            assert_eq!(launches.len(), 1, "attempt {attempt}: {launches:?}");
+            let fault = &launches[0].report.faults;
+            assert_eq!(fault.len(), 1, "{}", launches[0]);
+            assert_eq!(fault[0].kind, gust::debug::FaultKind::Assert);
+            assert_eq!(fault[0].element, [3, 0, 0]);
+        } else {
+            assert!(launches.is_empty(), "{launches:?}");
+        }
+        assert_eq!(common::drive(first_ticket).unwrap(), [1, 2, 3, 4]);
+
+        // Frame N+1 completes, with its own clean report and the spun values.
+        if still_running {
+            common::drive(finished.as_mut()).unwrap();
+        }
+        let expected: Vec<u32> = (1..=4).map(spun).collect();
+        assert_eq!(common::drive(second_ticket).unwrap(), expected);
+        let launches = device.take_debug_launches();
+        if debug_build() {
+            assert_eq!(launches.len(), 1, "{launches:?}");
+            assert!(launches[0].report.is_clean(), "{}", launches[0]);
+        }
+        eprintln!(
+            "debug_generated in-flight wait, attempt {attempt}: frame N+1 running after N's wait: {still_running}"
+        );
+        seen_running |= still_running;
+        if seen_running {
+            break;
+        }
+    }
+    if common::is_cpu_adapter(&device) {
+        eprintln!(
+            "running-frame assertion skipped: adapter {:?} is a software adapter (device_type Cpu)",
+            device.adapter_info().name
+        );
+        return;
+    }
+    assert!(
+        seen_running,
+        "frame N's wait never returned before frame N+1 had finished in three attempts: the wait covers later work"
+    );
+}

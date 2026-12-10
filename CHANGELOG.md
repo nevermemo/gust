@@ -7,6 +7,11 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Tests (m15.inflightdbg): `a_frames_wait_returns_and_reads_its_reports_while_the_next_frame_is_still_running`
+  (`tests/debug_generated.rs`, run under `GUST_DEBUG=1` by `Step::DebugGpu`; RTX 5090, 2026-12-10: the first attempt
+  saw the next frame still running) shows that `Submitted::wait` of a `gpu_batch!` frame with `in_flight(2)` returns
+  and reads its reports while the next frame, a bounded spin, is still running (polled once after the wait, not
+  timed). No public item changes.
 - Added (m15.graphpos; provisional, D344): under `GUST_DEBUG=1`, `DebugLaunch` gained `node: Option<usize>`, the
   `index()` of the `NodeId` of the node of an executed `StagedGraph` that ran the dispatch (`Some` for a graph's reports, `None` elsewhere), so a
   report is found in the graph by the id the graph returned (`NodeId::index` counts transfer nodes, which `dispatch`

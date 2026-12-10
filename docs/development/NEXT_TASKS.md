@@ -887,7 +887,6 @@ not rows of docs/DECISIONS.md.
 - Caller resources in a batch (Breeze adoption frame, friction 1). A `gpu_batch!` stage cannot be a texture or written kernel, so one frame is several recordings into one encoder and the batch's buffers are separate from the caller's. Bind a caller's `GpuBuffer` or `OwnedTexture2d` into a batch as a handle, or document the recipe for the mix.
 - An independent length in a typed call (Breeze adoption frame, friction 4). A typed call and `capture` require equal buffer lengths, with no opt-out for a control buffer of one word.
 - A typed form of `encode_batch` (Breeze adoption frame, friction 5). Bindings are hand-ordered and checked only at run time.
-- Fused kernel names and frame numbers in debug reports (Breeze adoption frame, friction 7). Reports name fused generated kernels by hash, and the batch and dispatch numbers count per `encode_batch` call with no frame number in the line.
 
 ## Deferred language/runtime breadth
 

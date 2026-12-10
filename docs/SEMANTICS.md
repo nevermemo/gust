@@ -3042,7 +3042,7 @@ the CPU twin" that D238 asks for, in text and JSON as D240 asks. It exists only 
   elements of the captured extent in the twin's order (`x` fastest, then `y`, then `z`; the padding of the launch is not
   visited) and returns `Ok(Some(trace))` for the first element whose body panics (a failed `gpu_assert!`, an index past a
   buffer, an overflow or a zero divisor: the failing checks of the twin), `Ok(None)` when none does, and
-  `ReplayError::NotTraced` where `trace_element` returns it; an `Err(ReplayError::Twin)` from any element stops the walk.
+  `ReplayError::NotTraced` where `trace_element` returns it; an `Err(ReplayError::Twin)` from any element stops the walk. A texel address out of range panics in the twin, while the GPU does not check texel addresses under `GUST_DEBUG=1`, so a failure found here can be in no `DebugReport`.
   The trace is that of `trace_element` for the element: it ends at the failing check (for a `gpu_assert!` its own
   `held: false` event is the last event) with the message in `panicked`. `trace_until_failure_in(first, count)` is the
   same search over `count` elements from the linear element `first` (`x + extent.x * (y + extent.y * z)`, the order of

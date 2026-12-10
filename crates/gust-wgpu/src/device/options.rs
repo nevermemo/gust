@@ -2,12 +2,13 @@
 //! checks stay on, and the rules that turn them into a device request.
 
 use gust::capability::Capability;
+use std::path::PathBuf;
 
 #[cfg(doc)]
 use super::{default_device, set_default_options};
 use crate::Error;
 #[cfg(doc)]
-use crate::HeadlessDevice;
+use crate::{HeadlessDevice, PipelineDiskCacheState};
 
 /// Which adapter [`HeadlessDevice::new_async_with`] opens.
 ///
@@ -248,6 +249,9 @@ pub struct DeviceOptions {
     /// Set it with [`with_storage_buffers`](Self::with_storage_buffers); the number is yours to state, valid under
     /// either [`LimitsPolicy`].
     pub storage_buffers: Option<u32>,
+    /// The directory of the on-disk pipeline cache (D414, provisional), or `None` (the default): off, and the device is
+    /// exactly what it was without the option. Set it with [`with_pipeline_cache_dir`](Self::with_pipeline_cache_dir).
+    pub pipeline_cache_dir: Option<PathBuf>,
 }
 
 impl Default for DeviceOptions {
@@ -282,6 +286,7 @@ impl Default for DeviceOptions {
             capture: false,
             shader_checks: ShaderChecks::Checked,
             storage_buffers: None,
+            pipeline_cache_dir: None,
         }
     }
 }
@@ -391,6 +396,24 @@ impl DeviceOptions {
     #[must_use]
     pub fn with_storage_buffers(mut self, n: u32) -> Self {
         self.storage_buffers = Some(n);
+        self
+    }
+
+    /// These options with the on-disk pipeline cache directory set to `dir` (D414, provisional). The device then asks
+    /// for wgpu's `PIPELINE_CACHE` feature where the adapter offers it and reads `<dir>/<cache key>.gustpc` once at
+    /// open ([`HeadlessDevice::pipeline_disk_cache_stats`] says what became of it). Nothing is written until
+    /// [`HeadlessDevice::save_pipeline_cache`] is called: a warm-up process saves and the others only read; shard the
+    /// files by directory. Only kernels built from a verified precompiled artifact with the `grid` shape use the
+    /// cache; run-time-compiled kernels, `pixel` kernels and adopted devices do not. wgpu has a cache key on Vulkan
+    /// only, so on other backends and in a browser the state is [`PipelineDiskCacheState::Unsupported`].
+    ///
+    /// A file for another driver, a corrupt file and a truncated file are ignored (the cache starts empty) and the open
+    /// never fails because of them. The directory is trusted input: wgpu's blob goes to the driver as it is, so
+    /// anyone who can write the directory can feed the driver bytes. The cache changes no result; the driver does not
+    /// report whether it used an entry.
+    #[must_use]
+    pub fn with_pipeline_cache_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.pipeline_cache_dir = Some(dir.into());
         self
     }
 

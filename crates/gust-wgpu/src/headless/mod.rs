@@ -16,6 +16,7 @@ use crate::LazyTimestampProfiler;
 #[cfg(all(feature = "spirv-route", not(target_arch = "wasm32")))]
 use crate::RouteEvent;
 use crate::cache::PipelineCache;
+use crate::disk_cache::DiskCache;
 use gust::capability::Capability;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
@@ -57,6 +58,8 @@ pub struct HeadlessDevice {
     pub(crate) queue: wgpu::Queue,
     pub(crate) adapter_info: wgpu::AdapterInfo,
     pub(crate) pipeline_cache: Mutex<PipelineCache>,
+    /// The on-disk pipeline cache (D414): off unless `DeviceOptions::pipeline_cache_dir` was set at open.
+    pub(crate) disk_cache: Mutex<DiskCache>,
     pub(crate) timestamp_profiler: LazyTimestampProfiler,
     /// Limits every launch check reads: the opened device's, or lower ones installed
     /// by `with_limits`.

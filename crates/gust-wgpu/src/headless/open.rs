@@ -1,6 +1,7 @@
 use crate::cache::PipelineCache;
 #[cfg(doc)]
 use crate::default_device;
+use crate::disk_cache::DiskCache;
 use crate::{
     ADAPTER_ATTEMPTS, ADAPTER_BACKOFF, DeviceOptions, Error, HeadlessDevice, LazyTimestampProfiler,
     NEXT_DEVICE_ID, pause_between_attempts, retry_no_adapter,
@@ -103,6 +104,11 @@ impl HeadlessDevice {
         let mut opened = Self::finish(&adapter, device, queue, options.capabilities);
         opened.capture = options.capture;
         opened.shader_checks = options.shader_checks();
+        opened.disk_cache = Mutex::new(DiskCache::open(
+            &opened.device,
+            &opened.adapter_info,
+            options.pipeline_cache_dir.as_deref(),
+        ));
         // A device GUST opened owns its device-lost callback; an adopted one (`adopt`) never gets one from GUST. The
         // browser path compiles the same call and is unverified until a `check-web` run (owed).
         opened.install_lost_callback();
@@ -137,6 +143,7 @@ impl HeadlessDevice {
             queue,
             adapter_info,
             pipeline_cache: Mutex::new(PipelineCache::default()),
+            disk_cache: Mutex::new(DiskCache::default()),
             timestamp_profiler,
             limits,
             fuse_bound: None,

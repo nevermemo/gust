@@ -69,6 +69,18 @@ mod assertions {
         data[i] = (data[i] + 500u32) % 1000u32;
     }
 
+    /// Copies `input + 1` to `out` and logs each input: a debug kernel whose reports hold log lines and no fault.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn log_only(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        gpu_log!("in {u}", input[i]);
+        out[i] = input[i] + 1u32;
+    }
+
     /// The same copy over a two-dimensional launch of width 4, asserting each input is below 50.
     #[kernel(workgroup_size(1, 1, 1))]
     pub fn below_fifty_2d(
@@ -3941,4 +3953,89 @@ fn a_counted_stage_with_debug_kernels_reports_the_args_and_the_counted_dispatch(
         &failing_elements(),
         "gpu_assert!(input[i] < 100u32);",
     );
+}
+
+/// The variable that makes the test below a child process: its value says what the child.s reports hold: `faulty`, `logged` (log lines, no fault) or `clean`.
+const CAP_CHILD: &str = "GUST_DBGFORMS_CAP_CHILD";
+
+/// What the child does: a batch of 100 dispatches, one of 4096 (the first 100 reports go) and one of 100 more (100 more
+/// go), none of them taken. The `logged` child sends 66 batches of 64. A dispatch of `input_values()` holds two faults; one of the values below 100 holds none.
+fn cap_child(kind: &str) {
+    let device = common::device();
+    let values: Vec<u32> = if kind != "faulty" {
+        (0..COUNT).collect()
+    } else {
+        input_values()
+    };
+    let (input, outs) = buffers(&device, &values, 1);
+    let bindings = pair(&input, &outs[0]);
+    let kernel = if kind == "logged" {
+        &assertions::log_only::DESCRIPTOR
+    } else {
+        &assertions::below_hundred::DESCRIPTOR
+    };
+    let dispatch = BufferDispatch::new(kernel, COUNT, &bindings);
+    // A log kernel's debug read-back is about 131 KB a dispatch, so a batch of 4096 of them would need a buffer over the
+    // device's 256 MB maximum: the `logged` child pushes the same reports in 66 batches of 64 (4224 reports, 128 dropped).
+    let schedule: Vec<(usize, u64)> = if kind == "logged" {
+        (1..=66u64)
+            .map(|n| (64, (64 * n).saturating_sub(4096)))
+            .collect()
+    } else {
+        vec![(100, 0), (4096, 100), (100, 200)]
+    };
+    for (length, dropped) in schedule {
+        device
+            .submit_batch(&vec![dispatch; length])
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert_eq!(device.debug_reports_dropped(), dropped, "after {length}");
+    }
+}
+
+/// The stderr line of the report cap (m15.dbgforms, D403): the first dropped report that holds a fault prints one line
+/// that names its batch and dispatch, however many are dropped after it, and a dropped clean report prints none. The
+/// line goes to the process's stderr and nothing in the API reports it, so the test runs itself twice as child
+/// processes, with `--nocapture`, and reads their stderr.
+#[test]
+fn the_report_cap_prints_one_stderr_line_for_a_dropped_fault_and_none_for_clean_reports() {
+    if let Ok(kind) = std::env::var(CAP_CHILD) {
+        cap_child(&kind);
+        return;
+    }
+    assert!(debug_build(), "this test runs under GUST_DEBUG=1 only");
+    let exe = std::env::current_exe().unwrap();
+    for (kind, expected) in [("faulty", 1usize), ("logged", 1), ("clean", 0)] {
+        let output = std::process::Command::new(&exe)
+            .args([
+                "the_report_cap_prints_one_stderr_line_for_a_dropped_fault_and_none_for_clean_reports",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CAP_CHILD, kind)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "the {kind} child failed:\n{stderr}"
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("1 passed"),
+            "the {kind} child ran no test:\n{stdout}"
+        );
+        let lines: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.contains("GUST_DEBUG: the device keeps 4096 untaken reports"))
+            .collect();
+        assert_eq!(lines.len(), expected, "the {kind} child:\n{stderr}");
+        if let Some(line) = lines.first() {
+            assert!(line.contains("(batch 0, dispatch 0)"), "{line}");
+            assert!(line.contains("take_debug_launches"), "{line}");
+            assert!(line.contains("debug_reports_dropped"), "{line}");
+        }
+    }
 }

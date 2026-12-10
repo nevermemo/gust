@@ -62,6 +62,18 @@ mod kernels {
         let i = id.x;
         out[i] = input[i] + 1u32;
     }
+
+    /// The same copy with a log line of its own: the input and the element, for every element.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn log_add_one(
+        id: SV_DispatchThreadID,
+        input: StructuredBuffer<uint>,
+        mut out: RWStructuredBuffer<uint>,
+    ) {
+        let i = id.x;
+        gpu_log!("in {u} at {u}", input[i], i);
+        out[i] = input[i] + 1u32;
+    }
 }
 
 /// Whether this test binary was built with `GUST_DEBUG=1`.
@@ -496,5 +508,105 @@ fn the_same_graphs_give_the_same_values_with_or_without_the_switch() {
     let launches = device.take_debug_launches();
     if !debug_build() {
         assert!(launches.is_empty(), "{launches:?}");
+    }
+}
+
+/// A debug node added with the explicit `upload`, `dispatch` and `readback` calls (m15.dbgforms, D403), not the typed
+/// `run`: the planted faults are reported with the node's position and the execution's batch, untimed and timed, and
+/// the kernel runs on after them.
+#[test]
+fn a_debug_node_added_through_graph_dispatch_reports_its_planted_fault_untimed_and_timed() {
+    if !debug_build() {
+        return;
+    }
+    let device = common::device();
+    let values = input_values();
+    let input = zeros(&device, "explicit input");
+    let out = zeros(&device, "explicit out");
+    let bindings = [
+        BufferBinding::read_only(&input),
+        BufferBinding::read_write(&out),
+    ];
+    let mut graph = StagedGraph::new();
+    let upload = graph.upload(&input, &values, &[]);
+    let node = graph.dispatch(
+        BufferDispatch::new(&kernels::below_hundred::DESCRIPTOR, COUNT, &bindings),
+        &[upload],
+    );
+    let read = graph.readback(&out, &[node]);
+    let before = device.buffer_pool_stats();
+    for (execution, timed) in [false, true].into_iter().enumerate() {
+        let output = execute(&device, &graph, timed);
+        assert_eq!(output.report.dispatches, 1);
+        assert_eq!(
+            output.readback::<u32>(read).unwrap(),
+            values.iter().map(|value| value + 1).collect::<Vec<u32>>(),
+            "execution {execution}: the kernel runs on after a fault"
+        );
+        let launches = device.take_debug_launches();
+        assert_eq!(launches.len(), 1, "execution {execution}: {launches:?}");
+        check_launch(
+            &launches[0],
+            (execution as u64, 0),
+            "below_hundred",
+            &FAILING_FIRST,
+            "gpu_assert!(input[i] < 100u32);",
+        );
+    }
+    let after = device.buffer_pool_stats();
+    assert_eq!(after.outstanding, before.outstanding, "{after:?}");
+    assert_eq!(after.retired, before.retired, "{after:?}");
+}
+
+/// A `gpu_log!` in a graph node (m15.dbgforms, D403): the node's report holds one line per element, in element order,
+/// with the text, the element and the log's own line, untimed and timed; a plain node after it reports nothing.
+#[test]
+fn a_gpu_log_in_a_graph_node_is_reported_with_its_text_element_and_site() {
+    if !debug_build() {
+        return;
+    }
+    let device = common::device();
+    let values = input_values();
+    let input = zeros(&device, "log input");
+    let (middle, last) = (zeros(&device, "log middle"), zeros(&device, "log last"));
+    let logged = kernels::log_add_one::call(COUNT, &input, &middle);
+    let plain = kernels::add_one::call(COUNT, &middle, &last);
+    let mut graph = StagedGraph::new();
+    graph.write(&input, &values);
+    graph.run(&logged);
+    graph.run(&plain);
+    let read = graph.read(&last);
+    let (line, _) = position_of("gpu_log!(\"in {u} at {u}\", input[i], i);");
+    for (execution, timed) in [false, true].into_iter().enumerate() {
+        let output = execute(&device, &graph, timed);
+        assert_eq!(output.report.dispatches, 2);
+        assert_eq!(
+            output.readback::<u32>(read).unwrap(),
+            values.iter().map(|value| value + 2).collect::<Vec<u32>>(),
+            "execution {execution}"
+        );
+        let launches = device.take_debug_launches();
+        assert_eq!(launches.len(), 1, "execution {execution}: {launches:?}");
+        let launch = &launches[0];
+        eprintln!("debug_graph log execution {execution}: {launch}");
+        assert_eq!(
+            (launch.batch, launch.dispatch),
+            (execution as u64, 0),
+            "{launch}"
+        );
+        assert!(launch.report.kernel.ends_with("log_add_one"), "{launch}");
+        assert!(launch.report.is_clean(), "{launch}");
+        assert_eq!(launch.report.log_attempts, COUNT, "{launch}");
+        assert_eq!(launch.report.logs.len(), COUNT as usize, "{launch}");
+        for (element, entry) in launch.report.logs.iter().enumerate() {
+            assert_eq!(entry.element, [element as u32, 0, 0], "{launch}");
+            assert_eq!(
+                entry.text(),
+                format!("in {} at {element}", values[element]),
+                "{launch}"
+            );
+            assert_eq!(entry.site.line, line, "{launch}");
+            assert_eq!(entry.site.file, "crates/gust-wgpu/tests/debug_graph.rs");
+        }
     }
 }

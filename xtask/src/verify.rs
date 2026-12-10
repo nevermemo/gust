@@ -1972,6 +1972,11 @@ pub(crate) struct GpuSuitePin {
 /// device-wide read-back waits, `readback/mapping.rs`), no new result line. Counted by the listing step
 /// (`cargo test -p gust-compute-wgpu --lib -- --list`: 157 tests after, 156 without the new one).
 ///
+/// Slice m15.dbgforms (2026-12-10): no pin moves; [`GPU_SUITE_PIN`] stays 981 over 97 and [`GPU_ROUTE_PIN`] 994 over 98 (as m15.waitscope set them). The
+/// seven new tests (D403) are in `tests/debug_generated.rs` (two), `tests/debug_graph.rs` (two),
+/// `tests/debug_indirect.rs`, `tests/debug_capture_textures.rs` and `tests/debug_assert.rs`, all `test = false` files that
+/// count in no plain run; `DEBUG_GPU_TESTS` names them, 148 names in all.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.

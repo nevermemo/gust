@@ -877,7 +877,7 @@ not rows of docs/DECISIONS.md.
 
 - `trace_until` (filed at the M15 item 1 close, D403). The step-through view stops at one element (`trace_element`); a ruling on the debugging plan named a `trace_until` follow-up (trace up to the first failing check) that was never built. Not planned for any milestone yet.
 - Graph debug reports by position (filed at the M15 item 1 close, D380, D403). Reports from a staged graph name the `NodeId`, not the node's position; settle before the graph API leaves the provisional list.
-- Tests for the debug forms the rows name without a test of their own (D403): in-place and 2-D `gpu_task!` under `GUST_DEBUG=1`, a debug node added through `graph.dispatch`, `gpu_log!` in a graph node, the debug form of an indirect texture launch, a level or layer bound under the switch, the stderr lines of the 4096 cap.
+- A debug batch too large for one read-back buffer (found by m15.dbgforms): a batch of 4096 dispatches of a `gpu_log!` kernel needs a 539 MB debug read-back buffer; wgpu panics with a validation error (`GUST debug readback` over the device's 256 MB maximum) instead of a GUST error. Split the read-back or refuse the batch with a named error.
 - Caller resources in a batch (Breeze adoption frame, friction 1): recipe documented (m15.callerres); a read-only, fixed-size `Builder::import` of a `GpuBuffer` is parked until a real stage needs caller data per frame (bz.f1 pays no copy today: zero bytes per frame in steady state, Breeze 2026-12-10); textures in stages are a non-goal without a new D row.
 
 ## Deferred language/runtime breadth

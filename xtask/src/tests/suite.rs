@@ -2921,7 +2921,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     );
     assert!(!GPU_SUITE_CALL.contains(&"debug_capture"));
     assert!(!ALGO_GPU_CALL.contains(&"debug_capture"));
-    // The staged-graph tests (m15.dbg2c) are the last five names, in a file of their own, declared `test = false` too.
+    // The staged-graph tests (m15.dbg2c) are eight names (in two places: the graph group and two in the trailing m15.dbgforms block), in a file of their own, declared `test = false` too.
     assert!(
         manifest.contains(
             "[[test]]\nname = \"debug_graph\"\npath = \"tests/debug_graph.rs\"\ntest = false\n"
@@ -2930,7 +2930,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     );
     assert!(!GPU_SUITE_CALL.contains(&"debug_graph"));
     assert!(!ALGO_GPU_CALL.contains(&"debug_graph"));
-    // The generated-kernel tests (m15.dbg1a, m15.dbg1b, m15.dbg1c, m15.dbg1d, m15.dbg1s) are the twenty-seven names before the capture ones, in the file of their own, declared
+    // The generated-kernel tests (m15.dbg1a, m15.dbg1b, m15.dbg1c, m15.dbg1d, m15.dbg1s) are twenty-nine names (twenty-seven before the capture ones, two in the trailing m15.dbgforms block), in the file of their own, declared
     // `test = false` the same way.
     assert!(
         manifest.contains(
@@ -2951,7 +2951,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
             + algo.matches("#[test]").count(),
         super::DEBUG_GPU_TESTS.len()
     );
-    // The indirect-count check tests (m15.indcheck) are the twelve names before gust-algo's, in a file of their own,
+    // The indirect-count check tests (m15.indcheck) are thirteen names (twelve before gust-algo's, one in the trailing m15.dbgforms block), in a file of their own,
     // declared `test = false` the same way.
     assert!(
         manifest.contains(
@@ -2961,7 +2961,7 @@ fn the_gpu_suite_runs_the_debug_assert_tests_with_the_switch_on() {
     );
     assert!(!GPU_SUITE_CALL.contains(&"debug_indirect"));
     assert!(!ALGO_GPU_CALL.contains(&"debug_indirect"));
-    // The texture-capture tests (m15.texcap) are the eight names before the indirect names and gust-algo's, in a file
+    // The texture-capture tests (m15.texcap) are nine names (eight before the indirect names and gust-algo's, one in the trailing m15.dbgforms block), in a file
     // of their own, declared `test = false` the same way.
     assert!(
         manifest.contains(

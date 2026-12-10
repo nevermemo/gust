@@ -897,6 +897,137 @@ fn a_gpu_task_assert_and_log_report_at_the_planted_elements_and_an_opted_out_sta
     assert_eq!(elements, vec![[1, 0, 0], [3, 0, 0]]);
 }
 
+// ---- gpu_task! shapes (m15.dbgforms) ----
+
+/// An in-place stage that asserts each element is below `limit` and doubles it, plus one. Its own index is the only one it can
+/// touch, so the assert is the fault it can plant.
+fn double_in_place(device: &gust_wgpu::HeadlessDevice, mut data: Vec<u32>, limit: u32) -> Vec<u32> {
+    gust::gpu_task!(on(device); &mut data, [data: &mut [u32], limit: u32], |i| {
+        gpu_assert!(data[i] < limit);
+        data[i] = data[i] * 2u32 + 1u32;
+    })
+    .dispatch()
+    .unwrap();
+    data
+}
+
+/// An in-place `gpu_task!` under the switch (m15.dbgforms, D403): the assert fails at the two planted elements and the
+/// report names them, with the condition text and the closure's own line; the target holds the new values all the
+/// same (record, then run unchanged); a healthy run makes one clean report.
+#[test]
+fn an_in_place_gpu_task_reports_its_failing_assert_and_still_writes_its_target() {
+    assert!(debug_build(), "this test runs under GUST_DEBUG=1 only");
+    let device = handle();
+    drain(&device);
+    let data = double_in_place(&device, vec![3u32, 500, 5, 700, 9], 100);
+    assert_eq!(data, [7, 1001, 11, 1401, 19]);
+    let reports = device.take_debug_reports();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    let report = &reports[0];
+    eprintln!("debug_generated in-place report:\n{report}");
+    assert_eq!(report.attempts, 2, "{report:?}");
+    let (line, _) = position_of("gpu_assert!(data[i] < limit);");
+    let mut rows: Vec<_> = report
+        .faults
+        .iter()
+        .map(|fault| (fault.kind, fault.element, fault.site.line))
+        .collect();
+    rows.sort_by_key(|row| row.1);
+    let kind = gust::debug::FaultKind::Assert;
+    assert_eq!(rows, vec![(kind, [1, 0, 0], line), (kind, [3, 0, 0], line)]);
+    assert!(
+        report.faults[0]
+            .site
+            .text
+            .replace(' ', "")
+            .contains("data[i]<limit"),
+        "{:?}",
+        report.faults[0].site.text
+    );
+    let calm = double_in_place(&device, vec![1u32, 2, 3], 100);
+    assert_eq!(calm, [3, 5, 7]);
+    let reports = device.take_debug_reports();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(reports[0].is_clean(), "{:?}", reports[0]);
+}
+
+/// A 2-D `gpu_task!` under the switch (m15.dbgforms, D403): a read past a capture and an assert are reported with both
+/// coordinates of the element, and the values of the elements that stayed inside are right, row-major.
+#[test]
+fn a_two_dimensional_gpu_task_reports_the_failing_elements_by_x_and_y() {
+    assert!(debug_build(), "this test runs under GUST_DEBUG=1 only");
+    let device = handle();
+    drain(&device);
+    let row = [10u32, 20, 30, 40];
+    let (w, h) = (4u32, 3u32);
+    let grid = gust::gpu_task!(on(&*device); (w, h), [row: &[u32]], |x, y| -> u32 {
+        gpu_assert!(x * 10u32 + y != 32u32);
+        row[x + y] + y * 100u32
+    })
+    .dispatch()
+    .unwrap();
+    assert_eq!(grid.len(), 12);
+    for y in 0..3u32 {
+        for x in 0..4u32 {
+            if x + y < 4 {
+                assert_eq!(
+                    grid[(y * 4 + x) as usize],
+                    row[(x + y) as usize] + y * 100,
+                    "element ({x}, {y})"
+                );
+            }
+        }
+    }
+    let reports = device.take_debug_reports();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    let report = &reports[0];
+    eprintln!("debug_generated 2-D report:\n{report}");
+    assert_eq!(report.attempts, 4, "{report:?}");
+    assert_eq!(report.faults.len(), 4, "{report:?}");
+    // The reads of `row[x + y]` past its four values: (2, 2), (3, 1) and (3, 2), each with its index and the length.
+    let mut reads: Vec<_> = report
+        .faults
+        .iter()
+        .filter(|fault| fault.kind == gust::debug::FaultKind::Index)
+        .map(|fault| {
+            (
+                fault.element,
+                [fault.args[0], fault.args[1]],
+                fault.site.line,
+            )
+        })
+        .collect();
+    reads.sort();
+    let (read_line, _) = position_of("row[x + y] + y * 100u32");
+    assert_eq!(
+        reads,
+        vec![
+            ([2, 2, 0], [4, 4], read_line),
+            ([3, 1, 0], [4, 4], read_line),
+            ([3, 2, 0], [5, 4], read_line)
+        ]
+    );
+    // The assert fails at x = 3, y = 2 only.
+    let asserts: Vec<_> = report
+        .faults
+        .iter()
+        .filter(|fault| fault.kind == gust::debug::FaultKind::Assert)
+        .collect();
+    assert_eq!(asserts.len(), 1, "{report:?}");
+    assert_eq!(asserts[0].element, [3, 2, 0]);
+    let (assert_line, _) = position_of("gpu_assert!(x * 10u32 + y != 32u32);");
+    assert_eq!(asserts[0].site.line, assert_line);
+    assert!(
+        asserts[0]
+            .site
+            .text
+            .replace(' ', "")
+            .contains("x*10u32+y!=32u32"),
+        "{:?}",
+        asserts[0].site.text
+    );
+}
+
 // ---- gpu_batch! stages (m15.dbg1c) ----
 //
 // The stages of a `gpu_batch!` are debug kernels under `GUST_DEBUG=1` unless the stage says `debug = "off";`. Their

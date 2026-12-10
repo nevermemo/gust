@@ -230,6 +230,100 @@ mod longs {
     }
 }
 
+const POOLS_AT: u32 = line!();
+#[gust::gpu_module]
+mod pools {
+    pub trait Key {
+        fn key(&self) -> u32;
+    }
+
+    pub struct KeyA {
+        pub ty: u32,
+    }
+
+    pub struct KeyB {
+        pub ty: u32,
+        pub grp: u32,
+    }
+
+    impl Key for KeyA {
+        fn key(&self) -> u32 {
+            self.ty
+        }
+    }
+
+    impl Key for KeyB {
+        fn key(&self) -> u32 {
+            self.ty * 16u32 + self.grp
+        }
+    }
+
+    #[kernel(workgroup_size(64, 1, 1), instances(place_a(K = KeyA), place_b(K = KeyB)))]
+    pub fn place<K: Key + Copy>(
+        id: SV_DispatchThreadID,
+        rows: StructuredBuffer<K>,
+        mut keys: RWStructuredBuffer<u32>,
+    ) {
+        let i = id.x;
+        if i < rows.len() {
+            let row: K = rows[i];
+            keys[i] = row.key();
+        }
+    }
+}
+
+const SCALE_AT: u32 = line!();
+/// A `#[gpu_fn]` map kernel (m15.gentrace). Its kernel is generated, so its statements are the generator's scaffold
+/// (the grid-stride loop, the index and value reads, the call, the store), walked like any written kernel; the body of
+/// `scale` itself is a helper called inside the `let __gust_r = scale(..)` statement and is not walked.
+#[gust::gpu_fn]
+pub fn scale(a: f32, x: f32) -> f32 {
+    a * x
+}
+const MAPS_AT: u32 = line!();
+
+/// `#[gpu_fn]` functions inside a `#[gpu_module]` module (m15.gentrace): `mscale` is traced like the free `scale`; the
+/// other three are definitions only, so that the traced copy of a tuple result, of `bool` parameters and results and
+/// of a struct element builds under `GUST_DEBUG=1`.
+#[allow(dead_code)]
+#[gust::gpu_module]
+mod maps {
+    pub struct Item {
+        pub weight: f32,
+        pub id: u32,
+    }
+
+    #[gpu_fn]
+    pub fn mscale(a: f32, x: f32) -> f32 {
+        a * x
+    }
+
+    #[gpu_fn]
+    pub fn split(a: f32) -> (f32, u32) {
+        (a * 2.0f32, 1u32)
+    }
+
+    #[gpu_fn]
+    pub fn both(n: u32, flag: bool) -> bool {
+        (n & 1u32) == 0u32 && flag
+    }
+
+    #[gpu_fn]
+    pub fn bump(item: Item, k: f32) -> Item {
+        let mut moved = item;
+        moved.weight = item.weight * k;
+        moved.id = item.id + 1u32;
+        moved
+    }
+}
+
+/// A `#[gpu_fn]` with a tuple result, `bool` parameters and results, outside a module (definition only, as above).
+#[allow(dead_code)]
+#[gust::gpu_fn]
+pub fn pair_flag(n: u32, flag: bool) -> (bool, u32) {
+    (flag && n > 1u32, n + 1u32)
+}
+
 /// A struct and an enum outside a module, which only the derives know (`gpu_batch!` and `gpu_task!` stages name them).
 #[allow(dead_code)]
 #[derive(Clone, Copy, gust::GpuStruct)]
@@ -859,4 +953,190 @@ fn a_struct_and_an_enum_outside_a_module_print_under_the_switch() {
             ("<not shown>", "<not shown>")
         );
     }
+}
+
+/// The kinds of the events of `trace`, one per line, and the file every event names.
+fn kinds(trace: &gust::trace::ElementTrace) -> Vec<String> {
+    let files: std::collections::BTreeSet<&str> = trace.events.iter().map(|e| e.file).collect();
+    assert!(
+        files.len() == 1 && files.contains(FILE),
+        "one file for the whole trace: {files:?}"
+    );
+    trace.events.iter().map(|e| e.kind.to_string()).collect()
+}
+
+/// The text of the trace of `scale::map_kernel` at element `e`, where `a[e] = 2.0` and `x[e] = e / 2`: the scaffold of
+/// the generated kernel, one pass of its loop (100 elements fit one round).
+fn scale_expected(e: u32) -> Vec<String> {
+    let x = e as f32 / 2.0;
+    [
+        "let __gust_n = 100".to_owned(),
+        "let __gust_rounds = 1".to_owned(),
+        "for __gust_round = 0".to_owned(),
+        format!("let __gust_j = {e}"),
+        "if __gust_j < __gust_n: true".to_owned(),
+        format!("let __gust_i0 = {e}"),
+        "if a.len() == 1u32: false".to_owned(),
+        format!("let __gust_i1 = {e}"),
+        "if x.len() == 1u32: false".to_owned(),
+        "let __gust_v0 = 2.0".to_owned(),
+        format!("let __gust_v1 = {x:?}"),
+        format!("let __gust_r = {:?}", 2.0 * x),
+        format!("__gust_out[{e}] = {:?}", 2.0 * x),
+    ]
+    .to_vec()
+}
+
+#[test]
+fn a_gpu_fn_kernel_is_traced_at_kernel_level_and_its_function_body_is_not_walked() {
+    let device = capture_device("trace gpu_fn");
+    let a = vec![2.0f32; N];
+    let x: Vec<f32> = (0..N).map(|i| i as f32 / 2.0).collect();
+    let a = device.create_typed_buffer("a", &a, GpuBufferAccess::ReadOnly);
+    let x = device.create_typed_buffer("x", &x, GpuBufferAccess::ReadOnly);
+    let out = device.create_typed_buffer("out", &vec![0.0f32; N], GpuBufferAccess::ReadWrite);
+    let captured =
+        scale::map_kernel::capture(&device, &scale::map_kernel::call(N as u32, &a, &x, &out))
+            .unwrap();
+    if !traced_build() {
+        assert_eq!(
+            captured.trace_element([3, 0, 0]).unwrap_err(),
+            ReplayError::NotTraced
+        );
+        assert_eq!(
+            captured.trace_until_failure().unwrap_err(),
+            ReplayError::NotTraced
+        );
+        return;
+    }
+    for e in [0u32, 3, 41] {
+        let got = captured.trace_element([e, 0, 0]).unwrap();
+        println!("{got}");
+        assert_eq!(got.kernel, "scale::map_kernel");
+        assert_eq!(kinds(&got), scale_expected(e), "element {e}");
+        // The generator's tokens carry no line of their own: every event is at the attribute (`SCALE_AT` plus its
+        // three doc lines), column 1.
+        assert!(
+            got.events
+                .iter()
+                .all(|event| (event.line, event.column) == (SCALE_AT + 4, 1)),
+            "{got}"
+        );
+        assert_eq!(got.dropped, 0);
+        assert!(got.panicked.is_none());
+        // Nothing of `a * x` inside the called function: the product is only the value of the call's `let`.
+        assert!(!got.to_string().contains("a * x"));
+    }
+    // A clean dispatch has no failing element.
+    assert_eq!(captured.trace_until_failure().unwrap(), None);
+    // `trace_element` ran the traced copy over the captured state: an element outside the extent runs nothing.
+    assert!(matches!(
+        captured.trace_element([N as u32, 0, 0]),
+        Err(ReplayError::OutOfExtent { .. })
+    ));
+}
+
+fn pools_prologue(name: &str, e: u32) -> String {
+    let mut want = format!("pools::{name}, element ({e}, 0, 0)");
+    want += &at(POOLS_AT, 34, 9, &format!("let i = {e}"));
+    want += &at(POOLS_AT, 35, 9, "if i < rows.len(): true");
+    want
+}
+
+#[test]
+fn each_instance_of_a_generic_kernel_is_traced_with_its_own_row_type() {
+    let device = capture_device("trace instances");
+    let rows_a: Vec<pools::KeyA> = (0..N as u32).map(|i| pools::KeyA { ty: i + 5 }).collect();
+    let rows_b: Vec<pools::KeyB> = (0..N as u32)
+        .map(|i| pools::KeyB {
+            ty: i + 5,
+            grp: i % 3,
+        })
+        .collect();
+    let rows_a = device.create_typed_buffer("rows_a", &rows_a, GpuBufferAccess::ReadOnly);
+    let rows_b = device.create_typed_buffer("rows_b", &rows_b, GpuBufferAccess::ReadOnly);
+    let keys = device.create_typed_buffer("keys", &vec![0u32; N], GpuBufferAccess::ReadWrite);
+    let a =
+        pools::place_a::capture(&device, &pools::place_a::call(N as u32, &rows_a, &keys)).unwrap();
+    let b =
+        pools::place_b::capture(&device, &pools::place_b::call(N as u32, &rows_b, &keys)).unwrap();
+    if !traced_build() {
+        assert_eq!(
+            a.trace_element([2, 0, 0]).unwrap_err(),
+            ReplayError::NotTraced
+        );
+        assert_eq!(
+            b.trace_element([2, 0, 0]).unwrap_err(),
+            ReplayError::NotTraced
+        );
+        return;
+    }
+    let e = 7u32;
+    let got = a.trace_element([e, 0, 0]).unwrap();
+    println!("{got}");
+    let mut want = pools_prologue("place_a", e);
+    want += &at(
+        POOLS_AT,
+        36,
+        13,
+        &format!("let row = KeyA {{ ty: {} }}", e + 5),
+    );
+    want += &at(POOLS_AT, 37, 13, &format!("keys[{e}] = {}", e + 5));
+    assert_eq!(got.to_string(), want);
+    // The second instance reads its own row type: two fields go into the key (`ty * 16 + grp`).
+    let got = b.trace_element([e, 0, 0]).unwrap();
+    println!("{got}");
+    let mut want = pools_prologue("place_b", e);
+    want += &at(
+        POOLS_AT,
+        36,
+        13,
+        &format!("let row = KeyB {{ ty: {}, grp: {} }}", e + 5, e % 3),
+    );
+    want += &at(
+        POOLS_AT,
+        37,
+        13,
+        &format!("keys[{e}] = {}", (e + 5) * 16 + e % 3),
+    );
+    assert_eq!(got.to_string(), want);
+    assert_eq!(a.trace_until_failure().unwrap(), None);
+    assert_eq!(b.trace_until_failure().unwrap(), None);
+}
+
+#[test]
+fn an_in_module_gpu_fn_kernel_is_traced_like_a_free_one() {
+    let device = capture_device("trace in-module gpu_fn");
+    let a = device.create_typed_buffer("a", &vec![2.0f32; N], GpuBufferAccess::ReadOnly);
+    let x: Vec<f32> = (0..N).map(|i| i as f32 / 2.0).collect();
+    let x = device.create_typed_buffer("x", &x, GpuBufferAccess::ReadOnly);
+    let out = device.create_typed_buffer("out", &vec![0.0f32; N], GpuBufferAccess::ReadWrite);
+    let captured = maps::mscale_map_kernel::capture(
+        &device,
+        &maps::mscale_map_kernel::call(N as u32, &a, &x, &out),
+    )
+    .unwrap();
+    if !traced_build() {
+        assert_eq!(
+            captured.trace_element([3, 0, 0]).unwrap_err(),
+            ReplayError::NotTraced
+        );
+        return;
+    }
+    for e in [0u32, 3, 41] {
+        let got = captured.trace_element([e, 0, 0]).unwrap();
+        println!("{got}");
+        assert_eq!(got.kernel, "maps::mscale_map_kernel");
+        assert_eq!(kinds(&got), scale_expected(e), "element {e}");
+        // The generator's tokens have no line of their own, so every event sits at the `#[gust::gpu_module]` attribute
+        // of the module (`MAPS_AT` plus the doc lines and `#[allow]`), column 1.
+        assert!(
+            got.events
+                .iter()
+                .all(|event| (event.line, event.column) == (MAPS_AT + 6, 1)),
+            "{got}"
+        );
+        assert!(got.panicked.is_none());
+    }
+    assert_eq!(captured.trace_until_failure().unwrap(), None);
 }

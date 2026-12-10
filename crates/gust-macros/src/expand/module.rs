@@ -771,8 +771,12 @@ fn expand_kernels(
             && !profile.is_cpu()
             && cpu != CpuTwin::Unsupported
             && portable.as_deref() == Some(original_name_text.as_str())
-            // A generated kernel (`par_for!`, `gpu_task!`, ...) has its `capture` in a module the user cannot name.
-            && crate::slang::debug::generated_form(&function.attrs).is_none()
+            // A generated kernel (`par_for!`, `gpu_task!`, `gpu_batch!`) has its `capture` in a module the user
+            // cannot name, so it has nothing to trace (D407). A `#[gpu_fn]` kernel is the exception
+            // (m15.gentrace): its module is the function's own, so `capture` is reachable and the kernel is traced
+            // like a written one.
+            && crate::slang::debug::generated_form(&function.attrs)
+                .is_none_or(|form| form == "#[gpu_fn]")
             && !matches!(identity, Identity::Site { .. })
             && function.sig.inputs.iter().all(|input| match input {
                 syn::FnArg::Typed(input) => !matches!(

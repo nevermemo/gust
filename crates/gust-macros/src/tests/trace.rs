@@ -686,3 +686,59 @@ fn the_switch_on_adds_the_traced_copy_to_a_twinned_kernel_only() {
         assert!(!cpu.contains("__gust_trace"), "{name} (cpu)");
     }
 }
+
+// ---- m15.gentrace: a `#[gpu_fn]` kernel and the instances of a generic kernel are traced like a written one ----
+
+/// A free `#[gpu_fn]` function, expanded as the attribute macro does.
+const MAP: &str = "pub fn scale(a: f32, x: f32) -> f32 { a * x }";
+
+/// A `#[gpu_module]` module with a generic kernel and two declared instances.
+const INSTANCES: &str = "mod pools {\n pub trait Key { fn key(&self) -> u32; }\n pub struct KeyA { pub ty: u32 }\n pub struct KeyB { pub ty: u32, pub grp: u32 }\n impl Key for KeyA { fn key(&self) -> u32 { self.ty } }\n impl Key for KeyB { fn key(&self) -> u32 { self.ty * 16u32 + self.grp } }\n #[kernel(workgroup_size(64, 1, 1), instances(place_a(K = KeyA), place_b(K = KeyB)))]\n pub fn place<K: Key + Copy>(id: SV_DispatchThreadID, rows: StructuredBuffer<K>, mut keys: RWStructuredBuffer<u32>) {\n  let i = id.x;\n  if i < rows.len() {\n   let row: K = rows[i];\n   keys[i] = row.key();\n  }\n }\n}";
+
+fn map_expansion(profile: Profile) -> String {
+    let item: TokenStream = MAP.parse().unwrap();
+    squash(crate::gpu_impl_with(TokenStream::new(), item, profile).to_string())
+}
+
+#[test]
+fn a_gpu_fn_kernel_has_a_traced_copy_under_the_switch_and_none_without_it() {
+    let on = {
+        let _on = crate::slang::debug::force_switch(true);
+        map_expansion(Profile::Other)
+    };
+    assert!(on.contains("fn__gust_trace_map_kernel("), "{on}");
+    assert_eq!(on.matches(".with_trace(__gust_replay_traced)").count(), 1);
+    // The generator's marker is stripped from the traced copy, and its scaffold is walked like any statement: the
+    // result of the call is a `let`, and the store into the output is a `store` event.
+    assert!(!on.contains("__gust_generated"), "{on}");
+    assert!(on.contains(&squash("\"__gust_r\"")), "{on}");
+    assert!(on.contains(&call("__store")), "{on}");
+    // The `cpu` profile has no `capture`, so no traced copy.
+    let cpu = {
+        let _on = crate::slang::debug::force_switch(true);
+        map_expansion(Profile::Cpu)
+    };
+    assert!(!cpu.contains("__gust_trace"), "{cpu}");
+    // Without the switch there is no trace text at all.
+    let _off = crate::slang::debug::force_switch(false);
+    for profile in [Profile::Other, Profile::Cpu] {
+        let off = map_expansion(profile);
+        for word in ["__gust_trace", "with_trace", "gust::trace", "TraceValue"] {
+            assert!(!off.contains(word), "{word} in the {profile:?} expansion");
+        }
+    }
+}
+
+#[test]
+fn each_instance_of_a_generic_kernel_has_its_own_traced_copy() {
+    let _on = crate::slang::debug::force_switch(true);
+    let text = expansion(INSTANCES, Profile::Other);
+    for name in ["place_a", "place_b"] {
+        assert!(text.contains(&format!("fn__gust_trace_{name}(")), "{text}");
+    }
+    // The generic original has no traced copy, no handle and no capture.
+    assert!(!text.contains("fn__gust_trace_place("), "{text}");
+    assert_eq!(text.matches(".with_trace(__gust_replay_traced)").count(), 2);
+    let _off = crate::slang::debug::force_switch(false);
+    assert!(!expansion(INSTANCES, Profile::Other).contains("__gust_trace"));
+}

@@ -648,7 +648,8 @@ impl<K: Kernel> Captured<K> {
     ///
     /// Without `GUST_DEBUG=1` at build time there is no traced copy: [`ReplayError::NotTraced`]. The same holds for a
     /// kernel whose twin body is a variant function, for a kernel with workgroup memory or a by-value parameter, and
-    /// for the kernels `par_for!`, `gpu_task!`, `gpu_batch!` and `#[gpu_fn]` generate. An id outside the extent is
+    /// for the kernels `par_for!`, `gpu_task!` and `gpu_batch!` generate (a `#[gpu_fn]` kernel is traced at kernel
+    /// level, not its function's body). An id outside the extent is
     /// [`ReplayError::OutOfExtent`]. A panic in the body is caught: the call returns `Ok` with the events up to the
     /// panic and the message in [`ElementTrace::panicked`](crate::trace::ElementTrace::panicked); the default panic
     /// hook still prints its `panicked at` line to stderr. A `panic = "abort"` build cannot keep that trace. The traced

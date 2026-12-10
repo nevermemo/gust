@@ -3066,11 +3066,20 @@ the CPU twin" that D238 asks for, in text and JSON as D240 asks. It exists only 
   its value). Nothing inside an expression is walked: a `let` initialiser, a closure, a
   helper's or method's body, a `match` or `if` that gives a value. A helper's result shows as the value of the `let` that
   holds it. Each form has a macro test.
-- **No traced copy.** A kernel that a generator writes (`par_for!`, `gpu_task!`, `gpu_batch!`, `#[gpu_fn]`) has its
+- **No traced copy.** A kernel that `par_for!`, `gpu_task!` or `gpu_batch!` writes has its
   `capture` in a module the user cannot name and no traced copy; a kernel whose portable body is a variant function has
   none either and returns `NotTraced`; so does a kernel with workgroup memory or a by-value parameter (its `capture`
   exists, the traced copy is skipped). A kernel with a texture or a sampler has a traced copy (m15.texcap). The first
-  two of these may change.
+  two of these may change. A `#[gpu_fn]` kernel is traced at kernel level (m15.gentrace, provisional): its module is the
+  function's own, so `capture` is reachable (`<fn>::map_kernel::capture`, or `<module>::<fn>_map_kernel::capture` for a
+  function inside a `#[gpu_module]` module), and the walker sees the generator's scaffold (the grid-stride loop, the
+  index and value reads named `__gust_*`, the call as the value of `let __gust_r`, or `let (__gust_r0, ..)` for a tuple
+  result, and the store), not the body of the user's function, which is a helper (it is not walked). The generator's
+  tokens have no line of their own, so every event of a free function's trace is at the line of its `#[gpu_fn]`
+  attribute, column 1, and an in-module `#[gpu_fn]` trace is at the line of the `#[gpu_module]` attribute, column 1
+  (a test pins both). A
+  `#[gpu_fn(debug = "off")]` has no marker and was already traced before m15.gentrace. The instances of a generic
+  `#[kernel(.., instances(..))]` are ordinary kernels before the walk, so each has its own traced copy.
 - **Bounded.** A trace keeps its first 65,536 events and counts the rest in `dropped`; `Display` then ends with a line
   naming the count (a constant of the code).
 - **JSON.** `ElementTrace::to_json()` is one line: `kernel`, `element`, `dropped`, `events` and `panicked` (a string or

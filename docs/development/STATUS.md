@@ -9,7 +9,7 @@ Work lands on `main` from 2026-12-04 (D348); `dev` is kept on GitHub as it was a
 
 M15 items 1 and 2 closed with named limits (2026-12-10; D403, D404): the limits are listed in the rows, and the follow-ups moved to NEXT_TASKS.
 
-Timing on the RTX 5090 (2026-12-09, fusion splice spike, bench only): two copies of the same kernel on separately created devices differ by a repeatable 3 to 12 % at 2^20 elements and above, by layout, cell and size, and not at 2^16. One shared device or shared inputs do not remove it. A rotation round (2026-12-10) measured offsets by device creation position of up to 4 %, at different positions per cell; rotating the creation order over all arms and reading a balanced mean cancels it (314 of 315 pair ratios within 3 %). Large-size comparisons on this GPU that used one creation order may carry a bias of this size.
+Timing on the RTX 5090 (2026-12-10, fusion splice spike, bench only; D405): copies of one kernel on separately created devices differ at 2^20 and above, by up to 9 % for one copy in one build and by 5 % in medians under a fixed creation order; none at 2^16. The offset repeats for a fixed creation sequence and changes with it; it is not tied to one position or one copy; cause unknown. Averaging over six builds with rotated creation order brings 314 of 315 A/A pair ratios within 3 % (worst 1.0307).
 
 Fusion splice spike: the A/A control failed in the smoke run (5 % between two copies of the unfused kernel), so the owner's proxy ordered an A/A-only instrument round before the series. The rules and the band are unchanged; the protocol will be registered as version 3.
 

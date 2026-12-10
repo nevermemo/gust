@@ -238,15 +238,15 @@ fn validate_extent_inner(
         // graph, m15.dbg2c), before this check, and mark the binding they append (`BufferBinding::hidden_debug`). A
         // list that is short or long then fails here as it does without the switch (m15.dbgbind): `BindingCount` with
         // the counts the caller sees, in the order of this dispatch's other checks. A path that never binds it (a
-        // hand-built `dispatch`) comes up one binding short here and says so (m14.g3a1).
-        if bindings.last().is_some_and(|binding| binding.hidden_debug) {
-            let hidden = usize::from(
-                resource_parameters
-                    .last()
-                    .is_some_and(|parameter| parameter.name == HIDDEN_DEBUG_PARAMETER),
-            );
+        // hand-built `dispatch`) comes up one binding short here and says so (m14.g3a1). A descriptor that claims a
+        // hidden binding its module does not have keeps the plain counts, the appended binding included (m15.pairfix).
+        if bindings.last().is_some_and(|binding| binding.hidden_debug)
+            && resource_parameters
+                .last()
+                .is_some_and(|parameter| parameter.name == HIDDEN_DEBUG_PARAMETER)
+        {
             return Err(Error::BindingCount {
-                expected: resource_parameters.len() - hidden,
+                expected: resource_parameters.len() - 1,
                 actual: bindings.len() - 1,
             });
         }

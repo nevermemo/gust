@@ -42,29 +42,45 @@ The rules are those of one wgpu queue, which GUST does not change:
 - An error from `encode_batch` leaves your encoder as it was, except for the attachment of a `pixel` call (out of
   memory), after which you discard the encoder.
 
-*Recipe: a `gpu_batch!` frame, written kernels and a raw pass in one encoder.* No public `gpu_batch!` stage form takes a
-written kernel or a texture kernel (a hidden `Op`, outside the promise, can; see below), so a frame that needs all of them is several recordings into one encoder and one
-submission. With `device` an `Arc<HeadlessDevice>` that wraps your wgpu device (`HeadlessDevice::adopt`):
+*Recipe: a `gpu_batch!` frame, written kernels, your buffers and a raw pass in one encoder.* A stage of `gpu_batch!`
+works only on data its batch owns: a `GpuBuffer` or an `OwnedTexture2d` of yours is not a stage input, and a texture
+kernel or a written kernel is not a stage form (D224: CPU equality is promised per stage, and D251: a foreign node would
+break it; a hidden `Op` can seal one, outside the promise, see below). So a frame that needs all of them is several
+recordings into one encoder and one submission, and your buffers and textures go to the written kernels and the raw
+pass. With `device` an `Arc<HeadlessDevice>` that wraps your wgpu device (`HeadlessDevice::adopt`) and `batch` a
+`gust::Batch` built over it:
 
 ```text
 let mut encoder = device.wgpu_device().create_command_encoder(&Default::default());
+// 1. Written kernels over YOUR buffers and textures (a `GpuBuffer` binds as for any dispatch, for example
+//    `BufferBinding::read_only(&mine)`; a texture kernel binds an `OwnedTexture2d` the same way).
 let rule  = device.encode_batch(&mut encoder, &rule_dispatches)?;     // written kernel that samples a texture
 let decay = device.encode_batch(&mut encoder, &decay_dispatches)?;    // written kernel that stores to a texture
-let mut run = pollster::block_on(batch.begin())?;                     // the gpu_batch! frame (write inputs, take tickets)
-let frame = run.encode(&mut encoder)?;                                // its stages, fused or not
-// your own pass, sampling `pooled.as_wgpu_view()`, goes here
+// 2. The batch's frame: inputs in by a host copy, results out by ticket.
+let mut run = pollster::block_on(batch.begin())?;                     // `Batch::begin` (async, `&mut self`)
+run.write(&h.input, &host_slice)?;                                    // caller to batch: a host copy, recorded in the encoder
+let ticket = run.ticket(&h.out)?;                                     // a reserved read-back, before encode
+let frame = run.encode(&mut encoder)?;                                // `FrameRun::encode`: its stages, fused or not
+// 3. Your own pass, after the frame in the same encoder, so it reads this frame's results:
+let view = batch.view(&h.out)?;                                       // batch to caller: read-only (D261)
+// bind `view.buffer().as_binding()` (a `GpuBuffer`; `view.buffer().as_wgpu_buffer()` is its raw wgpu buffer)
+// as read-only storage in your bind group, built once while `batch.generation()` is unchanged.
+// 4. One submission, then report it once per job.
 let index = device.wgpu_queue().submit([encoder.finish()]);
 let (rule, decay) = (rule.submitted(&index), decay.submitted(&index));
 let frame = frame.submitted(&index);
 ```
 
-What GUST tracks across these calls is nothing. The order of the calls is the dependency order: a later recording sees
-what an earlier one wrote, as in any one encoder, and none of the three is told about the others. The buffers of the
-`gpu_batch!` frame belong to its batch and are separate from yours: a frame cannot bind a `GpuVec` or an
-`OwnedTexture2d` of yours, so its data goes in through `run.write` and comes out through a ticket, or to a pass
-recorded after `run.encode` through `Batch::view`, not through your resources. `gust_submissions` does not change in
-such a frame, and `submitted` is called after your `queue.submit`, once per job. Keep every buffer, texture and job
-alive until then, as the rules above say. With `GUST_DEBUG=1`, each recording is one `batch` in a report (see below).
+The two ways data crosses between your resources and the batch are `FrameRun::write` (yours to the batch, a host copy of
+a slice per frame) and `Batch::view(&handle)?.buffer()` (the batch's to you, read only and never written through, D261).
+There is no GPU-to-GPU import of your `GpuBuffer` into a stage; a frame shaped so that its stages touch only batch-owned
+data writes nothing in steady state, and your buffers feed the written kernels and the raw pass.
+
+The ordering rule is the recording order in one encoder, and GUST tracks nothing across these calls: a later recording
+sees what an earlier one wrote, as in any one encoder, and none of the three is told about the others. A pass recorded
+before `run.encode` reads the frame before it; one recorded after reads this frame. `gust_submissions` does not change
+in such a frame, and `submitted` is called after your `queue.submit`, once per job. Keep every buffer, texture, view and
+job alive until then, as the rules above say. With `GUST_DEBUG=1`, each recording is one `batch` in a report (see below).
 
 A kernel can also be launched with a workgroup count that another kernel wrote, from your own encoder (native only):
 `device.encode_dispatch_indirect(&mut encoder, &dispatch, args.as_buffer(), offset)` records one indirect compute pass and

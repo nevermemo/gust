@@ -2597,7 +2597,7 @@ and `execute_graph_timed`: validation counts the hidden buffer, each execution l
 binds it in a bind group of its own (a debug node keeps no bind group from one execution to the next), the copies are
 recorded after the last node, and the reports are read after the wait the graph already makes, with one mapping per
 execution; a timed graph's `host_elapsed` includes that read. One execution is one batch, and a report's `dispatch` is the
-position of its node among the dispatch nodes of the graph, counting the ones with no debug kernel. A graph with no debug kernel branches before any of this and runs as
+position of its node among the dispatch nodes of the graph, counting the ones with no debug kernel, and its `node` is the `index()` of the `NodeId` the graph returned for that node (m15.graphpos), so the line reads `batch B, node N, dispatch D: ...` with `N` the node's `index()`, transfer nodes counted. A graph with no debug kernel branches before any of this and runs as
 it did. A wasm32 build keeps `Error::DebugUnsupported`.
 
 `capture` takes a debug kernel's call too (m15.capdbg, provisional, D344). It launches nothing, so the hidden debug buffer

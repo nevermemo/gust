@@ -8,7 +8,8 @@
 //! `test = false`; `Step::DebugGpu` runs it with the switch, and a step of its own runs it without.
 //!
 //! A report's `dispatch` is the position of its node among the dispatch nodes of the graph (counting the ones with no
-//! debug kernel), and one execution of a graph is one batch.
+//! debug kernel), its `node` is the `index()` of the `NodeId` the graph returned for the node (m15.graphpos), and one execution of a
+//! graph is one batch.
 
 mod common;
 
@@ -449,6 +450,7 @@ fn a_dispatch_indirect_node_with_a_debug_kernel_reports_its_planted_fault() {
         }
         assert_eq!(launches.len(), 1, "execution {execution}: {launches:?}");
         eprintln!("debug_graph indirect node: {}", launches[0]);
+        assert_eq!(launches[0].node, Some(node.index()), "{}", launches[0]);
         check_launch(
             &launches[0],
             (execution as u64, 0),
@@ -545,6 +547,7 @@ fn a_debug_node_added_through_graph_dispatch_reports_its_planted_fault_untimed_a
         );
         let launches = device.take_debug_launches();
         assert_eq!(launches.len(), 1, "execution {execution}: {launches:?}");
+        assert_eq!(launches[0].node, Some(node.index()), "{}", launches[0]);
         check_launch(
             &launches[0],
             (execution as u64, 0),
@@ -608,5 +611,73 @@ fn a_gpu_log_in_a_graph_node_is_reported_with_its_text_element_and_site() {
             assert_eq!(entry.site.line, line, "{launch}");
             assert_eq!(entry.site.file, "crates/gust-wgpu/tests/debug_graph.rs");
         }
+    }
+}
+
+/// A graph report names its node (m15.graphpos): two debug nodes with a transfer node before them and a plain node
+/// between them, so the node index (1 and 3) differs from the position among the dispatch nodes (0 and 2). The field is
+/// the `index()` of the `NodeId` the graph returned, the line reads `batch B, node N, dispatch D: ...`, untimed and timed.
+#[test]
+fn a_graph_report_names_its_node_as_well_as_its_dispatch_position() {
+    if !debug_build() {
+        return;
+    }
+    let device = common::device();
+    let values = input_values();
+    let input = zeros(&device, "position input");
+    let (first, second, third) = (
+        zeros(&device, "position first"),
+        zeros(&device, "position second"),
+        zeros(&device, "position third"),
+    );
+    let call_first = kernels::below_hundred::call(COUNT, &input, &first);
+    let call_plain = kernels::add_one::call(COUNT, &first, &second);
+    let call_last = kernels::below_seven_hundred::call(COUNT, &second, &third);
+    let mut graph = StagedGraph::new();
+    graph.write(&input, &values);
+    let first_node = graph.run(&call_first);
+    graph.run(&call_plain);
+    let last_node = graph.run(&call_last);
+    let _read = graph.read(&third);
+    assert_eq!((first_node.index(), last_node.index()), (1, 3));
+    for (execution, timed) in [false, true].into_iter().enumerate() {
+        let batch = execution as u64;
+        execute(&device, &graph, timed);
+        let launches = device.take_debug_launches();
+        assert_eq!(launches.len(), 2, "execution {execution}: {launches:?}");
+        assert_eq!(
+            launches[0].node,
+            Some(first_node.index()),
+            "{}",
+            launches[0]
+        );
+        assert_eq!(launches[1].node, Some(last_node.index()), "{}", launches[1]);
+        check_launch(
+            &launches[0],
+            (batch, 0),
+            "below_hundred",
+            &FAILING_FIRST,
+            "gpu_assert!(input[i] < 100u32);",
+        );
+        check_launch(
+            &launches[1],
+            (batch, 2),
+            "below_seven_hundred",
+            &FAILING_SECOND,
+            "gpu_assert!(input[i] < 700u32);",
+        );
+        // The line puts the node in front of the dispatch, and the rest of it is the report's own text.
+        assert_eq!(
+            launches[0].to_string(),
+            format!("batch {batch}, node 1, dispatch 0: {}", launches[0].report)
+        );
+        assert_eq!(
+            launches[1].to_string(),
+            format!("batch {batch}, node 3, dispatch 2: {}", launches[1].report)
+        );
+        eprintln!(
+            "debug_graph position execution {execution}: {}",
+            launches[1]
+        );
     }
 }

@@ -875,7 +875,6 @@ not rows of docs/DECISIONS.md.
 
 ## M15 follow-ups
 
-- Graph debug reports by position (filed at the M15 item 1 close, D380, D403). Reports from a staged graph name the `NodeId`, not the node's position; settle before the graph API leaves the provisional list.
 - Caller resources in a batch (Breeze adoption frame, friction 1): recipe documented (m15.callerres); a read-only, fixed-size `Builder::import` of a `GpuBuffer` is parked until a real stage needs caller data per frame (bz.f1 pays no copy today: zero bytes per frame in steady state, Breeze 2026-12-10); textures in stages are a non-goal without a new D row.
 
 ## Deferred language/runtime breadth

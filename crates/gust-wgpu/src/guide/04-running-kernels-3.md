@@ -270,8 +270,9 @@ A `StagedGraph` takes a debug kernel in its `run`, `dispatch`, `run_indirect` an
 everywhere. Each execution leases one buffer per debug node, binds it in a bind group of its own (a debug node keeps no
 bind group from one execution to the next, so a graph run again never binds a buffer that went back to the pool),
 records the copies after the last node and reads them after the wait the graph already makes: one mapping per
-execution. One execution is one `batch`, and a report's `dispatch` is the position of its node among the dispatch nodes
-of the graph, counting the ones with no debug kernel. A graph with no debug kernel is run exactly as before.
+execution. One execution is one `batch`, a report's `dispatch` is the position of its node among the dispatch nodes
+of the graph, counting the ones with no debug kernel, and its `node` is the `index()` of the `NodeId` the graph returned, so the line reads
+`batch B, node N, dispatch D: ...` with `N` from `NodeId::index` (transfer nodes count). A graph with no debug kernel is run exactly as before.
 
 A wasm32 build refuses a debug kernel with `Error::DebugUnsupported`, a stage of a batch included.
 

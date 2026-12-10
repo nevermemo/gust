@@ -1988,6 +1988,11 @@ pub(crate) struct GpuSuitePin {
 /// `tests/debug_log.rs` (`test = false`, counted in no plain run); `DEBUG_LOG_TESTS` names them, 16 names in all
 /// (`DEBUG_GPU_TESTS` stays at 148).
 ///
+/// Slice m15.graphpos (2026-12-10): no pin moves; [`GPU_SUITE_PIN`] stays 982 over 97 and [`GPU_ROUTE_PIN`] 995 over 98. The lib
+/// unit test `a_launch_names_its_frame_only_when_it_has_one` in `debug.rs` was renamed and extended, not added (the
+/// listing step still counts 158). The new GPU test `a_graph_report_names_its_node_as_well_as_its_dispatch_position` is in
+/// `tests/debug_graph.rs` (`test = false`, counted in no plain run); `DEBUG_GPU_TESTS` names it, 150 names in all.
+///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.

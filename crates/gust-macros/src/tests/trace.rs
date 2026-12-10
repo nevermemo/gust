@@ -742,3 +742,117 @@ fn each_instance_of_a_generic_kernel_has_its_own_traced_copy() {
     let _off = crate::slang::debug::force_switch(false);
     assert!(!expansion(INSTANCES, Profile::Other).contains("__gust_trace"));
 }
+
+// ---- m15.fnbody (D409): the function a `#[gpu_fn]` kernel calls has a traced copy under the switch ----
+
+/// `source` (a `#[gpu_fn]` function, free) expanded with the switch on.
+fn fn_expansion_on(source: &str) -> String {
+    let _on = crate::slang::debug::force_switch(true);
+    let item: TokenStream = source.parse().unwrap();
+    squash(crate::gpu_impl_with(TokenStream::new(), item, Profile::Other).to_string())
+}
+
+/// The `__return` events of the expansion (the kernel's scaffold records none).
+fn returns(text: &str) -> usize {
+    text.matches(&squash(call("__return"))).count()
+}
+
+#[test]
+fn the_traced_kernel_calls_a_traced_copy_of_the_function_and_the_tail_value_is_a_return_event() {
+    let on = fn_expansion_on("pub fn scale(a: f32, x: f32) -> f32 { let p = a * x; p + 1.0f32 }");
+    assert!(on.contains("fn__gust_trace_scale("), "{on}");
+    // Only the call of the traced kernel is redirected: the ordinary kernel still calls the function.
+    assert_eq!(on.matches("let__gust_r=__gust_trace_scale(").count(), 1);
+    assert_eq!(on.matches("let__gust_r=scale(").count(), 1, "{on}");
+    // The statement of the body is an event, the tail value is one `return` with its value, and the tail is not
+    // `Untraced`.
+    assert!(has(&on, "\"p\",{"), "{on}");
+    assert_eq!(returns(&on), 1, "{on}");
+    assert!(!on.contains(&squash("a statement the walker does not read")));
+    // The copy is gated like the traced kernel.
+    assert!(on.contains(&squash(
+        "#[cfg(any(test, gust_dual))] #[allow(unused, unreachable_code)] fn __gust_trace_scale"
+    )));
+}
+
+#[test]
+fn a_tail_if_and_an_early_return_each_record_their_value_as_a_return_event() {
+    let branch =
+        fn_expansion_on("pub fn pick(a: f32, x: f32) -> f32 { if a > x { a } else { x } }");
+    assert_eq!(returns(&branch), 2, "{branch}");
+    assert!(has(&branch, "\"if\",\"a > x\""), "{branch}");
+    let chained = fn_expansion_on(
+        "pub fn pick(a: f32, x: f32) -> f32 { if a > x { a } else if a < x { x } else { 0.0f32 } }",
+    );
+    assert_eq!(returns(&chained), 3, "{chained}");
+    // A `match` that gives a value cannot be the tail of a function (GUST-E0419), so no tail `match` arrives.
+    let matched = fn_expansion_on(
+        "pub fn pick(n: u32, x: f32) -> f32 { match n { 0u32 => x, _ => 0.0f32 } }",
+    );
+    assert!(matched.contains("GUST-E0419"), "{matched}");
+    let early = fn_expansion_on("pub fn pick(a: f32, x: f32) -> f32 { if a > x { return a; } x }");
+    assert_eq!(returns(&early), 2, "{early}");
+}
+
+#[test]
+fn a_tuple_and_a_bool_result_have_a_traced_copy_and_the_call_binds_as_before() {
+    let tuple = fn_expansion_on("pub fn split(a: f32) -> (f32, u32) { (a * 2.0f32, 1u32) }");
+    assert!(tuple.contains("fn__gust_trace_split("), "{tuple}");
+    assert!(
+        tuple.contains("let(__gust_r0,__gust_r1)=__gust_trace_split("),
+        "{tuple}"
+    );
+    assert_eq!(returns(&tuple), 1, "{tuple}");
+    let boolean =
+        fn_expansion_on("pub fn both(n: u32, flag: bool) -> bool { (n & 1u32) == 0u32 && flag }");
+    assert!(
+        boolean.contains("let__gust_r=__gust_trace_both("),
+        "{boolean}"
+    );
+    assert_eq!(returns(&boolean), 1, "{boolean}");
+}
+
+#[test]
+fn an_in_module_gpu_fn_has_a_traced_function_copy() {
+    let _on = crate::slang::debug::force_switch(true);
+    let source = "mod maps { #[gpu_fn] pub fn mscale(a: f32, x: f32) -> f32 { a * x } }";
+    let item: TokenStream = source.parse().unwrap();
+    let on = squash(crate::gpu_impl_with(TokenStream::new(), item, Profile::Other).to_string());
+    assert!(on.contains("fn__gust_trace_mscale("), "{on}");
+    assert!(on.contains("let__gust_r=__gust_trace_mscale("), "{on}");
+    assert_eq!(returns(&on), 1, "{on}");
+}
+
+#[test]
+fn a_written_kernels_helper_has_no_traced_copy_and_with_the_switch_off_there_is_none_at_all() {
+    let _on = crate::slang::debug::force_switch(true);
+    let source = "mod demo {\n fn twice(x: u32) -> u32 { x * 2u32 }\n #[kernel(workgroup_size(64, 1, 1))]\n pub fn run(id: SV_DispatchThreadID, mut out: RWStructuredBuffer<u32>) {\n  let i = id.x;\n  if i < out.len() {\n   let v = twice(i);\n   out[i] = v;\n  }\n }\n}";
+    let on = expansion(source, Profile::Other);
+    assert!(on.contains("fn__gust_trace_run("), "{on}");
+    assert!(!on.contains("__gust_trace_twice"), "{on}");
+    let _off = crate::slang::debug::force_switch(false);
+    let off = fn_expansion_off("pub fn scale(a: f32, x: f32) -> f32 { a * x }");
+    for word in ["__gust_trace", "with_trace", "gust::trace", "__return"] {
+        assert!(!off.contains(word), "{word} in the switch-off expansion");
+    }
+}
+
+/// `source` expanded with the switch off.
+fn fn_expansion_off(source: &str) -> String {
+    let _off = crate::slang::debug::force_switch(false);
+    let item: TokenStream = source.parse().unwrap();
+    squash(crate::gpu_impl_with(TokenStream::new(), item, Profile::Other).to_string())
+}
+
+#[test]
+fn the_traced_function_copy_is_the_rust_sides_function_in_a_module_with_a_trait() {
+    let _on = crate::slang::debug::force_switch(true);
+    let source = "mod shapes { pub struct S { pub k: f32 } pub trait Scale { fn apply(&self, a: f32) -> f32; } impl Scale for S { fn apply(&self, a: f32) -> f32 { self.k * a } } #[gpu_fn] pub fn f(s: S, a: f32) -> f32 { Scale::apply(&s, a) } }";
+    let item: TokenStream = source.parse().unwrap();
+    let on = squash(crate::gpu_impl_with(TokenStream::new(), item, Profile::Other).to_string());
+    assert!(!on.contains("compile_error"), "{on}");
+    assert!(on.contains("fn__gust_trace_f("), "{on}");
+    // The call the user wrote is in the original function and again in its traced copy (the trait desugaring only
+    // rewrites the Slang side).
+    assert_eq!(on.matches("Scale::apply(&s,a)").count(), 2, "{on}");
+}

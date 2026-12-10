@@ -227,6 +227,20 @@ fn expand_kernels(
                 .retain(|attribute| !crate::validate::differentiable::is_differentiable(attribute));
         }
     }
+    // The functions of the Rust side (after the strip above, before the module's other rewrites): a `#[gpu_fn]`
+    // kernel's traced function copy is made from the one the twin runs, not from `original_module`, which the trait
+    // desugaring has rewritten (m15.fnbody). Only under the switch.
+    let rust_functions: HashMap<String, syn::ItemFn> = if crate::slang::debug::switch_on() {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                syn::Item::Fn(function) => Some((function.sig.ident.to_string(), function.clone())),
+                _ => None,
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
     // A `gpu_log!` in the twin is checked for width (m14.g4log): the macro_rules cannot read its format, so beside each log
     // that has arguments the module keeps a never-run call that fails to compile when a hole's width and its argument's
     // differ. The Slang reads `original_module`, which has none of it.
@@ -793,7 +807,16 @@ fn expand_kernels(
                     origin::recorded_path(reported, manifest_dir.and_then(Path::to_str))
                 })
                 .unwrap_or_default();
-            generated.push(trace::traced_copy(function, name.clone(), &recorded));
+            // A `#[gpu_fn]` kernel calls the user's function, which has a traced copy too (m15.fnbody, D409).
+            let helper = (crate::slang::debug::generated_form(&function.attrs).as_deref()
+                == Some("#[gpu_fn]"))
+            .then(|| trace::gpu_fn_callee(function))
+            .flatten()
+            .and_then(|callee| rust_functions.get(&callee.to_string()));
+            generated.push(match helper {
+                Some(helper) => trace::traced_gpu_fn(function, helper, name.clone(), &recorded),
+                None => trace::traced_copy(function, name.clone(), &recorded),
+            });
             name
         });
         // Whether the twin opens a log scope is the portable body's fact, which may be a variant function later in the

@@ -12,6 +12,12 @@ breaks existing code bumps the minor version, and the promise is described in th
   saw the next frame still running) shows that `Submitted::wait` of a `gpu_batch!` frame with `in_flight(2)` returns
   and reads its reports while the next frame, a bounded spin, is still running (polled once after the wait, not
   timed). No public item changes.
+- Added (m15.fnbody; provisional, D344, D409): under `GUST_DEBUG=1` the traced copy of a `#[gpu_fn]` kernel calls a
+  traced copy of the user's function (`__gust_trace_<fn>`), so the function's own statements are events at their own
+  lines, in sequence before the call's `let __gust_r`; a value in tail position (also in a tail `if`/`else` or a
+  block) reads as a `return` event. No new event kind, field or public item; what the function calls stays
+  unwalked and a written kernel's trace is unchanged. `ReplayError::NotTraced`'s text now names the way out (write the
+  body as a `#[kernel]` in a `#[gpu_module]` or as a `#[gpu_fn]`).
 - Added (m15.gentrace; provisional, D344): under `GUST_DEBUG=1`, `Captured::trace_element` and `trace_until_failure`
   now work for a `#[gpu_fn]` kernel (`<fn>::map_kernel::capture`, and `<module>::<fn>_map_kernel::capture` for a
   function inside a `#[gpu_module]` module). The trace shows the generator's own statements (the grid-stride loop, the

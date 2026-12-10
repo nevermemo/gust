@@ -32,6 +32,85 @@ pub(super) fn traced_copy(function: &syn::ItemFn, name: syn::Ident, file: &str) 
     }
 }
 
+/// The function a `#[gpu_fn]` kernel calls: the callee of its `let __gust_r = f(..)` (or `let (__gust_r0, ..) = f(..)`).
+pub(super) fn gpu_fn_callee(kernel: &syn::ItemFn) -> Option<syn::Ident> {
+    struct Find(Option<syn::Ident>);
+    impl<'ast> syn::visit::Visit<'ast> for Find {
+        fn visit_local(&mut self, local: &'ast syn::Local) {
+            if let (Some(names), Some(init)) = (bound_names(&local.pat), &local.init)
+                && names.first().is_some_and(|name| {
+                    let name = name.to_string();
+                    // `__gust_r` or `__gust_r<digits>`, not `__gust_rounds`.
+                    name.strip_prefix("__gust_r").is_some_and(|rest| {
+                        rest.chars().all(|character| character.is_ascii_digit())
+                    })
+                })
+                && let Expr::Call(call) = &*init.expr
+                && let Expr::Path(path) = &*call.func
+            {
+                self.0 = self.0.take().or_else(|| path.path.get_ident().cloned());
+            }
+            syn::visit::visit_local(self, local);
+        }
+    }
+    let mut find = Find(None);
+    syn::visit::Visit::visit_item_fn(&mut find, kernel);
+    find.0
+}
+
+/// The traced copy of a `#[gpu_fn]` kernel and of the user's function it calls (m15.fnbody, D409): the kernel's
+/// `let __gust_r = f(..)` calls `__gust_trace_f`, a traced copy of `f` whose statements are events at their own lines,
+/// in sequence before the `let`. The value in tail position of the copy reads as a `return` event. A call from `f` to
+/// another function stays unwalked, as in a written kernel.
+pub(super) fn traced_gpu_fn(
+    kernel: &syn::ItemFn,
+    helper: &syn::ItemFn,
+    name: syn::Ident,
+    file: &str,
+) -> TokenStream {
+    struct Redirect(syn::Ident, syn::Ident);
+    impl syn::visit_mut::VisitMut for Redirect {
+        fn visit_expr_call_mut(&mut self, call: &mut syn::ExprCall) {
+            if let Expr::Path(path) = &mut *call.func
+                && path.path.is_ident(&self.0)
+            {
+                path.path = self.1.clone().into();
+            }
+            syn::visit_mut::visit_expr_call_mut(self, call);
+        }
+    }
+    let traced_name = format_ident!("__gust_trace_{}", helper.sig.ident);
+    let mut kernel = kernel.clone();
+    syn::visit_mut::VisitMut::visit_item_fn_mut(
+        &mut Redirect(helper.sig.ident.clone(), traced_name.clone()),
+        &mut kernel,
+    );
+    let kernel = traced_copy(&kernel, name, file);
+    let mut copy = helper.clone();
+    // Only what decides whether and how the copy builds stays: `cfg`, `cfg_attr` and `allow`.
+    copy.attrs.retain(|attribute| {
+        ["cfg", "cfg_attr", "allow"]
+            .iter()
+            .any(|name| attribute.path().is_ident(name))
+    });
+    copy.sig.ident = traced_name;
+    copy.vis = syn::Visibility::Inherited;
+    let walker = Walker {
+        file: if file.is_empty() {
+            "<unknown>".to_owned()
+        } else {
+            file.to_owned()
+        },
+    };
+    walker.walk_block(&mut copy.block, true);
+    quote! {
+        #kernel
+        #[cfg(any(test, gust_dual))]
+        #[allow(unused, unreachable_code)]
+        #copy
+    }
+}
+
 /// The `TraceValue` impl of one struct of the module (named, tuple or unit), or nothing for a generic one. The text of
 /// each field is the shared one of `#[derive(GpuStruct)]`'s (`gpu_struct::trace_value_impl`).
 pub(super) fn value_impl(item: &syn::ItemStruct) -> TokenStream {
@@ -77,12 +156,56 @@ impl Walker {
     }
 
     fn block(&self, block: &mut syn::Block) {
-        let statements = std::mem::take(&mut block.stmts);
+        self.walk_block(block, false);
+    }
+
+    /// `block` walked. With `tail` (the body of a traced `#[gpu_fn]` function, and the tails inside it) the value in
+    /// tail position is a `return` event (`tail_value`); otherwise it is as for a written kernel.
+    fn walk_block(&self, block: &mut syn::Block, tail: bool) {
+        let mut statements = std::mem::take(&mut block.stmts);
+        let last = match statements.last() {
+            Some(Stmt::Expr(_, None)) if tail => statements.pop(),
+            _ => None,
+        };
         let mut walked = Vec::with_capacity(statements.len() * 2);
         for statement in statements {
             self.statement(statement, &mut walked);
         }
+        if let Some(Stmt::Expr(value, None)) = last {
+            walked.push(Stmt::Expr(self.tail_value(value), None));
+        }
         block.stmts = walked;
+    }
+
+    /// The value of a tail position, evaluated once and recorded as the function's `return` event. A tail `if` with an
+    /// `else` or a block carries it into its branches; a statement form keeps the walk it has. (The validator refuses a
+    /// `match` that gives a value as the tail of a function, GUST-E0419, so none arrives here.)
+    fn tail_value(&self, expression: Expr) -> Expr {
+        match expression {
+            Expr::If(branch) if branch.else_branch.is_some() && !is_false(&branch.cond) => {
+                self.if_expression(branch, true)
+            }
+            Expr::Block(mut inner) if inner.label.is_none() => {
+                self.walk_block(&mut inner.block, true);
+                Expr::Block(inner)
+            }
+            // The loop arms cannot be reached today: the validator refuses a loop as the tail of a function. (A tail
+            // `loop { break v }`, if one were ever admitted, would record no `return` event.)
+            Expr::Return(_) | Expr::Loop(_) | Expr::While(_) | Expr::ForLoop(_) => {
+                let mut walked = Vec::new();
+                self.expression_statement(expression, None, &mut walked);
+                syn::parse_quote!({ #(#walked)* })
+            }
+            value => {
+                let at = self.at(&value);
+                let text = text_of(&quote!(__gust_r));
+                syn::parse_quote!({
+                    let __gust_r = #value;
+                    ::gust::trace::__return(#at, ::core::option::Option::Some(#text));
+                    __gust_r
+                })
+            }
+        }
     }
 
     fn statement(&self, statement: Stmt, out: &mut Vec<Stmt>) {
@@ -151,7 +274,7 @@ impl Walker {
                 out.push(Stmt::Expr(Expr::If(branch), semi));
             }
             Expr::If(branch) => {
-                let walked = self.if_expression(branch);
+                let walked = self.if_expression(branch, false);
                 out.push(Stmt::Expr(walked, semi));
             }
             Expr::While(mut looped) => {
@@ -395,15 +518,15 @@ impl Walker {
     }
 
     /// An `if` statement with its condition's value recorded, and its branches walked.
-    fn if_expression(&self, mut branch: syn::ExprIf) -> Expr {
+    fn if_expression(&self, mut branch: syn::ExprIf, tail: bool) -> Expr {
         let at = self.at(&branch);
-        self.block(&mut branch.then_branch);
+        self.walk_block(&mut branch.then_branch, tail);
         branch.else_branch = branch.else_branch.take().map(|(token, other)| {
             let walked = match *other {
                 Expr::If(inner) if is_false(&inner.cond) => Expr::If(inner),
-                Expr::If(inner) => self.if_expression(inner),
+                Expr::If(inner) => self.if_expression(inner, tail),
                 Expr::Block(mut block) => {
-                    self.block(&mut block.block);
+                    self.walk_block(&mut block.block, tail);
                     Expr::Block(block)
                 }
                 other => other,

@@ -7,6 +7,13 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Added (m15.texelchk; provisional, D344): under `GUST_DEBUG=1` a `load` or `store` on a texture parameter of a
+  compute kernel is checked against the extent of the bound view: a texel outside it records `GUST-R0001` (the
+  coordinate and the extent of the first failing axis, the call and its position, the element) and the access then
+  runs as in release, as for a buffer. `trace_until_failure` on the twin, which panics there, now has a GPU report to
+  compare with. A compute kernel with a texture `load` or `store` is a debug kernel under the switch, so it takes the
+  hidden debug buffer and binding; pixel kernels are not checked. With the switch unset nothing changes. No public
+  item changes.
 - Tests (m15.inflightdbg): `a_frames_wait_returns_and_reads_its_reports_while_the_next_frame_is_still_running`
   (`tests/debug_generated.rs`, run under `GUST_DEBUG=1` by `Step::DebugGpu`; RTX 5090, 2026-12-10: the first attempt
   saw the next frame still running) shows that `Submitted::wait` of a `gpu_batch!` frame with `in_flight(2)` returns

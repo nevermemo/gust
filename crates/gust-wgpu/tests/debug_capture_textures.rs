@@ -93,6 +93,19 @@ mod dtex {
         out[id.x] = near + far;
     }
 
+    /// A load past the width and a store past the height of a read-write storage texture, from one invocation
+    /// (m15.texelchk): two texel faults under the switch.
+    #[kernel(workgroup_size(1, 1, 1))]
+    pub fn far_texels(
+        id: SV_DispatchThreadID,
+        mut field: StorageTexture2D<R32Uint>,
+        mut out: RWStructuredBuffer<u32>,
+    ) {
+        let v = field.load(100u32 + id.x, 0u32);
+        field.store(0u32, 50u32 + id.x, 7u32);
+        out[id.x] = v;
+    }
+
     /// An in-place update of a read-write storage texture.
     #[kernel(workgroup_size(4, 4, 1))]
     pub fn bump(id: SV_DispatchThreadID, mut field: StorageTexture2D<R32Uint>) {
@@ -125,9 +138,9 @@ fn device() -> HeadlessDevice {
 fn the_switch_decides_whether_the_texture_kernels_are_debug_kernels() {
     assert_eq!(dtex::load_into::DESCRIPTOR.debug.is_some(), debug_build());
     assert_eq!(dtex::trace_f::DESCRIPTOR.debug.is_some(), debug_build());
-    // A kernel with no checked access (a texture store is not one) has no hidden buffer, with the switch on or off:
-    // observed on the RTX 5090 build; the other tests of this file capture it all the same.
-    assert!(dtex::paint::DESCRIPTOR.debug.is_none());
+    // A texture store is a checked access under the switch (m15.texelchk), so `paint` is a debug kernel there and a plain
+    // one without it; the other tests of this file capture it all the same.
+    assert_eq!(dtex::paint::DESCRIPTOR.debug.is_some(), debug_build());
 }
 
 #[test]
@@ -494,6 +507,52 @@ fn let_v_named(trace: &gust::trace::ElementTrace, name: &str) -> Option<String> 
         .iter()
         .map(|event| event.kind.to_string())
         .find(|text| text.starts_with(&prefix))
+}
+
+/// A load past the width and a store past the height are two GUST-R0001 faults of the one invocation, each with the
+/// coordinate and the extent of its own axis and the site of its own call (m15.texelchk, D407); the kernel's own
+/// access runs as without the check (record, then run).
+#[test]
+fn a_texel_load_and_store_past_the_texture_are_reported_with_their_axis_and_site() {
+    assert!(debug_build(), "this test runs under GUST_DEBUG=1 only");
+    let device = device();
+    let field = device
+        .create_texture_2d::<R32Uint>(W, H, TextureUse::STORAGE)
+        .unwrap();
+    device
+        .write_texture(&field, &vec![9u32; (W * H) as usize])
+        .unwrap();
+    let out = device.create_typed_buffer("out", &[0u32], GpuBufferAccess::ReadWrite);
+    let _ = device.take_debug_reports();
+    dtex::far_texels::dispatch_extent(&device, Extent::new(1, 1, 1), &field, &out).unwrap();
+    // What the access itself does past the texture is unspecified (KM-12, measured on one adapter): printed, not asserted.
+    eprintln!(
+        "debug_capture_textures: texels unchanged after the out-of-range store: {}",
+        device.read_texture(&field).unwrap() == vec![9u32; (W * H) as usize]
+    );
+    let reports = device.take_debug_reports();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    let faults = &reports[0].faults;
+    assert_eq!(faults.len(), 2, "{}", reports[0]);
+    let texts: Vec<String> = faults.iter().map(ToString::to_string).collect();
+    for fault in faults {
+        assert_eq!(fault.kind, gust::debug::FaultKind::Index);
+        assert_eq!(fault.element, [0, 0, 0]);
+        assert!(
+            fault.site.file.ends_with("debug_capture_textures.rs"),
+            "{texts:?}"
+        );
+    }
+    assert_eq!(faults[0].args, [100, W], "the load: x against the width");
+    assert!(faults[0].site.text.contains("load"), "{texts:?}");
+    assert_eq!(faults[1].args, [50, H], "the store: y against the height");
+    assert!(faults[1].site.text.contains("store"), "{texts:?}");
+    assert!(faults[1].site.line > faults[0].site.line, "{texts:?}");
+    assert!(
+        texts[0]
+            .starts_with("GUST-R0001 index out of bounds: index 100, length 6, in `field.load("),
+        "{texts:?}"
+    );
 }
 
 /// A level and a layer bound to a debug kernel (m15.dbgforms, D403): the kernel sees the sub-resource's own size, each

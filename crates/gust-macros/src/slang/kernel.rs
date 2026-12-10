@@ -417,8 +417,12 @@ fn emit_kernel_with(
     if pixel_under_switch {
         // The own index as the shape classifier recognises it (one definition, `classify::own_index`).
         let own = crate::validate::classify::own_index(kernel, &invocation_written);
-        let own_checks =
-            super::debug::count_checks(&kernel.block, &resources, Some((&own, &writable)));
+        let own_checks = super::debug::count_checks(
+            &kernel.block,
+            &resources,
+            &textures,
+            Some((&own, &writable)),
+        );
         if own_checks > 0 || !helper_sites.is_empty() {
             // Empty when the kernel reaches no helper site. With no check of its own the hint says the reader can hit
             // falsely, as the E0762 text does.
@@ -452,7 +456,7 @@ fn emit_kernel_with(
     }
     let automatic_wanted = automatic_allowed && is_compute && !debug_off;
     let automatic = automatic_wanted
-        && (super::debug::count_checks(&kernel.block, &resources, None) > 0
+        && (super::debug::count_checks(&kernel.block, &resources, &textures, None) > 0
             || !helper_sites.is_empty());
     let wants_debug = (asserts > 0 || logs > 0 || automatic) && switch_on;
     if wants_debug {
@@ -478,7 +482,7 @@ fn emit_kernel_with(
             // if the kernel's own body had something to check (m14.helpers1).
             let through_helper = if asserts == 0
                 && logs == 0
-                && super::debug::count_checks(&kernel.block, &resources, None) == 0
+                && super::debug::count_checks(&kernel.block, &resources, &textures, None) == 0
             {
                 helper_sites.first().map_or_else(String::new, |site| {
                     format!(
@@ -609,6 +613,9 @@ fn emit_kernel_with(
             helper_mode && differentiable,
         ));
         facts.next_binding += 1;
+        if automatic_wanted && super::debug::has_texel_site(&kernel.block, &textures) {
+            output.push_str(&super::debug::texel_declaration());
+        }
         Some(match helper_scope {
             Some(scope) => {
                 scope.to_kernel(facts.invocation, &resources, automatic_wanted);
@@ -657,7 +664,11 @@ fn emit_kernel_with(
             facts.workgroup_size,
         ));
     }
-    output.push_str(&texture::dimension_prologue(&textures, kernel));
+    output.push_str(&texture::dimension_prologue(
+        &textures,
+        kernel,
+        debug_scope.is_some() && automatic_wanted,
+    ));
     let mut kernel_arrays = array_lengths(&kernel.sig.inputs, &kernel.block);
     // A `Workgroup<[T; N]>` parameter is an array of known length: its dynamic indices are clamped like a local array's.
     // Only with the guards on: with them off the tables, and with them every diagnostic and text, are what they were.

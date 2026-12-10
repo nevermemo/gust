@@ -744,6 +744,8 @@ fn is_divisor_method(item: &syn::ExprMethodCall) -> bool {
 /// again without checks when its emission found no site (`emit_kernel_in`). A closure is not entered: its body is emitted
 /// outside the debug scope and is not instrumented.
 ///
+/// A `load` or `store` on a texture parameter (`textures`) of a compute kernel is a site too (m15.texelchk).
+///
 /// `pixel` is `Some((own index, read-write storage resources))` for a pixel kernel and `None` for a compute kernel.
 /// In a pixel kernel the one write the shape requires (D120), `out[own] = value` for a read-write buffer `out` and
 /// `own` the own index in the spelling the shape classifier accepts (`validate::classify::own_index`, the classifier's
@@ -754,11 +756,13 @@ fn is_divisor_method(item: &syn::ExprMethodCall) -> bool {
 pub(super) fn count_checks(
     block: &syn::Block,
     resources: &[String],
+    textures: &[String],
     pixel: Option<(&crate::validate::classify::Own, &[String])>,
 ) -> usize {
     struct Count<'a> {
         found: usize,
         resources: &'a [String],
+        textures: &'a [String],
         pixel: Option<(&'a crate::validate::classify::Own, &'a [String])>,
     }
     impl<'ast> Visit<'ast> for Count<'_> {
@@ -802,6 +806,11 @@ pub(super) fn count_checks(
             if is_divisor_method(item) {
                 self.found += 1;
             }
+            // A `load` or `store` on a texture parameter of a compute kernel (m15.texelchk); a pixel kernel has no debug
+            // buffer, so its texel accesses are not sites.
+            if self.pixel.is_none() && super::texture::is_texel_access(item, self.textures) {
+                self.found += 1;
+            }
             syn::visit::visit_expr_method_call(self, item);
         }
         fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
@@ -810,10 +819,46 @@ pub(super) fn count_checks(
     let mut count = Count {
         found: 0,
         resources,
+        textures,
         pixel,
     };
     count.visit_block(block);
     count.found
+}
+
+/// Whether the body of a compute kernel has a texel `load` or `store` the emitter checks (m15.texelchk): one on a texture
+/// parameter of `textures`, outside a closure and outside the condition of a `gpu_assert!` (the arguments of a
+/// `gpu_log!` count, as in [`count_checks`]).
+pub(super) fn has_texel_site(block: &syn::Block, textures: &[String]) -> bool {
+    struct Find<'a> {
+        textures: &'a [String],
+        found: bool,
+    }
+    impl<'ast> Visit<'ast> for Find<'_> {
+        fn visit_stmt_macro(&mut self, item: &'ast syn::StmtMacro) {
+            if is_log(&item.mac)
+                && let Ok(call) = parse_log(&item.mac)
+            {
+                for argument in &call.arguments {
+                    self.visit_expr(argument);
+                }
+            }
+        }
+        fn visit_expr_method_call(&mut self, item: &'ast syn::ExprMethodCall) {
+            if super::texture::is_texel_access(item, self.textures) {
+                self.found = true;
+            }
+            syn::visit::visit_expr_method_call(self, item);
+        }
+        fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+        fn visit_item(&mut self, _: &'ast syn::Item) {}
+    }
+    let mut find = Find {
+        textures,
+        found: false,
+    };
+    find.visit_block(block);
+    find.found
 }
 
 /// One divisor site in a helper, a method or a closure that the kernel can reach (m14.helpers1): where it is, for the
@@ -1064,6 +1109,35 @@ pub(super) fn checked_index(item: &syn::ExprIndex, position: String) -> String {
             format!("__gust_chk({position}, __gpu_len_{name}, {id}u, {invocation})")
         }
         None => position,
+    }
+}
+
+/// The helper of the texel check (m15.texelchk): `__gust_tchk(texel, size, site, element)` records an index fault of the
+/// first axis outside the texture (x against the width, else y against the height: the index and the length of that
+/// axis) and returns the texel unchanged, so the access that follows is the release one, as for a buffer. Declared in a
+/// debug kernel that has a texture parameter, after the other helpers.
+pub(super) fn texel_declaration() -> String {
+    format!(
+        "uint2 __gust_tchk(uint2 p, uint2 size, uint site, uint3 element)\n{{\n    \
+         if (p.x >= size.x) {{ {RECORD_HELPER}(site, 1u, element, p.x, size.x); }}\n    \
+         else if (p.y >= size.y) {{ {RECORD_HELPER}(site, 1u, element, p.y, size.y); }}\n    \
+         return p;\n}}\n\n"
+    )
+}
+
+/// `texel`, the emitted `uint2(x, y)` of a `load` or `store` on the texture `name`, wrapped in the texel check when the
+/// kernel is a debug kernel with automatic checks (`__gust_tchk(texel, uint2(__gpu_width_t, __gpu_height_t), site,
+/// id)`); otherwise `texel` itself. The dimensions are the locals the prologue reads under the switch.
+pub(super) fn checked_texel(call: &syn::ExprMethodCall, name: &str, texel: String) -> String {
+    match automatic_site(
+        SiteKind::Index,
+        call.span(),
+        call.to_token_stream().to_string(),
+    ) {
+        Some((id, invocation)) => format!(
+            "__gust_tchk({texel}, uint2(__gpu_width_{name}, __gpu_height_{name}), {id}u, {invocation})"
+        ),
+        None => texel,
     }
 }
 

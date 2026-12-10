@@ -244,7 +244,8 @@ as an input and an output) is refused by `capture` with the same error the dispa
   `Rgba16Float`: read it as `captured.texture::<Rgba32Float>("image")`; the marker the texture was bound with gives
   `None`. `captured.sampler("filter")` gives the sampler's options. A texture the device cannot copy (an adopted
   texture created without `COPY_SRC`) is refused with `Error::Read`, never skipped. The twin checks every texel address,
-  so a `load` or `store` out of range panics in the replay where the GPU run does not. The twin rounds an `f16` store to
+  so a `load` or `store` out of range panics in the replay; a GPU run built with `GUST_DEBUG=1` reports it as a GUST-R0001
+  (the coordinate and the extent of one axis; the run itself goes on), and a run without the switch does not. The twin rounds an `f16` store to
   nearest even, and the RTX 5090 was measured rounding toward zero, so the replay of an `f16` store can differ from the
   GPU in the last bit.
 - **No twin, no capture:** a kernel with `cpu = "unsupported"` (or none of whose bodies runs without a capability)

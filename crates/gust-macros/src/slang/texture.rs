@@ -604,6 +604,17 @@ fn receiver_ident(expression: &syn::Expr) -> Option<&syn::Ident> {
     }
 }
 
+/// Whether `call` is a `load` or `store` on one of the kernel's `textures` (named as a bare parameter).
+pub(crate) fn is_texel_access(call: &syn::ExprMethodCall, textures: &[String]) -> bool {
+    is_texture_method(call)
+        && matches!(
+            Method::from_name(&crate::names::name_of(&call.method)),
+            Some(Method::Load | Method::Store)
+        )
+        && receiver_ident(&call.receiver)
+            .is_some_and(|ident| textures.contains(&super::emit_ident(ident)))
+}
+
 /// The Slang of a texture method call (the table in the module comment).
 pub(crate) fn emit_method(call: &syn::ExprMethodCall) -> syn::Result<String> {
     let method = Method::from_name(&crate::names::name_of(&call.method))
@@ -623,12 +634,19 @@ pub(crate) fn emit_method(call: &syn::ExprMethodCall) -> syn::Result<String> {
             })
     };
     let argument = |index: usize| super::emit_expression(&call.args[index]);
+    // The texel of a `load` or `store`; in a debug kernel with automatic checks the texel check wraps it (m15.texelchk).
+    let texel = |x: String, y: String| {
+        let texel = format!("uint2({x}, {y})");
+        match receiver_ident(&call.receiver) {
+            Some(ident) => super::debug::checked_texel(call, &super::emit_ident(ident), texel),
+            None => texel,
+        }
+    };
     Ok(match method {
-        Method::Load => format!("{receiver}[uint2({}, {})]", argument(0)?, argument(1)?),
+        Method::Load => format!("{receiver}[{}]", texel(argument(0)?, argument(1)?)),
         Method::Store => format!(
-            "{receiver}.Store(uint2({}, {}), {})",
-            argument(0)?,
-            argument(1)?,
+            "{receiver}.Store({}, {})",
+            texel(argument(0)?, argument(1)?),
             argument(2)?
         ),
         Method::Sample => format!(
@@ -645,15 +663,17 @@ pub(crate) fn emit_method(call: &syn::ExprMethodCall) -> syn::Result<String> {
 /// The texture parameters of a kernel whose `width()` or `height()` the body calls.
 struct DimensionUses<'a> {
     textures: &'a [String],
+    checked: bool,
     used: Vec<String>,
 }
 
 impl<'ast> Visit<'ast> for DimensionUses<'_> {
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        if matches!(
+        if (matches!(
             crate::names::name_of(&call.method).as_str(),
             "width" | "height"
-        ) && let Some(ident) = receiver_ident(&call.receiver)
+        ) || self.checked && is_texel_access(call, self.textures))
+            && let Some(ident) = receiver_ident(&call.receiver)
         {
             let name = super::emit_ident(ident);
             if self.textures.contains(&name) && !self.used.contains(&name) {
@@ -662,14 +682,28 @@ impl<'ast> Visit<'ast> for DimensionUses<'_> {
         }
         syn::visit::visit_expr_method_call(self, call);
     }
+
+    /// The condition of a `gpu_assert!` and the arguments of a `gpu_log!` are tokens a syntax walk does not enter; they
+    /// are kernel expressions the emitter lowers, so a `width()` or a texel access in them needs its size local too.
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        super::debug::visit_call_arguments(self, mac);
+    }
 }
 
 /// The statements that read the size of each texture whose `width()` or `height()` the body calls, in parameter
 /// order: `__gpu_width_<t>` and `__gpu_height_<t>` are locals set by `GetDimensions`. Empty for a kernel that never
 /// asks, so the Slang of every existing kernel is unchanged.
-pub(crate) fn dimension_prologue(textures: &[String], kernel: &syn::ItemFn) -> String {
+///
+/// With `checked` (a debug kernel with automatic checks, m15.texelchk) a texture whose `load` or `store` the body calls is
+/// read too: the texel check compares against it.
+pub(crate) fn dimension_prologue(
+    textures: &[String],
+    kernel: &syn::ItemFn,
+    checked: bool,
+) -> String {
     let mut uses = DimensionUses {
         textures,
+        checked,
         used: Vec::new(),
     };
     uses.visit_block(&kernel.block);

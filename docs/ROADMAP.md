@@ -44,8 +44,8 @@ and `encode_batch`; the prepared, read-back and timed batches, indirect encoding
 D258 on, added more: generic kernels (D312), column groups (D314), deferred writes (D298), the `fuse` options (D299,
 D305, D316, D332) and the unchecked route (D339).
 
-Landed is not stable. Breeze uses part of the surface, on the raw tier: `#[gpu_module]` kernels, `dispatch_batch` and
-`encode_batch`, device adoption, generic kernels and column groups. The batch tier and the additions after group (2)
+Landed is not stable. Breeze uses part of the surface: on the raw tier `#[gpu_module]` kernels, `dispatch_batch` and
+`encode_batch`, and in the bz-f1 frame prototype `gpu_batch!`, textures and debug reports. Generic kernels, column groups and device adoption are not called (Breeze, 2026-12-10). The rest of the batch tier and the additions after group (2)
 have no Breeze call site, and Breeze's spikes pin GUST commits from before them. M14 closed on 2026-12-05 as landed,
 not stable (D358): the owner's answers to the provisional list in STATUS are a condition for a stable surface.
 
@@ -437,7 +437,7 @@ valid. M11, Realignment, follows M10: the owner's joint review (D198), before an
    limits and measured costs, so an intermediate that nothing else reads can stay in a register. The CPU twin still
    runs stage by stage as the independent check. Open: whether a runtime generator beside slangc fits Slang as the
    compiler of record (the owner's decision), whether slangc can emit plain functions to WGSL, and the compile cost per
-   fused variant. A pre-registered spike that splices two artifact shaders by hand gates any slice.
+   fused variant. The spike that splices two artifact shaders by hand is measured, not future work: it read UNDECIDED on the RTX 5090 and closed with findings (D405, D406); the lavapipe half and the 890M are owed, and the item opens only on the owner's word.
 
 ## Parking lot
 

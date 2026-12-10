@@ -884,7 +884,7 @@ not rows of docs/DECISIONS.md.
 - A test for the debug frame wait scope (D401, D403): a test-only counter in the read-back wait could show that a blocking wait under `in_flight(n)` waits for its own submission only. The fix is confirmed by review only.
 - Tests for the debug forms the rows name without a test of their own (D403): in-place and 2-D `gpu_task!` under `GUST_DEBUG=1`, a debug node added through `graph.dispatch`, `gpu_log!` in a graph node, the debug form of an indirect texture launch, a level or layer bound under the switch, the stderr lines of the 4096 cap.
 - An order test through `encode_dispatch_indirect` (D404): stage, raw pass, stage, as `encode_batch` and `encode_prepared` have.
-- Caller resources in a batch (Breeze adoption frame, friction 1). A `gpu_batch!` stage cannot be a texture or written kernel, so one frame is several recordings into one encoder and the batch's buffers are separate from the caller's. Bind a caller's `GpuBuffer` or `OwnedTexture2d` into a batch as a handle, or document the recipe for the mix.
+- Caller resources in a batch (Breeze adoption frame, friction 1): recipe documented (m15.callerres); a read-only, fixed-size `Builder::import` of a `GpuBuffer` is parked until a real stage needs caller data per frame (bz.f1 pays no copy today: zero bytes per frame in steady state, Breeze 2026-12-10); textures in stages are a non-goal without a new D row.
 - A typed form of `encode_batch` (Breeze adoption frame, friction 5). Bindings are hand-ordered and checked only at run time.
 
 ## Deferred language/runtime breadth

@@ -102,7 +102,13 @@ kernel's hidden last parameter, and reads and decodes it after the batch has run
 so with one line on stderr. **Keep the `EncodedJob` until your `queue.submit`:** dropping it before `submitted` retires
 its debug buffers, because your encoder still binds them. Take the reports with `device.take_debug_launches()`, one
 `DebugLaunch` per debug dispatch, each with the `dispatch` index in your slice, the `batch` number and the `DebugReport`
-with its GUST-R0003 lines; `take_debug_reports()` gives the reports alone.
+with its GUST-R0003 lines; `take_debug_reports()` gives the reports alone. A report line reads
+`batch B, dispatch D: kernel: ...`: `batch` counts debug batches on the device (one number per call or frame that has
+a debug kernel, shared by the launches of that call or frame), so one program frame that runs three batches spans three
+numbers. A frame of a `gpu_batch!` also has `DebugLaunch::frame`, the batch's own frame number
+counted from 1, and its line reads `batch B, frame F, dispatch D: ...`. The generated kernel of a fused pair
+(`fuse(on)`) has a hash for its module name, so its report names its members in front: `fused(first+second)
+__gust_pf_<hash>::run`. An unfused stage keeps its own kernel name (m15.dbgnames, provisional).
 
 Under `GUST_DEBUG=1` a kernel needs no assert to be a debug kernel (m14.g3fault, provisional): an indexed access of a
 storage buffer past its length is a GUST-R0001 line and an integer division by zero is a GUST-R0002 line

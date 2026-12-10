@@ -52,17 +52,24 @@ pub struct DebugLaunch {
     /// `submit_batch_read`, `encode_batch_read` or `dispatch_batch_timed` (0 for `encode_dispatch_indirect`). For a
     /// staged graph, the position of the node among the graph's dispatch nodes, counting those with no debug kernel.
     pub dispatch: usize,
-    /// What the dispatch reported; its `kernel` names the kernel.
+    /// The number of the `gpu_batch!` frame that ran the dispatch, counted from 1 on each batch (`FrameRun`'s own
+    /// number); `None` for every other source of reports (`submit_batch`, `encode_batch`, a graph, ...). Unlike
+    /// [`batch`](Self::batch), which counts debug batches on the device (one number per call or frame that has a debug
+    /// kernel, shared by its launches), it is the batch's own count, so the
+    /// batches of one program that run once per program frame agree on it (m15.dbgnames; provisional, D344).
+    pub frame: Option<u64>,
+    /// What the dispatch reported; its `kernel` names the kernel. The kernel of a fused pair of a `gpu_batch!` is
+    /// `fused(first+second)`, a space and the generated `module::name`, whose module is a hash.
     pub report: DebugReport,
 }
 
 impl fmt::Display for DebugLaunch {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            out,
-            "batch {}, dispatch {}: {}",
-            self.batch, self.dispatch, self.report
-        )
+        write!(out, "batch {}, ", self.batch)?;
+        if let Some(frame) = self.frame {
+            write!(out, "frame {frame}, ")?;
+        }
+        write!(out, "dispatch {}: {}", self.dispatch, self.report)
     }
 }
 
@@ -206,6 +213,7 @@ impl HeadlessDevice {
         DetachedDebug {
             batch: self.debug.batches.fetch_add(1, Ordering::Relaxed),
             parts: Vec::new(),
+            frame: None,
             staging: None,
             handed_over: false,
             read: false,
@@ -274,6 +282,8 @@ pub(crate) struct DebugSet {
     /// Set when a frame was dropped before its submission: the caller's encoder may still bind the buffers, so the
     /// last owner retires them (`PoolStats::retired`) instead of returning them to the pool.
     retire_on_drop: AtomicBool,
+    /// The name the reports of the set put in front of the kernel's own (m15.dbgnames): `fused(first+second)`.
+    label: std::sync::OnceLock<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -315,6 +325,18 @@ impl DebugSet {
                 None => *request,
             })
             .collect()
+    }
+}
+
+impl DebugSet {
+    /// Names the set for its reports (the first name stays): see `BatchDevice::label_stage`.
+    pub(crate) fn set_label(&self, label: &str) {
+        let _ = self.label.set(label.to_owned());
+        debug_assert_eq!(
+            self.label.get().map(String::as_str),
+            Some(label),
+            "a stage set is labelled once, with one label"
+        );
     }
 }
 
@@ -368,6 +390,8 @@ pub(crate) struct DetachedDebug {
     /// The sets of the frame, in dispatch order: one for a batch of one call, one per debug stage for a frame of a
     /// `gpu_batch!` (m15.dbg2b). Their copies share the one staging buffer, in this order.
     parts: Vec<StageDebug>,
+    /// The number of the `gpu_batch!` frame (`DebugLaunch::frame`); `None` for any other batch.
+    pub(crate) frame: Option<u64>,
     /// The one staging buffer of the frame's copies, once they were recorded.
     staging: Option<wgpu::Buffer>,
     handed_over: bool,
@@ -615,10 +639,15 @@ impl DetachedDebug {
             for lease in &part.set.leases {
                 let (words, tail) = rest.split_at(lease.buffer.len);
                 rest = tail;
-                match gust::debug::decode_with_logs(&lease.kernel, lease.info, lease.logs, words) {
+                let kernel = part.set.label.get().map_or_else(
+                    || lease.kernel.clone(),
+                    |label| format!("{label} {}", lease.kernel),
+                );
+                match gust::debug::decode_with_logs(&kernel, lease.info, lease.logs, words) {
                     Ok(report) => decoded.push(DebugLaunch {
                         batch: self.batch,
                         dispatch: part.first + lease.dispatch,
+                        frame: self.frame,
                         report,
                     }),
                     Err(error) => {
@@ -905,6 +934,7 @@ impl HeadlessDevice {
             header,
             log_header,
             retire_on_drop: AtomicBool::new(false),
+            label: std::sync::OnceLock::new(),
         })
     }
 
@@ -1254,6 +1284,50 @@ mod tests {
     use std::task::{Context, Poll, Wake, Waker};
     use std::time::Duration;
 
+    /// A clean report of a kernel named `kernel`, decoded from the words a fresh buffer holds.
+    fn clean_report(kernel: &str) -> DebugReport {
+        static INFO: DebugInfo = DebugInfo {
+            binding: 0,
+            sites: &[],
+        };
+        gust::debug::decode(kernel, &INFO, &gust::debug::initial_words()).unwrap()
+    }
+
+    #[test]
+    fn a_launch_names_its_frame_only_when_it_has_one() {
+        let mut launch = DebugLaunch {
+            batch: 4,
+            dispatch: 2,
+            frame: None,
+            report: clean_report("m::run"),
+        };
+        // Without a frame number the line is what it always was.
+        assert_eq!(
+            launch.to_string(),
+            "batch 4, dispatch 2: m::run: no fault recorded"
+        );
+        launch.frame = Some(7);
+        assert_eq!(
+            launch.to_string(),
+            "batch 4, frame 7, dispatch 2: m::run: no fault recorded"
+        );
+    }
+
+    #[test]
+    fn a_labelled_set_puts_the_first_label_in_front_of_the_kernel_name() {
+        let set = DebugSet {
+            leases: Vec::new(),
+            header: None,
+            log_header: None,
+            retire_on_drop: AtomicBool::new(false),
+            label: std::sync::OnceLock::new(),
+        };
+        assert_eq!(set.label.get(), None);
+        set.set_label("fused(a+b)");
+        set.set_label("fused(a+b)"); // a re-prepare labels again with the same name
+        assert_eq!(set.label.get().map(String::as_str), Some("fused(a+b)"));
+    }
+
     #[test]
     fn the_check_shader_holds_the_layout_numbers_of_the_report_buffer() {
         // The hand-written WGSL repeats the layout of `gust::debug`; the numbers cannot drift unseen.
@@ -1281,6 +1355,7 @@ mod tests {
         Arc::new(FrameDebug::new(DetachedDebug {
             batch: 0,
             parts: Vec::new(),
+            frame: None,
             staging: None,
             handed_over: false,
             read: false,

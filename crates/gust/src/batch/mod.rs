@@ -522,6 +522,17 @@ pub trait BatchDevice: MapHost + Sized + 'static {
         Ok(())
     }
 
+    /// The number of the frame just begun, counted from 1 per batch (the one `FrameRun` holds): called once, right
+    /// after the [`begin_frame`](Self::begin_frame) of `Batch::begin`. The GPU device carries it into the `GUST_DEBUG=1` reports of the frame
+    /// (`DebugLaunch::frame`). The default does nothing (m15.dbgnames; provisional, D344).
+    fn frame_number(&self, _frame: &mut Self::Frame, _number: u64) {}
+
+    /// The name a stage goes by in the `GUST_DEBUG=1` reports, called after [`prepare`](Self::prepare) (and again
+    /// after each re-prepare of a resize): `fused(first+second)` for the kernel of a fused pair, whose own name is a
+    /// hash. The GPU device puts it in front of the kernel name of the stage's reports. The default does nothing
+    /// (m15.dbgnames; provisional, D344).
+    fn label_stage(&self, _prepared: &mut Self::Prepared, _label: &str) {}
+
     /// Record the dispatch of a stage.
     ///
     /// # Errors
@@ -2148,16 +2159,26 @@ impl<'b, D: BatchDevice> StageDraft<'b, D> {
             return None;
         };
         let mut described = name.clone();
+        // A fused kernel is named for its members in the debug reports (m15.dbgnames).
+        let mut label = None;
         if let (false, Some(second)) = (members.is_empty(), &second) {
             described = format!("{name} and {second}");
+            label = Some(format!("fused({name}+{second})"));
             name = format!("{name}+{second}");
         }
         match state.device.prepare(keep, build) {
-            Ok(prepared) => {
+            Ok(mut prepared) => {
+                if let Some(label) = &label {
+                    state.device.label_stage(&mut prepared, label);
+                }
                 let remake: Remake<D> = Box::new(move |device, layout| {
-                    device
+                    let mut prepared = device
                         .prepare(keep_with(layout)?, build)
-                        .map_err(|error| Error::Device(D::map_error(error)))
+                        .map_err(|error| Error::Device(D::map_error(error)))?;
+                    if let Some(label) = &label {
+                        device.label_stage(&mut prepared, label);
+                    }
+                    Ok(prepared)
                 });
                 let mut rec =
                     StageRec::kernel(name, prepared, Box::new(update), params, reads, write)

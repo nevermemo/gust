@@ -130,6 +130,9 @@ pub struct GpuFrame {
     /// How many dispatches the stages recorded so far hold: where the next stage's first dispatch sits in the frame.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     dispatched: usize,
+    /// The number the batch gave the frame (`BatchDevice::frame_number`), carried into its debug reports.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(super) number: Option<u64>,
 }
 
 /// A frame recorded into a caller's encoder: what it keeps alive until the caller reports its submission, and the
@@ -322,11 +325,14 @@ impl HeadlessDevice {
         encoder: &mut wgpu::CommandEncoder,
         stages: &[&GpuStage],
     ) {
+        let number = frame.number;
         for stage in stages {
             for part in &stage.debug {
-                let debug = frame
-                    .debug
-                    .get_or_insert_with(|| self.detached_debug_empty());
+                let debug = frame.debug.get_or_insert_with(|| {
+                    let mut empty = self.detached_debug_empty();
+                    empty.frame = number;
+                    empty
+                });
                 debug.add_stage(part, frame.dispatched, encoder);
             }
             frame.dispatched += stage.dispatches.len();

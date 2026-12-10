@@ -2528,7 +2528,7 @@ otherwise.
 `HeadlessDevice::submit_batch`, `dispatch_batch` and `encode_batch`, each with a debug buffer of its own. `submit_batch`
 and `dispatch_batch` read the reports before they return; the job of `encode_batch` reads them in `WgpuJob::wait` or in
 a `wait_timeout` that returns `Complete`, so a job dropped without a wait loses its reports. The reports per dispatch
-are in `HeadlessDevice::take_debug_launches` (`DebugLaunch`: the dispatch index, the batch number and the report);
+are in `HeadlessDevice::take_debug_launches` (`DebugLaunch`: the dispatch index, the batch number, the frame number of a `gpu_batch!` frame and the report);
 `take_debug_reports` is unchanged. A prepared batch (`prepare_batch`, `encode_prepared`, `submit_prepared`, and so
 `PairedBatch`) takes a kernel built with `GUST_DEBUG=1` too (m14.prepdbg): it leases the debug buffers once and keeps
 them for its lifetime, and each frame resets the headers with copies in its own encoder before its passes and copies
@@ -2555,8 +2555,10 @@ or submitted out of order. The reports are read when the frame's submission is w
 completes (`Submitted::finished`, or the `begin` that waits for the oldest of `in_flight(n)` frames), by the first
 waiter of the submission (it is `Clone`): a second waiter returns after that read ends and gets `Ok` whatever the read
 gave, and a read that fails returns its error to the waiter that read. A `DebugLaunch` of a frame carries the frame's own
-batch number (taken when the frame is recorded, one per frame that has a debug stage) and the index of the dispatch
-among the dispatches of the frame's stages, in stage order. A frame recorded into the caller's encoder and dropped before
+batch number (taken when the frame is recorded, one per frame that has a debug stage), the batch's own frame number
+(`DebugLaunch::frame`, counted from 1 on each `gpu_batch!`, `None` for the reports of every other call) and the index of
+the dispatch among the dispatches of the frame's stages, in stage order. The kernel of a fused pair is named
+`fused(first+second) ` in front of its generated `module::name`, whose module is a hash (m15.dbgnames). A frame recorded into the caller's encoder and dropped before
 `Encoded::submitted` retires the leases of its stages, and a frame reported with a submission that did not carry its
 encoder (its epoch word says so) is not read and retires them. A frame nobody waits for loses its reports and prints the
 "dropped unread" line. While a `finished()` future that began a read is held and not polled, a `wait` on the same

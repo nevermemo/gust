@@ -7,6 +7,9 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Changed (m15.pctmp, D416; provisional, D344): `HeadlessDevice::save_pipeline_cache`, after its own rename succeeds,
+  removes the `<key>.<pid>.<n>.tmp` files of its own key that were last modified over one hour ago (left by a killed saver). Other keys'
+  files, fresh temp files and open are untouched, and a failed cleanup is ignored.
 - Added (m15.pcadopt, D415; provisional, D344): `HeadlessDevice::adopt_with_options(adapter, device, queue, &options)`
   adopts a device like `adopt(.., options.capabilities)` and opens the on-disk pipeline cache on
   `options.pipeline_cache_dir`. Request the device with `options.device_request(&adapter)` so that it has

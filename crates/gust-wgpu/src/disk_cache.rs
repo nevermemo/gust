@@ -307,6 +307,54 @@ impl PendingSave {
     }
 }
 
+/// How old a leftover `<key>.<pid>.<n>.tmp` must be before a save of the same key removes it (D416). One hour: a live
+/// saver writes and renames its temp file in seconds at most, even at Breeze's estimated 270 MB (D414; unmeasured).
+const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Remove the temp files of `path`'s own key (`<key>.<pid>.<n>.tmp` beside it) last modified more than `max_age`
+/// ago. Any failure is ignored: the cleanup never makes a save fail. Other keys' temp files and other files stay.
+fn remove_stale_temps(path: &std::path::Path, max_age: std::time::Duration) {
+    let (Some(dir), Some(key)) = (
+        path.parent(),
+        path.file_stem().and_then(|stem| stem.to_str()),
+    ) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(middle) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(key))
+            .and_then(|rest| rest.strip_prefix('.'))
+            .and_then(|rest| rest.strip_suffix(".tmp"))
+        else {
+            continue;
+        };
+        let own = middle
+            .split_once('.')
+            .is_some_and(|(pid, n)| is_number(pid) && is_number(n));
+        if !own {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|time| time.elapsed().ok())
+            .is_some_and(|age| age > max_age);
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// Write `blob` and `index` to `path` through a temp file in the same directory and a rename: a concurrent writer
 /// loses additions at worst (the last rename wins), and a failed write leaves the old file in place.
 fn write_file(
@@ -334,6 +382,7 @@ fn write_file(
         let _ = std::fs::remove_file(&temp);
         return Err(fail(error));
     }
+    remove_stale_temps(&path, STALE_TEMP_AGE);
     Ok(PipelineCacheSave {
         path: Some(path),
         bytes: bytes.len() as u64,
@@ -388,5 +437,42 @@ mod tests {
                 .to_string()
                 .starts_with("could not save the pipeline cache to `")
         );
+    }
+
+    /// Only an old temp file of the saved key is removed (D416); a fresh one, another key's and other files stay.
+    #[test]
+    fn a_save_removes_only_old_temp_files_of_its_own_key() {
+        let dir = std::env::temp_dir().join(format!("gust-pcache-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - 2 * STALE_TEMP_AGE;
+        let make = |name: &str, time: std::time::SystemTime| {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        make("key.11.0.tmp", old);
+        make("key.12.3.tmp", std::time::SystemTime::now());
+        make("other.11.0.tmp", old);
+        make("key2.11.0.tmp", old);
+        make("key.notes.tmp", old);
+        make("key.txt", old);
+        let driver = ("drv".to_owned(), "info".to_owned());
+        write_file(dir.join("key.gustpc"), b"blob", &HashSet::new(), &driver).unwrap();
+        let kept = |name: &str| dir.join(name).exists();
+        let removed = !kept("key.11.0.tmp");
+        let fresh = kept("key.12.3.tmp");
+        let others = [
+            "other.11.0.tmp",
+            "key2.11.0.tmp",
+            "key.notes.tmp",
+            "key.txt",
+            "key.gustpc",
+        ]
+        .iter()
+        .all(|name| kept(name));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(removed, "old temp of the same key");
+        assert!(fresh, "fresh temp of the same key");
+        assert!(others, "another key's temps and unrelated files");
     }
 }

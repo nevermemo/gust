@@ -55,8 +55,9 @@ warm-up process should save and the others only read, one directory per shard, b
 and its load time is unmeasured at large sizes. `PipelineDiskCacheStats::known` counts GUST's own index, not driver
 hits. The directory is trusted input. A renderer that shares its device opens it with `options.device_request(&adapter)`
 and wraps it with `HeadlessDevice::adopt_with_options` (D415) to get the same cache; plain `adopt` keeps it off, and a
-device opened without the feature is `Unsupported`. A failed save is `Error::PipelineCacheSave`. GUST does not remove
-the `*.tmp` file of a saver that was killed.
+device opened without the feature is `Unsupported`. A failed save is `Error::PipelineCacheSave`. A save, after its
+own rename succeeds, removes the `<key>.<pid>.<n>.tmp` files of its own key last modified over one hour ago (left by a
+saver that was killed); open deletes nothing, and a cleanup failure is ignored.
 
 ## The CPU target
 

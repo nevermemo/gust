@@ -308,6 +308,38 @@ fn two_concurrent_saves_leave_a_loadable_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A real save removes its own key's temp file over an hour old and keeps a fresh one and another key's (D416).
+#[test]
+fn a_save_removes_its_own_keys_stale_temp_file_only() {
+    let dir = scratch("stale-tmp");
+    let Some(file) = save_cold(&dir) else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let stem = file.file_stem().unwrap().to_string_lossy().into_owned();
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 60 * 60);
+    let plant = |name: String, time: std::time::SystemTime| {
+        let path = dir.join(name);
+        let handle = std::fs::File::create(&path).unwrap();
+        handle.set_modified(time).unwrap();
+        path
+    };
+    let stale = plant(format!("{stem}.1.0.tmp"), long_ago);
+    let fresh = plant(format!("{stem}.1.1.tmp"), std::time::SystemTime::now());
+    let other = plant("another-key.1.0.tmp".to_owned(), long_ago);
+    let device = open(&dir);
+    run(&device);
+    device.save_pipeline_cache().unwrap();
+    let results = (
+        stale.exists(),
+        fresh.exists(),
+        other.exists(),
+        file.exists(),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(results, (false, true, true, true));
+}
+
 const ADOPT_CHILD_DIR: &str = "GUST_PCACHE_ADOPT_CHILD_DIR";
 
 /// A device and queue the caller opened in an instance of its own, from `options.device_request` (D415).

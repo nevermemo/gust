@@ -214,6 +214,13 @@ impl HeadlessDevice {
     /// race loses additions and never corrupts; a failed write is an error and the old file stays. A device whose cache
     /// is off or unsupported, or whose driver returns no data, writes nothing and returns `Ok` with 0 bytes.
     ///
+    /// After its own rename succeeds the save also removes the temp files of its own key (`<key>.<pid>.<n>.tmp` beside
+    /// the cache file) last modified over one hour ago, left by a saver that was killed (D416). A fresh temp file,
+    /// another key's and any other file stay, and a failed cleanup is ignored, never an error. Open deletes nothing.
+    /// A saver stalled for over an hour between its write and its rename, or a file system clock over an hour behind,
+    /// can lose its temp file to another saver's cleanup; that save then fails with [`Error::PipelineCacheSave`] and the
+    /// old file stays.
+    ///
     /// # Errors
     ///
     /// A file system failure, as [`Error::PipelineCacheSave`] with the path and the reason (D415; D414 used

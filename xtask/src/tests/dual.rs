@@ -7,10 +7,11 @@ use std::{
 use super::{
     DUAL_DIR, DUAL_RUSTFLAGS, DUAL_TESTS, DUAL_VERBOSE_VARIABLE, DualKind, DualMode, DualStep,
     RUSTFLAGS_VARIABLES, compile_lines, dirty_lines, dirty_report, dual_command, dual_command_with,
-    dual_dir_under, dual_problems, dual_run_steps, dual_steps, dual_steps_for, dual_verbose,
-    explain_check, finished_lines, missing_finished_problem, parse_dual_args, parse_twin_match,
-    precompiled_dual_steps, refuse_preset_rustflags, run_status_lines, rustflags_config_files,
-    target_rustflags_variables, tests_not_ok, twin_run_problems,
+    dual_dir_under, dual_pass_summary, dual_problems, dual_run_steps, dual_steps, dual_steps_for,
+    dual_verbose, explain_check, finished_lines, missing_finished_problem, parse_dual_args,
+    parse_twin_match, precompiled_dual_steps, refuse_preset_rustflags, run_status_lines,
+    runs_precompiled_dual, rustflags_config_files, target_rustflags_variables, tests_not_ok,
+    twin_run_problems,
 };
 use crate::{
     ui::parse_expected,
@@ -485,6 +486,99 @@ fn the_check_only_mode_has_no_example_run_and_the_full_mode_adds_them_last() {
 }
 
 #[test]
+fn the_narrow_check_only_plan_is_the_check_only_plan_without_the_workspace_build() {
+    let plan = |mode| -> Vec<(&'static str, Vec<String>)> {
+        dual_steps_for(mode, "TARGET")
+            .into_iter()
+            .map(|step| (step.id, step.args))
+            .collect()
+    };
+    let full_check = plan(DualMode::CheckOnly);
+    let narrow = plan(DualMode::CheckOnlyNarrow);
+    let ids: Vec<&str> = narrow.iter().map(|(id, _)| *id).collect();
+    assert_eq!(
+        ids,
+        [
+            "fmt",
+            "clippy",
+            "clippy-examples",
+            "E1",
+            "E2-compile",
+            "E2-run",
+            "E3",
+            "E4-routed",
+            "E4-control",
+            "build-vector-add",
+            "build-polynomial",
+            "build-vector-add-no-cfg",
+        ]
+    );
+    // Exactly the default plan minus `build`, every other invocation byte for byte the same.
+    let without_build: Vec<_> = full_check
+        .iter()
+        .filter(|(id, _)| *id != "build")
+        .cloned()
+        .collect();
+    assert_eq!(narrow, without_build);
+    // No cargo call of the narrow plan is the build of the whole root workspace (the clippy of the `tests/dual`
+    // workspace has `--workspace` too), and none runs an example on the adapter.
+    for (id, args) in &narrow {
+        assert!(
+            !(args[0] == "build" && args.iter().any(|arg| arg == "--workspace")),
+            "{id}: {args:?}"
+        );
+        assert!(!id.starts_with("run-"), "{id}");
+    }
+}
+
+#[test]
+fn the_precompiled_e5_steps_run_in_both_check_only_forms_and_not_in_runs_only() {
+    assert!(runs_precompiled_dual(DualMode::CheckOnly));
+    assert!(runs_precompiled_dual(DualMode::CheckOnlyNarrow));
+    assert!(runs_precompiled_dual(DualMode::Full));
+    assert!(!runs_precompiled_dual(DualMode::RunsOnly));
+    assert!(!precompiled_dual_steps("TARGET").is_empty());
+}
+
+#[test]
+fn the_pass_line_of_the_narrow_form_does_not_claim_the_workspace_build() {
+    let narrow = dual_pass_summary(DualMode::CheckOnlyNarrow);
+    assert!(narrow.starts_with("check-dual passed: "), "{narrow}");
+    assert!(narrow.contains("the workspace build with --cfg gust_dual was skipped"));
+    assert!(!narrow.contains("the workspace built with --cfg gust_dual"));
+    for mode in [DualMode::CheckOnly, DualMode::Full] {
+        let line = dual_pass_summary(mode);
+        assert!(
+            line.contains("the workspace built with --cfg gust_dual;"),
+            "{line}"
+        );
+        assert!(!line.contains("skipped"), "{line}");
+    }
+    // Everything after the workspace clause is the same in every mode.
+    let tail = |line: &str| {
+        line.split_once("without it the tests/dual")
+            .map(|(_, t)| t.to_owned())
+    };
+    assert!(tail(&narrow).is_some());
+    assert_eq!(tail(&narrow), tail(&dual_pass_summary(DualMode::CheckOnly)));
+}
+
+#[test]
+fn narrow_without_check_only_is_refused_by_name() {
+    for args in [
+        owned(&["--narrow"]),
+        owned(&["--runs-only", "--narrow"]),
+        owned(&["--narrow", "--narrow"]),
+    ] {
+        let error = parse_dual_args(&args).unwrap_err();
+        assert!(
+            error.contains("`--narrow` only goes with `--check-only`"),
+            "{args:?}: {error}"
+        );
+    }
+}
+
+#[test]
 fn every_cargo_call_of_check_dual_is_locked() {
     for step in steps() {
         if step.id == "fmt" {
@@ -655,6 +749,52 @@ fn only_check_only_runs_only_or_no_argument_is_accepted() {
     ] {
         assert!(parse_dual_args(&bad).is_err(), "{bad:?}");
     }
+}
+
+#[test]
+fn the_narrow_flag_parses_only_beside_check_only() {
+    for args in [
+        owned(&["--check-only", "--narrow"]),
+        owned(&["--narrow", "--check-only"]),
+    ] {
+        assert_eq!(
+            parse_dual_args(&args),
+            Ok(DualMode::CheckOnlyNarrow),
+            "{args:?}"
+        );
+    }
+    for bad in [
+        owned(&["--narrow"]),
+        owned(&["--runs-only", "--narrow"]),
+        owned(&["--narrow", "--narrow"]),
+        owned(&["--check-only", "--narrow", "--narrow"]),
+        owned(&["--check-only", "--narrow", "x"]),
+    ] {
+        assert!(parse_dual_args(&bad).is_err(), "{bad:?}");
+    }
+    // The default is unchanged: `--check-only` alone still means the workspace build.
+    assert_eq!(
+        parse_dual_args(&owned(&["--check-only"])),
+        Ok(DualMode::CheckOnly)
+    );
+}
+
+#[test]
+fn the_default_check_only_plan_still_builds_the_workspace_first_after_fmt() {
+    let steps = dual_steps_for(DualMode::CheckOnly, "TARGET");
+    assert_eq!(steps.len(), 13);
+    assert_eq!(steps[1].id, "build");
+    assert_eq!(
+        steps[1].args,
+        [
+            "build",
+            "--locked",
+            "--workspace",
+            "--all-targets",
+            "--target-dir",
+            "TARGET"
+        ]
+    );
 }
 
 #[test]

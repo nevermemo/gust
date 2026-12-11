@@ -55,11 +55,31 @@ pub(crate) const DUAL_TESTS: &[&str] = &[
 pub(crate) enum DualMode {
     /// `--check-only`: CPU only, no GPU; the mode CI runs.
     CheckOnly,
+    /// `--check-only --narrow` (D417, provisional): [`DualMode::CheckOnly`] without the `build` step, the workspace
+    /// build `cargo build --workspace --all-targets` with the cfg. Every later step stays; they use only the
+    /// `tests/dual` fixture, `vector-add`, `polynomial` and the `tests/precompiled` fixture. Opt-in: the default stays
+    /// the workspace build, and the full gate and CI keep it. For the light gate's touched-based form only (D417): it
+    /// does not prove that other crates, examples and test targets compile under `--cfg gust_dual`, and it is no
+    /// substitute for the default.
+    CheckOnlyNarrow,
     /// No argument: the same steps, then the example runs of [`dual_run_steps`], which need the GPU.
     Full,
     /// `--runs-only`: only the example runs of [`dual_run_steps`] (the steps that open an adapter), in the same target
     /// directories as [`DualMode::Full`], so that a `--check-only` run before it leaves them warm.
     RunsOnly,
+}
+
+impl DualMode {
+    /// Whether the mode runs the `--check-only` steps and nothing that opens an adapter.
+    fn is_check_only(self) -> bool {
+        matches!(self, DualMode::CheckOnly | DualMode::CheckOnlyNarrow)
+    }
+}
+
+/// Whether the mode runs the strict-plus-dual steps of the precompiled fixture (E5), last: every mode but
+/// `--runs-only`, the narrow one included.
+pub(crate) fn runs_precompiled_dual(mode: DualMode) -> bool {
+    mode != DualMode::RunsOnly
 }
 
 /// How one step of `check-dual` is judged.
@@ -637,7 +657,10 @@ pub(crate) fn dual_steps_for(mode: DualMode, target_dir: &str) -> Vec<DualStep> 
     if mode != DualMode::RunsOnly {
         steps.extend(dual_steps(target_dir));
     }
-    if mode != DualMode::CheckOnly {
+    if mode == DualMode::CheckOnlyNarrow {
+        steps.retain(|step| step.id != "build");
+    }
+    if !mode.is_check_only() {
         steps.extend(dual_run_steps(target_dir));
     }
     steps
@@ -745,18 +768,22 @@ pub(crate) fn twin_run_problems(id: &str, twin: bool, also: &[&str], stdout: &st
     problems
 }
 
-/// `--check-only`, `--runs-only`, or no argument for the full mode.
+/// `--check-only`, `--check-only --narrow` (either order), `--runs-only`, or no argument for the full mode.
 pub(crate) fn parse_dual_args(args: &[String]) -> Result<DualMode, String> {
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
     match args {
         [] => Ok(DualMode::Full),
         [flag] if flag == "--check-only" => Ok(DualMode::CheckOnly),
+        [_, _] if has("--check-only") && has("--narrow") => Ok(DualMode::CheckOnlyNarrow),
+        _ if has("--narrow") && !has("--check-only") => Err(
+            "check-dual: `--narrow` only goes with `--check-only` (`--check-only --narrow`)".into(),
+        ),
         [flag] if flag == "--runs-only" => Ok(DualMode::RunsOnly),
         [_, _] if has("--check-only") && has("--runs-only") => Err(
             "check-dual: `--check-only` and `--runs-only` exclude each other; run neither for the full mode".into(),
         ),
         _ => Err(
-            "check-dual takes only `--check-only` (CPU only, what CI runs) or `--runs-only` (only the example runs on the adapter)".into(),
+            "check-dual takes only `--check-only` (CPU only, what CI runs, optionally with `--narrow`) or `--runs-only` (only the example runs on the adapter)".into(),
         ),
     }
 }
@@ -882,9 +909,29 @@ pub(crate) fn target_rustflags_variables(names: impl Iterator<Item = OsString>) 
     found
 }
 
-/// `cargo xtask check-dual [--check-only | --runs-only]`: the dual test build (`--cfg gust_dual`, D26) and its
-/// cross-crate proof. `--check-only` needs cargo only (no slangc, no GPU); the full mode also runs two examples on the
+/// The line that `check-dual` prints when it passes. The workspace clause follows the mode: the narrow form did not
+/// build the workspace, and the line says so instead of claiming it.
+pub(crate) fn dual_pass_summary(mode: DualMode) -> String {
+    let workspace = if mode == DualMode::CheckOnlyNarrow {
+        "the workspace build with --cfg gust_dual was skipped (--narrow; only tests/dual, vector-add, polynomial and tests/precompiled were built with it); "
+    } else {
+        "the workspace built with --cfg gust_dual; "
+    };
+    format!(
+        "check-dual passed: tests/dual is formatted and passes clippy with -D warnings; {workspace}without it the tests/dual consumer's test (E1) and binary (E3) each failed with exactly one E0277 for the missing CPU twin of the dependency `kernel-lib`, and with it (E2) the test dispatched on `gust::cpu::CpuDevice` and passed, and a production binary with a module routed to the CPU (E4) ran on `CpuDevice` with no cfg while the unrouted source (E4-control) failed with exactly one E0277, together with the overflow-mode test of a package with its own override and the two tests that dispatch an overflowing integer kernel (the dependency's twin followed the dependency's mode, the twin of the dependent's own kernel the dependent's). Last, the precompiled fixture tests/precompiled (E5 of check-precompiled) built with the cfg under GUST_PROFILE=native, its `app` test ran the CPU twin of the fixture's own kernel against the host reference, and `cargo tree -e features` of `app` showed no slang-runtime."
+    )
+}
+
+/// `cargo xtask check-dual [--check-only [--narrow] | --runs-only]`: the dual test build (`--cfg gust_dual`, D26) and
+/// its cross-crate proof. `--check-only` needs cargo only (no slangc, no GPU); the full mode also runs two examples on the
 /// GPU; `--runs-only` runs only those example runs (the two options exclude each other).
+///
+/// `--check-only --narrow` (D417, provisional, opt-in) skips step 2, the workspace build, and runs the rest. The later
+/// steps use only `tests/dual` (consumer, kernel-lib), `vector-add`, `polynomial` and `tests/precompiled`, so the
+/// narrow form no longer proves that every other crate and example compiles under `--cfg gust_dual`; the full gate
+/// and CI keep the workspace build, which stays the default. It is for the light gate's touched-based form only
+/// (D417); it does not prove that other crates, examples and test targets compile under `--cfg gust_dual`, and it is
+/// no substitute for the default.
 ///
 /// 1. `tests/dual` is formatted (`cargo fmt --check`; the root `cargo fmt --all` does not reach that workspace).
 /// 2. The workspace builds with the cfg (all targets) in `<target dir>/dual`.
@@ -931,7 +978,7 @@ pub(crate) fn check_dual(args: &[String]) -> Result<(), String> {
     }
     // The strict-plus-dual build of the precompiled fixture (E5 of `check-precompiled`), last: it is the only part
     // here that builds under another profile than `dev`.
-    if mode != DualMode::RunsOnly {
+    if runs_precompiled_dual(mode) {
         for step in precompiled_dual_steps(target_dir) {
             println!("check-dual {}: {}", step.id, step.shown());
             run_dual_step_with(&root, &step, verbose)?;
@@ -943,11 +990,13 @@ pub(crate) fn check_dual(args: &[String]) -> Result<(), String> {
         );
         return Ok(());
     }
-    println!(
-        "check-dual passed: tests/dual is formatted and passes clippy with -D warnings; the workspace built with --cfg gust_dual; without it the tests/dual consumer's test (E1) and binary (E3) each failed with exactly one E0277 for the missing CPU twin of the dependency `kernel-lib`, and with it (E2) the test dispatched on `gust::cpu::CpuDevice` and passed, and a production binary with a module routed to the CPU (E4) ran on `CpuDevice` with no cfg while the unrouted source (E4-control) failed with exactly one E0277, together with the overflow-mode test of a package with its own override and the two tests that dispatch an overflowing integer kernel (the dependency's twin followed the dependency's mode, the twin of the dependent's own kernel the dependent's). Last, the precompiled fixture tests/precompiled (E5 of check-precompiled) built with the cfg under GUST_PROFILE=native, its `app` test ran the CPU twin of the fixture's own kernel against the host reference, and `cargo tree -e features` of `app` showed no slang-runtime."
-    );
+    println!("{}", dual_pass_summary(mode));
     // `--runs-only` returned above, with its own summary.
-    if mode == DualMode::CheckOnly {
+    if mode == DualMode::CheckOnlyNarrow {
+        println!(
+            "check-dual --check-only --narrow: needs cargo only; no slangc and no GPU was involved, the example runs of the full mode were skipped, and the workspace build with --cfg gust_dual (step 2) was skipped too"
+        );
+    } else if mode == DualMode::CheckOnly {
         println!(
             "check-dual --check-only: needs cargo only; no slangc and no GPU was involved, and the example runs of the full mode were skipped"
         );

@@ -7,6 +7,9 @@ breaks existing code bumps the minor version, and the promise is described in th
 
 ## Unreleased
 
+- Internal tooling (m15.dualnarrow, D417; provisional): `cargo xtask check-dual --check-only --narrow` skips the
+  workspace build with `--cfg gust_dual` and runs every other step, for the light gate's touched-based form only. The
+  default form, the full gate and CI are unchanged.
 - Changed (m15.pctmp, D416; provisional, D344): `HeadlessDevice::save_pipeline_cache`, after its own rename succeeds,
   removes the `<key>.<pid>.<n>.tmp` files of its own key that were last modified over one hour ago (left by a killed saver). Other keys'
   files, fresh temp files and open are untouched, and a failed cleanup is ignored.

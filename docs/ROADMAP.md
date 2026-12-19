@@ -33,8 +33,23 @@ framework, and Hurricane, the game engine (destination in
 
 ## Now and next
 
-Updated 2026-12-10 (D407). This section is the current state; the paragraphs under "Milestone notes" below
+Updated 2026-12-19 (D418). This section is the current state; the paragraphs under "Milestone notes" below
 it are history, kept as they were written.
+
+**Where things stand, in short.** M15 items 1 and 2 landed with named limits (D403, D404, D407). Items 3 (the G13
+spike) and 4 (run-time fusion) are parked on owner questions: is a GPU-less server required, and is run-time fusion
+opened as work or kept closed. Nothing in M15 can be built until the owner answers, and the last product merge was on
+2026-12-11. While those questions are open, GUST works the gap list Breeze sent: bugs and documentation gaps first, no
+new public surface without a registered Breeze need (D418, open to the owner's veto). Hardware, release and
+cache-form questions stay the owner's. Two things changed that this file had not said.
+The merge gates have two tiers: a light gate for every merge and a full gate twice a day or when behaviour merges sit
+past the last full-green; the numbers and their conditions are in STATUS. And the pipeline cache landed, opt in and
+off by default: a device can keep a file of compiled pipelines for precompiled grid kernels
+(`DeviceOptions::with_pipeline_cache_dir`, `save_pipeline_cache`, `HeadlessDevice::adopt_with_options` for an adopted
+device; D414 to D416, provisional). D408 to D413 were debugging and texture follow-ups: waits scoped to the frame or
+read that needs them, traced copies of `#[gpu_fn]` kernels, a refusal at seal for an oversized debug read-back, texel
+bounds checks under `GUST_DEBUG=1`, and the generated host's `filterable_layout` argument. D417 added an opt-in
+narrow form of the dual check for the light gate.
 
 **Where GUST is.** M14's API surface, group (2) of D242, has landed: the D237 rename, `gpu_task!` and `gpu_batch!`
 with frames and tickets (D243, D244), device sharing for a renderer (D247) and `encode_batch` (D251), `#[pad]`
@@ -49,9 +64,10 @@ Landed is not stable. Breeze uses part of the surface: on the raw tier `#[gpu_mo
 have no Breeze call site, and Breeze's spikes pin GUST commits from before them. M14 closed on 2026-12-05 as landed,
 not stable (D358): the owner's answers to the provisional list in STATUS are a condition for a stable surface.
 
-**Hardware.** The Radeon 890M is away. Merge gates run on the RTX 5090 and lavapipe. M13 and M14 close on the RTX
-5090 plus lavapipe without waiting for the 890M (D341); everything that still owes an 890M run is on one standing list
-in STATUS, run when the 890M is back. The `GpuRoute` suite runs nightly and at milestone closes, not in merge gates
+**Hardware.** The Radeon 890M is away. Merge gates take the RTX 5090 lock: a light gate for every merge, and a full
+gate twice a day or when behaviour merges sit past the last full-green; lavapipe runs in CI and the nightly. M13 and
+M14 close on the RTX 5090 plus lavapipe without waiting for the 890M (D341); everything that still owes an 890M run is
+on one standing list in STATUS, run when the 890M is back. The `GpuRoute` suite runs nightly and at milestone closes, not in merge gates
 (D342).
 
 **Owner's answers of 2026-12-04.** GUST does not build the D230 prototype; refining the API for its users belongs to
@@ -93,13 +109,13 @@ the cost of CPU-equivalent float semantics (D326). The default stays unfused; de
    modules (landed 2026-12-05 and 2026-12-06, D364, D366, D367), then their documentation (the guide's chapter 3, "Sharing code between modules", with a compiled example).
 4. Done 2026-12-06: `gpu_log!` (D238, D240): the macro and host halves (D369), the cost measurement and its documentation (D370, one cursor kept), and the CPU twin's sink (D371).
 
-Done 2026-12-06: zero-divisor checks in helpers, closures and methods (D373). Next (D372, owner proxy, 2026-12-06): a plan and spike only for Breeze gap G13 (parallel CPU dispatch for routed kernels); pf.w3gap closed UNDECIDED after its one repeat window (D374). Gate time and the debug read path were measured and dropped the same day (D372).
+Done 2026-12-06: zero-divisor checks in helpers, closures and methods (D373). Next (D372, owner proxy, 2026-12-06): a plan and spike only for Breeze gap G13 (parallel CPU dispatch for routed kernels); pf.w3gap closed UNDECIDED after its one repeat window (D374). Gate time and the debug read path were measured and dropped the same day (D372); gate time became work again in December (the two tiers above).
 
-**M15, engine readiness** (the owner, 2026-12-06, D375; no stabilisation milestone yet, the provisional list stays open). In order: (1) finish the debugging system, (2) textures as resident engine resources with more formats, (3) the Breeze gap G13 spike, (4) the hand-splice spike that gates runtime fusion of batch stages. Each step's decision row is in DECISIONS, D376 to D407; the debugging steps are D376 to D403, the texture slices D381 to D404, and the follow-ups of 2026-12-10 are D407.
+**M15, engine readiness** (the owner, 2026-12-06, D375; no stabilisation milestone yet, the provisional list stays open). In order: (1) finish the debugging system, (2) textures as resident engine resources with more formats, (3) the Breeze gap G13 spike, (4) the hand-splice spike that gates runtime fusion of batch stages. Each step's decision row is in DECISIONS, D376 to D417; the debugging steps are D376 to D403, the texture slices D381 to D404, and the follow-ups of 2026-12-10 and after are D407 to D417.
 
 What a user can do now. Under `GUST_DEBUG` the kernels GUST generates (`par_for!`, `#[gpu_fn]`, `gpu_task!`, the stages of `gpu_batch!`) are checked like written ones, with `debug = "off";` as the opt-out; read-back, indirect, timed and frame-stage batches, staged graphs and `capture` take debug kernels; `gpu_assert!` and `gpu_log!` work in `par_for!` bodies and stages; an indirect count above the device limit is reported; `trace_element` and `trace_until_failure` step through one element on the CPU twin. Textures are resident resources: pooled owned textures, 16-bit formats, mip levels and array layers, adopting a caller's texture, region transfers and reads in the caller's encoder, capture of texture kernels and indirect launches of them.
 
-What is left. Items 1 and 2 are closed with named limits (D403, D404, D407; RTX 5090 only, the 890M and browser halves are owed, D341); the 8-bit formats and the staged graph's texture half are in the parking lot (D400). Item 3: stage 0 passed (D402); stage 1 is the last stage and a build needs the owner's word. Item 4: measured on the RTX 5090 and closed with findings, UNDECIDED (D405, D406); run-time fusion is not proposed as a slice and the lavapipe cross-check is owed. No release without the owner's word (D347).
+What is left. Items 1 and 2 are closed with named limits (D403, D404, D407; RTX 5090 only, the 890M and browser halves are owed, D341); the 8-bit formats and the staged graph's texture half are in the parking lot (D400). Item 3: stage 0 passed (D402); stage 1 is the last stage and a build needs the owner's word; the item is parked until the owner says whether a GPU-less server is required. Item 4: measured on the RTX 5090 and closed with findings, UNDECIDED (D405, D406); run-time fusion is not proposed as a slice, and the item is parked until the owner opens it or keeps it closed (the lavapipe cross-check is owed only if it opens). No release without the owner's word (D347).
 
 Entity lifecycle and slot reuse in the component pool are with the owner and the Breeze session, not GUST lanes.
 
@@ -420,7 +436,7 @@ coordinator's plan file, and each landed slice is recorded in STATUS.
 | M11 Realignment | The owner's joint review of the whole project (D189, D198): its decisions, misalignments with the owner's vision, and drift between docs and code; the rulings recorded as decision rows and folded into the roadmap; the release hold lifted or kept by the owner. The milestones after M11 follow its rulings | retired 2026-12-04 (D347): the joint review never ran; no release without the owner's word stays as a plain rule (D189) |
 | M13 Tidy | Build and test speed, duplication and file splits, gates for the runtime feature sets and wasm32, documentation consolidation, the Slang pin, closed with `check-full` on both adapters (D221 to D241, D242) | closed 2026-12-04 (D249): `check-full` on the RTX 5090 plus lavapipe by the owner's 890M waiver (D341), the 890M runs on the standing list; DX20 splits stopped 2026-12-04 (D337) |
 | M14 API surface | The D237 rename, the stage and batch surface, `#[pad]`, the runtime fixes of D223, `map` with structs and multiple outputs, the debugging minimum of D240; the rest of the maturity list after it (D242, D243); the stage and batch design is D244; device sharing for a renderer (D247); the performance track of D273 | closed 2026-12-05 as landed, not stable (D358): `check-full` and the `GpuRoute` suite on the RTX 5090 plus lavapipe by the owner's 890M waiver (D341); the API surface of D242 group (2) (D337), its sanity check's fixes (D338), group (3) in the owner's order (D345), Breeze's open gaps (D354 to D356); the owner's answers to the provisional list (D344) are a condition for a stable surface; the 890M runs are on the standing list |
-| M15 Engine readiness | Finish the debugging system, textures as resident resources, the G13 spike, the runtime fusion spike, in that order (D375) | active |
+| M15 Engine readiness | Finish the debugging system, textures as resident resources, the G13 spike, the runtime fusion spike, in that order (D375) | items 1 and 2 done with named limits (D403, D404, D407); items 3 and 4 parked on owner questions; GUST works Breeze's gap list meanwhile (D418) |
 
 Order after M5 (owner, 2026-11-02, D75): M6, M7, MX (execution shapes and textures), MR (the first public
 crates.io release), then M8, M9 and M10. MX and MR keep letters so that the decisions naming M8 to M10 stay

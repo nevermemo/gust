@@ -33,8 +33,11 @@ framework, and Hurricane, the game engine (destination in
 
 ## Now and next
 
-Updated 2026-12-19 (D418). This section is the current state; the paragraphs under "Milestone notes" below
+Updated 2026-12-19, later in the day (D419). This section is the current state; the paragraphs under "Milestone notes" below
 it are history, kept as they were written.
+
+Pre-flight state: main pushed and full-green at the merge of this records slice's parent (91527a4d), no lane running,
+the open owner questions unchanged.
 
 **Where things stand, in short.** M15 items 1 and 2 landed with named limits (D403, D404, D407). Items 3 (the G13
 spike) and 4 (run-time fusion) are parked on owner questions: is a GPU-less server required, and is run-time fusion

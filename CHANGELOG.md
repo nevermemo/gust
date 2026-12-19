@@ -10,6 +10,12 @@ breaks existing code bumps the minor version, and the promise is described in th
 - Internal tooling (m15.dualnarrow, D417; provisional): `cargo xtask check-dual --check-only --narrow` skips the
   workspace build with `--cfg gust_dual` and runs every other step, for the light gate's touched-based form only. The
   default form, the full gate and CI are unchanged.
+- Changed (m15.cachesave; provisional, D344, D418): `HeadlessDevice::save_pipeline_cache` no longer rewrites the file when it
+  already holds every pipeline identity the device knows, as the device last loaded or wrote it (nothing of a new
+  identity was built since). Such a save returns `Ok` with no path, 0 bytes and the file's entry count. The decision uses
+  GUST's own index and the file is not read again, so a driver blob that grew on hits alone is not written, and a file
+  that another process changed or deleted since is not rewritten until a new identity appears (part of D414's
+  concurrent-saver limit). Saves of one device that overlap make the next save write. The return type is unchanged.
 - Changed (m15.pctmp, D416; provisional, D344): `HeadlessDevice::save_pipeline_cache`, after its own rename succeeds,
   removes the `<key>.<pid>.<n>.tmp` files of its own key that were last modified over one hour ago (left by a killed saver). Other keys'
   files, fresh temp files and open are untouched, and a failed cleanup is ignored.

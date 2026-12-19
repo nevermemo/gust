@@ -57,7 +57,11 @@ hits. The directory is trusted input. A renderer that shares its device opens it
 and wraps it with `HeadlessDevice::adopt_with_options` (D415) to get the same cache; plain `adopt` keeps it off, and a
 device opened without the feature is `Unsupported`. A failed save is `Error::PipelineCacheSave`. A save, after its
 own rename succeeds, removes the `<key>.<pid>.<n>.tmp` files of its own key last modified over one hour ago (left by a
-saver that was killed); open deletes nothing, and a cleanup failure is ignored.
+saver that was killed); open deletes nothing, and a cleanup failure is ignored. A save writes nothing when the file,
+as the device last loaded or wrote it, already holds every pipeline identity the device knows (it returns no path and 0
+bytes), so a process that only hit the cache can call it without a rewrite. The file is not read again: one that
+another process changed or deleted since is not rewritten until a new identity appears. A device opened after the file
+was deleted starts empty and writes it in full.
 
 ## The CPU target
 

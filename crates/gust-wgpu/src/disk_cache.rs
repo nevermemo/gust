@@ -58,11 +58,13 @@ pub struct PipelineDiskCacheStats {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PipelineCacheSave {
-    /// The file written; `None` when nothing was (the cache is off or unsupported, or the driver gave no data).
+    /// The file written; `None` when nothing was (the cache is off or unsupported, the driver gave no data, or the
+    /// file, as this device last loaded or wrote it, already held every identity the device knows).
     pub path: Option<PathBuf>,
     /// The size of the file in bytes; 0 when nothing was written.
     pub bytes: u64,
-    /// The identities the file's index holds.
+    /// The identities the file's index holds; when the file stayed because it was current, its count (as this device
+    /// last loaded or wrote it); otherwise 0 when nothing was written.
     pub entries: usize,
 }
 
@@ -77,6 +79,16 @@ pub(crate) struct DiskCache {
     driver: (String, String),
     loaded: HashSet<Identity>,
     built: HashSet<Identity>,
+    /// How many identities the file held when this device last loaded or wrote it: the loaded index when the state
+    /// was `Loaded`, then what the last save of this device wrote; `None` when no valid file is known or saves
+    /// overlapped. The file is never read again, so a file another process changed or deleted since is not noticed.
+    /// The index only grows, so the file is current, as far as this device knows, when the index has this many
+    /// identities.
+    on_disk: Option<usize>,
+    /// Saves of this device that began and have not finished.
+    saves_in_flight: usize,
+    /// Whether two saves of this device were in flight at once since the last time none was.
+    overlapped: bool,
     known: u64,
     new: u64,
 }
@@ -230,6 +242,7 @@ impl DiskCache {
                 },
             };
             let (loaded, blob) = parsed.unwrap_or_default();
+            let on_disk = (state == PipelineDiskCacheState::Loaded).then_some(loaded.len());
             // SAFETY: `create_pipeline_cache` needs data that a `PipelineCache::get_data` call produced. `blob` is the
             // blob of a file that passed the header check (magic, format version, this adapter's `driver` and
             // `driver_info`) and the FNV-1a checksum over its index and blob, so it is the byte string GUST's own
@@ -249,6 +262,7 @@ impl DiskCache {
                 cache: Some(cache),
                 driver,
                 loaded,
+                on_disk,
                 ..Self::default()
             }
         }
@@ -275,13 +289,53 @@ impl DiskCache {
 
     /// What a save needs, copied out so that the caller can release the lock before the driver is asked for its data;
     /// `None` when the cache is off or unsupported.
-    pub(crate) fn pending_save(&self) -> Option<PendingSave> {
+    ///
+    /// Every `Some` must be matched by one [`finish_save`](Self::finish_save). A save that begins while another of
+    /// this device is in flight forgets what is on disk: their renames may land in either order, so the next save
+    /// after them writes.
+    pub(crate) fn pending_save(&mut self) -> Option<PendingSave> {
+        let (cache, path) = (self.cache.clone()?, self.path.clone()?);
+        self.begin_save();
         Some(PendingSave {
-            cache: self.cache.clone()?,
-            path: self.path.clone()?,
+            cache,
+            path,
+            unchanged: self.unchanged_entries(),
             index: self.loaded.union(&self.built).cloned().collect(),
             driver: self.driver.clone(),
         })
+    }
+
+    fn begin_save(&mut self) {
+        if self.saves_in_flight > 0 {
+            self.overlapped = true;
+            self.on_disk = None;
+        }
+        self.saves_in_flight += 1;
+    }
+
+    /// The number of identities in the index: the loaded ones and the ones built since.
+    fn index_len(&self) -> usize {
+        self.loaded.union(&self.built).count()
+    }
+
+    /// The entry count of the file when it already holds an index as big as the current one, so that a save has
+    /// nothing new to write; `None` when it must be written.
+    fn unchanged_entries(&self) -> Option<usize> {
+        self.on_disk.filter(|&on_disk| on_disk == self.index_len())
+    }
+
+    /// End a save from [`pending_save`](Self::pending_save): `wrote` is the entry count of the file it wrote, `None`
+    /// when it wrote nothing or failed. The count is kept unless saves overlapped.
+    pub(crate) fn finish_save(&mut self, wrote: Option<usize>) {
+        self.saves_in_flight -= 1;
+        if self.saves_in_flight > 0 {
+            return;
+        }
+        if std::mem::take(&mut self.overlapped) {
+            self.on_disk = None;
+        } else if wrote.is_some() {
+            self.on_disk = wrote;
+        }
     }
 }
 
@@ -291,11 +345,21 @@ pub(crate) struct PendingSave {
     path: PathBuf,
     index: HashSet<Identity>,
     driver: (String, String),
+    /// `Some(n)` when the file already holds all `n` identities of `index`: the save writes nothing.
+    unchanged: Option<usize>,
 }
 
 impl PendingSave {
-    /// Ask the driver for its data and write the file; nothing is written when the driver returns none.
+    /// Ask the driver for its data and write the file; nothing is written when the file already holds every identity
+    /// of the index (it reports that file's entry count and no path) or when the driver returns no data.
     pub(crate) fn write(self) -> Result<PipelineCacheSave, Error> {
+        if let Some(entries) = self.unchanged {
+            return Ok(PipelineCacheSave {
+                path: None,
+                bytes: 0,
+                entries,
+            });
+        }
         match self.cache.get_data().filter(|blob| !blob.is_empty()) {
             Some(blob) => write_file(self.path, &blob, &self.index, &self.driver),
             None => Ok(PipelineCacheSave {
@@ -413,6 +477,60 @@ mod tests {
         let mut flipped = file.clone();
         flipped[last] ^= 1;
         assert!(parse(&flipped, &driver).is_none(), "checksum");
+    }
+
+    /// A save is skipped only when the file on disk is known and the index has not grown past it: an unknown file
+    /// (`Empty`, `Rejected`) is always written, a `Loaded` file with nothing new is not, and a new identity or a
+    /// finished save moves the decision.
+    #[test]
+    fn a_save_is_skipped_only_when_the_file_already_holds_the_whole_index() {
+        let identity = |key: &str| (key.to_owned(), "main".to_owned(), false);
+        let mut cache = DiskCache::default();
+        assert_eq!(cache.unchanged_entries(), None, "no valid file known");
+        cache.on_disk = Some(2);
+        cache.loaded = [identity("a"), identity("b")].into_iter().collect();
+        assert_eq!(cache.unchanged_entries(), Some(2), "loaded, only hits");
+        cache.built.insert(identity("a"));
+        assert_eq!(
+            cache.unchanged_entries(),
+            Some(2),
+            "a rebuilt known identity"
+        );
+        cache.built.insert(identity("c"));
+        assert_eq!(cache.index_len(), 3);
+        assert_eq!(cache.unchanged_entries(), None, "a new identity");
+        cache.begin_save();
+        cache.finish_save(Some(3));
+        assert_eq!(cache.unchanged_entries(), Some(3), "after the save");
+        cache.begin_save();
+        cache.finish_save(None);
+        assert_eq!(
+            cache.unchanged_entries(),
+            Some(3),
+            "a skipped or failed save"
+        );
+    }
+
+    /// Saves of one device that overlap forget the file: their renames may land in either order, so the next save
+    /// writes. A save alone after them is trusted again.
+    #[test]
+    fn overlapping_saves_make_the_next_save_write() {
+        let mut cache = DiskCache {
+            loaded: [("a".to_owned(), "main".to_owned(), false)]
+                .into_iter()
+                .collect(),
+            on_disk: Some(1),
+            ..DiskCache::default()
+        };
+        cache.begin_save();
+        cache.begin_save();
+        cache.finish_save(Some(1));
+        assert_eq!(cache.unchanged_entries(), None, "one still in flight");
+        cache.finish_save(Some(1));
+        assert_eq!(cache.unchanged_entries(), None, "after the overlap");
+        cache.begin_save();
+        cache.finish_save(Some(1));
+        assert_eq!(cache.unchanged_entries(), Some(1), "a lone save");
     }
 
     /// A parent that is a file cannot be a directory: the save fails as its own variant, naming the path (D415).

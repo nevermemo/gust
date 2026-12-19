@@ -308,6 +308,70 @@ fn two_concurrent_saves_leave_a_loadable_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The file's bytes and modification time, to tell a rewrite from no write.
+fn snapshot(path: &Path) -> (Vec<u8>, std::time::SystemTime) {
+    (
+        std::fs::read(path).unwrap(),
+        std::fs::metadata(path).unwrap().modified().unwrap(),
+    )
+}
+
+/// A device that loaded the file and only hit it has nothing new to save: the save leaves the file alone (no rewrite,
+/// no temp file) and says so with no path and 0 bytes.
+#[test]
+fn a_save_after_only_hits_leaves_the_file_untouched() {
+    let dir = scratch("hits-only");
+    let Some(file) = save_cold(&dir) else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    // A save that writes would remove this old temp file of the key (D416); a skipped save must leave it.
+    let stem = file.file_stem().unwrap().to_string_lossy().into_owned();
+    let stale = dir.join(format!("{stem}.1.0.tmp"));
+    let handle = std::fs::File::create(&stale).unwrap();
+    handle
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 60 * 60))
+        .unwrap();
+    drop(handle);
+    let before = snapshot(&file);
+    let device = open(&dir);
+    run(&device);
+    let stats = device.pipeline_disk_cache_stats();
+    assert_eq!((stats.state, stats.known, stats.new), (State::Loaded, 1, 0));
+    let saved = device.save_pipeline_cache().unwrap();
+    let names = std::fs::read_dir(&dir).unwrap().count();
+    let stale_kept = stale.exists();
+    let after = snapshot(&file);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((saved.path, saved.bytes, saved.entries), (None, 0, 1));
+    assert_eq!(names, 2, "the cache file and the planted temp file only");
+    assert!(stale_kept, "a skipped save cleaned the stale temp file");
+    assert!(before == after, "the file was rewritten");
+}
+
+/// A device that built something writes; its next save, with nothing new since, does not write again.
+#[test]
+fn a_second_save_with_nothing_new_writes_nothing() {
+    let dir = scratch("second-save");
+    let device = open(&dir);
+    run(&device);
+    let first = device.save_pipeline_cache().unwrap();
+    if !supported(&device) {
+        assert_eq!((first.path, first.bytes), (None, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let file = first.path.clone().expect("the first save writes the file");
+    assert!(first.bytes > 0 && first.entries == 1, "{first:?}");
+    let before = snapshot(&file);
+    run(&device);
+    let second = device.save_pipeline_cache().unwrap();
+    let after = snapshot(&file);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((second.path, second.bytes, second.entries), (None, 0, 1));
+    assert!(before == after, "the file was rewritten");
+}
+
 /// A real save removes its own key's temp file over an hour old and keeps a fresh one and another key's (D416).
 #[test]
 fn a_save_removes_its_own_keys_stale_temp_file_only() {
@@ -327,6 +391,8 @@ fn a_save_removes_its_own_keys_stale_temp_file_only() {
     let stale = plant(format!("{stem}.1.0.tmp"), long_ago);
     let fresh = plant(format!("{stem}.1.1.tmp"), std::time::SystemTime::now());
     let other = plant("another-key.1.0.tmp".to_owned(), long_ago);
+    // A save that finds the file current writes nothing and cleans nothing: start from no file, so that it writes.
+    std::fs::remove_file(&file).unwrap();
     let device = open(&dir);
     run(&device);
     device.save_pipeline_cache().unwrap();

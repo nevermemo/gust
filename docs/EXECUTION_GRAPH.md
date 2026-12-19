@@ -106,6 +106,23 @@ on the driver, and the test prints that count and does not assert it. Only this 
 stages of a batch are not exposed to it: they write at most 65535 groups along x, and a device whose limit (as opened,
 as adopted, or lowered with `with_limits`) is lower takes the bounded launch.
 
+### Indirect dispatch: the facts in one place
+
+- A count above the per-dimension limit runs zero threads and returns no error on a device GUST opened. The host
+  never sees the count, so GUST cannot bound it (the doc comment "The count is not checked" of the encoded indirect
+  launch in `crates/gust-wgpu/src/dispatch/encoded.rs`).
+- `GUST_DEBUG=1` reports it: a kernel with a debug descriptor gets one extra one-thread pass that reads the three
+  count words and reports `GUST-R0006` when one is above `limits().max_compute_workgroups_per_dimension` of the
+  device (the same file, "The debug check"; DIAGNOSTICS.md, GUST-R0006). It only records: the launch runs as in
+  release. A kernel with no debug descriptor is not checked.
+- The instance of `HeadlessDevice` is made with `InstanceDescriptor::new_without_display_handle` and only its
+  `backends` set (`new_instance` in `crates/gust-wgpu/src/device.rs`). It takes no instance flags, so wgpu's default
+  validation of indirect calls applies on every device GUST opens.
+- An adopted device keeps the instance flags of its caller, so the result there depends on that instance (see the
+  measurement above). GUST sets no device-lost callback on a native adopted device by design, because wgpu-core keeps
+  one per device and a second replaces the first; the caller sets one and forwards it with `note_device_lost`
+  (`crates/gust-wgpu/src/headless/adopt.rs`).
+
 Async/await/spawn/join should ultimately mean dependencies and continuations.
 Existing `WgpuJob` is an asynchronous submission handle, not shader async support.
 Waiting must happen at a host boundary or a later dispatch, never as a resident

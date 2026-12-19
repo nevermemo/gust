@@ -133,6 +133,15 @@ The runtime half is `crates/gust-wgpu/src/passthrough.rs` (below, under `gust-wg
 crate of a build that turns the feature on changes the Slang text, and the content keys, for every kernel of that
 build.
 
+The generated Slang text, the prelude and the helpers included, is not a stable interface. It may change between GUST
+versions with no change in what the kernel computes (one example: the `__gust_xor` helpers were dropped and `^` is
+emitted as the plain operator; see the CHANGELOG entry on `^` and `^=` emitted as plain operators, D333). A content hash
+or a text comparison of the generated Slang is therefore not a valid check that a kernel is unchanged across versions;
+within one version it only says the text is the same. What the repository checks is the Slang golden tests (a changed
+golden fails its test and is rewritten only by `cargo xtask bless`, after review), the SPIR-V exported by the examples
+and the fixture goldens, each validated with `spirv-val` (`cargo xtask check-artifacts`), and the strict profile's
+precompiled artifacts, which are keyed by the content key and so need `cargo gust build` again when the text changes.
+
 The original kernel function is renamed to a private `__gpu_typecheck_*` item in
 the expanded Rust module. In a production build it is compiled only to make rustc
 check the user's body. There is deliberately no public `.cpu(...)` wrapper.

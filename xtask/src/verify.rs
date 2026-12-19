@@ -2019,12 +2019,16 @@ pub(crate) struct GpuSuitePin {
 /// Slice m15.pctmp (2026-12-11, D416): the one library unit test of `disk_cache.rs` (stale temp cleanup) and the one new
 /// test of `tests/pipeline_disk_cache.rs` take it from 999 over 98 to 1001 over 98, counted by the listing steps
 /// (`--lib -- --list`: 165 tests before, 166 after; the binary lists 10 before, 11 after), no new result line.
+/// Slice m15.cachesave (2026-12-19): the two library unit tests of `disk_cache.rs` (the skip decision and overlapping
+/// saves) and the two new tests of `tests/pipeline_disk_cache.rs` take it from 1001 over 98 to 1005 over 98, measured by
+/// `--suite Gpu` on the RTX 5090 and counted by the listing steps (`--lib -- --list`: 166 tests before, 168 after; the
+/// binary lists 11 before, 13 after); no new result line.
 ///
 /// A test of `gust-compute-wgpu` added or removed also changes [`GPU_ROUTE_PIN`] (the same call with the `spirv-route`
 /// feature on, run by `cargo xtask test --suite GpuRoute`); bump both in the same commit, a test behind the feature
 /// only the route pin.
 pub(crate) const GPU_SUITE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 1001,
+    passed: 1005,
     result_lines: 98,
 };
 
@@ -2211,8 +2215,12 @@ pub(crate) fn gpu_route_env_prefix() -> String {
 /// Slice m15.pctmp (2026-12-11, D416): the library unit test of `disk_cache.rs` and the one new test of
 /// `tests/pipeline_disk_cache.rs` (see [`GPU_SUITE_PIN`]) take it from 1012 over 99 to 1014 over 99, counted; the next
 /// `GpuRoute` run checks the pin.
+///
+/// Slice m15.cachesave (2026-12-19): the two library unit tests of `disk_cache.rs` and the two new tests of
+/// `tests/pipeline_disk_cache.rs` (see [`GPU_SUITE_PIN`]) take it from 1014 over 99 to 1018 over 99, counted; the next
+/// `GpuRoute` run checks the pin.
 pub(crate) const GPU_ROUTE_PIN: GpuSuitePin = GpuSuitePin {
-    passed: 1014,
+    passed: 1018,
     result_lines: 99,
 };
 

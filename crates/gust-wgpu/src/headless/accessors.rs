@@ -214,6 +214,15 @@ impl HeadlessDevice {
     /// race loses additions and never corrupts; a failed write is an error and the old file stays. A device whose cache
     /// is off or unsupported, or whose driver returns no data, writes nothing and returns `Ok` with 0 bytes.
     ///
+    /// A save also writes nothing when the file, as this device last loaded or wrote it, already holds every pipeline
+    /// identity this device knows: no pipeline of a new identity was built since. It returns `Ok` with no path, 0 bytes
+    /// and the entry count of that file. This is decided on GUST's own index and the file is not read again: a driver
+    /// blob that grew without a new identity is not written, and a file that another process changed or deleted since
+    /// is not rewritten until a new identity appears (deleting the cache file does not force a rewrite from a device
+    /// that already loaded or wrote it; a device opened afterwards starts from the empty state and writes). This is
+    /// part of the concurrent-saver limit of D414. Saves of one device that overlap in time make the next save write,
+    /// because their renames can land in either order.
+    ///
     /// After its own rename succeeds the save also removes the temp files of its own key (`<key>.<pid>.<n>.tmp` beside
     /// the cache file) last modified over one hour ago, left by a saver that was killed (D416). A fresh temp file,
     /// another key's and any other file stay, and a failed cleanup is ignored, never an error. Open deletes nothing.
@@ -229,7 +238,15 @@ impl HeadlessDevice {
         // The lock is released before the driver is asked for its data and before the file is written.
         let pending = self.lock_disk_cache().pending_save();
         match pending {
-            Some(pending) => pending.write(),
+            Some(pending) => {
+                let saved = pending.write();
+                let wrote = saved
+                    .as_ref()
+                    .ok()
+                    .and_then(|saved| saved.path.is_some().then_some(saved.entries));
+                self.lock_disk_cache().finish_save(wrote);
+                saved
+            }
             None => Ok(PipelineCacheSave {
                 path: None,
                 bytes: 0,
